@@ -1,6 +1,7 @@
 [package]
 name = "altcanton-execution"
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
@@ -9,15 +10,25 @@ altcanton-validation = { path = "../altcanton-validation" }
 altcanton-store = { path = "../altcanton-store" }
 altcanton-ledger = { path = "../altcanton-ledger" }
 wasmtime.workspace = true
-wasmtime-wasi.workspace = true
+# The version wasmtime 50 itself parses with, so the lockfile carries no second copy.
+wasmparser = "0.261"
 anyhow.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+async-trait = "0.1"
+pollster = "0.4"
+
+[features]
+# `testing::fixture_package`, which names a committed fixture's build for a test that
+# seeds a contract by hand. It bakes this crate's manifest path in, so it stays out of a
+# normal build.
+testing = []
 
 [dev-dependencies]
-testcontainers.workspace = true
-testcontainers-modules.workspace = true
+altcanton-execution = { path = ".", features = ["testing"] }
+wat = "1"
+altcanton-store = { path = "../altcanton-store", features = ["testing"] }
 altcanton-testkit = { path = "../altcanton-testkit" }
 # Both are dev-only, and deliberately so. §14 item 5 says typed client commands need no host
 # change, and they do not: `create_args` lives in altcanton-contract and the host's own sources

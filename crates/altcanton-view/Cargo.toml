@@ -2,15 +2,14 @@
 name = "altcanton-view"
 version = "0.1.0"
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-# Same reason as altcanton-store: BoltDateTime has no other public constructor.
-chrono = { workspace = true }
 altcanton-model = { path = "../altcanton-model" }
 altcanton-validation = { path = "../altcanton-validation" }
 altcanton-store = { path = "../altcanton-store" }
-neo4rs = { workspace = true }
+surrealdb = { workspace = true }
 serde_json = { workspace = true }
 # No tracing-subscriber here: this crate has no binary. The dev-dependency below
 # is for the tests that read back the JSON these events produce.
@@ -18,8 +17,7 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
-testcontainers = { workspace = true }
-testcontainers-modules = { workspace = true }
+altcanton-store = { path = "../altcanton-store", features = ["testing"] }
 altcanton-sync = { path = "../altcanton-sync" }
 altcanton-proto = { path = "../altcanton-proto" }
 tokio-stream = { workspace = true }

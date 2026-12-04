@@ -54,7 +54,7 @@ fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn seed(b: u8) -> Seed { Seed([b; 32]) }
 
 fn create(id: &str) -> CoreKind {
-    CoreKind::Create(Create {
+    CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(id.into()), code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: fm!{"n" => 1i64},
     })
@@ -90,7 +90,7 @@ fn views() -> Vec<View> {
     }]
 }
 
-fn tree() -> InformeeTree { informee_tree(&views(), &[p("alice")]) }
+fn tree() -> InformeeTree { informee_tree(&views(), &[p("alice")], LT) }
 
 fn topo() -> Topology {
     Topology::from_pairs([
@@ -153,3 +153,7 @@ fn every_ignored_entry_writes_a_warning_naming_the_mediator() {
     }
     assert!(a.verdict().is_none(), "no ignored entry changed the verdict");
 }
+
+/// A ledger time for a request built by hand (the ledger time design, L2). The mediator
+/// checks no time, and a test that runs the recipient tolerance check says so.
+const LT: i64 = 1_764_000_000_000_000;

@@ -31,12 +31,10 @@ async fn main() -> Result<(), BoxError> {
     let filter = EnvFilter::builder()
         .with_default_directive(LevelFilter::INFO.into())
         .from_env_lossy();
-    // neo4rs talks at INFO about its connection pool — eight lines per demo run
-    // about pool sizes and new connections, none of them about the ledger. This
-    // cuts that target to WARN, which keeps every warning it raises: the
-    // client-side-routing notice, and the two that matter, telling an operator that
-    // a store URI's embedded credentials and its path are being ignored. An earlier
-    // revision used `neo4rs=error` here and lost those two.
+    // The SurrealDB client's own events are about its connection, not the ledger.
+    // This cuts its target to WARN, which keeps every warning it raises and drops
+    // the rest. Neo4j's client needed the same cut for its pool chatter; `=error`
+    // would lose the client's warnings too, so it stays at WARN.
     //
     // Applied only when RUST_LOG carries directives, so the variable stays
     // authoritative. Tested for a non-empty value rather than for presence:
@@ -45,7 +43,7 @@ async fn main() -> Result<(), BoxError> {
     // for a shell wrapper or a compose file that exports the name empty.
     let filter = match std::env::var("RUST_LOG") {
         Ok(directives) if !directives.trim().is_empty() => filter,
-        _ => filter.add_directive("neo4rs=warn".parse().expect("a literal directive")),
+        _ => filter.add_directive("surrealdb=warn".parse().expect("a literal directive")),
     };
     tracing_subscriber::fmt()
         .json()

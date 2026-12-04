@@ -1,0 +1,145 @@
+//! Code identity C4(b) and C5 at the submitter: a create runs the build the submitting node
+//! vetted, and a request whose package an informee's host never vetted is refused before it
+//! is ordered, as Canton's submitter refuses with `PackageNotVettedByRecipients`.
+//!
+//! Every case goes through `Prepare`, which runs the whole of §8's preparation and orders
+//! nothing. Needs the `surreal` program, for the store the submission service reads. Run with
+//! `-- --test-threads=1`, as the rest of this crate.
+
+use altcanton_execution::testing::{fixture_package, fixture_path};
+use altcanton_model::{DomainId, Topology};
+use altcanton_participant::submission::{SubmissionService, SubmitRoute};
+use altcanton_participant::topology::Topologies;
+use altcanton_proto::participant::submission_client::SubmissionClient;
+use altcanton_proto::participant::submission_server::SubmissionServer;
+use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand, SubmitCommandsRequest};
+use altcanton_proto::transaction as tx;
+use altcanton_store::testing::TestServer;
+use altcanton_sync::SequencerHandle;
+use altcanton_validation::testing::{keyed, signer};
+use altcanton_view::ParticipantStore;
+use std::collections::BTreeMap;
+use tokio::net::TcpListener;
+use tokio_stream::wrappers::TcpListenerStream;
+use tonic::transport::{Channel, Server};
+use tonic::Code;
+
+fn dom() -> DomainId { DomainId::default_domain() }
+
+/// alice on p1, bob on p2, each vetting the modules named. p1 loads the given builds.
+async fn p1(server: &TestServer, components: &[(&str, &str)], p1_vets: &[(&str, &str)], p2_vets: &[(&str, &str)])
+    -> SubmissionClient<Channel>
+{
+    p1_on(server, &[dom()], components, p1_vets, p2_vets).await
+}
+
+/// [`p1`], ordering on each of `domains`, with the same topology on each.
+async fn p1_on(server: &TestServer, domains: &[DomainId], components: &[(&str, &str)], p1_vets: &[(&str, &str)],
+    p2_vets: &[(&str, &str)]) -> SubmissionClient<Channel>
+{
+    let mut t = keyed(Topology::parse("alice=p1,bob=p2").unwrap());
+    for (node, vets) in [("p1", p1_vets), ("p2", p2_vets)] {
+        for (module, build) in vets { t = t.with_vetting(node, module, fixture_package(build)); }
+    }
+    let store = ParticipantStore::connect("p1", &server.database("p1").await).await.unwrap();
+    store.bootstrap().await.unwrap();
+    let routes = domains.iter().map(|d| (d.clone(), SubmitRoute { orderer: SequencerHandle::spawn(16),
+        mediator: "mediator".into(), signer: signer("p1") })).collect::<BTreeMap<_, _>>();
+    let components = components.iter().map(|(m, b)| (m.to_string(), fixture_path(b).into())).collect();
+    let (_outcomes, received) = tokio::sync::broadcast::channel(16);
+    let svc = SubmissionService::new("p1".into(), routes, store.inner.clone(), components, received,
+        Topologies::from_genesis(domains.iter().map(|d| (d.clone(), t.clone()))));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
+        .serve_with_incoming(TcpListenerStream::new(listener)));
+    SubmissionClient::connect(format!("http://{addr}")).await.unwrap()
+}
+
+fn entry(key: &str, v: tx::value::V) -> tx::FieldEntry {
+    tx::FieldEntry { key: key.into(), value: Some(tx::Value { v: Some(v) }) }
+}
+
+fn create(module: &str, name: &str, fields: Vec<tx::FieldEntry>) -> SubmitCommandsRequest {
+    SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
+        domain: None,
+        act_as: vec!["alice".into()],
+        seed: vec![5; 32],
+        commands: vec![Command { kind: Some(Kind::Create(CreateCommand {
+            code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
+            arguments: Some(Arguments { fields }),
+        })) }],
+    }
+}
+
+/// alice's `Shared` contract, which bob watches: an informee on p2.
+fn shared_watched_by_bob() -> SubmitCommandsRequest {
+    create("disclosure", "Shared", vec![entry("owner", tx::value::V::Str("alice".into())),
+        entry("watcher", tx::value::V::Str("bob".into())), entry("amount", tx::value::V::Int(3))])
+}
+
+fn counter() -> SubmitCommandsRequest {
+    create("counter", "Counter", vec![entry("owner", tx::value::V::Str("alice".into())),
+        entry("count", tx::value::V::Int(0))])
+}
+
+/// C5 before ordering: bob's host p2 has not vetted `disclosure`, so p1 refuses to prepare a
+/// request bob is an informee of, naming p2. With p2's vetting the same request prepares.
+#[tokio::test]
+async fn a_request_an_informees_host_never_vetted_is_refused_before_ordering() {
+    let server = TestServer::start().await;
+    let disclosure = [("disclosure", "disclosure")];
+    let mut client = p1(&server, &disclosure, &disclosure, &[("counter", "counter")]).await;
+    let refused = client.prepare(shared_watched_by_bob()).await.unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused:?}");
+    assert!(refused.message().contains("not every recipient will run this code")
+        && refused.message().contains("participant p2"), "{}", refused.message());
+    let mut client = p1(&server, &disclosure, &disclosure, &disclosure).await;
+    client.prepare(shared_watched_by_bob()).await.expect("every informee's host vets disclosure");
+}
+
+/// C4(b) at the submitter: a module p1 vets no build of cannot be created, although its
+/// component is loaded, and a module p1 vets is created under the build it vetted.
+#[tokio::test]
+async fn a_create_runs_the_build_its_submitter_vetted() {
+    let server = TestServer::start().await;
+    let mut client = p1(&server, &[("counter", "counter")], &[], &[]).await;
+    let refused = client.prepare(counter()).await.unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused:?}");
+    assert!(refused.message().contains("vets no build"), "{}", refused.message());
+
+    // Two builds loaded; the vetting picks the unchecked one, and the prepared view says so.
+    let builds = [("counter", "counter"), ("counter", "counter_unchecked")];
+    for vetted in ["counter_unchecked", "counter"] {
+        let mut client = p1(&server, &builds, &[("counter", vetted)], &[]).await;
+        let prepared = client.prepare(counter()).await.unwrap().into_inner();
+        let view = altcanton_proto::confirmation::decode_full_view(&prepared.views[0]).unwrap();
+        let altcanton_validation::CoreKind::Create(c) = &view.core[0].kind else { panic!("expected a create") };
+        assert_eq!(c.package, fixture_package(vetted), "the create runs the vetted build, {vetted}");
+    }
+}
+
+/// Several domains and none named: each domain's vettings are tried, so a module with two
+/// builds loaded is never judged under the configured components, where it has no build.
+/// A create with no inputs goes to the best admissible domain (the router's G4: priorities
+/// tied, the lower id), and prepares under the build that domain's vettings pick; named
+/// another domain, under that one's.
+#[tokio::test]
+async fn an_unnamed_request_on_several_domains_resolves_through_a_domains_vettings() {
+    let server = TestServer::start().await;
+    let builds = [("counter", "counter"), ("counter", "counter_unchecked")];
+    let domains = [DomainId::new("domain-a").unwrap(), DomainId::new("domain-b").unwrap()];
+    let mut client = p1_on(&server, &domains, &builds, &[("counter", "counter_unchecked")], &[]).await;
+    let prepared = client.prepare(counter()).await.unwrap().into_inner();
+    assert_eq!(prepared.domain, "domain-a");
+    let view = altcanton_proto::confirmation::decode_full_view(&prepared.views[0]).unwrap();
+    let altcanton_validation::CoreKind::Create(c) = &view.core[0].kind else { panic!("expected a create") };
+    assert_eq!(c.package, fixture_package("counter_unchecked"));
+    let mut named = counter();
+    named.domain = Some("domain-b".into());
+    let prepared = client.prepare(named).await.unwrap().into_inner();
+    let view = altcanton_proto::confirmation::decode_full_view(&prepared.views[0]).unwrap();
+    let altcanton_validation::CoreKind::Create(c) = &view.core[0].kind else { panic!("expected a create") };
+    assert_eq!(c.package, fixture_package("counter_unchecked"));
+}

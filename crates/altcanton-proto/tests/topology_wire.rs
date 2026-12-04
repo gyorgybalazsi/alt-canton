@@ -6,9 +6,14 @@
 //! name would hide a dropped field. **Every fixture carries two co-signatures
 //! with distinct values**, because `co_signatures` is repeated and a dropped one
 //! decodes empty.
+//!
+//! **The hosting fixture names four hosts under threshold 2, every permission
+//! among them** (piece 6): a dropped host list decodes empty, a dropped
+//! threshold decodes 0, and a permission that read back as any other would
+//! change the map.
 
-use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
-use altcanton_model::PartyId;
+use altcanton_model::topology::{Mapping, Op, Permission, TopologyTransaction};
+use altcanton_model::{PackageId, PartyId};
 use altcanton_proto::codec::CodecError;
 use altcanton_proto::confirmation::{decode_reassignment_envelope_bytes,
     decode_settlement_notice_bytes, decode_verdict_bytes, decode_view_envelope_bytes,
@@ -33,7 +38,10 @@ fn member() -> SignedTopologyTransaction {
 fn hosting() -> SignedTopologyTransaction {
     SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 4,
-            mapping: Mapping::Hosting { party: PartyId("alice".into()), participant: "p1".into() } },
+            mapping: Mapping::Hosting { party: PartyId("alice".into()), threshold: 2, hosts: [
+                ("p1".to_string(), Permission::Confirmation), ("p2".to_string(), Permission::Observation),
+                ("p3".to_string(), Permission::Confirmation), ("p4".to_string(), Permission::Submission),
+            ].into() } },
         signature: [5; 64],
         co_signatures: vec![([15; 32], [16; 64]), ([17; 32], [18; 64])],
     }
@@ -48,6 +56,16 @@ fn party_key() -> SignedTopologyTransaction {
     }
 }
 
+fn vetted_package() -> SignedTopologyTransaction {
+    SignedTopologyTransaction {
+        tx: TopologyTransaction { op: Op::Replace, serial: 6,
+            mapping: Mapping::VettedPackage { participant: "p3".into(), module: "token".into(),
+                package: PackageId([29; 32]) } },
+        signature: [30; 64],
+        co_signatures: vec![([31; 32], [32; 64]), ([33; 32], [34; 64])],
+    }
+}
+
 #[test]
 fn every_mapping_and_op_round_trips() {
     let keyless = SignedTopologyTransaction {
@@ -56,7 +74,13 @@ fn every_mapping_and_op_round_trips() {
         signature: [1; 64],
         co_signatures: vec![([25; 32], [26; 64]), ([27; 32], [28; 64])],
     };
-    for s in [member(), hosting(), party_key(), keyless] {
+    let params = SignedTopologyTransaction {
+        tx: TopologyTransaction { op: Op::Replace, serial: 3,
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000 } },
+        signature: [35; 64],
+        co_signatures: vec![],
+    };
+    for s in [member(), hosting(), party_key(), vetted_package(), keyless, params] {
         assert_eq!(decode_topology_transaction_bytes(&encode_topology_transaction_bytes(&s)).unwrap(), s);
     }
 }
@@ -111,6 +135,48 @@ fn a_short_party_key_or_co_signature_is_refused() {
         Err(CodecError::BadLength { field: "CoSignature.signature", len: 0 }));
 }
 
+/// Permission 0 is what a dropped field decodes to, so it is refused rather
+/// than read as any permission (piece 6, H1).
+#[test]
+fn a_permission_outside_one_to_three_is_refused() {
+    for n in [0, 4] {
+        let mut wire = topo::TopologyTransaction::decode(
+            encode_topology_transaction_bytes(&hosting()).as_slice()).unwrap();
+        if let Some(topo::topology_transaction::Mapping::Hosting(h)) = wire.mapping.as_mut() {
+            h.hosts[2].permission = n;
+        }
+        assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+            Err(CodecError::UnknownPermission(n)));
+    }
+}
+
+/// A participant named twice is refused, never merged, whichever permission
+/// each entry carries (H1).
+#[test]
+fn a_host_named_twice_is_refused() {
+    let mut wire = topo::TopologyTransaction::decode(
+        encode_topology_transaction_bytes(&hosting()).as_slice()).unwrap();
+    if let Some(topo::topology_transaction::Mapping::Hosting(h)) = wire.mapping.as_mut() {
+        h.hosts.push(topo::HostEntry { participant: "p2".into(), permission: 2 });
+    }
+    assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+        Err(CodecError::DuplicateHost("p2".into())));
+}
+
+/// Code identity C5: a vetting's package is a hash, and only 32 bytes decode.
+#[test]
+fn a_vetting_whose_package_is_not_32_bytes_is_refused() {
+    for len in [0, 31, 33] {
+        let mut wire = topo::TopologyTransaction::decode(
+            encode_topology_transaction_bytes(&vetted_package()).as_slice()).unwrap();
+        if let Some(topo::topology_transaction::Mapping::VettedPackage(v)) = wire.mapping.as_mut() {
+            v.package = vec![29; len];
+        }
+        assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+            Err(CodecError::BadLength { field: "VettedPackage.package", len }));
+    }
+}
+
 #[test]
 fn a_missing_mapping_is_refused() {
     let mut wire = topo::TopologyTransaction::decode(
@@ -124,7 +190,7 @@ fn a_missing_mapping_is_refused() {
 /// order in the apply loop can mistake one for the other.
 #[test]
 fn a_topology_transaction_and_every_other_payload_never_decode_as_each_other() {
-    let view = encode_view_envelope_bytes(&ViewEnvelope { request_signature: [6; 64], party_signatures: vec![], root_hash: Hash([1; 32]),
+    let view = encode_view_envelope_bytes(&ViewEnvelope { ledger_time: 1_764_000_000_000_000, request_signature: [6; 64], party_signatures: vec![], root_hash: Hash([1; 32]),
         submitters: vec![PartyId("alice".into())], root_view_hashes: vec![Hash([2; 32])],
         tops: Vec::new() });
     let verdict = encode_verdict_bytes(&Verdict { signature: [6; 64], root_hash: Hash([1; 32]), approve: false,
@@ -135,7 +201,7 @@ fn a_topology_transaction_and_every_other_payload_never_decode_as_each_other() {
     for other in [&view, &verdict, &notice] {
         assert!(decode_topology_transaction_bytes(other).is_err());
     }
-    for t in [member(), hosting(), party_key()] {
+    for t in [member(), hosting(), party_key(), vetted_package()] {
         let b = encode_topology_transaction_bytes(&t);
         assert!(decode_view_envelope_bytes(&b).is_err());
         assert!(decode_verdict_bytes(&b).is_err());

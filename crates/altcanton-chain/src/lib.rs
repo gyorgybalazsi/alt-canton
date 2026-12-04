@@ -39,12 +39,10 @@ impl From<SequencedMessage> for Delivery {
 }
 
 /// The ordering program's address, in base58. **It has exactly four copies**: this constant, the
-/// program's `declare_id!`, its `Anchor.toml` entry, and `xtask/src/main.rs`, where
-/// `cargo xtask validator` preloads the program. `tests/program.rs` checks that all four agree.
+/// program's `declare_id!`, its `Anchor.toml` entry, and `scripts/tasks.nu`, where
+/// `just solana-validator` preloads the program. `tests/program.rs` checks that all four agree.
 /// `anchor build` rewrites a `declare_id!` that disagrees with `Anchor.toml`, so the
-/// `Anchor.toml` copy cannot be dropped. **xtask repeats it rather than depending on this
-/// crate**, because that edge takes xtask's tree from 3 crates to 692 and `cargo xtask` builds
-/// itself before every dev task.
+/// `Anchor.toml` copy cannot be dropped.
 pub const ORDERING_PROGRAM_ID: &str = "3NSz6X49CBjTFPvY7fudNKBQ8X1t2mqQHCYQWQJokTS3";
 
 /// Why the caller got no sequence for a batch.
@@ -181,9 +179,38 @@ pub trait Orderer {
     ) -> impl Future<Output = Result<u64, OrderError>> + Send {
         self.order(OrderItem::new(sender, envelopes))
     }
+
+    /// The domain's current time in microseconds since the epoch, read fresh at
+    /// submission (the ledger time design, L2). A participant picks a request's
+    /// ledger time from it, so a quiet domain, whose last record time stands
+    /// still, does not hold the ledger time back.
+    ///
+    /// **A gRPC domain answers this machine's clock**, [`wall_clock_micros`], which is
+    /// what Canton reads on every path (`ApiInteractiveSubmissionService`,
+    /// `currentLedgerTime`, read 2026-12-03 at `3694e3f`). Its sequencer stamps its own
+    /// machine clock, so the two agree to within the machines' skew. A Solana domain
+    /// answers its cluster's time, because the cluster's `Clock` is no machine's.
+    ///
+    /// **No default, on purpose** (found by independent review): a wrapper that forgot to
+    /// forward this would quietly answer the wall clock, which on a Solana domain fails
+    /// every request.
+    fn domain_time(&self) -> impl Future<Output = Result<i64, OrderError>> + Send;
+}
+
+/// This machine's clock in microseconds since the epoch: the default
+/// [`Orderer::domain_time`]. A clock before 1970 reads as 0, and one past
+/// `i64::MAX` µs as `i64::MAX`.
+pub fn wall_clock_micros() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
 }
 
 impl Orderer for SequencerClient<Channel> {
+    /// A gRPC domain: this machine's clock.
+    fn domain_time(&self) -> impl Future<Output = Result<i64, OrderError>> + Send {
+        std::future::ready(Ok(wall_clock_micros()))
+    }
+
     fn order(&self, item: OrderItem) -> impl Future<Output = Result<u64, OrderError>> + Send {
         // tonic's generated client takes `&mut self`, and a clone is a second handle onto the same
         // channel.

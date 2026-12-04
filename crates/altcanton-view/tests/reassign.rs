@@ -1,4 +1,4 @@
-//! Piece 2c's store half against a real Neo4j: the state a reassignment
+//! Piece 2c's store half against a real SurrealDB: the state a reassignment
 //! writes, in both arrival orders, and a contract entering a store through its
 //! assignment.
 
@@ -9,22 +9,23 @@ use altcanton_validation::reassignment::{reassignment_id, stakeholder_informees,
 use altcanton_validation::{ContractStatus, Hash, InputContract, LedgerStore};
 use altcanton_view::{apply_reassignment, apply_views, reassignment_state, record_skipped,
     ApplyOutcome, ParticipantStore};
-use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
+use altcanton_store::testing::TestServer;
+
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn dom(s: &str) -> DomainId { DomainId::new(s).unwrap() }
 fn cid() -> ContractId { ContractId("c1".into()) }
 
 async fn start() -> (impl Sized, ParticipantStore) {
-    let container = Neo4j::default().with_password("password").start().await.unwrap();
-    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
+    let container = TestServer::start().await;
+    let uri = container.database("store").await;
+    let store = ParticipantStore::connect("p1", &uri).await.unwrap();
     store.bootstrap().await.unwrap();
     (container, store)
 }
 
 fn contract() -> InputContract {
-    InputContract {
+    InputContract { package: altcanton_model::PackageId([7; 32]),
         contract_id: cid(), code_ref: CodeRef::new("iou", "Iou"),
         signatories: vec![p("alice")], observers: vec![p("bob")],
         arguments: fm!{"amount" => 7i64},
@@ -34,7 +35,7 @@ fn contract() -> InputContract {
 /// The contract, created on domain `a` at sequence 0.
 async fn create_on_a(store: &ParticipantStore) {
     let c = contract();
-    let create = Action::Create(Create {
+    let create = Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
         contract_id: c.contract_id, code_ref: c.code_ref,
         signatories: NonEmpty::one(p("alice")), observers: c.observers, arguments: c.arguments,
     });

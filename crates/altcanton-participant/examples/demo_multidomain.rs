@@ -2,21 +2,22 @@
 //! worker, and routes each request to the domain its inputs sit on. Piece 2c's steps 6 and 7
 //! move a contract from one domain to the other and exercise it where it arrived.
 //!
-//! 1. Start the databases: `cargo xtask neo4j-layer3` (this demo uses alice's)
+//! 1. Start the server and its databases: `just surreal` (this demo uses alice's)
 //! 2. Run this demo: `cargo run -p altcanton-participant --example demo_multidomain`
-//!    (or `cargo xtask demo-multidomain-up` for both steps at once)
-//! 3. Browse the store at http://localhost:7574 (user `neo4j`, password `password`,
-//!    connect URL `neo4j://localhost:7787`). Every `Transaction` and `Created` node
-//!    carries the `domain` that ordered it, and `MATCH (c:Counter) RETURN c` shows one
-//!    watermark per domain.
+//!    (or `just demo-multidomain-up` for both steps at once)
+//! 3. Watch the store in SurrealDB Explorer: `just explorer alice` opens its Canton view
+//!    (`just demo-multidomain-up` opens it itself) on `ws://localhost:8000`, namespace
+//!    `altcanton`, database `alice`, user `alice`, password `password`. Every `transaction` and
+//!    `created` record carries the `domain` that ordered it, and `SELECT * FROM counter`
+//!    shows one watermark per domain.
 //!
-//! Override the connection with ALICE_STORE_URI, STORE_USER and STORE_PASSWORD.
+//! Override the connection with SURREAL_URL, SURREAL_NAMESPACE and STORE_PASSWORD.
 //!
 //! **Two orderings.** `--ordering grpc`, the default, runs two in-process sequencers, each with
 //! its own mediator, stamping its own domain on everything it delivers. `--ordering solana` runs
 //! the same scenario on two counters of one local validator: two relay keys, so two counters,
-//! each with its own relay and mediator in this process. `cargo xtask validator` starts the
-//! chain, `cargo xtask demo-multidomain-up solana` does every step at once, and `--rpc-url`
+//! each with its own relay and mediator in this process. `just solana-validator` starts the
+//! chain, `just demo-multidomain-up solana` does every step at once, and `--rpc-url`
 //! points it elsewhere. Either way each domain numbers from 0.
 //!
 //! The demo narrates on stdout, and the nodes' events go to stderr as JSON, as in the Layer 3
@@ -58,8 +59,8 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// One domain's deliveries, boxed so that either ordering's stream fits one `Vec`.
 type Deliveries = std::pin::Pin<Box<dyn Stream<Item = Result<Delivery, BoxError>> + Send>>;
 
-/// Where `--ordering solana` looks for the chain when `--rpc-url` is absent: `cargo xtask
-/// validator`'s port.
+/// Where `--ordering solana` looks for the chain when `--rpc-url` is absent: `just solana-validator`'s
+/// port.
 const DEFAULT_RPC_URL: &str = "http://127.0.0.1:8899";
 
 /// `--ordering grpc|solana` and `--rpc-url`, nothing else: the demo generates every key itself.
@@ -150,6 +151,20 @@ fn create_counter(owner: &PartyId, count: i64) -> Command {
     }
 }
 
+/// `IncrementOther` on `on`: a nested `Increment` of `other`, so the command
+/// reads both contracts.
+fn increment_other(on: &str, other: &str) -> Command {
+    Command {
+        kind: Some(Kind::Exercise(ExerciseCommand {
+            target: on.into(),
+            choice: "IncrementOther".into(),
+            argument: Some(Arguments { fields: vec![tx::FieldEntry { key: "other".into(),
+                value: Some(tx::Value { v: Some(tx::value::V::Str(other.into())) }) }] }),
+            code_ref: None,
+        })),
+    }
+}
+
 fn increment(target: &str) -> Command {
     Command {
         kind: Some(Kind::Exercise(ExerciseCommand {
@@ -166,6 +181,7 @@ async fn submit(client: &mut SubmissionClient<Channel>, alice: &PartyId, domain:
     command: Command) -> Result<SubmitCommandsResponse, tonic::Status>
 {
     client.submit_commands(SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: domain.map(String::from),
         act_as: vec![alice.0.clone()],
         seed: vec![seed; 32],
@@ -186,11 +202,11 @@ fn outcome(r: &SubmitCommandsResponse) -> String {
 
 /// The id of the active counter created on `domain`.
 async fn counter_on(store: &ParticipantStore, domain: &str) -> Result<String, BoxError> {
-    let mut rows = store.inner.graph.execute(neo4rs::query(
-        "MATCH (c:Created {domain:$d}) WHERE NOT (c)<-[:CONSUMES]-() RETURN c.contract_id AS id")
-        .param("d", domain)).await?;
-    let row = rows.next().await?.ok_or(format!("no active counter on {domain}"))?;
-    Ok(row.get::<String>("id")?)
+    let mut r = store.inner.db.query(
+        "SELECT VALUE contract_id FROM created WHERE domain = $d AND array::len(<-consumes) = 0")
+        .bind(("d", domain.to_string())).await?;
+    let ids: Vec<String> = r.take(0)?;
+    Ok(ids.into_iter().next().ok_or(format!("no active counter on {domain}"))?)
 }
 
 #[tokio::main]
@@ -201,7 +217,7 @@ async fn main() -> Result<(), BoxError> {
         .from_env_lossy();
     let filter = match std::env::var("RUST_LOG") {
         Ok(directives) if !directives.trim().is_empty() => filter,
-        _ => filter.add_directive("neo4rs=warn".parse().expect("a literal directive")),
+        _ => filter.add_directive("surrealdb=warn".parse().expect("a literal directive")),
     };
     tracing_subscriber::fmt()
         .json()
@@ -212,10 +228,14 @@ async fn main() -> Result<(), BoxError> {
         .init();
 
     let (ordering, rpc_url) = args()?;
-    let uri = std::env::var("ALICE_STORE_URI").unwrap_or_else(|_| "neo4j://127.0.0.1:7787".into());
-    let user = std::env::var("STORE_USER").unwrap_or_else(|_| "neo4j".into());
-    let pass = std::env::var("STORE_PASSWORD").unwrap_or_else(|_| "password".into());
-    let store = ParticipantStore::connect(NODE, &uri, &user, &pass).await?;
+    let store_cfg = altcanton_store::StoreConfig {
+        url: std::env::var("SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into()),
+        namespace: std::env::var("SURREAL_NAMESPACE").unwrap_or_else(|_| "altcanton".into()),
+        database: "alice".into(),
+        username: "alice".into(),
+        password: std::env::var("STORE_PASSWORD").unwrap_or_else(|_| "password".into()),
+    };
+    let store = ParticipantStore::connect(NODE, &store_cfg).await?;
     store.bootstrap().await?;
 
     // alice-node's member key: it co-signs its admission on each domain (piece 5-1) and signs
@@ -245,7 +265,7 @@ async fn main() -> Result<(), BoxError> {
             }
             let topologies = Topologies::from_genesis(domains.iter().map(|d| (d.name.clone(), d.genesis.clone())));
             println!("Each domain starts with no members.");
-            run_demo(store, domains, opened, node_key, topologies).await
+            run_demo(store, &store_cfg, domains, opened, node_key, topologies).await
         }
         Ordering::Solana => {
             println!("Two counters on one validator at {rpc_url}: domain-a (mediator med-a) and");
@@ -281,7 +301,7 @@ async fn main() -> Result<(), BoxError> {
             // **The demo never returns on its own**: it ends on Ctrl-C or `pkill`. Waiting for
             // either here lets `chains` drop, which removes each relay's batch directory.
             let result = tokio::select! {
-                result = run_demo(store, domains, opened, node_key, topologies) => result,
+                result = run_demo(store, &store_cfg, domains, opened, node_key, topologies) => result,
                 stopped = stop_signal() => stopped,
             };
             drop(chains);
@@ -303,7 +323,8 @@ async fn stop_signal() -> Result<(), BoxError> {
 
 /// The apply worker, the submission service and the scenario: everything that is the same on
 /// either ordering.
-async fn run_demo<O>(store: ParticipantStore, domains: Vec<Domain>, opened: Vec<(Deliveries, O)>,
+async fn run_demo<O>(store: ParticipantStore, store_cfg: &altcanton_store::StoreConfig,
+    domains: Vec<Domain>, opened: Vec<(Deliveries, O)>,
     node_key: Keypair, topologies: Topologies) -> Result<(), BoxError>
 where
     O: Orderer + Clone + Send + Sync + 'static,
@@ -334,21 +355,24 @@ where
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
         .serve_with_incoming(TcpListenerStream::new(listener)));
     let mut client = SubmissionClient::connect(format!("http://{svc_addr}")).await?;
-    println!("Order {NODE} as a member of both domains, then alice");
-    println!("on {NODE}: four topology transactions, each signed with its domain's topology key");
+    println!("Order {NODE} as a member of both domains, its vetting of the counter, then alice");
+    println!("on {NODE}: six topology transactions, each signed with its domain's topology key");
     println!("and co-signed by {NODE}'s own key, its consent to each.");
     // K12: alice's id names the key of the node that creates her.
     let alice = PartyId::with_fingerprint("alice", &node_key.pubkey().to_bytes());
     // Piece 5: one key per participant process, registered on every domain (K2).
     for d in &domains {
         let member = Mapping::Member { id: NODE.to_string(), key: Some(node_key.pubkey().to_bytes()) };
-        let hosting = Mapping::Hosting { party: alice.clone(), participant: NODE.to_string() };
-        for mapping in [member, hosting] {
+        let hosting = Mapping::single_host(alice.clone(), NODE.to_string());
+        // Code identity C5: the node creates only under a build it vetted on the domain.
+        let vetting = Mapping::VettedPackage { participant: NODE.to_string(), module: "counter".into(),
+            package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM)?) };
+        for mapping in [member, vetting, hosting] {
             let (seq, serial) = order_remote(&d.admin, Op::Replace, &mapping, &[&node_key]).await?;
             println!("   {}: {} at sequence {seq}, serial {serial}", d.name, describe(&mapping));
         }
         // The admin call returns once the mediator has folded it; the node folds on its own.
-        while topologies.hosts(&d.name, &alice, LATEST).is_none() {
+        while topologies.hosts_of(&d.name, &alice, LATEST).is_none() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }
@@ -360,36 +384,38 @@ where
     println!("   {}", outcome(&submit(&mut client, &alice, Some("domain-b"), 2, create_counter(&alice, 10)).await?));
 
     let on_a = counter_on(&reader, "domain-a").await?;
-    println!("3. Increment domain-a's counter, naming domain-b. Its input sits on domain-a,");
-    println!("   so the participant refuses it before anything is ordered.");
-    match submit(&mut client, &alice, Some("domain-b"), 3, increment(&on_a)).await {
-        Ok(r) => return Err(format!("expected a refusal, got {}", outcome(&r)).into()),
-        Err(status) => println!("   refused: {:?}: {}", status.code(), status.message()),
-    }
-    println!("4. The same increment, naming no domain. It routes to domain-a, where its input sits.");
-    println!("   {}", outcome(&submit(&mut client, &alice, None, 4, increment(&on_a)).await?));
-    println!("5. A create naming no domain has nothing to route by, and this node orders on two.");
-    match submit(&mut client, &alice, None, 5, create_counter(&alice, 1)).await {
-        Ok(r) => return Err(format!("expected a refusal, got {}", outcome(&r)).into()),
-        Err(status) => println!("   refused: {:?}: {}", status.code(), status.message()),
-    }
+    let on_b = counter_on(&reader, "domain-b").await?;
+    println!("3. Increment domain-a's counter, naming no domain. It routes to domain-a, where its input sits.");
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 3, increment(&on_a)).await?));
 
     let moving = counter_on(&reader, "domain-a").await?;
-    println!("6. Reassign domain-a's counter to domain-b: an unassignment ordered on domain-a,");
+    println!("4. Reassign domain-a's counter to domain-b by hand: an unassignment ordered on domain-a,");
     println!("   then an assignment ordered on domain-b.");
     let r = client.reassign(ReassignRequest { submitter: alice.0.clone(),
         contract_id: moving.clone(), target: "domain-b".into(), seed: vec![6; 32] }).await?.into_inner();
     println!("   unassign: {}", half(&r.unassign));
     println!("   assign:   {} ({} attempt(s))", half(&r.assign), r.assign_attempts);
-    println!("7. Increment the reassigned counter, naming no domain. It now sits on domain-b,");
+    println!("5. Increment the reassigned counter, naming no domain. It now sits on domain-b,");
     println!("   so it routes there.");
-    println!("   {}", outcome(&submit(&mut client, &alice, None, 7, increment(&moving)).await?));
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 5, increment(&moving)).await?));
+
+    println!("6. A create naming no domain. This node orders on two, and both host alice at");
+    println!("   priority 0, so the router picks by domain id: domain-a.");
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 6, create_counter(&alice, 20)).await?));
+    let fresh = counter_on(&reader, "domain-a").await?;
+    println!("7. One command whose inputs sit on both domains: increment domain-a's new counter,");
+    println!("   which increments domain-b's first counter inside it. The router moves domain-b's");
+    println!("   counter to domain-a first, as its own reassignment, then orders the command on");
+    println!("   domain-a. The move is a separate, earlier commit; only the command is atomic.");
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 7, increment_other(&fresh, &on_b)).await?));
 
     println!("\nEach domain keeps its own watermark:");
     for d in &domains {
         println!("   {}: applied through sequence {}", d.name, reader.applied_seq(&d.name).await?);
     }
-    println!("\nBrowse the store at http://localhost:7574. Ctrl-C stops the demo.");
+    println!("\nThe SurrealDB Explorer window draws the store: {}, database {}/alice.",
+        store_cfg.url, store_cfg.namespace);
+    println!("`just explorer alice` reopens it, and `just demo-stop` stops everything.");
     apply.await??;
     Ok(())
 }

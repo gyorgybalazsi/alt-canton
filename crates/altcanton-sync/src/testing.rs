@@ -44,7 +44,7 @@ pub struct ChainDomain {
 
 impl ChainDomain {
     /// Start one domain on the validator at `rpc_url`. **It waits for a finalized slot first**,
-    /// because `cargo xtask validator` returns as soon as it has spawned the validator, and
+    /// because `just solana-validator` returns as soon as it has spawned the validator, and
     /// neither an airdrop nor `initialize_if_absent` retries a chain that is not there yet.
     ///
     /// The relay and mediator keys are fresh each call, so each domain gets a fresh counter
@@ -139,7 +139,7 @@ pub async fn fund(rpc_url: &str, key: &Address) -> Result<(), BoxError> {
     wait_for_chain(&rpc, rpc_url).await?;
     rpc.request_airdrop(key, 10_000_000_000).await.map_err(|e| format!(
         "the airdrop to {key} at {rpc_url} failed: {e}; this needs a local validator's faucet, \
-         such as `cargo xtask validator`'s"))?;
+         such as `just solana-validator`'s"))?;
     let started = std::time::Instant::now();
     // `rpc` reads at finalized, so a balance here is a finalized one.
     while rpc.get_balance(key).await? == 0 {
@@ -168,7 +168,7 @@ async fn wait_for_chain(rpc: &RpcClient, rpc_url: &str) -> Result<(), BoxError> 
         }
         if started.elapsed() > Duration::from_secs(60) {
             return Err(format!("the validator at {rpc_url} did not finalize a slot within 60 s; \
-                is `cargo xtask validator` running?").into());
+                is `just solana-validator` running?").into());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

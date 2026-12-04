@@ -26,6 +26,8 @@ pub mod altcanton_ordering_probe {
         let mut data = ORDER_DISCRIMINATOR.to_vec();
         data.extend_from_slice(&batch_root);
         data.extend_from_slice(&0u32.to_le_bytes());
+        // No release, and no `max_record_time`.
+        data.push(0);
         data.push(0);
         let ix = Instruction {
             program_id: ctx.accounts.ordering.key(),

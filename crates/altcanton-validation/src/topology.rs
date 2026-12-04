@@ -17,7 +17,7 @@
 
 use crate::hash::{hash_with, Hash, TOPOLOGY_DS};
 use altcanton_model::canon::{put_bool, put_str, put_u32};
-use altcanton_model::topology::{Consent, Mapping, Op, Topology, TopologyRejection, TopologyTransaction};
+use altcanton_model::topology::{Mapping, Op, Permission, Topology, TopologyRejection, TopologyTransaction};
 use altcanton_model::DomainId;
 use ed25519_dalek::{Signature, Signer, Verifier, VerifyingKey};
 /// Re-exported so that a caller co-signing with [`co_sign`] needs no
@@ -57,15 +57,36 @@ pub fn signing_hash(domain: &DomainId, tx: &TopologyTransaction) -> Hash {
                 Some(k) => { put_bool(&mut out, true); out.extend_from_slice(k); }
             }
         }
-        Mapping::Hosting { party, participant } => {
-            out.push(0x02);
+        // Piece 6 retired tag 0x02, the one-host shape, so no hosting signed
+        // before it verifies as a hosting after it.
+        Mapping::Hosting { party, threshold, hosts } => {
+            out.push(0x04);
             put_str(&mut out, &party.0);
-            put_str(&mut out, participant);
+            put_u32(&mut out, *threshold);
+            put_u32(&mut out, hosts.len() as u32);
+            for (host, permission) in hosts {
+                put_str(&mut out, host);
+                out.push(match permission {
+                    Permission::Observation => 0x01,
+                    Permission::Confirmation => 0x02,
+                    Permission::Submission => 0x03,
+                });
+            }
         }
         Mapping::PartyKey { party, key } => {
             out.push(0x03);
             put_str(&mut out, &party.0);
             out.extend_from_slice(key);
+        }
+        Mapping::VettedPackage { participant, module, package } => {
+            out.push(0x04);
+            put_str(&mut out, participant);
+            put_str(&mut out, module);
+            out.extend_from_slice(&package.0);
+        }
+        Mapping::DomainParameters { ledger_time_tolerance_micros } => {
+            out.push(0x05);
+            out.extend_from_slice(&ledger_time_tolerance_micros.to_be_bytes());
         }
     }
     hash_with(TOPOLOGY_DS, &out)
@@ -149,20 +170,24 @@ pub fn consent_and_fold(
     seq: u64,
     signed: &SignedTopologyTransaction,
 ) -> Result<(), TopologyCheckError> {
-    let Consent { all, any } = topology.consent(&signed.tx).map_err(TopologyCheckError::Refused)?;
+    let consent = topology.consent(&signed.tx).map_err(TopologyCheckError::Refused)?;
+    let allowed = consent.allowed();
     let mut present = std::collections::BTreeSet::new();
     for (key, _) in &signed.co_signatures {
-        if !present.insert(*key) || !(all.contains(key) || any.contains(key)) {
+        if !present.insert(*key) || !allowed.contains(key) {
             return Err(TopologyCheckError::UnexpectedSignature { key: *key });
         }
     }
-    if let Some(key) = all.iter().find(|k| !present.contains(*k)) {
+    if let Some(key) = consent.all.iter().find(|k| !present.contains(*k)) {
         return Err(TopologyCheckError::MissingConsent { key: *key });
     }
-    if let Some(key) = any.first()
-        && !any.iter().any(|k| present.contains(k))
-    {
-        return Err(TopologyCheckError::MissingConsent { key: *key });
+    // Each either-or clause (piece 6, H7) needs one of its keys.
+    for set in &consent.any {
+        if let Some(key) = set.first()
+            && !set.iter().any(|k| present.contains(k))
+        {
+            return Err(TopologyCheckError::MissingConsent { key: *key });
+        }
     }
     let hash = signing_hash(domain, &signed.tx);
     for (key, signature) in &signed.co_signatures {
@@ -196,7 +221,7 @@ pub fn check_and_fold(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use altcanton_model::PartyId;
+    use altcanton_model::{PackageId, PartyId};
 
     fn domain(s: &str) -> DomainId { DomainId::new(s).unwrap() }
     fn key() -> SigningKey { SigningKey::from_bytes(&[3; 32]) }
@@ -220,7 +245,7 @@ mod tests {
     }
 
     fn hosting(op: Op, serial: u32, party: &str, participant: &str) -> TopologyTransaction {
-        TopologyTransaction { op, serial, mapping: Mapping::Hosting { party: p(party), participant: participant.into() } }
+        TopologyTransaction { op, serial, mapping: Mapping::single_host(p(party), participant) }
     }
 
     fn party_key(op: Op, serial: u32, party: &str, k: &SigningKey) -> TopologyTransaction {
@@ -308,16 +333,28 @@ mod tests {
             TopologyTransaction { mapping: Mapping::Member { id: "p2".into(), key: Some([9; 32]) }, ..base.clone() },
             TopologyTransaction { mapping: Mapping::Member { id: "p1".into(), key: Some([8; 32]) }, ..base.clone() },
             TopologyTransaction { mapping: Mapping::Member { id: "p1".into(), key: None }, ..base.clone() },
-            TopologyTransaction { mapping: Mapping::Hosting { party: p("p1"), participant: String::new() }, ..base.clone() },
+            TopologyTransaction { mapping: Mapping::single_host(p("p1"), String::new()), ..base.clone() },
             TopologyTransaction { mapping: Mapping::PartyKey { party: p("p1"), key: [9; 32] }, ..base.clone() },
+            TopologyTransaction { mapping: Mapping::VettedPackage { participant: "p1".into(), module: String::new(),
+                package: PackageId([9; 32]) }, ..base.clone() },
         ];
         assert!(verify(&pubkey(), &d, &s));
         for tx in variants {
             assert!(!verify(&pubkey(), &d, &SignedTopologyTransaction { tx: tx.clone(), ..s.clone() }),
                 "{tx:?} verified under the base transaction's signature");
         }
+        let params = |micros| TopologyTransaction {
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: micros }, ..base.clone() };
+        assert_ne!(signing_hash(&d, &params(1)), signing_hash(&d, &params(2)));
         let pk = |key| TopologyTransaction { mapping: Mapping::PartyKey { party: p("bob"), key }, ..base.clone() };
         assert_ne!(signing_hash(&d, &pk([1; 32])), signing_hash(&d, &pk([2; 32])));
+        let vet = |participant: &str, module: &str, b| TopologyTransaction { mapping: Mapping::VettedPackage {
+            participant: participant.into(), module: module.into(), package: PackageId([b; 32]) }, ..base.clone() };
+        let hashes = [vet("p1", "token", 1), vet("p2", "token", 1), vet("p1", "iou", 1), vet("p1", "token", 2)]
+            .map(|tx| signing_hash(&d, &tx));
+        for (i, a) in hashes.iter().enumerate() {
+            for b in &hashes[i + 1..] { assert_ne!(a, b, "two vettings share a signing hash"); }
+        }
     }
 
     /// A refused fold leaves the state as it was, whichever check refused it.
@@ -419,6 +456,29 @@ mod tests {
         fold(&mut t.clone(), &d, 4, &signed(&d, unhost.clone(), &[&own(11)])).unwrap();
         fold(&mut t.clone(), &d, 4, &signed(&d, unhost.clone(), &[&own(21)])).unwrap();
         fold(&mut t, &d, 4, &signed(&d, unhost, &[&own(11), &own(21)])).unwrap();
+    }
+
+    /// Piece 6, H7: each either-or clause needs one of its keys. Dropping two
+    /// hosts makes two clauses, and the second host's consent cannot stand in
+    /// for the third's. The sabotage row that checks only the first clause
+    /// reddens this.
+    #[test]
+    fn every_either_or_clause_needs_its_own_consent() {
+        let d = domain("a");
+        let mut t = ledger(&d);
+        fold(&mut t, &d, 2, &signed(&d, member(1, "p2", &own(12)), &[&own(12)])).unwrap();
+        fold(&mut t, &d, 3, &signed(&d, member(1, "p3", &own(13)), &[&own(13)])).unwrap();
+        let hosting = |serial, hosts: &[&str]| TopologyTransaction { op: Op::Replace, serial,
+            mapping: Mapping::Hosting { party: p("carol"), threshold: 1,
+                hosts: hosts.iter().map(|h| (h.to_string(), Permission::Confirmation)).collect() } };
+        fold(&mut t, &d, 4, &signed(&d, hosting(1, &["p1", "p2", "p3"]), &[&own(11), &own(12), &own(13)])).unwrap();
+        let shrink = hosting(2, &["p1"]);
+        assert!(matches!(fold(&mut t.clone(), &d, 5, &signed(&d, shrink.clone(), &[&own(12)])),
+            Err(TopologyCheckError::MissingConsent { .. })), "p3 never agreed to leave");
+        assert!(matches!(fold(&mut t.clone(), &d, 5, &signed(&d, shrink.clone(), &[&own(13)])),
+            Err(TopologyCheckError::MissingConsent { .. })), "nor p2");
+        fold(&mut t.clone(), &d, 5, &signed(&d, shrink.clone(), &[&own(12), &own(13)])).unwrap();
+        fold(&mut t, &d, 5, &signed(&d, shrink, &[&own(11)])).unwrap();
     }
 
     /// A key off the curve cannot prove possession of itself, so consent

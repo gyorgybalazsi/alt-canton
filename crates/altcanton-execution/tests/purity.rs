@@ -3,23 +3,21 @@ use altcanton_execution::interp::{party_list_export, ExErr, InterpCtx, PartyExpo
 use altcanton_execution::builder::PartialTx;
 use altcanton_execution::reader::{ContractReader, ReadError, ResolvedContract};
 use altcanton_model::{CodeRef, ContractId, PartyId};
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::sync::Mutex;
+use std::sync::Arc;
 
 struct NoReader;
+#[async_trait::async_trait]
 impl ContractReader for NoReader {
-    fn resolve(&self, _: &ContractId) -> Result<ResolvedContract, ReadError> { Err(ReadError::NotFound) }
+    async fn resolve(&self, _: &ContractId) -> Result<ResolvedContract, ReadError> { Err(ReadError::NotFound) }
 }
 
-#[test]
-fn impure_signatories_traps() {
+#[tokio::test]
+async fn impure_signatories_traps() {
     let reg = ComponentRegistry::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap();
-    let ctx = InterpCtx {
-        registry: Rc::new(reg), reader: Rc::new(NoReader),
-        builder: Rc::new(RefCell::new(PartialTx::new(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO))),
-        depth: Rc::new(Cell::new(0)),
-    };
+    let ctx = InterpCtx::new(Arc::new(reg), Arc::new(NoReader),
+        Arc::new(Mutex::new(PartialTx::new(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO))));
     let args = altcanton_model::fm!{"owner" => "alice", "seq" => 0i64};
-    let r = party_list_export(&ctx, &CodeRef::new("probes", "Naughty"), PartyExport::Signatories, &args, "", &Default::default());
+    let r = party_list_export(&ctx, &ctx.registry.package_of("probes").unwrap(), &CodeRef::new("probes", "Naughty"), PartyExport::Signatories, &args, "", &Default::default()).await;
     assert!(matches!(r, Err(ExErr::Trap(_))), "impure metadata must trap");
 }

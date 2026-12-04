@@ -13,7 +13,7 @@ use altcanton_model::topology::{Mapping, Op, Topology, TopologyTransaction};
 use altcanton_model::DomainId;
 use altcanton_proto::topology::{co_signatures_from_wire, decode_topology_transaction_bytes,
     encode_topology_transaction_bytes, hosting_from_wire, member_from_wire, op_from_wire,
-    party_key_from_wire};
+    party_key_from_wire, vetted_package_from_wire, domain_parameters_from_wire, domain_parameters_to_wire};
 use altcanton_proto::topology_proto::{order_topology_request, prepare_topology_request,
     topology_admin_server::TopologyAdmin, OrderTopologyRequest, OrderTopologyResponse,
     PrepareTopologyRequest, PrepareTopologyResponse};
@@ -103,8 +103,15 @@ pub fn describe(m: &Mapping) -> String {
     match m {
         Mapping::Member { id, key: Some(_) } => format!("member {id} (keyed)"),
         Mapping::Member { id, key: None } => format!("member {id}"),
-        Mapping::Hosting { party, participant } => format!("{} on {participant}", party.0),
+        // A single host keeps piece 3's line; piece 6's names every host's permission and the threshold.
+        Mapping::Hosting { party, .. } if let Some(host) = m.sole_host() => format!("{} on {host}", party.0),
+        Mapping::Hosting { party, threshold, hosts } => format!("{} on {} ({threshold} of {})", party.0,
+            hosts.iter().map(|(h, p)| format!("{h}:{}", p.as_str())).collect::<Vec<_>>().join(","), hosts.len()),
         Mapping::PartyKey { party, .. } => format!("{}'s own key", party.0),
+        Mapping::VettedPackage { participant, module, package } =>
+            format!("{participant} vets {module} as package {package}"),
+        Mapping::DomainParameters { ledger_time_tolerance_micros } =>
+            format!("ledger time tolerance {ledger_time_tolerance_micros} µs"),
     }
 }
 
@@ -213,8 +220,10 @@ where
         let invalid = |e: altcanton_proto::codec::CodecError| Status::invalid_argument(e.to_string());
         let mapping = match request.into_inner().mapping.ok_or_else(|| Status::invalid_argument("no mapping"))? {
             prepare_topology_request::Mapping::Member(m) => member_from_wire(m).map_err(invalid)?,
-            prepare_topology_request::Mapping::Hosting(h) => hosting_from_wire(h),
+            prepare_topology_request::Mapping::Hosting(h) => hosting_from_wire(h).map_err(invalid)?,
             prepare_topology_request::Mapping::PartyKey(k) => party_key_from_wire(k).map_err(invalid)?,
+            prepare_topology_request::Mapping::VettedPackage(v) => vetted_package_from_wire(v).map_err(invalid)?,
+            prepare_topology_request::Mapping::DomainParameters(p) => domain_parameters_from_wire(p),
         };
         Ok(Response::new(PrepareTopologyResponse { serial: TopologyAdminService::prepare(self, &mapping),
             domain: self.domain.as_str().to_string() }))
@@ -228,8 +237,10 @@ where
         let op = op_from_wire(req.op).map_err(invalid)?;
         let mapping = match req.mapping.ok_or_else(|| Status::invalid_argument("no mapping"))? {
             order_topology_request::Mapping::Member(m) => member_from_wire(m).map_err(invalid)?,
-            order_topology_request::Mapping::Hosting(h) => hosting_from_wire(h),
+            order_topology_request::Mapping::Hosting(h) => hosting_from_wire(h).map_err(invalid)?,
             order_topology_request::Mapping::PartyKey(k) => party_key_from_wire(k).map_err(invalid)?,
+            order_topology_request::Mapping::VettedPackage(v) => vetted_package_from_wire(v).map_err(invalid)?,
+            order_topology_request::Mapping::DomainParameters(p) => domain_parameters_from_wire(p),
         };
         let co_signatures = co_signatures_from_wire(req.co_signatures).map_err(invalid)?;
         let (sequence, serial) =
@@ -250,17 +261,23 @@ pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&K
     -> Result<(u64, u32), Box<dyn std::error::Error + Send + Sync>>
 {
     use altcanton_proto::topology::{co_signatures_to_wire, hosting_to_wire, member_to_wire,
-        op_to_wire, party_key_to_wire};
+        op_to_wire, party_key_to_wire, vetted_package_to_wire};
     use altcanton_proto::topology_proto::topology_admin_client::TopologyAdminClient;
     let (order_wire, prepare_wire) = match mapping {
         Mapping::Member { id, key } => (order_topology_request::Mapping::Member(member_to_wire(id, key)),
             prepare_topology_request::Mapping::Member(member_to_wire(id, key))),
-        Mapping::Hosting { party, participant } =>
-            (order_topology_request::Mapping::Hosting(hosting_to_wire(party, participant)),
-             prepare_topology_request::Mapping::Hosting(hosting_to_wire(party, participant))),
+        Mapping::Hosting { party, threshold, hosts } =>
+            (order_topology_request::Mapping::Hosting(hosting_to_wire(party, *threshold, hosts)),
+             prepare_topology_request::Mapping::Hosting(hosting_to_wire(party, *threshold, hosts))),
         Mapping::PartyKey { party, key } =>
             (order_topology_request::Mapping::PartyKey(party_key_to_wire(party, key)),
              prepare_topology_request::Mapping::PartyKey(party_key_to_wire(party, key))),
+        Mapping::VettedPackage { participant, module, package } =>
+            (order_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package)),
+             prepare_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package))),
+        Mapping::DomainParameters { ledger_time_tolerance_micros: t } =>
+            (order_topology_request::Mapping::DomainParameters(domain_parameters_to_wire(*t)),
+             prepare_topology_request::Mapping::DomainParameters(domain_parameters_to_wire(*t))),
     };
     let mut client = TopologyAdminClient::connect(url.to_string()).await?;
     let prepared = client.prepare(PrepareTopologyRequest { mapping: Some(prepare_wire) }).await?

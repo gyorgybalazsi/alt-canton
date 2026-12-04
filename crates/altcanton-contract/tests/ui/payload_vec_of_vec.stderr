@@ -1,19 +1,19 @@
-error[E0277]: `Vec<i64>` cannot appear in a contract payload
+error[E0277]: `Vec<altcanton_contract::Int>` cannot appear in a contract payload
   --> tests/ui/payload_vec_of_vec.rs:10:25
    |
-10 | pub struct Bad { pub x: Vec<Vec<i64>> }
-   |                         ^^^^^^^^^^^^^ not a payload type
+10 | pub struct Bad { pub x: Vec<Vec<altcanton_contract::Int>> }
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a payload type
    |
-   = help: the trait `PayloadScalar` is not implemented for `Vec<i64>`
-   = note: a payload field is bool, i64, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those
+   = help: the trait `PayloadScalar` is not implemented for `Vec<altcanton_contract::Int>`
+   = note: a payload field is bool, Int, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those; an integer field is `Int`, not `i64`, because `Int` fails on overflow whatever the build
    = help: the following other types implement trait `PayloadScalar`:
              ContractId
              PartyId
              String
+             altcanton_contract::Int
              altcanton_contract::Timestamp
              bool
-             i64
-   = note: required for `Vec<Vec<i64>>` to implement `PayloadField`
+   = note: required for `Vec<Vec<altcanton_contract::Int>>` to implement `PayloadField`
 note: required by a bound in `assert_field`
   --> tests/ui/payload_vec_of_vec.rs:9:10
    |
@@ -21,22 +21,22 @@ note: required by a bound in `assert_field`
    |          ^^^^^^^ required by this bound in `assert_field`
    = note: this error originates in the derive macro `Payload` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0277]: `Vec<i64>` cannot appear in a contract payload
+error[E0277]: `Vec<altcanton_contract::Int>` cannot appear in a contract payload
  --> tests/ui/payload_vec_of_vec.rs:9:10
   |
 9 | #[derive(Payload)]
   |          ^^^^^^^ not a payload type
   |
-  = help: the trait `PayloadScalar` is not implemented for `Vec<i64>`
-  = note: a payload field is bool, i64, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those
+  = help: the trait `PayloadScalar` is not implemented for `Vec<altcanton_contract::Int>`
+  = note: a payload field is bool, Int, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those; an integer field is `Int`, not `i64`, because `Int` fails on overflow whatever the build
   = help: the following other types implement trait `PayloadScalar`:
             ContractId
             PartyId
             String
+            altcanton_contract::Int
             altcanton_contract::Timestamp
             bool
-            i64
-  = note: required for `Vec<Vec<i64>>` to implement `payload::sealed::Field`
+  = note: required for `Vec<Vec<altcanton_contract::Int>>` to implement `payload::sealed::Field`
 note: required by a bound in `to_leaf`
  --> src/payload.rs
   |
@@ -44,25 +44,24 @@ note: required by a bound in `to_leaf`
   |                         ^^^^^^^^^^^^^ required by this bound in `PayloadField::to_leaf`
   |     /// `None` writes no leaf. Absence is how an optional field says `None`.
   |     fn to_leaf(&self) -> Option<Scalar>;
-  |        ------- required by a bound in this associated function
   = note: this error originates in the derive macro `Payload` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0277]: `Vec<i64>` cannot appear in a contract payload
+error[E0277]: `Vec<altcanton_contract::Int>` cannot appear in a contract payload
   --> tests/ui/payload_vec_of_vec.rs:10:25
    |
-10 | pub struct Bad { pub x: Vec<Vec<i64>> }
-   |                         ^^^^^^^^^^^^^ not a payload type
+10 | pub struct Bad { pub x: Vec<Vec<altcanton_contract::Int>> }
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a payload type
    |
-   = help: the trait `PayloadScalar` is not implemented for `Vec<i64>`
-   = note: a payload field is bool, i64, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those
+   = help: the trait `PayloadScalar` is not implemented for `Vec<altcanton_contract::Int>`
+   = note: a payload field is bool, Int, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those; an integer field is `Int`, not `i64`, because `Int` fails on overflow whatever the build
    = help: the following other types implement trait `PayloadScalar`:
              ContractId
              PartyId
              String
+             altcanton_contract::Int
              altcanton_contract::Timestamp
              bool
-             i64
-   = note: required for `Vec<Vec<i64>>` to implement `payload::sealed::Field`
+   = note: required for `Vec<Vec<altcanton_contract::Int>>` to implement `payload::sealed::Field`
 note: required by a bound in `from_leaf`
   --> src/payload.rs
    |
@@ -70,4 +69,4 @@ note: required by a bound in `from_leaf`
    |                         ^^^^^^^^^^^^^ required by this bound in `PayloadField::from_leaf`
 ...
    |     fn from_leaf(s: Option<&Scalar>) -> Result<Self, String>;
-   |        --------- required by a bound in this associated function
+   |

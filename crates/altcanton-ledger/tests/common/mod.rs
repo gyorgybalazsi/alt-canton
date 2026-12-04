@@ -1,11 +1,23 @@
-use altcanton_store::Neo4jStore;
-use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
+use altcanton_store::testing::TestServer;
+use altcanton_store::SurrealStore;
 
-/// Shared testcontainers bring-up, used by every integration test in this crate.
-pub async fn start() -> (impl Sized, Neo4jStore) {
-    let container = Neo4j::default().with_password("password").start().await.unwrap();
-    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = Neo4jStore::connect(&uri, "neo4j", "password").await.unwrap();
-    store.bootstrap().await.unwrap();
-    (container, store)
+/// A bootstrapped store on its own throwaway SurrealDB server, used by every integration
+/// test in this crate. The server handle comes back so the test keeps it alive.
+pub async fn start() -> (TestServer, SurrealStore) {
+    let server = TestServer::start().await;
+    let store = server.store("ledger").await;
+    (server, store)
+}
+
+/// The number of records `sql`'s last statement returns.
+#[allow(dead_code)]
+pub async fn count(store: &SurrealStore, sql: &str) -> usize {
+    let mut r = store.db.query(sql).await.unwrap();
+    let errors = r.take_errors();
+    assert!(errors.is_empty(), "{sql}: {errors:?}");
+    let last = r.num_statements() - 1;
+    match r.take::<surrealdb::types::Value>(last).unwrap() {
+        surrealdb::types::Value::Array(a) => a.len(),
+        other => panic!("{sql}: expected rows, got {other:?}"),
+    }
 }

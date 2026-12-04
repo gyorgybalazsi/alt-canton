@@ -1,6 +1,7 @@
 [package]
 name = "altcanton-contract"
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
@@ -8,3 +9,7 @@ altcanton-contract-macros = { path = "../altcanton-contract-macros" }
 
 [dev-dependencies]
 trybuild = { workspace = true }
+
+# The guests' heap. Only `wasm32-unknown-unknown` builds it, where `src/runtime.rs` installs it.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+dlmalloc = { version = "0.2", features = ["global"] }

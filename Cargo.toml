@@ -10,15 +10,14 @@ members = [
     "example-contracts/token",
     "example-contracts/market",
     "adversarial-guests/probes",
-    "xtask",
 ]
 
 [workspace.package]
 edition = "2024"
 license = "Apache-2.0"
-# Floor raised from 1.85 to match wasmtime-wasi 45's declared MSRV (linked by altcanton-execution
-# per the 2026-07-12 "link WASI, lock it down" decision). wasmtime 45 already needed a recent Rust.
-rust-version = "1.93"
+# Floor raised to match wasmtime-wasi 50's declared MSRV, when altcanton-execution linked WASI. It
+# links none since #215 and the floor stays. The toolchain pin, 1.100, is what builds the guests.
+rust-version = "1.97"
 
 [workspace.dependencies]
 chrono = "0.4"
@@ -26,16 +25,16 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 proptest = "1"
-neo4rs = "0.8"
-testcontainers = "0.23"
-testcontainers-modules = { version = "0.11", features = ["neo4j"] }
+# The SurrealDB 4 client, as the canton-event-graph-syncer uses it: default features, so
+# the WebSocket protocol and rustls, and no embedded engine. A store is a server, reached
+# over the network as a database user.
+surrealdb = "4.0.1"
 # `time` is declared rather than inherited. It already resolves through tonic and
 # hyper-util, so `tokio::time` compiles today without it; the mediator's backstop
 # timer is this workspace's own use of it, and a crate declares what it uses.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "net", "time"] }
-wasmtime = "45"
+wasmtime = "50"
 anyhow = "1"
-wasmtime-wasi = "45"
 sha2 = "0.10"
 tonic = "0.14"
 prost = "0.14"

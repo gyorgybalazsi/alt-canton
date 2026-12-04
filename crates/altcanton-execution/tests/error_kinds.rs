@@ -1,20 +1,21 @@
 use altcanton_execution::interp::{Command, Interpreter, ExErr};
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{CodeRef, PartyId, Seed};
 use altcanton_model::fm;
-use std::rc::Rc;
+use std::sync::Arc;
 
-#[test]
-fn unknown_module_is_missing_module() {
+#[tokio::test]
+async fn unknown_module_is_missing_module() {
     // registry has no "counter" component registered
     let interp = Interpreter::new(vec![]).unwrap();
     let err = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
-        &CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}).unwrap_err();
+        &CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}).await.unwrap_err();
     assert!(matches!(&err, ExErr::MissingModule(m) if m == "counter"), "got {err:?}");
 }
 
-#[test]
-fn a_template_computing_no_signatory_is_rejected() {
+#[tokio::test]
+async fn a_template_computing_no_signatory_is_rejected() {
     // The `Silent` probe's signatories export returns an empty list. The
     // interpreter must reject rather than record an unwitnessed create.
     let interp = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap();
@@ -24,7 +25,7 @@ fn a_template_computing_no_signatory_is_rejected() {
             altcanton_model::Seed::ZERO,
             &CodeRef::new("probes", "Silent"),
             fm!{"owner" => "alice"},
-        )
+        ).await
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => {
@@ -36,8 +37,8 @@ fn a_template_computing_no_signatory_is_rejected() {
     }
 }
 
-#[test]
-fn a_guest_omitting_its_controllers_arm_is_rejected() {
+#[tokio::test]
+async fn a_guest_omitting_its_controllers_arm_is_rejected() {
     // `Mute` answers exercise_choice but has no arm in the controllers export,
     // so that export falls through to `Ok(vec![])`. This is the shape of bug
     // that motivated #18: the loud arm is the one nobody forgets, and the
@@ -47,17 +48,17 @@ fn a_guest_omitting_its_controllers_arm_is_rejected() {
     // fault now, so this asserts the host still rejects a guest that declines
     // to, and answers an empty party set instead.
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
         .unwrap()
-        .with_reader(Rc::new(r))
+        .with_reader(Arc::new(r))
         .run_exercise_command(
             vec![PartyId("alice".into())],
             altcanton_model::Seed::ZERO,
             "t0",
             "Mute",
             fm!{},
-        )
+        ).await
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => assert!(
@@ -68,27 +69,29 @@ fn a_guest_omitting_its_controllers_arm_is_rejected() {
     }
 }
 
-#[test]
-fn a_fetch_command_with_no_actor_is_rejected() {
-    // `do_fetch` resolves the target before checking actors, so give it a
-    // target the reader can resolve — the rejection under test is the actor
-    // check, not an unresolvable target.
+/// A fetch needs a stakeholder's authority: a submitter who is neither a
+/// signatory nor an observer of the target cannot fetch it (design 2026-12-04
+/// A2, after Canton's `authorizeFetch`).
+#[tokio::test]
+async fn a_fetch_by_a_non_stakeholder_is_rejected() {
+    // A target the reader can resolve, so the rejection under test is the
+    // authorization check, not an unresolvable target.
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![])
         .unwrap()
-        .with_reader(Rc::new(r))
+        .with_reader(Arc::new(r))
         .run_commands(
-            vec![PartyId("alice".into())],
+            vec![PartyId("bob".into())],
             altcanton_model::Seed::ZERO,
-            &[Command::Fetch { target: "t0".into(), actors: vec![] }],
-        )
+            &[Command::Fetch { target: "t0".into() }],
+        ).await
         .unwrap_err();
     match err {
         // The message names the fault and the target it happened on, so a
         // reader can tell which fetch failed without re-running anything.
         ExErr::Reject(msg) => {
-            assert!(msg.contains("actor"), "message should name the fault, got: {msg}");
+            assert!(msg.contains("not authorized"), "message should name the fault, got: {msg}");
             assert!(msg.contains("t0"), "message should name the target, got: {msg}");
         }
         other => panic!("expected Reject, got {other:?}"),
@@ -98,11 +101,11 @@ fn a_fetch_command_with_no_actor_is_rejected() {
 /// The host names the export it called and the code ref it called on. The guest
 /// names only the cause. These two assert the composed text, because a guest
 /// message is a fragment and an in-crate test can see that fragment alone.
-#[test]
-fn an_unknown_template_names_the_export_and_the_code_ref() {
+#[tokio::test]
+async fn an_unknown_template_names_the_export_and_the_code_ref() {
     let interp = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
     let err = interp.run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-        &CodeRef::new("counter", "Nope"), fm!{"owner" => "alice"}).unwrap_err();
+        &CodeRef::new("counter", "Nope"), fm!{"owner" => "alice"}).await.unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg, "Precondition on counter#Nope failed: unknown template"),
         other => panic!("expected Reject, got {other:?}"),
@@ -111,11 +114,11 @@ fn an_unknown_template_names_the_export_and_the_code_ref() {
 
 /// The same wrapper carries an author's own precondition failure. It names the
 /// export that was called, so it must not claim a precondition failed above.
-#[test]
-fn an_author_precondition_failure_names_the_export_and_the_code_ref() {
+#[tokio::test]
+async fn an_author_precondition_failure_names_the_export_and_the_code_ref() {
     let interp = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
     let err = interp.run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-        &CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => -1i64}).unwrap_err();
+        &CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => -1i64}).await.unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg, "Precondition on counter#Counter failed: count must be >= 0"),
         other => panic!("expected Reject, got {other:?}"),
@@ -127,15 +130,15 @@ fn an_author_precondition_failure_names_the_export_and_the_code_ref() {
 /// choice. `controllers` then returned an empty list, and the host rejected with
 /// "Controllers on counter#Counter returned no parties" — correct, and naming
 /// the wrong cause. `consuming` now reports the unknown choice itself.
-#[test]
-fn an_unknown_choice_names_its_own_cause_rather_than_an_empty_party_set() {
+#[tokio::test]
+async fn an_unknown_choice_names_its_own_cause_rather_than_an_empty_party_set() {
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())])
         .unwrap()
-        .with_reader(Rc::new(r))
+        .with_reader(Arc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-            "t0", "Ghost", fm!{})
+            "t0", "Ghost", fm!{}).await
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg, "Consuming on counter#Counter failed: no choice Ghost"),
@@ -147,15 +150,17 @@ fn an_unknown_choice_names_its_own_cause_rather_than_an_empty_party_set() {
 /// choice is real and its argument does not decode, so `choice_controllers`
 /// swallowed the decode error and answered an empty list. `run_choice` would
 /// have reported it, and `controllers` rejects first, so no submitter saw it.
-#[test]
-fn an_undecodable_choice_argument_names_the_decode_fault() {
+#[tokio::test]
+async fn an_undecodable_choice_argument_names_the_decode_fault() {
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())])
         .unwrap()
-        .with_reader(Rc::new(r))
+        .with_reader(Arc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-            "t0", "IncrementOther", fm!{"wrong_field" => 5i64})
+            // No leaves at all, so the fault is the missing field. A misnamed one
+            // is refused earlier, as an unknown field.
+            "t0", "IncrementOther", fm!{}).await
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => {
@@ -184,20 +189,20 @@ fn an_undecodable_choice_argument_names_the_decode_fault() {
 /// `t1` and rejects before instantiating any component. It used to route into the
 /// wrong package first and fail there, on `Consuming`. Same prefix depth, earlier
 /// cause — this is issue #40's check on the nested path.
-#[test]
-fn a_nested_exercise_composes_one_prefix_per_level() {
+#[tokio::test]
+async fn a_nested_exercise_composes_one_prefix_per_level() {
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
-    r.insert("t1", CodeRef::new("disclosure", "Shared"),
+    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("disclosure"), "t1", CodeRef::new("disclosure", "Shared"),
         fm!{"amount" => 100i64, "owner" => "alice", "watcher" => "bob"}, &["alice"], &["bob"]);
     let err = Interpreter::new(vec![
             ("counter".into(), "tests/fixtures/counter.wasm".into()),
             ("disclosure".into(), "tests/fixtures/disclosure.wasm".into()),
         ])
         .unwrap()
-        .with_reader(Rc::new(r))
+        .with_reader(Arc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-            "t0", "IncrementOther", fm!{"other" => "t1"})
+            "t0", "IncrementOther", fm!{"other" => "t1"}).await
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg,
@@ -210,15 +215,15 @@ fn a_nested_exercise_composes_one_prefix_per_level() {
 /// An unresolvable target reaches the guest as a sentence, not a bare id.
 /// `interp::resolve` owns that wording and `conformance.rs` asserts the same
 /// text on its own path, so neither half can regress alone.
-#[test]
-fn an_unresolvable_nested_target_reads_as_a_sentence() {
+#[tokio::test]
+async fn an_unresolvable_nested_target_reads_as_a_sentence() {
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())])
         .unwrap()
-        .with_reader(Rc::new(r))
+        .with_reader(Arc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-            "t0", "IncrementOther", fm!{"other" => "ghost"})
+            "t0", "IncrementOther", fm!{"other" => "ghost"}).await
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg,
@@ -232,12 +237,12 @@ fn an_unresolvable_nested_target_reads_as_a_sentence() {
 /// ref and the same bytes, so a key `signatories` would reject fails there first.
 /// Only a hand-written table can accept in one export and refuse in the other,
 /// which is what `probes#Refuses` does.
-#[test]
-fn a_guest_refusing_to_compute_signatories_names_the_export() {
+#[tokio::test]
+async fn a_guest_refusing_to_compute_signatories_names_the_export() {
     let err = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
         .unwrap()
         .run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-            &CodeRef::new("probes", "Refuses"), fm!{"owner" => "alice"})
+            &CodeRef::new("probes", "Refuses"), fm!{"owner" => "alice"}).await
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg,

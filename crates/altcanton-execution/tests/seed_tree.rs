@@ -1,10 +1,11 @@
 use altcanton_execution::interp::{Command, Interpreter};
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::fieldmap::canonical_bytes;
 use altcanton_model::transaction::Action;
 use altcanton_model::{derive_contract_id, derive_node_seed, CodeRef, PartyId, Seed};
 use altcanton_model::fm;
-use std::rc::Rc;
+use std::sync::Arc;
 
 fn counter(count: i64) -> altcanton_model::FieldMap { fm!{"owner" => "alice", "count" => count} }
 
@@ -12,14 +13,14 @@ fn counter(count: i64) -> altcanton_model::FieldMap { fm!{"owner" => "alice", "c
 /// one its body reaches.
 fn reader() -> InMemoryContracts {
     let mut r = InMemoryContracts::new();
-    r.insert("5#0", CodeRef::new("counter", "Counter"), counter(0), &["alice"], &[]);
-    r.insert("6#0", CodeRef::new("counter", "Counter"), counter(40), &["alice"], &[]);
+    r.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter(0), &["alice"], &[]);
+    r.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"), counter(40), &["alice"], &[]);
     r
 }
 
 fn interp() -> Interpreter {
     Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap()
-        .with_reader(Rc::new(reader()))
+        .with_reader(Arc::new(reader()))
 }
 
 /// Two exercises deep, then a create. Its id must re-derive from the transaction
@@ -29,10 +30,10 @@ fn interp() -> Interpreter {
 /// The party sets and arguments are read off the produced action rather than
 /// written out here. The test then depends on the seed derivation alone, and a
 /// change to the counter guest's signatories cannot make it red.
-#[test]
-fn a_nested_creates_id_walks_the_seed_tree() {
+#[tokio::test]
+async fn a_nested_creates_id_walks_the_seed_tree() {
     let tx = interp()
-        .run_exercise_command(vec![PartyId("alice".into())], Seed::ZERO, "5#0", "IncrementOther", fm!{"other" => "6#0"}).unwrap();
+        .run_exercise_command(vec![PartyId("alice".into())], Seed::ZERO, "5#0", "IncrementOther", fm!{"other" => "6#0"}).await.unwrap();
 
     let outer = match &tx.roots[0] { Action::Exercise(e) => e, _ => panic!("expected outer exercise") };
     let inner = match &outer.consequences[0] { Action::Exercise(e) => e, _ => panic!("expected nested exercise") };
@@ -41,7 +42,7 @@ fn a_nested_creates_id_walks_the_seed_tree() {
     let outer_seed = derive_node_seed(&Seed::ZERO, 0);
     let inner_seed = derive_node_seed(&outer_seed, 0);
     let create_seed = derive_node_seed(&inner_seed, 0);
-    let expected = derive_contract_id(&create_seed, &created.code_ref,
+    let expected = derive_contract_id(&create_seed, &created.package, &created.code_ref,
         &canonical_bytes(&created.arguments), &created.signatories, &created.observers);
     assert_eq!(created.contract_id, expected);
 }
@@ -59,15 +60,15 @@ fn a_nested_creates_id_walks_the_seed_tree() {
 ///
 /// The `creates` count is the second guard. Without it a transaction holding no
 /// create would pass by reaching no assertion at all.
-#[test]
-fn every_id_re_derives_from_the_transaction_alone() {
+#[tokio::test]
+async fn every_id_re_derives_from_the_transaction_alone() {
     let tx = interp().run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[
-        Command::Fetch { target: "6#0".into(), actors: vec![PartyId("alice".into())] },
+        Command::Fetch { target: "6#0".into() },
         Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: counter(0) },
         Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: counter(7) },
         Command::Exercise { target: "5#0".into(), code_ref: None,
             choice: "IncrementOther".into(), arg: fm!{"other" => "6#0"} },
-    ]).unwrap();
+    ]).await.unwrap();
 
     let mut seeds: Vec<Seed> = Vec::new();
     let mut creates = 0;
@@ -78,7 +79,7 @@ fn every_id_re_derives_from_the_transaction_alone() {
         seeds.push(derive_node_seed(&parent_seed, n.child_pos as u32));
         if let Action::Create(c) = n.action {
             creates += 1;
-            let expected = derive_contract_id(&seeds[n.index], &c.code_ref,
+            let expected = derive_contract_id(&seeds[n.index], &c.package, &c.code_ref,
                 &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
             assert_eq!(c.contract_id, expected, "create at preorder index {}", n.index);
         }

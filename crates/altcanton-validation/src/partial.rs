@@ -1,8 +1,10 @@
 //! Partial-view helpers for Layer 3 (3b). A participant validates only what it
 //! can definitively judge: consistency over contracts it holds (see
 //! `check_consistency_tolerant`), and authorization at the ROOT level only.
-//! Authority for nested actions accrues down the ancestor chain, which a
-//! partial view may not witness, so nested authorization is deferred to 3d.
+//! A nested action's authority comes from its parent exercise (Canton's
+//! one-level rule, since 2026-11-30), which a partial view may not hold, so
+//! nested authorization is judged by conformance, 3d's check 3, where the
+//! interpreter checks each action as it re-runs a subtree.
 
 use crate::error::{Rejection, RejectionReason};
 use altcanton_model::transaction::{Action, Transaction};

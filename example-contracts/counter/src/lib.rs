@@ -1,3 +1,7 @@
+#![cfg_attr(not(test), no_std)]
+
+use altcanton_contract::prelude::*;
+
 #[allow(warnings)]
 mod bindings;
 
@@ -7,7 +11,7 @@ altcanton_contract::module!("counter");
 
 // ---- the author's contract ----
 #[derive(Payload)]
-pub struct Counter { pub owner: Party, pub count: i64 }
+pub struct Counter { pub owner: Party, pub count: Int }
 #[altcanton_contract::template]
 impl Template for Counter {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }

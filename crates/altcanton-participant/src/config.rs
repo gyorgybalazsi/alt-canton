@@ -7,14 +7,18 @@
 //! topology ledger. `--topology-key <pubkey>` names the one key that ledger's
 //! transactions must be signed by, per domain, and a node with a store needs it.
 //! `--store-uri`/`--store-user`/`--store-pass` address the participant's own
-//! Neo4j store (3b). Without `--store-uri` the node keeps the 3a behaviour and
-//! only logs the ordered stream.
+//! SurrealDB store (3b): a `ws://host:port` server, signed in to as a database
+//! user. `--store-ns` and `--store-db` name its namespace and database, by default
+//! `altcanton` and this node's `--id`, so several participants can share one server
+//! with a database each. `--store-user` defaults to the `--id` as well, and
+//! `--store-pass` has no default. Without `--store-uri` the node keeps the 3a
+//! behaviour and only logs the ordered stream.
 //! `--submit <payload>` is optional: if given, the node submits that payload
 //! (as UTF-8 bytes) once after subscribing (spec §5 — the participant `Submit`s).
 //! `--listen <host:port>` binds the submission service (3c). Requires `--store-uri`
 //! and at least one `--component`.
 //! `--component <package>=<path>` adds a package and its wasm component (3c).
-//! Repeatable, and required with `--store-uri`: from 3d a recipient
+//! Repeatable, for one module too, once per build the node vets, and required with `--store-uri`: from 3d a recipient
 //! re-interprets every view it receives, so a store-backed node with no
 //! component would reject every transaction it received.
 //! `--mediator <name>` is §13's mediator identifier, defaulting to `mediator`.
@@ -24,7 +28,9 @@
 //! chain domain the domain's own `--keypair` is that key.
 //!
 //! **`--domain <id>` opens a block** (piece 2a). The flags after it, until the next `--domain`,
-//! belong to that domain: `--synchronizer` or the chain flags, `--mediator` and `--topology-key`.
+//! belong to that domain: `--synchronizer` or the chain flags, `--mediator`, `--topology-key` and
+//! `--priority`, the domain's routing priority (an integer, 0 by default, higher wins: the router's
+//! G2, Canton's per-connection `priority`).
 //! Every other flag is the node's own. **A command line with no `--domain` is one domain named
 //! `default`**, so every command line written before 2a behaves as it did.
 
@@ -39,6 +45,8 @@ pub struct ParticipantConfig {
     pub store_uri: Option<String>,
     pub store_user: Option<String>,
     pub store_pass: Option<String>,
+    pub store_ns: Option<String>,
+    pub store_db: Option<String>,
     /// The address the submission service binds (3c). A bare `host:port`, matching
     /// the synchronizer's `--listen` rather than `--synchronizer`, which is a URI.
     pub listen: Option<String>,
@@ -71,6 +79,9 @@ pub struct DomainConfig {
     /// and every transaction to a timeout, so the default matches
     /// `SyncConfig`'s.
     pub mediator: String,
+    /// The router's priority for this domain (G2): higher wins, and it ranks
+    /// before the number of reassignments. 0 by default, as Canton's is.
+    pub priority: i32,
 }
 
 /// One domain's flags as read, before any check runs.
@@ -80,6 +91,7 @@ struct Block {
     synchronizer: Option<String>,
     topology_key: Option<[u8; 32]>,
     mediator: String,
+    priority: i32,
     chain: ChainOptions,
     /// The first per-domain flag this block read, for the refusal below.
     first_flag: Option<String>,
@@ -92,6 +104,7 @@ impl Block {
             synchronizer: None,
             topology_key: None,
             mediator: "mediator".to_string(),
+            priority: 0,
             chain: ChainOptions::default(),
             first_flag: None,
         }
@@ -108,6 +121,10 @@ impl Block {
                 self.topology_key = Some(key.to_bytes());
             }
             "--mediator" => self.mediator = it.next().ok_or("--mediator needs a value")?,
+            "--priority" => {
+                let raw = it.next().ok_or("--priority needs a value")?;
+                self.priority = raw.parse().map_err(|e| format!("--priority: not an integer: {e}"))?;
+            }
             // The Solana ordering design's nine shared flags. `altcanton-sync` hands its own
             // unrecognised flags to the same parser, so the two binaries cannot drift.
             other => {
@@ -179,6 +196,7 @@ impl Block {
             chain,
             topology_key: self.topology_key,
             mediator,
+            priority: self.priority,
         })
     }
 }
@@ -191,6 +209,8 @@ impl ParticipantConfig {
         let mut store_uri = None;
         let mut store_user = None;
         let mut store_pass = None;
+        let mut store_ns = None;
+        let mut store_db = None;
         let mut listen = None;
         let mut components: Vec<(String, std::path::PathBuf)> = Vec::new();
         let mut signing_keypair = None;
@@ -203,6 +223,8 @@ impl ParticipantConfig {
                 "--store-uri" => store_uri = Some(it.next().ok_or("--store-uri needs a value")?),
                 "--store-user" => store_user = Some(it.next().ok_or("--store-user needs a value")?),
                 "--store-pass" => store_pass = Some(it.next().ok_or("--store-pass needs a value")?),
+                "--store-ns" => store_ns = Some(it.next().ok_or("--store-ns needs a value")?),
+                "--store-db" => store_db = Some(it.next().ok_or("--store-db needs a value")?),
                 "--listen" => listen = Some(it.next().ok_or("--listen needs a value")?),
                 "--signing-keypair" => signing_keypair = Some(std::path::PathBuf::from(
                     it.next().ok_or("--signing-keypair needs a value")?)),
@@ -211,11 +233,11 @@ impl ParticipantConfig {
                     let (pkg, path) = raw
                         .split_once('=')
                         .ok_or("--component needs <package>=<path>")?;
-                    // `ComponentRegistry::new` rejects a duplicate module id as well, but
-                    // only once the participant is already starting up. Failing here names
-                    // the flag rather than the module.
-                    if components.iter().any(|(p, _)| p == pkg) {
-                        return Err(format!("--component names package {pkg} twice"));
+                    // One module may name several builds, because a node runs every build it
+                    // vets (code identity C4(b)): old contracts keep theirs while new ones get
+                    // the newer. The same file twice is a typo, and failing here names the flag.
+                    if components.iter().any(|(p, f)| p == pkg && f.as_os_str() == path) {
+                        return Err(format!("--component names {pkg}={path} twice"));
                     }
                     components.push((pkg.to_string(), std::path::PathBuf::from(path)));
                 }
@@ -310,6 +332,8 @@ impl ParticipantConfig {
             store_uri,
             store_user,
             store_pass,
+            store_ns,
+            store_db,
             listen,
             components,
             domains,

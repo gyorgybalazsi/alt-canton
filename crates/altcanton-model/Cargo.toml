@@ -2,6 +2,7 @@
 name = "altcanton-model"
 version = "0.1.0"
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
@@ -9,6 +10,9 @@ rust-version.workspace = true
 # Command wants a FieldMap. The edge runs this way round because the reverse would
 # make every guest compile this crate, sha2 included, into wasm.
 altcanton-contract = { path = "../altcanton-contract" }
+# A timestamp and a date must have a SurrealDB datetime, which is chrono's; `value.rs`
+# checks both against chrono's range.
+chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

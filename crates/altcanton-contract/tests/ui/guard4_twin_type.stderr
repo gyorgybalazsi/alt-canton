@@ -28,4 +28,8 @@ note: required by a bound in `listed`
 65 | |     choices:   [Bump],
 66 | | }
    | |_^ required by this bound in `listed`
+   |
+  ::: src/guest.rs
+   |
+   |               const fn listed<T: $crate::ListedIn<AltcantonGuest>>() {}
    = note: this error originates in the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -9,12 +9,13 @@
 //! forbids the other thing: a whole top no informee of which this participant
 //! hosts.
 //!
-//! No Neo4j and no tonic. The sequencer's own handle is the seam — its
+//! No store and no tonic. The sequencer's own handle is the seam — its
 //! `subscribe` hands back the delivery channel, and reading two of them is what
 //! shows the two participants receiving different bytes.
 //!
-//! Needs the WASM fixtures (`cargo xtask build-contracts`).
+//! Needs the WASM fixtures (`just build-contracts`).
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{fm, CodeRef, ContractId, FieldMap, PartyId, Seed, Topology};
@@ -25,7 +26,7 @@ use altcanton_validation::hash::view_hash;
 use altcanton_validation::view::{ContractIndex, InputContract, View};
 use altcanton_validation::{decompose, Hash};
 use std::collections::BTreeSet;
-use std::rc::Rc;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 
 const DISCLOSURE_WASM: &str =
@@ -42,7 +43,7 @@ fn interp() -> Interpreter {
 }
 
 fn input(id: &str, owner: &str, amount: i64) -> InputContract {
-    InputContract {
+    InputContract { package: fixture_package("disclosure"),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("disclosure", "Private"),
         signatories: vec![p(owner)],
@@ -71,20 +72,20 @@ fn reveal(target: &str, to: &str) -> Command {
 /// That asymmetry is what makes a leak visible. With the two-root fixture
 /// `two_phase.rs` uses, each party is an informee of both tops, so a broadcast
 /// and an addressed send deliver the same views and nothing distinguishes them.
-fn two_roots_one_of_which_is_bobs_alone() -> Vec<View> {
+async fn two_roots_one_of_which_is_bobs_alone() -> Vec<View> {
     let mut own = InMemoryContracts::new();
-    own.insert("a#0", CodeRef::new("disclosure", "Private"), private_args("alice", 10),
+    own.insert(fixture_package("disclosure"), "a#0", CodeRef::new("disclosure", "Private"), private_args("alice", 10),
         &["alice"], &[]);
-    own.insert("b#0", CodeRef::new("disclosure", "Private"), private_args("bob", 20),
+    own.insert(fixture_package("disclosure"), "b#0", CodeRef::new("disclosure", "Private"), private_args("bob", 20),
         &["bob"], &[]);
     let mut ix = ContractIndex::new();
     ix.insert(input("a#0", "alice", 10));
     ix.insert(input("b#0", "bob", 20));
 
     let tx = interp()
-        .with_reader(Rc::new(own))
+        .with_reader(Arc::new(own))
         .run_commands(vec![p("alice"), p("bob")], Seed([31u8; 32]),
-            &[reveal("a#0", "bob"), reveal("b#0", "bob")])
+            &[reveal("a#0", "bob"), reveal("b#0", "bob")]).await
         .unwrap();
     decompose(&tx, &ix).unwrap()
 }
@@ -117,7 +118,7 @@ async fn views_delivered_to(rx: &mut mpsc::Receiver<SequencedMessage>) -> BTreeS
 
 #[tokio::test]
 async fn no_party_data_travels_in_an_envelope_addressed_elsewhere() {
-    let views = two_roots_one_of_which_is_bobs_alone();
+    let views = two_roots_one_of_which_is_bobs_alone().await;
     let topo = Topology::parse(PARTY_MAP).unwrap();
     let submitters = vec![p("alice"), p("bob")];
 
@@ -140,7 +141,7 @@ async fn no_party_data_travels_in_an_envelope_addressed_elsewhere() {
     let mut bob_node = handle.subscribe("bob-node".to_string()).await;
 
     let (_root, envelopes) = altcanton_participant::request::confirmation_request(
-        &views, &submitters, &topo, u64::MAX, MEDIATOR,
+        &views, &submitters, altcanton_chain::wall_clock_micros(), &topo, u64::MAX, MEDIATOR,
         &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("alice-node"),
     )
     .unwrap();

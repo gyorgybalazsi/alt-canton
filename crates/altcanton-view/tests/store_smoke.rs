@@ -1,14 +1,14 @@
 use altcanton_view::ParticipantStore;
-use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
+use altcanton_store::testing::TestServer;
 
 /// The domain a node runs when its configuration names none, which is every
 /// node these tests start.
 fn dom() -> altcanton_model::DomainId { altcanton_model::DomainId::default_domain() }
 
 async fn start() -> (impl Sized, ParticipantStore) {
-    let container = Neo4j::default().with_password("password").start().await.unwrap();
-    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
+    let container = TestServer::start().await;
+    let uri = container.database("store").await;
+    let store = ParticipantStore::connect("p1", &uri).await.unwrap();
     store.bootstrap().await.unwrap();
     (container, store)
 }

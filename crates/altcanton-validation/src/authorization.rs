@@ -8,10 +8,33 @@ fn reject(msg: impl Into<String>) -> Rejection {
     Rejection { reason: RejectionReason::Unauthorized(msg.into()) }
 }
 
-/// Authorization (§7.2). The authorization scope starts as the submitters;
-/// descending into an exercise's consequences adds the target's signatories and
-/// the exercise's actors. Each action's required authorizers must be a subset of
-/// the scope in force at that node.
+/// Authorization (§7.2), by Canton's rule. The submitters authorize every root
+/// action. An exercise's consequences are authorized by the target's signatories
+/// and the exercise's actors **and by no one else**: authority goes down one
+/// level and is not inherited from further up. Each action's required
+/// authorizers must be a subset of the authorization context in force at that
+/// node.
+///
+/// Canton's own wording, from its ledger model's integrity page
+/// (<https://docs.canton.network/overview/reference/ledger-model/integrity>,
+/// "Authorization context", read 2026-11-30): "The requesters of a commit
+/// authorize every top-level action of the commit. For an Exercise action, the
+/// signatories of the input contract and the actors of the action jointly
+/// authorize every consequence of the action." Its worked example gives node ⑥
+/// the parent's input-contract signatory and the parent's actor, and nothing
+/// from above them.
+///
+/// Canton's engine sets the same context in
+/// `community/daml-lf/interpreter/src/main/scala/com/digitalasset/daml/lf/speedy/PartialTransaction.scala`,
+/// `ExercisesContextInfo.authorizers` (`actingParties union signatories`), and
+/// checks each node against it in `AuthorizationChecker.scala`, read on
+/// 2026-11-30 at canton `3694e3f`. Its other arm, a choice's explicit
+/// `choiceAuthorizers`, has no counterpart here: this language has no such
+/// declaration.
+///
+/// Until 2026-11-30 the scope here was cumulative: a consequence also carried
+/// every ancestor's context and the submitters. That let a template's code two
+/// levels down act with authority its own signatories never delegated to it.
 ///
 /// **A store failure is not a rejection**, per §19's eighth point. It leaves as a
 /// `StoreError` and stops the node: nobody exceeded their authority, and a
@@ -21,7 +44,7 @@ pub fn check_authorization(tx: &Transaction, store: &dyn LedgerStore)
 {
     // Signatories of contracts created in this transaction, keyed by contract id,
     // for scope resolution.
-    let mut intx_sigs: HashMap<String, Vec<PartyId>> = HashMap::new();
+    let mut intx_sigs: HashMap<String, (Vec<PartyId>, Vec<PartyId>)> = HashMap::new();
     index_local_signatories(&tx.roots, &mut intx_sigs);
 
     let root_scope: HashSet<PartyId> = tx.submitters.iter().cloned().collect();
@@ -33,10 +56,10 @@ pub fn check_authorization(tx: &Transaction, store: &dyn LedgerStore)
     Ok(Ok(()))
 }
 
-fn index_local_signatories(actions: &[Action], out: &mut HashMap<String, Vec<PartyId>>) {
+fn index_local_signatories(actions: &[Action], out: &mut HashMap<String, (Vec<PartyId>, Vec<PartyId>)>) {
     for a in actions {
         match a {
-            Action::Create(c) => { out.insert(c.contract_id.0.clone(), c.signatories.to_vec()); }
+            Action::Create(c) => { out.insert(c.contract_id.0.clone(), (c.signatories.to_vec(), c.observers.clone())); }
             Action::Exercise(ex) => index_local_signatories(&ex.consequences, out),
             Action::Fetch(_) => {}
         }
@@ -47,19 +70,31 @@ fn authorize(
     action: &Action,
     scope: &HashSet<PartyId>,
     store: &dyn LedgerStore,
-    intx_sigs: &HashMap<String, Vec<PartyId>>,
+    intx_sigs: &HashMap<String, (Vec<PartyId>, Vec<PartyId>)>,
 ) -> Result<Result<(), Rejection>, StoreError> {
     match action {
         Action::Create(c) => Ok(require_subset(&c.signatories, scope, "create signatories")),
-        Action::Fetch(f) => Ok(require_subset(&f.actors, scope, "fetch actors")),
+        Action::Fetch(f) => {
+            if let Err(r) = require_subset(&f.actors, scope, "fetch actors") {
+                return Ok(Err(r));
+            }
+            // A fetch's actors are the authorizers who are stakeholders of its target, so
+            // an actor who is not one claims an authority the fetch never needed (design
+            // 2026-12-04 A2, after Canton's `insertFetch`). `NonEmpty` keeps one at least.
+            let (sigs, obs) = target_stakeholders(&f.target, store, intx_sigs)?;
+            let stakeholders: HashSet<PartyId> = sigs.into_iter().chain(obs).collect();
+            Ok(require_subset(&f.actors, &stakeholders, "fetch actors as stakeholders of the target"))
+        }
         Action::Exercise(ex) => {
             if let Err(r) = require_subset(&ex.actors, scope, "exercise actors") {
                 return Ok(Err(r));
             }
-            let target_sigs = target_signatories(&ex.target, store, intx_sigs)?;
-            let mut child_scope = scope.clone();
-            child_scope.extend(target_sigs);
-            child_scope.extend(ex.actors.iter().cloned());
+            // The consequences' context is exactly this exercise's target
+            // signatories and actors. `scope` is deliberately not carried down.
+            let child_scope: HashSet<PartyId> = target_signatories(&ex.target, store, intx_sigs)?
+                .into_iter()
+                .chain(ex.actors.iter().cloned())
+                .collect();
             for child in &ex.consequences {
                 if let Err(r) = authorize(child, &child_scope, store, intx_sigs)? {
                     return Ok(Err(r));
@@ -82,14 +117,23 @@ fn require_subset(required: &[PartyId], scope: &HashSet<PartyId>, what: &str) ->
 fn target_signatories(
     target: &ContractId,
     store: &dyn LedgerStore,
-    intx_sigs: &HashMap<String, Vec<PartyId>>,
+    intx_sigs: &HashMap<String, (Vec<PartyId>, Vec<PartyId>)>,
 ) -> Result<Vec<PartyId>, StoreError> {
-    if let Some(sigs) = intx_sigs.get(&target.0) {
-        return Ok(sigs.clone());
+    target_stakeholders(target, store, intx_sigs).map(|(sigs, _)| sigs)
+}
+
+/// The target's signatories and observers, from this transaction's creates first.
+fn target_stakeholders(
+    target: &ContractId,
+    store: &dyn LedgerStore,
+    intx_sigs: &HashMap<String, (Vec<PartyId>, Vec<PartyId>)>,
+) -> Result<(Vec<PartyId>, Vec<PartyId>), StoreError> {
+    if let Some(parties) = intx_sigs.get(&target.0) {
+        return Ok(parties.clone());
     }
     // Issue #78's other half. A store failure leaves as a `StoreError` rather
     // than becoming an `Unauthorized` rejection.
-    store.contract_info(target).map(|i| i.signatories)
+    store.contract_info(target).map(|i| (i.signatories, i.observers))
 }
 
 #[cfg(test)]
@@ -119,7 +163,7 @@ mod tests {
     #[test]
     fn accepts_create_authorized_by_submitter_signatory() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("alice")), observers: vec![], arguments: fm!{} })
         ] };
         assert!(check_authorization(&tx, &SigStore(HashMap::new()))
@@ -129,7 +173,7 @@ mod tests {
     #[test]
     fn rejects_create_whose_signatory_did_not_authorize() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: fm!{} })
         ] };
         assert!(matches!(check_authorization(&tx, &SigStore(HashMap::new())),
@@ -146,7 +190,7 @@ mod tests {
                 target: ContractId("c1".into()), choice: "Do".into(),
                 actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
                 consuming: false,
-                consequences: vec![Action::Create(Create { contract_id: ContractId("c1".into()),
+                consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c1".into()),
                     code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p("bob")),
                     observers: vec![], arguments: fm!{} })],
             })
@@ -170,7 +214,7 @@ mod tests {
     // A Fetch's required authorizers are its actors (§7.2) — same rule as Exercise.
     #[test]
     fn accepts_fetch_whose_actor_is_a_requester() {
-        let store = SigStore(HashMap::from([("c1".to_string(), vec!["bob"])]));
+        let store = SigStore(HashMap::from([("c1".to_string(), vec!["alice"])]));
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Fetch(Fetch { target: ContractId("c1".into()),
                 actors: NonEmpty::one(p("alice")) })
@@ -180,12 +224,107 @@ mod tests {
 
     #[test]
     fn rejects_fetch_whose_actor_did_not_authorize() {
-        let store = SigStore(HashMap::from([("c1".to_string(), vec!["bob"])]));
+        // carol is a stakeholder, so only the requester rule can reject this.
+        let store = SigStore(HashMap::from([("c1".to_string(), vec!["carol"])]));
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Fetch(Fetch { target: ContractId("c1".into()),
                 actors: NonEmpty::one(p("carol")) })
         ] };
         assert!(check_authorization(&tx, &store).expect("the fake store never fails").is_err());
+    }
+
+    /// A fetch's actors are stakeholders of its target (design 2026-12-04 A2, after
+    /// Canton's `insertFetch`). Alice is the requester, so only the stakeholder rule can
+    /// reject this: c1's only stakeholder is bob.
+    #[test]
+    fn rejects_fetch_whose_actor_is_not_a_stakeholder_of_the_target() {
+        let store = SigStore(HashMap::from([("c1".to_string(), vec!["bob"])]));
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
+            Action::Fetch(Fetch { target: ContractId("c1".into()),
+                actors: NonEmpty::one(p("alice")) })
+        ] };
+        let r = check_authorization(&tx, &store).expect("the fake store never fails");
+        assert!(matches!(r, Err(Rejection { reason: RejectionReason::Unauthorized(ref m) })
+            if m.contains("stakeholders")), "got {r:?}");
+    }
+
+    /// A contract this transaction creates answers from the create, observers included:
+    /// alice observes the new c0, so she may fetch it.
+    #[test]
+    fn accepts_fetch_by_an_observer_of_a_contract_created_in_the_transaction() {
+        let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice"), p("bob")], roots: vec![
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()),
+                code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p("bob")),
+                observers: vec![p("alice")], arguments: fm!{} }),
+            Action::Fetch(Fetch { target: ContractId("c0".into()), actors: NonEmpty::one(p("alice")) }),
+        ] };
+        assert!(check_authorization(&tx, &SigStore(HashMap::new())).expect("the fake store never fails").is_ok());
+    }
+
+    /// The rule that changed on 2026-11-30. Alice submits and exercises `Do` on c1,
+    /// whose only signatory is alice. Inside it she exercises `Do` on c2, whose
+    /// signatory is carol. c2's body then creates a contract signed by bob. Bob is
+    /// a second submitter, so under the old cumulative scope bob's authority reached
+    /// the inner create. Under Canton's rule the inner create's context is c2's
+    /// signatories and the inner actors, {carol, alice}, so bob is missing.
+    #[test]
+    fn a_submitters_authority_does_not_reach_below_the_first_level() {
+        let store = SigStore(HashMap::from([
+            ("c1".to_string(), vec!["alice"]),
+            ("c2".to_string(), vec!["carol"]),
+        ]));
+        let inner_create = |sig: &str| Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c9".into()),
+            code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p(sig)),
+            observers: vec![], arguments: fm!{} });
+        let tx = |sig: &str| Transaction { seed: altcanton_model::Seed::ZERO,
+            submitters: vec![p("alice"), p("bob")], roots: vec![
+            Action::Exercise(Exercise {
+                target: ContractId("c1".into()), choice: "Do".into(),
+                actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
+                consuming: false,
+                consequences: vec![Action::Exercise(Exercise {
+                    target: ContractId("c2".into()), choice: "Do".into(),
+                    actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
+                    consuming: false, consequences: vec![inner_create(sig)],
+                })],
+            })
+        ] };
+        assert!(matches!(check_authorization(&tx("bob"), &store).expect("the fake store never fails"),
+            Err(Rejection { reason: RejectionReason::Unauthorized(_) })),
+            "bob's authority as a submitter must not reach a consequence two levels down");
+        // The control: the same tree, with the inner create signed by c2's own
+        // signatory, is accepted. So the rejection above is about bob alone.
+        assert!(check_authorization(&tx("carol"), &store).expect("the fake store never fails").is_ok());
+    }
+
+    /// The same rule one level further in. The outer exercise's target signatory
+    /// (dave, on c1) authorizes c1's consequences, but not the consequences of an
+    /// exercise nested inside them.
+    #[test]
+    fn a_grandparent_targets_signatory_does_not_reach_a_grandchild() {
+        let store = SigStore(HashMap::from([
+            ("c1".to_string(), vec!["dave"]),
+            ("c2".to_string(), vec!["carol"]),
+        ]));
+        let tx = |sig: &str| Transaction { seed: altcanton_model::Seed::ZERO,
+            submitters: vec![p("alice")], roots: vec![
+            Action::Exercise(Exercise {
+                target: ContractId("c1".into()), choice: "Do".into(),
+                actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
+                consuming: false,
+                consequences: vec![Action::Exercise(Exercise {
+                    target: ContractId("c2".into()), choice: "Do".into(),
+                    actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
+                    consuming: false,
+                    consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c9".into()),
+                        code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p(sig)),
+                        observers: vec![], arguments: fm!{} })],
+                })],
+            })
+        ] };
+        assert!(check_authorization(&tx("dave"), &store).expect("the fake store never fails").is_err(),
+            "dave signed c1, not c2, so his authority stops at c1's consequences");
+        assert!(check_authorization(&tx("carol"), &store).expect("the fake store never fails").is_ok());
     }
 
     /// A store that fails every lookup. Same shape as `locks.rs`'s own, and the

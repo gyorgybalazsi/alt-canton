@@ -13,7 +13,7 @@ use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{ContractId, DomainId, PartyId, Topology};
 use altcanton_proto::confirmation::{encode_informee_tree_bytes, encode_view_envelope_bytes};
 use altcanton_proto::Envelope;
-use altcanton_store::Neo4jStore;
+use altcanton_store::SurrealStore;
 use altcanton_validation::signature::{request_hash, sign, Signature};
 use altcanton_validation::topology::SigningKey;
 use altcanton_validation::{envelope_for, informee_tree, ContractIndex, Hash, InputContract,
@@ -60,7 +60,7 @@ impl std::error::Error for IndexError {}
 /// this function left out, and it can only do that because this function
 /// leaves one out rather than inserting an empty entry.
 pub async fn contract_index(
-    store: &Neo4jStore,
+    store: &SurrealStore,
     tx: &Transaction,
 ) -> Result<ContractIndex, IndexError> {
     let created: BTreeSet<String> = tx
@@ -90,7 +90,7 @@ pub async fn contract_index(
             .await
             .map_err(IndexError::Store)?
             .ok_or_else(|| IndexError::Missing(target.clone()))?;
-        index.insert(InputContract {
+        index.insert(InputContract { package: row.package,
             contract_id: target.clone(),
             code_ref: row.code_ref,
             signatories: row.signatories.into_iter().map(PartyId).collect(),
@@ -110,7 +110,7 @@ pub async fn contract_index(
 /// `resolve_contract` returns carries no domain, and widening it would move
 /// every interpreter read for one caller.
 pub async fn input_domains(
-    store: &Neo4jStore,
+    store: &SurrealStore,
     tx: &Transaction,
 ) -> Result<BTreeMap<ContractId, Option<DomainId>>, IndexError> {
     let created: BTreeSet<&ContractId> = tx
@@ -155,10 +155,16 @@ pub async fn input_domains(
 /// before this request is ordered. A contract consumed twice is declared once,
 /// and check 4 rejects the transaction at every holder.
 pub async fn consumed_nullifiers(
-    store: &Neo4jStore,
+    store: &SurrealStore,
     tx: &Transaction,
     domain: &DomainId,
 ) -> Result<Vec<Hash>, IndexError> {
+    nullifiers_of(store, &consumed_inputs(tx), domain).await
+}
+
+/// The input contracts `tx` consumes, each once, in the order it first
+/// consumes them. A target `tx` itself creates is not an input.
+pub fn consumed_inputs(tx: &Transaction) -> Vec<ContractId> {
     let created: BTreeSet<&ContractId> = tx
         .preorder()
         .into_iter()
@@ -174,8 +180,23 @@ pub async fn consumed_nullifiers(
         if !ex.consuming || created.contains(&ex.target) || !seen.insert(&ex.target) {
             continue;
         }
-        let info = store.contract_info_async(&ex.target).await.map_err(IndexError::Store)?;
-        out.push(altcanton_validation::nullifier(domain, &ex.target, info.counter));
+        out.push(ex.target.clone());
+    }
+    out
+}
+
+/// One nullifier per contract in `consumed`, on `domain` at the counter this
+/// store holds now. **Read when the request is ordered**, after the router's
+/// moves: a move changes both the domain and the counter.
+pub async fn nullifiers_of(
+    store: &SurrealStore,
+    consumed: &[ContractId],
+    domain: &DomainId,
+) -> Result<Vec<Hash>, IndexError> {
+    let mut out = Vec::with_capacity(consumed.len());
+    for id in consumed {
+        let info = store.contract_info_async(id).await.map_err(IndexError::Store)?;
+        out.push(altcanton_validation::nullifier(domain, id, info.counter));
     }
     Ok(out)
 }
@@ -225,13 +246,14 @@ impl std::error::Error for RequestError {}
 pub fn confirmation_request(
     views: &[View],
     submitters: &[PartyId],
+    ledger_time: i64,
     topo: &Topology,
     seq: u64,
     mediator: &str,
     domain: &DomainId,
     signer: &SigningKey,
 ) -> Result<(Hash, Vec<Envelope>), RequestError> {
-    confirmation_request_signed(views, submitters, topo, seq, mediator, domain, signer, &[])
+    confirmation_request_signed(views, submitters, ledger_time, topo, seq, mediator, domain, signer, &[])
 }
 
 /// [`confirmation_request`], with every external submitter's own signature
@@ -241,6 +263,7 @@ pub fn confirmation_request(
 pub fn confirmation_request_signed(
     views: &[View],
     submitters: &[PartyId],
+    ledger_time: i64,
     topo: &Topology,
     seq: u64,
     mediator: &str,
@@ -252,16 +275,20 @@ pub fn confirmation_request_signed(
     // A `BTreeMap` of `BTreeSet`s, so the envelope order is the participants'
     // own order and a test can name it.
     let mut by_participant: BTreeMap<String, BTreeSet<PartyId>> = BTreeMap::new();
+    // Piece 6: **every host of a party**, observers included, receives its
+    // views, so every co-host holds what the party holds.
     for v in all_views(views) {
         for inf in &v.informees {
-            let host = topo
-                .hosts(&inf.party, seq)
+            let hosts = topo
+                .hosts_of(&inf.party, seq)
                 .ok_or_else(|| RequestError::Unplaceable(inf.party.clone()))?;
-            by_participant.entry(host.to_string()).or_default().insert(inf.party.clone());
+            for host in hosts.keys() {
+                by_participant.entry(host.clone()).or_default().insert(inf.party.clone());
+            }
         }
     }
 
-    let mut tree = informee_tree(views, submitters);
+    let mut tree = informee_tree(views, submitters, ledger_time);
     let root_hash = tree.root_hash;
     let request_signature = sign(signer, &request_hash(domain, &root_hash));
     tree.request_signature = request_signature;
@@ -274,7 +301,7 @@ pub fn confirmation_request_signed(
         // participant's parties, each with its own spine. The subviews travel
         // inside them, so no view is sent twice.
         let env = ViewEnvelope { request_signature, party_signatures: party_signatures.to_vec(),
-            ..envelope_for(views, submitters, &parties) };
+            ..envelope_for(views, submitters, ledger_time, &parties) };
         envelopes.push(Envelope::to(vec![participant], encode_view_envelope_bytes(&env)));
     }
     Ok((root_hash, envelopes))

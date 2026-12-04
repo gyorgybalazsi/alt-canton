@@ -14,6 +14,18 @@ found fourteen defects in the amendment itself, so it was reverted and rewritten
 of the rewrite found that two of its mechanisms did not work: §19's seventeenth point was withdrawn
 outright, and §19's fourteenth point gained the accept its check cannot close.
 
+**Amended again on 2026-11-30: authorization follows Canton's one-level rule.** §19's twentieth
+point records the decision. §9's check 6, §16's authorization tests and §18.3, §18.5 and §18.6
+change with it. Every code reference this amendment adds was read at `b358a64`.
+
+**Amended again on 2026-12-04: check 6 keeps only the gap rule.** The interpreter now checks
+authorization as it builds a transaction (design note
+`2026-12-04-altcanton-daml-lf-authorization-gaps-design.md`, A1), so conformance, check 3,
+rejects every internally unauthorized edge before check 6 reads the top. Check 6's internal half
+judged exactly those edges, and is gone, as Canton's `AuthorizationValidator` holds only
+`checkAuthorizersAreNotHosted`. §9's check 6, §16's authorization tests and §18.5 and §18.6 change
+with it.
+
 **Both reviews found their sharpest defects in the code, not in the prose** — a detached
 `tokio::spawn`, an optional flag, a truncated `counted` list. §20's note about a gap-finding pass
 applies to this amendment too, and the remaining questions want a spike rather than a fourth round.
@@ -698,11 +710,35 @@ exist today at `pipeline.rs:159-182`, and 3d adds twelve: eleven that PRs #67 an
 | `duplicate_request` | §11's pending-key collision | yes |
 | `reassembly` | a view whose core does not reassemble into a subtree | yes |
 | `wrong_domain` | piece 2a's domain check, beside §9's check 4 | yes |
+| `input_contract` | the input check, before §9's check 3 (issue #71) | yes |
+| `unvetted_package` | the vetting check, before the input check and §9's check 3 | yes |
+| `ledger_time` | the ledger time design's tolerance check (L5), with check 1 | yes |
 
 **`wrong_domain` is piece 2a's row, added 2026-09-26**, and it makes seventeen. A recipient raises
 it when a view targets a contract its store holds on a domain other than the one that delivered
 the request. `docs/superpowers/specs/2026-09-26-altcanton-2a-plural-ordering-authority-design.md`
 carries the check and why it exists.
+
+**`input_contract` is code identity's row, added 2026-12-02.** A recipient raises it when a
+contract a view declares as an input differs from its own store's record of that contract, in
+package, code ref, arguments or party sets. It closes the first of issue #71's two ways for every
+recipient that holds the contract; one that does not concedes, as it does under check 4. The check
+runs before check 3, because check 3 re-interprets on the declared copies.
+
+**`unvetted_package` is code identity's second row, added 2026-12-02** (part 3, C5). A recipient
+raises it when a package a view's subtree runs, a create's own or an input contract's recorded
+one, is not vetted, at the request's sequence, by a participant hosting one of the view's
+informees. It follows Canton's `ModelConformanceChecker.checkTxPackageVetting` and its
+`UnvettedPackages`, and like it runs before conformance, so a package a node never loaded because
+it never vetted it is reported as unvetted, not as missing code. The submitter runs the same check
+before it orders.
+
+**`ledger_time` is the ledger time design's row, added 2026-12-04**
+(`2026-12-02-altcanton-ledger-time-design.md`, L5). A recipient raises it, for every view of the
+request, when the request's ledger time is more than the domain's tolerance (a `DomainParameters`
+topology transaction, 60 s by default) from the record time the request was ordered at. It
+follows Canton's `TimeValidator.checkTimestamps`. The check reads only ordered data, so every
+recipient reaches the same answer.
 
 **`reassembly` is the row the pilot added on 2026-09-04**, and §19's twelfth point carries the
 decision. Two places raise it and they disagreed before: `grounding.rs`'s `check_view` reported `conformance`
@@ -796,12 +832,15 @@ Per view, it runs eight checks.
 4. **Consistency.** Check against this participant's own store, with
    `check_consistency_tolerant`.
 5. **Authorization at a root view.** A root action's required authorizers must be submitters,
-   which `check_root_authorization` (`partial.rs:14`) already checks. This is the base case,
-   and check 6 is the inductive one.
-6. **Grounding.** For each action `v` in this view's core, and each required authorizer `q` of
-   `v`, check that `q` is a submitter, or that `q` confirms some **strict action-ancestor** of
-   `v`. An ancestor folded into `v`'s own core counts. A required authorizer with neither is
-   ungrounded, and the participant rejects the view.
+   which `check_root_authorization` (`partial.rs:14`) already checks. A nested action's
+   authority is judged by conformance, check 3 (amended 2026-12-04).
+6. **Grounding.** Canton's gap rule, per top (§19, point 20): for a top below the root, no
+   required authorizer of the top's own action is a party this participant hosts. A root top's
+   own action is check 5's. Until 2026-12-04 check 6 had a second half, **internal
+   well-authorization**: every consequence of an exercise `e` in the top's subtree needed only
+   `e`'s target signatories and actors. Conformance now judges that, because the interpreter
+   checks each action as it re-runs the subtree, nothing from above `e` counting, the submitters
+   included.
 7. **Informees.** Recompute the view's informee set, and each informee's role, from the core
    and the view's input contracts. Compare the result against the set the view declares. §6.6
    puts the declared set inside the view hash, so a submitter cannot tell two recipients
@@ -848,49 +887,55 @@ confirms without being a stakeholder, and §18.1 shows that only a contract's si
 the check decisive. **The eight checks are not eight equal checks for every recipient.** A passing
 check 4 does not mean this recipient covered consistency.
 
-**Conformance decomposes and authorization does not.** Running a choice on a target, with
-given actors and a given argument, is a pure function of those three. So a nested core needs
-no ancestor. Authority accrues down the ancestor chain, which 3b §6 established, so a
-participant seeing a pruned root cannot judge that root. Check 6 covers the difference, and
-§18 proves that it does.
+**Authorization decomposes too, under Canton's rule.** Until 2026-11-30 the scope here was
+cumulative: a consequence carried every ancestor's context and the submitters, so whether an action
+was authorized depended on its whole ancestor path, and check 6 had to search the ancestors a
+participant held. Canton's ledger model gives a consequence the context of its **parent alone**:
+"The requesters of a commit authorize every top-level action of the commit. For an Exercise
+action, the signatories of the input contract and the actors of the action jointly authorize
+every consequence of the action." (docs.canton.network, ledger model, "Integrity", read
+2026-11-30.) So each parent-child edge is judged from the parent and the child alone, and a
+participant holding the parent holds the edge.
 
-**Check 6 rests on one identity, and §18.6 proves it.** An exercise grows the authorization
-scope by the target's signatories and the actors (`authorization.rs:50`). §6.2 gives that
-exercise's view the same parties as its confirming parties. The two sets are equal, so a party's
-authority always comes from a view that party is an informee of. §6.5 has already delivered that
-view to the participant that needs it.
+**Internal well-authorization is common knowledge, so it has no concession.** Canton's term for
+a subtree whose every edge meets the rule is *internally well-authorized*, and it calls the
+property common knowledge. A recipient holds its top and every subview below it in full, by
+§6.5, so it judges every edge in that subtree for every party, whether it hosts that party or
+not. The check before 2026-11-30 conceded a party this participant did not host. That concession
+is gone, because nothing about an edge is hidden from a participant that holds both its ends.
+
+**The top's own action is the one edge a recipient cannot see**, because its parent sits in a
+view this participant was not sent. A root top's action has no parent, and check 5 judges it
+against the submitters. For a top below the root Canton applies the **gap rule**: no required
+authorizer of that action may be a party this participant hosts. §18.6's identity is the reason.
+A party `q` in the parent exercise's context is a confirming party of the parent's view, so §6.5
+delivers that view to `q`'s participant, and there the action is not a top at all. Receiving it
+as a top while hosting `q` is therefore the evidence of a gap. A required authorizer hosted
+elsewhere is judged by its own participant, which runs the same rule. The rule reimplements
+`checkAuthorizersAreNotHosted` in Canton's
+`community/participant/src/main/scala/com/digitalasset/canton/participant/protocol/validation/AuthorizationValidator.scala`,
+read on 2026-11-30 at canton `3694e3f`, whose comment says: "If this participant hosts an
+authorizer, it should also have received the parent view."
+
+**Canton checks the internal half inside its engine**, during model conformance. Since
+2026-12-04 the interpreter here does too, so check 6 holds the gap rule alone. The paragraphs
+below that speak of edges describe what conformance now judges.
 
 **Check 6 quantifies over required authorizers, and not over confirming parties.** The two
 differ by the target's signatories, which §6.2 makes confirming parties and which the model
-never requires to be in scope. **An exercise adds them to the child scope precisely because
-they are not in the parent's**, so a check over confirming parties would reject almost every
-nested exercise. §16 carries the positive test that pins this.
+never requires of the exercise itself. **An exercise gives them to its consequences precisely
+because they are not required of it**, so a check over confirming parties would reject almost
+every nested exercise. §16 carries the positive test that pins this.
 
-**The ancestor relation runs on actions, not on views.** A parent action folded into `v`'s own
-core is a strict action-ancestor of `v`, and it is not an ancestor view. **Self-grounding must
-stay forbidden**, because `R(v) ⊆ C(view(v))` holds for all three action kinds, so grounding a
-view against itself would make check 6 vacuous.
+**The parent relation runs on actions, not on views.** A parent action folded into `v`'s own
+core is `v`'s parent like any other, and §6.3's eighth item carries each core action's parent
+anchor. A subview's topmost action names its parent through its own anchor into the parent
+view's core. **Check 6 reads no spine step and no declared informee list.** Every party set it
+compares comes from the views' content and their input contracts, so it does not rest on check 7.
 
-**The intra-core half is on the wire, and the cross-view half is not.** §6.3's eighth item carries
-each core action's parent anchor, so the intra-core half is a lookup inside the core the recipient is
-checking. The cross-view half is different in kind. A spine step carries `informee_hash` and never
-the informees, because §6.5 says a recipient learns nothing about an ancestor's parties. So a
-recipient grounds a party against an ancestor view it **holds in full**, and §6.5 is what puts one
-there: a maximal view arrives with every subview below it, so a view that is not a top has its whole
-ancestor chain held. Check 1 is what makes that chain trustworthy, because the spine binds the top
-view to the root hash and the Merkle hashes bind everything below it.
-
-**A view that is not an ancestor cannot ground a party**, and it is not reachable either. The check
-carries the ancestor chain rather than searching every view the recipient holds, so a sibling branch
-never becomes a candidate.
-
-**That concedes one case, and §18.6 bounds it.** A required authorizer of a top view's topmost
-action, who is neither a submitter nor grounded inside that core, sits above everything this
-participant holds. §18.6's identity says a party confirming an exercise is an informee of that
-exercise's view. So if this participant hosts that party, §6.5 has already delivered the ancestor
-view here, and the view under check is not a top view at all. The concession therefore reaches only
-parties this participant does not host, on views it holds by divulgence. Such a party casts no vote
-here, and the participant that does host it runs the check with the ancestor in hand.
+**A view that is not the parent cannot authorize an action**, and it is not reachable either.
+Each edge is judged against its own parent, so a sibling branch, or an ancestor above the
+parent, never becomes a candidate.
 
 **A recipient resolves a target's stakeholders from the view's inputs first, then its own
 store.** `informees` (`projection.rs:20`) reads target signatories through a `LedgerStore`, and
@@ -1453,25 +1498,38 @@ hold, asserted to pass by tolerance, which is the vacuous case §9 names.
 contract is absent from the recipient's store still re-interprets, because the view carries
 it. A tampered core fails.
 
-**Authorization and grounding.** The set identity of §18.3, asserted on its own: over a tree
-with nested exercises, each exercise's scope increment equals its own view's confirming
-parties. A party ungrounded at the view it is asked to confirm, which check 6 rejects and
-which §15 criterion 8 names. **The identity test asserts the two sets rather than an
-outcome**, because it must turn red when somebody edits §6.2 or `authorization.rs:50`. An
-outcome test would stay green while the theorem's load-bearing step drifted.
+**Authorization and grounding.** The set identity of §18.3: each exercise's context equals its
+own view's confirming parties. Since 2026-12-04 one function,
+`altcanton_validation::projection::exercise_authority`, computes both an exercise's confirmers
+and the context the interpreter gives its body, so the identity holds by construction rather
+than by a test. A party ungrounded at the view it is asked to confirm, which check 6 rejects and
+which §15 criterion 8 names.
 
-**A positive case, and it is the one that catches a check 6 that is too strict.** A valid nested
-exercise whose target signatory is not in the scope at that exercise, asserted to be **accepted**.
+**A positive case, and it is the one that catches an authorization check that is too strict.** A
+valid nested action authorized by its parent's target signatory, who is no actor, asserted to be
+**accepted**. Since 2026-12-04 it is `cross_package.rs`'s
+`a_package_exercises_another_packages_choice`.
 An ungrounded-party test alone cannot see the defect §18.6 found, because a check that rejects
 everything passes it. A grounding test needs both polarities, and only the positive one pins
 §9's quantifier.
 
+**Canton's rule has its own four tests, each a case the cumulative check accepted** (§19, point
+20). A submitter's authority does not reach a nested action. A grandparent's target signatory does
+not authorize a grandchild. An unauthorized edge is rejected for a party this participant does not
+host. A top below the root whose required authorizer is hosted here is rejected by the gap rule,
+and the same top with its authorizer hosted elsewhere is the gap rule's control. Layer 1's
+`authorization.rs` carries the first two as unit tests over whole transactions. Since
+2026-12-04 the first three run at the interpreter and at conformance
+(`authorization_as_it_goes.rs`, `confirm.rs`), and `tests/grounding.rs` keeps the gap rule's
+two.
+
 **A view that is not an ancestor must not ground a party.** The participant holds two
-disjoint top views, and the party confirms only the first. Check 6 rejects the second,
-because the first view is not among the second's ancestors at all — the ancestor chain
-§6.5 delivers with the second view never includes it, so the first view is not a candidate
-to check against. **That is the attack of reusing authority from a sibling branch, and the
-ancestor chain is what forecloses it.** A recipient holds sibling subtrees routinely, by §6.5,
+disjoint top views, and the party confirms only the first. Conformance rejects the second
+(check 6 did until 2026-12-04), since each top re-runs on its own,
+because each edge is judged against its own parent alone, and the first view is never the
+second's parent. Under Canton's one-level rule no view other than an action's own parent is a
+candidate to authorize it, sibling or ancestor. **That is the attack of reusing authority from
+a sibling branch, and judging each edge against its own parent is what forecloses it.** A recipient holds sibling subtrees routinely, by §6.5,
 so the case is ordinary rather than contrived.
 
 **Identity and collision.** A tree whose declared `root_hash` does not match the hashes below
@@ -1650,6 +1708,12 @@ confirmation at all, so any participant can confirm for any party. This vector a
 that threat model, and it becomes real at the layer that adds §4's signatures and §5's topology
 ledger. Issue #71 carries the two checks that would close it, and the pilot decides which.
 
+**The first of the two landed on 2026-12-02**, with code identity's second part. A recipient that
+holds an input contract now compares the declared copy with its own record and rejects a
+difference under `input_contract` (§7.2). The condition narrows to recipients that hold none of
+the inputs, which still recompute from the declared copy; carrying each input's creation seed is
+the second check, and it is not built.
+
 ---
 
 ### 18.1 The theorem
@@ -1741,25 +1805,27 @@ actors and the argument, per §9. Each view's confirmers re-interpret their own 
 coverage leaves no view unchecked. Contract-id derivation and the informee recomputation
 follow the same way, because §9 gives each of them to the same participants.
 
-**Authorization needs one further step, and it is the step 3b could not take.** `authorize`
-(`authorization.rs:38`) carries a scope down the tree and grows it at each exercise
-(`authorization.rs:50`). A participant holding a pruned subtree knows none of the ancestors
-that built that scope.
+**Authorization needs one further step, and since 2026-11-30 it is a short one.** `authorize`
+(`authorization.rs`) gives an exercise's consequences the context `sigs(target) ∪ actors` of
+that exercise alone, by Canton's rule. So whether an action is authorized depends on the action
+and its parent, and on nothing above the parent.
 
-**The step is an identity between two sets.** An exercise grows the scope by the target's
-signatories and the actors. §6.2 gives that exercise's view exactly those parties as its
-confirming parties. So the scope in force at any action equals the submitters, plus the
-confirming parties of every ancestor exercise view.
+**Each edge is checked by every holder of its parent.** Take an exercise `e` and a consequence
+`v`. Any participant holding `view(e)` holds `view(v)` as well, by §6.5, so it holds the edge,
+and conformance judges it (check 6's internal half did until 2026-12-04). Coverage puts an honest confirmer on `view(e)`, and
+unanimity makes its rejection fatal. **A root action** has no parent, and check 5 judges it
+against the submitters at every root view's confirmers.
 
-**That identity turns a global rule into a local one.** Take a party p that must authorize an
-action. Either p is a submitter, or p confirms some ancestor view a. In the second case p is
-an informee of a, so §6.5 already delivered a and its whole subtree to p's participant. **The
-evidence for p's authority always reaches p's own participant**, and §9's check 6 is where that
-participant uses it.
+**The gap rule adds a second checker for the parties an edge needs.** Take a party `q` that
+must authorize `v`. If `q` is in `e`'s context, then `q` confirms `view(e)` by the identity of
+§18.6, so `q`'s participant holds the edge and judges it. If `q` is not, `q`'s participant either
+holds `view(e)` anyway and rejects the edge, or receives `view(v)` as a top and rejects it under
+the gap rule. **Either way an honest participant hosting a required authorizer rejects an
+unauthorized action**, whoever else confirms.
 
-**The union then closes.** Every required authorizer of an action is a confirming party of that
-action's view, by §6.2. Each one is therefore asked to answer, and each checks its own
-grounding. One honest ungrounded party rejects, and unanimity ends the transaction.
+**Before 2026-11-30 the scope was cumulative**, the step was an identity between the scope and
+the union of every ancestor view's confirming parties, and check 6 searched a participant's held
+ancestors for a witness. Canton has no such scope. §19's twentieth point records the change.
 
 ### 18.4 Five things a reviewer should know before attacking it
 
@@ -1769,7 +1835,7 @@ grounding. One honest ungrounded party rejects, and unanimity ends the transacti
    several roots and an attacker chooses which participants to corrupt.
 2. **Different participants discharge different properties.** A view's conformance, contract
    ids and informee set fall to that view's own confirmers. An action's authorization falls to
-   the parties the action requires, each checking its own grounding. **A view's own confirmers
+   every holder of its parent, and to each party the action requires, through the gap rule. **A view's own confirmers
    are not its only checker.** An ancestor view's confirmers receive that subview as well, by
    §6.5, so they recompute its declared informee and confirming sets too. That second checker
    is what saves accept 3 when a nested view's declared confirmers are all dishonest.
@@ -1831,25 +1897,21 @@ criterion, and each needs its own repair.
 **Conformance gets locality for free.** `conf(w)` is decidable from `w` alone, so the obligation
 reduces to covering `W`'s vertices with the honest participants' visibility sets.
 
-**Authorization is a predicate accumulated along root-to-node paths.** `authorize`
-(`authorization.rs:38`) computes `scope(root) = submitters` and grows the scope at each
-exercise. So `scope(v)` depends on the whole ancestor path of `v`, and no participant holds a
-whole path. That is exactly where locality fails.
+**Authorization is local under Canton's rule.** Since 2026-11-30, `authorize`
+(`authorization.rs`) gives a consequence `v` of an exercise `e` the context
+`C(e) = sigs(target(e)) ∪ actors(e)` and nothing else, and a root action the submitters. So
+`R(v) ⊆ C(parent(v))` is decidable from the edge `(parent(v), v)` alone. `Vis` is
+descendant-closed, so a participant holding `view(parent(v))` holds the edge, and locality holds
+for every edge whose parent the participant holds.
 
-**The set identity restores it.** §6.2 gives an exercise's view the confirming parties
-`C(w) = sigs(target) ∪ actors`, and `authorization.rs:50` grows the scope by the same set. So
+**The one edge a participant cannot hold is the one above its top**, and the gap rule covers it
+for the parties that participant hosts. If `q ∈ C(e)` then `q` is a confirming party of
+`view(e)`, by obligation 3, so `q`'s participant holds `view(e)` and the edge with it. A
+participant that hosts `q` and holds `view(v)` only as a top therefore knows `q ∉ C(e)`.
 
-```
-scope(v) = submitters ∪ ⋃ { C(view(e)) : e an exercise ancestor of v }
-```
-
-and `R(v) ⊆ scope(v)` becomes a search for a witness. For each required party `q` outside the
-submitters, some exercise ancestor `e` of `v` must have `q ∈ C(view(e))`.
-
-**The witness always sits inside the checking participant's own subforest.** If
-`q ∈ C(view(e))` then `q` is an informee of `view(e)`, so `q`'s participant receives `view(e)`.
-`Vis` is descendant-closed, so that participant receives `view(v)` too. §9's check 6 is then a
-reachability query inside one participant's own views.
+**Before 2026-11-30 the scope was cumulative**, `scope(v)` depended on `v`'s whole ancestor path,
+and locality failed. The set identity restored it by turning `R(v) ⊆ scope(v)` into a search for
+a witness among the held ancestors. Under the one-level rule no search is needed.
 
 **Consistency runs on `G`, and it decomposes per contract.** For a contract `c`, let `A(c)` be
 the actions touching `c`. Consistency demands that `G` order `A(c)` linearly, and that the
@@ -1879,10 +1941,11 @@ the hypothesis keeps its place in the argument rather than moving out of it.
 
 1. `W = T / ~` is a tree, because each core is a connected block of `T`.
 2. `Vis(p)` is descendant-closed.
-3. `C(view(e))` equals the scope increment at `e`, for every exercise `e`.
-4. A required party's authorization witness lies in `Vis` of that party's own participant.
-   Follows from 2 and 3. **The ancestor relation here is on `T` and not on `W`**, so a parent
-   folded into the same core is a witness like any other. §9's check 6 says the same.
+3. `C(view(e))` equals the context `e` gives its consequences, for every exercise `e`.
+4. For every edge `(e, v)` of `T`, the edge lies in `Vis` of every participant holding
+   `view(e)`, and a required party of `v` that is in `e`'s context has its participant among
+   them. Follows from 2 and 3. **The parent relation here is on `T` and not on `W`**, so a parent
+   folded into the same core is a parent like any other. §9's check 6 says the same.
 5. **Hypothesis, not an obligation.** The visibility sets of the honest participants cover `W`'s
    vertices. No proof reaches this, because "honest" is not a graph property, and §18's second
    accept concedes that nothing enforces which participant answers for which party. A reader
@@ -1896,16 +1959,19 @@ the hypothesis keeps its place in the argument rather than moving out of it.
 
 **Items 3, 4 and 7 are the ones §18 argues in prose today.** §16 tests item 3 directly, and it
 is the weakest of the eight: a two-line set equality that changes meaning if anybody edits §6.2
-or `authorization.rs:50`.
+or `authorize`'s `child_scope` in `authorization.rs`.
 
 ### 18.6 Obligation 3, discharged
 
-**Obligation 3 is the only one of the eight with a proof.** It is also the one check 6 consumes,
-so it is written out here.
+**Obligation 3 is the only one of the eight with a proof.** It is also the one check 6's gap
+rule consumes, so it is written out here. Since 2026-11-30 the internal judgement of an edge needs
+no identity at all, because each edge is judged from its parent directly, by conformance since
+2026-12-04.
 
-**Claim.** For every exercise `e`, `C(view(e))` equals the scope increment at `e`.
+**Claim.** For every exercise `e`, `C(view(e))` equals the context `e` gives its consequences.
 
-**The definitions.** `authorization.rs:50-52` gives `increment(e) = sigs(target(e)) ∪ actors(e)`.
+**The definitions.** `authorization.rs` gives `increment(e) = sigs(target(e)) ∪ actors(e)`, and
+since 2026-11-30 that increment is the whole context, not an increment on the parent's.
 §6.2 gives `conf(a)` per action — a create's signatories, and for an exercise or a fetch the
 target's signatories together with the actors — and defines a view's confirming parties as
 `C(w) = ⋃ { conf(a) : a ∈ core(w) }`.
@@ -2389,6 +2455,29 @@ section still blocks implementation.
     than defers it. The spike wrote it in about thirty lines and addressed five real submissions
     against a real store. B2's plan carries it as a task of its own. §8's fourth step does not
     mention it, so a plan written from §8 alone would omit it.
+
+20. **Authorization follows Canton's one-level rule. The pilot chose this on 2026-11-30.** An
+    exercise's consequences are authorized by the target's signatories and the exercise's
+    actors, and by nobody else. The submitters authorize the root actions and nothing below
+    them. Until then the scope was cumulative, which the Layer 1 spec had called "the Daml rule".
+    It is not Canton's: Canton's integrity page (docs.canton.network, read 2026-11-30) gives
+    node ⑥ of its own example only its parent's input-contract signatory and its parent's actor.
+
+    **Why it matters.** Under the cumulative scope, template code two levels down acted with
+    authority its own signatories never delegated to it. A contract signed by bob, whose choice
+    exercises a choice on a contract from another package, handed bob's authority to that other
+    package's code. A second submitter's authority reached every nested body.
+
+    **What changed.** `authorization.rs` drops the inherited scope. Check 6 becomes Canton's
+    internal well-authorization over each top's subtree, plus the gap rule from Canton's
+    `AuthorizationValidator.checkAuthorizersAreNotHosted` for a top below the root. Its old
+    concession for a party this participant does not host goes away for the internal half,
+    because internal well-authorization is common knowledge.
+
+    **What it broke.** Nothing in the repository depended on the cumulative rule. With only
+    `authorization.rs` changed, every test in validation, execution, testkit, ledger and view
+    passed, which also meant no test could tell the two rules apart. Six sabotage rows now do:
+    see the pull request.
 
 ---
 

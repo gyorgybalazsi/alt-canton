@@ -1,21 +1,22 @@
 //! The boundary between the host's types and the WIT records a component sees.
 //!
-//! **This is the trust boundary.** A guest builds its own leaves now, so the
-//! well-formedness `lower` used to guarantee becomes a check here: no empty name, no
-//! dot, no duplicate, and no name a store writes structurally. Everything a component
-//! sends crosses through `payload_from_wit` or `fieldmap_from_leaves`, and both apply
-//! the same four rules.
+//! **This is the trust boundary.** A guest builds its own leaves, so the host checks
+//! what arrives: no duplicate name, no name a store writes structurally, and everything
+//! `altcanton_model::value::validate` checks, which is every name an identifier, the
+//! nesting, size and node limits, and every timestamp one a SurrealDB datetime can hold.
+//! Everything a component sends crosses through `payload_from_wit` or
+//! `fieldmap_from_leaves`, and both apply the same rules.
 //!
-//! **One rule is about a value, not a name.** A `timestamp` leaf carries an i64, and
-//! the extremes have no Neo4j temporal representation. Left to the write path that is
-//! a store error, and a store error stops the node, so it is rejected here with the
-//! four name rules.
+//! The WIT leaves are still flat (stage N4 of the nested payload values design makes them
+//! a tree), so a guest's payload maps into the flat subset of `Value`: an int, a bool,
+//! text, a timestamp, and a list of those.
 //!
 //! A client's command does not arrive as leaves, so it misses that path entirely.
 //! [`check_field_map`] applies the same rules to a field map, and `Interpreter`'s
 //! command entry points call it before any component runs.
 
-use altcanton_model::fieldmap::{FieldMap, Scalar};
+use altcanton_model::fieldmap::FieldMap;
+use altcanton_model::value::Value;
 use altcanton_model::{CodeRef, ContractId};
 use std::collections::BTreeMap;
 
@@ -74,18 +75,10 @@ pub fn check_agreement(
     Ok(())
 }
 
-/// The four name rules, for one field name.
-fn check_name(name: &str) -> Result<(), String> {
-    if name.is_empty() {
-        return Err("payload leaf has an empty name".into());
-    }
-    if name.contains('.') {
-        return Err(format!("payload leaf name `{name}` contains a dot; payloads are flat"));
-    }
-    // A store writes these on the node the payload lands on, so a leaf of the same
-    // name is overwritten, stripped, or both. Rejecting here keeps the failure a
-    // rejection: left to the write path it is a store error, and a store error stops
-    // the node. See `RESERVED_CREATED` for the list.
+/// The one top-level rule `validate` does not hold: a store writes these on the record
+/// the payload lands on. A payload is its own `create_arguments` object, so no name in it
+/// reaches a structural field; the list stays as a policy. See `RESERVED_CREATED`.
+fn check_reserved(name: &str) -> Result<(), String> {
     if altcanton_store::commit::RESERVED_CREATED.contains(&name) {
         return Err(format!(
             "payload leaf name `{name}` is reserved for a structural store property"
@@ -94,34 +87,18 @@ fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The one value rule: a timestamp a Neo4j temporal value cannot hold.
-fn check_value(name: &str, s: &Scalar) -> Result<(), String> {
-    match s {
-        Scalar::Timestamp(t) if !altcanton_store::commit::timestamp_is_storable(*t) => {
-            Err(format!(
-                "payload leaf `{name}` holds timestamp {t}, which is outside the range \
-                 a Neo4j temporal value can hold"
-            ))
-        }
-        _ => Ok(()),
-    }
-}
-
 /// The leaves a component sent, as a field map.
-///
-/// Four rules about names and one about a value. A WIT `scalar` otherwise has no shape
-/// the host cannot hold.
 pub fn fieldmap_from_leaves(leaves: Vec<crate::host::ledger::Leaf>) -> Result<FieldMap, String> {
     let mut m = BTreeMap::new();
     for leaf in leaves {
-        check_name(&leaf.path)?;
         let val = scalar_from_wit(leaf.val);
-        check_value(&leaf.path, &val)?;
         if m.insert(leaf.path.clone(), val).is_some() {
             return Err(format!("payload names `{}` twice", leaf.path));
         }
     }
-    Ok(FieldMap(m))
+    let fm = FieldMap(m);
+    check_field_map(&fm)?;
+    Ok(fm)
 }
 
 /// The same rules over a field map a client built.
@@ -129,14 +106,12 @@ pub fn fieldmap_from_leaves(leaves: Vec<crate::host::ledger::Leaf>) -> Result<Fi
 /// A command's arguments never become leaves, so they miss `fieldmap_from_leaves`
 /// entirely. Without this a client submitting a field named `offset` or `_lock` builds
 /// a transaction that only fails at commit, which is the store error the rules exist to
-/// prevent. A map cannot hold a duplicate, so the fourth name rule has nothing to do
-/// here.
+/// prevent. A map cannot hold a duplicate, so that rule has nothing to do here.
 pub fn check_field_map(fm: &FieldMap) -> Result<(), String> {
-    for (name, val) in &fm.0 {
-        check_name(name)?;
-        check_value(name, val)?;
+    for name in fm.0.keys() {
+        check_reserved(name)?;
     }
-    Ok(())
+    fm.validate().map_err(|e| format!("payload refused: {e}"))
 }
 
 /// A guest-supplied payload crossing into the host, with the code ref and choice it
@@ -150,8 +125,8 @@ pub fn payload_from_wit(
 
 /// A host payload crossing out to a guest.
 ///
-/// Fallible, because a nested list has no representation on the wire and Neo4j cannot
-/// store one either. An infallible signature would force a silent substitution, which
+/// Fallible, because a nested list has no representation on the wire and the store refuses
+/// one too. An infallible signature would force a silent substitution, which
 /// hides a host bug instead of reporting it.
 pub fn payload_to_wit(
     code: &CodeRef, choice: Option<&str>, fm: &FieldMap,
@@ -170,50 +145,60 @@ pub fn leaves_to_wit(fm: &FieldMap) -> Result<Vec<crate::host::ledger::Leaf>, St
         .collect()
 }
 
-fn scalar_from_wit(s: crate::host::ledger::Scalar) -> Scalar {
+fn scalar_from_wit(s: crate::host::ledger::Scalar) -> Value {
     use crate::host::ledger::Scalar as W;
     match s {
-        W::Boolean(b) => Scalar::Bool(b),
-        W::Num(n) => Scalar::Int(n),
-        W::Text(t) => Scalar::Str(t),
-        W::Items(xs) => Scalar::List(xs.into_iter().map(leaf_from_wit).collect()),
-        W::Timestamp(t) => Scalar::Timestamp(t),
+        W::Boolean(b) => Value::Bool(b),
+        W::Num(n) => Value::Int64(n),
+        W::Text(t) => Value::Text(t),
+        W::Items(xs) => Value::List(xs.into_iter().map(leaf_from_wit).collect()),
+        W::Timestamp(t) => Value::Timestamp(t),
     }
 }
 
-fn leaf_from_wit(s: crate::host::ledger::ScalarLeaf) -> Scalar {
+fn leaf_from_wit(s: crate::host::ledger::ScalarLeaf) -> Value {
     use crate::host::ledger::ScalarLeaf as W;
     match s {
-        W::Boolean(b) => Scalar::Bool(b),
-        W::Num(n) => Scalar::Int(n),
-        W::Text(t) => Scalar::Str(t),
-        W::Timestamp(t) => Scalar::Timestamp(t),
+        W::Boolean(b) => Value::Bool(b),
+        W::Num(n) => Value::Int64(n),
+        W::Text(t) => Value::Text(t),
+        W::Timestamp(t) => Value::Timestamp(t),
     }
 }
 
-fn scalar_to_wit(s: &Scalar) -> Result<crate::host::ledger::Scalar, String> {
+fn scalar_to_wit(s: &Value) -> Result<crate::host::ledger::Scalar, String> {
     use crate::host::ledger::Scalar as W;
     Ok(match s {
-        Scalar::Bool(b) => W::Boolean(*b),
-        Scalar::Int(i) => W::Num(*i),
-        Scalar::Str(t) => W::Text(t.clone()),
-        Scalar::Timestamp(t) => W::Timestamp(*t),
-        Scalar::List(items) => {
+        Value::Bool(b) => W::Boolean(*b),
+        Value::Int64(i) => W::Num(*i),
+        Value::Text(t) => W::Text(t.clone()),
+        Value::Timestamp(t) => W::Timestamp(*t),
+        Value::List(items) => {
             W::Items(items.iter().map(leaf_to_wit).collect::<Result<Vec<_>, String>>()?)
         }
+        other => return Err(not_flat(other)),
     })
 }
 
-/// A list element. `Scalar::List` has no arm: WIT forbids a recursive variant, so a
+/// A value the WIT leaves have no shape for yet (stage N4 gives them one). A peer's
+/// canonical bytes can carry one into a view's core or input contracts, so this is
+/// reachable: the error becomes a trap, and conformance rejects the view. Reporting it
+/// beats substituting something the guest would then read as real data.
+fn not_flat(v: &Value) -> String {
+    format!("{v:?} is not representable in a flat payload")
+}
+
+/// A list element. `Value::List` has no arm: the flat WIT leaf has no recursive case, so a
 /// list cannot hold a list. Reporting that beats substituting something for it.
-fn leaf_to_wit(s: &Scalar) -> Result<crate::host::ledger::ScalarLeaf, String> {
+fn leaf_to_wit(s: &Value) -> Result<crate::host::ledger::ScalarLeaf, String> {
     use crate::host::ledger::ScalarLeaf as W;
     Ok(match s {
-        Scalar::Bool(b) => W::Boolean(*b),
-        Scalar::Int(i) => W::Num(*i),
-        Scalar::Str(t) => W::Text(t.clone()),
-        Scalar::Timestamp(t) => W::Timestamp(*t),
-        Scalar::List(_) => return Err("a nested list is not representable in a payload".into()),
+        Value::Bool(b) => W::Boolean(*b),
+        Value::Int64(i) => W::Num(*i),
+        Value::Text(t) => W::Text(t.clone()),
+        Value::Timestamp(t) => W::Timestamp(*t),
+        Value::List(_) => return Err("a nested list is not representable in a flat payload".into()),
+        other => return Err(not_flat(other)),
     })
 }
 
@@ -246,9 +231,9 @@ mod tests {
     fn every_scalar_kind_crosses_out_and_back_unchanged() {
         let fm = fm!{
             "b" => true, "n" => -7i64, "t" => "x",
-            "ts" => Scalar::Timestamp(1_700_000_000_000_000),
-            "xs" => vec![Scalar::Bool(false), Scalar::Int(1), Scalar::Str("y".into()),
-                         Scalar::Timestamp(2)],
+            "ts" => Value::Timestamp(1_700_000_000_000_000),
+            "xs" => vec![Value::Bool(false), Value::Int64(1), Value::Text("y".into()),
+                         Value::Timestamp(2)],
         };
         let out = payload_to_wit(&CodeRef::new("m", "T"), Some("Go"), &fm).unwrap();
         let (code, choice, back) = payload_from_wit(out).unwrap();
@@ -261,8 +246,19 @@ mod tests {
     /// substituting something the guest would then read as real data.
     #[test]
     fn a_nested_list_is_reported_rather_than_substituted() {
-        let fm = fm!{"xs" => vec![Scalar::List(vec![Scalar::Int(1)])]};
+        let fm = fm!{"xs" => vec![Value::List(vec![Value::Int64(1)])]};
         let err = payload_to_wit(&CodeRef::new("m", "T"), None, &fm).unwrap_err();
         assert!(err.contains("nested list"), "{err}");
+    }
+
+    /// The same for every kind the flat leaves lack, at the top and inside a list.
+    #[test]
+    fn a_kind_the_flat_leaves_lack_is_reported_rather_than_substituted() {
+        for v in [Value::Unit, Value::Party("alice".into()), Value::Enum("Red".into())] {
+            let top = payload_to_wit(&CodeRef::new("m", "T"), None, &fm!{"x" => v.clone()});
+            assert!(top.unwrap_err().contains("not representable"));
+            let inner = payload_to_wit(&CodeRef::new("m", "T"), None, &fm!{"x" => vec![v]});
+            assert!(inner.unwrap_err().contains("not representable"));
+        }
     }
 }
