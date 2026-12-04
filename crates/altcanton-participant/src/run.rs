@@ -335,6 +335,9 @@ where
                     }
                     // Folded in memory, so this node's chain reader can attribute the next order.
                     topologies.mark_seen(domain, msg.sequence);
+                    if !hosting_changed.is_empty() {
+                        commitments.mark(&store, domain, msg.sequence).await?;
+                    }
                     apply_topology(&store, domain, msg.sequence, &accepted, cursor, Some(msg.record_time)).await
                         .map_err(|e| {
                             tracing::error!(node = %id, %domain, seq = msg.sequence, error = ?e, "store error");
@@ -491,6 +494,9 @@ where
                                         let (env, request_seq) = settled.reassignment
                                             .as_ref().expect("guarded");
                                         let change = crate::commitment::reassignment_change(env, &hosted);
+                                        if !change.local.is_empty() {
+                                            commitments.mark(&store, domain, msg.sequence).await?;
+                                        }
                                         let outcome = altcanton_view::apply_reassignment(
                                             &store, domain, msg.sequence, *request_seq,
                                             settled.root_hash, env, cursor, Some(msg.record_time),
@@ -508,10 +514,11 @@ where
                                             kind = if env.view.is_unassign() { "unassign" } else { "assign" },
                                             source = %env.view.source, target = %env.view.target,
                                             "applied a reassignment");
-                                        if matches!(outcome, ApplyOutcome::Applied) {
-                                            commitments.contract_changes(&store, domain, msg.sequence,
-                                                msg.record_time, std::slice::from_ref(&change), &topologies).await?;
-                                        }
+                                        // Called whatever the outcome, so a mark is cleared.
+                                        let folded = if matches!(outcome, ApplyOutcome::Applied) {
+                                            std::slice::from_ref(&change) } else { &[] };
+                                        commitments.contract_changes(&store, domain, msg.sequence,
+                                            msg.record_time, folded, &topologies).await?;
                                         outcome
                                     }
                                     None => {
@@ -524,6 +531,9 @@ where
                                                     error = ?e, "store error");
                                                 format!("[{}] store error at seq {}: {:?}", id, msg.sequence, e)
                                             })?;
+                                        if changes.iter().any(|c| !c.local.is_empty()) {
+                                            commitments.mark(&store, domain, msg.sequence).await?;
+                                        }
                                         let outcome = altcanton_view::apply_views(
                                             &store,
                                             domain,
@@ -564,10 +574,11 @@ where
                                             root_hash = %settled.root_hash,
                                             discarded = settled.discarded.len(),
                                             "applied");
-                                        if matches!(outcome, ApplyOutcome::Applied | ApplyOutcome::PartiallyApplied { .. }) {
-                                            commitments.contract_changes(&store, domain, msg.sequence,
-                                                msg.record_time, &changes, &topologies).await?;
-                                        }
+                                        // Called whatever the outcome, so a mark is cleared.
+                                        let folded = if matches!(outcome, ApplyOutcome::Applied
+                                            | ApplyOutcome::PartiallyApplied { .. }) { &changes[..] } else { &[] };
+                                        commitments.contract_changes(&store, domain, msg.sequence,
+                                            msg.record_time, folded, &topologies).await?;
                                         outcome
                                     }
                                 };

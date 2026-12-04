@@ -3,13 +3,14 @@
 //! commitment, and the two reads of active contracts.
 //!
 //! **Written in a script of its own, after the apply that changed it**, not in
-//! the apply's script as the design's A2 first said. Every write carries the
-//! sequence it covers, `through_seq`, and every start compares the stored
-//! digests with the ones the active contracts produce, and settles a
-//! difference for the contracts (`altcanton-participant::commitment`). That keeps the
-//! commitment check out of every apply path's script, which is the coupling
-//! the original request asked to keep small, at the cost of the periods a
-//! crash between the two writes loses.
+//! the apply's script as the design's A2 first said. Before an apply that
+//! changes a digest, [`mark_pending`] writes the sequence as `pending_seq`, and
+//! the save after it clears the mark. A mark found at start is the crash
+//! window between the two writes, and only there are the digests rebuilt
+//! from the active contracts (`altcanton-participant::commitment`). That keeps
+//! the commitment check out of every apply path's script, which is the
+//! coupling the original request asked to keep small, at the cost of one
+//! small write before each such apply.
 //!
 //! Periods and owed sends are stored as compact byte strings, one per peer and
 //! one per send, because nothing queries inside them.
@@ -41,6 +42,9 @@ pub struct PendingSend {
 pub struct StoredCommitments {
     /// The last sequence the stored state covers, `None` when nothing is stored.
     pub through_seq: Option<u64>,
+    /// A sequence whose apply was about to change the digests, and whose
+    /// digests were not yet saved: the crash window.
+    pub pending_seq: Option<u64>,
     /// The last checkpoint closed, `E_prev`.
     pub e_prev: Option<i64>,
     pub parties: BTreeMap<PartyId, Tracked>,
@@ -51,10 +55,11 @@ pub struct StoredCommitments {
 
 /// One write of a domain's commitment state. Each digest key listed is written
 /// as given, and `None` deletes it. Each peer listed in `periods` has its
-/// periods replaced.
+/// periods replaced. `settles` clears the mark [`mark_pending`] wrote.
 #[derive(Default)]
 pub struct CommitmentWrite<'a> {
     pub through_seq: u64,
+    pub settles: bool,
     pub e_prev: Option<i64>,
     pub parties: Vec<(PartyId, Option<&'a Tracked>)>,
     pub participants: Vec<(String, Option<&'a Tracked>)>,
@@ -118,7 +123,7 @@ pub async fn load_commitments(store: &SurrealStore, domain: &DomainId)
 {
     let mut s = Script::new();
     let d = s.bind(string(domain.as_str()));
-    let st = s.stmt(format!("RETURN (SELECT through_seq, e_prev FROM type::record('acs_state', [{d}]))[0]"));
+    let st = s.stmt(format!("RETURN (SELECT through_seq, pending_seq, e_prev FROM type::record('acs_state', [{d}]))[0]"));
     let pa = s.stmt(format!("SELECT party, digest, changed_at FROM acs_party_digest WHERE domain = {d}"));
     let pp = s.stmt(format!("SELECT participant, digest, changed_at FROM acs_participant_digest WHERE domain = {d}"));
     let pe = s.stmt(format!("SELECT peer, periods FROM acs_period WHERE domain = {d}"));
@@ -130,7 +135,8 @@ pub async fn load_commitments(store: &SurrealStore, domain: &DomainId)
     let state = script::take(&mut response, st)?;
     if !matches!(state, surrealdb::types::Value::None | surrealdb::types::Value::Null) {
         let r = Row::of(&state)?;
-        out.through_seq = Some(u64::try_from(r.i64("through_seq")?).map_err(backend)?);
+        out.through_seq = r.opt_i64("through_seq")?.map(u64::try_from).transpose().map_err(backend)?;
+        out.pending_seq = r.opt_i64("pending_seq")?.map(u64::try_from).transpose().map_err(backend)?;
         out.e_prev = r.opt_i64("e_prev")?;
     }
     let v = script::take(&mut response, pa)?;
@@ -161,8 +167,9 @@ pub async fn save_commitments(store: &SurrealStore, domain: &DomainId, w: &Commi
     let d = s.bind(string(domain.as_str()));
     let through = s.bind(int(i64::try_from(w.through_seq).map_err(backend)?));
     let e_prev = s.bind(script::opt(w.e_prev.map(int)));
+    let settle = if w.settles { ", pending_seq = NONE" } else { "" };
     s.stmt(format!("UPSERT type::record('acs_state', [{d}]) SET domain = {d}, \
-        through_seq = {through}, e_prev = {e_prev} RETURN NONE"));
+        through_seq = {through}, e_prev = {e_prev}{settle} RETURN NONE"));
     for (party, t) in &w.parties {
         let p = s.bind(string(party.0.clone()));
         match t {
@@ -205,6 +212,17 @@ pub async fn save_commitments(store: &SurrealStore, domain: &DomainId, w: &Commi
     Ok(())
 }
 
+/// Mark `seq` as an apply about to change `domain`'s digests, before its
+/// write. The save after the apply clears it.
+pub async fn mark_pending(store: &SurrealStore, domain: &DomainId, seq: u64) -> Result<(), StoreError> {
+    let mut s = Script::transaction();
+    let d = s.bind(string(domain.as_str()));
+    let q = s.bind(int(i64::try_from(seq).map_err(backend)?));
+    s.stmt(format!("UPSERT type::record('acs_state', [{d}]) SET domain = {d}, pending_seq = {q} RETURN NONE"));
+    store.run(s).await?;
+    Ok(())
+}
+
 /// The send watermark moves: the commitments named have been ordered.
 pub async fn sent(store: &SurrealStore, domain: &DomainId, sends: &[PendingSend]) -> Result<(), StoreError> {
     let mut s = Script::transaction();
@@ -219,8 +237,9 @@ pub async fn sent(store: &SurrealStore, domain: &DomainId, sends: &[PendingSend]
 }
 
 /// Keep a received commitment that passed its checks, the non-repudiation
-/// evidence of item 6. Keyed by sender and period, so a commitment resent
-/// after the sender's restart is kept once.
+/// evidence of item 6. Keyed by sender, period and digest, so a commitment
+/// resent after the sender's restart is kept once, and a second, different
+/// digest for one period is kept beside the first rather than over it.
 pub async fn record_received(store: &SurrealStore, seq: u64, c: &AcsCommitment) -> Result<(), StoreError> {
     let mut s = Script::transaction();
     let d = s.bind(string(c.domain.as_str()));
@@ -230,7 +249,7 @@ pub async fn record_received(store: &SurrealStore, seq: u64, c: &AcsCommitment) 
     let dg = s.bind(bytes(c.digest.0.to_vec()));
     let sig = s.bind(bytes(c.signature.to_vec()));
     let at = s.bind(int(i64::try_from(seq).map_err(backend)?));
-    s.stmt(format!("UPSERT type::record('acs_received', [{d}, {q}, {f}, {t}]) SET domain = {d}, \
+    s.stmt(format!("UPSERT type::record('acs_received', [{d}, {q}, {f}, {t}, {dg}]) SET domain = {d}, \
         sender = {q}, from_exclusive = {f}, to_inclusive = {t}, digest = {dg}, signature = {sig}, \
         received_seq = {at} RETURN NONE"));
     store.run(s).await?;

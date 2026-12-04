@@ -534,6 +534,25 @@ pub fn match_commitment(periods: &[Period], from: i64, to: i64, digest: &Hash) -
     MatchOutcome { periods: out, matched, mismatched, unexpected: !touched }
 }
 
+/// Drop the matched periods nothing can change any more, so a peer's periods
+/// stay bounded on a long-running node: every matched period that ends at or
+/// before the start of the earliest one still outstanding or mismatched. With
+/// none of those, the latest matched period stays, as the last word on the peer.
+/// Matching never reads a matched period, so dropping one changes no outcome;
+/// a commitment that overlapped only dropped periods reads as unexpected, as
+/// one overlapping only matched periods already does.
+pub fn compact_periods(periods: &mut Vec<Period>) {
+    let open = periods.iter().filter(|p| p.state != PeriodState::Matched)
+        .map(|p| p.from_exclusive).min();
+    match open {
+        Some(start) => periods.retain(|p| p.state != PeriodState::Matched || p.to_inclusive > start),
+        None => {
+            let last = periods.iter().map(|p| p.to_inclusive).max();
+            periods.retain(|p| Some(p.to_inclusive) == last);
+        }
+    }
+}
+
 /// A signed commitment, as one participant sends it to one
 /// counter-participant (section 4).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -987,6 +1006,23 @@ mod tests {
         Period { from_exclusive: f, to_inclusive: t, digest: Hash([d; 32]), state }
     }
     use PeriodState::*;
+
+    /// The boundary is `>`: a matched period ending exactly where the
+    /// earliest open one starts goes, one ending after it stays.
+    #[test]
+    fn compaction_drops_only_the_matched_periods_before_the_earliest_open_one() {
+        let mut ps = vec![period(0, 60, 1, Matched), period(60, 120, 2, Matched),
+            period(120, 180, 3, Outstanding), period(100, 200, 4, Matched), period(180, 240, 5, Mismatched)];
+        compact_periods(&mut ps);
+        assert_eq!(ps, vec![period(120, 180, 3, Outstanding), period(100, 200, 4, Matched),
+            period(180, 240, 5, Mismatched)]);
+        let mut all = vec![period(0, 60, 1, Matched), period(60, 120, 2, Matched)];
+        compact_periods(&mut all);
+        assert_eq!(all, vec![period(60, 120, 2, Matched)]);
+        let mut none: Vec<Period> = Vec::new();
+        compact_periods(&mut none);
+        assert!(none.is_empty());
+    }
 
     #[test]
     fn a_commitment_splits_the_outstanding_periods_it_overlaps() {

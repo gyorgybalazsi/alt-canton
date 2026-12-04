@@ -174,6 +174,19 @@ async fn two_participants_sharing_a_contract_match() {
     assert!(!a.contains(&PeriodState::Mismatched) && !b.contains(&PeriodState::Mismatched), "{a:?} {b:?}");
     // The commitments that matched are kept as evidence.
     assert!(!altcanton_view::commitment::received(&alice.inner, &dom()).await.unwrap().is_empty());
+    // S2 on a live store: a restart now finds the stored digests to be the
+    // ones the active contracts produce, with a shared contract among them.
+    // The nodes still run, so let the driver's last command settle first.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let topologies = Topologies::from_genesis([(dom(), map.clone())]);
+    let domains = std::collections::BTreeSet::from([dom()]);
+    for (store, node) in [(&alice, "alice-node"), (&bob, "bob-node")] {
+        let stored = load_commitments(&store.inner, &dom()).await.unwrap();
+        assert!(!stored.parties.is_empty() && stored.pending_seq.is_none(), "{node}: {stored:?}");
+        let again = altcanton_participant::commitment::Commitments::load(store, node, &domains, &topologies)
+            .await.unwrap();
+        assert!(again.inconsistent.is_empty(), "{node}'s stored digests differ from its contracts");
+    }
 }
 
 /// Section 7's detection test, and the one that must fail if detection
@@ -204,12 +217,14 @@ async fn a_contract_one_side_discarded_is_a_mismatch_on_both_sides() {
 }
 
 /// S2: a stored digest the active contracts do not produce, as a store edited
-/// by hand leaves, is reported at the next start, and a consistent one is not.
+/// by hand leaves, is reported at the next start and kept, and a consistent
+/// one is not reported. Only a mark whose apply landed lets the contracts
+/// replace the stored digests; a mark whose apply never landed does not.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stored_digest_the_contracts_do_not_produce_is_reported_at_start() {
     use altcanton_participant::commitment::Commitments;
     use altcanton_validation::commitment::{LtHash, Tracked};
-    use altcanton_view::commitment::{save_commitments, CommitmentWrite};
+    use altcanton_view::commitment::{mark_pending, save_commitments, CommitmentWrite};
     let server = TestServer::start().await;
     let store = ParticipantStore::connect("alice-node", &server.database("alice").await).await.unwrap();
     store.bootstrap().await.unwrap();
@@ -217,14 +232,32 @@ async fn a_stored_digest_the_contracts_do_not_produce_is_reported_at_start() {
     let domains = std::collections::BTreeSet::from([dom()]);
     let fresh = Commitments::load(&store, "alice-node", &domains, &topologies).await.unwrap();
     assert!(fresh.inconsistent.is_empty(), "an empty store is consistent");
-    // A digest for bob with no contract behind it, covering the watermark
-    // (nothing applied yet), so the check runs rather than a rebuild.
+    // A digest for bob with no contract behind it, stored as covering a
+    // sequence, with no mark: the stored state is authoritative.
+    let bob = altcanton_model::PartyId("bob".into());
     let forged = Tracked { digest: LtHash::of_element(b"a contract nobody holds"), changed_at: 1 };
     save_commitments(&store.inner, &dom(), &CommitmentWrite {
         through_seq: 0,
-        parties: vec![(altcanton_model::PartyId("bob".into()), Some(&forged))],
+        parties: vec![(bob.clone(), Some(&forged))],
         ..Default::default()
     }).await.unwrap();
     let edited = Commitments::load(&store, "alice-node", &domains, &topologies).await.unwrap();
     assert!(edited.inconsistent.contains(&dom()));
+    assert!(load_commitments(&store.inner, &dom()).await.unwrap().parties.contains_key(&bob),
+        "the stored digest is reported, not replaced");
+    // A mark past the watermark: its apply never landed, so the delivery comes
+    // again, the stored digests stay, and the mark is cleared.
+    mark_pending(&store.inner, &dom(), 0).await.unwrap();
+    let unlanded = Commitments::load(&store, "alice-node", &domains, &topologies).await.unwrap();
+    assert!(unlanded.inconsistent.contains(&dom()));
+    let stored = load_commitments(&store.inner, &dom()).await.unwrap();
+    assert!(stored.parties.contains_key(&bob) && stored.pending_seq.is_none(), "{stored:?}");
+    // A mark at the watermark: the apply landed and its save did not, so the
+    // contracts replace the stored digests, and the replacement is stored.
+    mark_pending(&store.inner, &dom(), 0).await.unwrap();
+    altcanton_view::record_skipped(&store, &dom(), 0, None, None).await.unwrap();
+    let landed = Commitments::load(&store, "alice-node", &domains, &topologies).await.unwrap();
+    assert!(landed.inconsistent.is_empty());
+    let stored = load_commitments(&store.inner, &dom()).await.unwrap();
+    assert!(stored.parties.is_empty() && stored.pending_seq.is_none(), "{stored:?}");
 }

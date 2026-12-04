@@ -15,10 +15,12 @@
 //! - [`Commitments::receive`] checks and matches a received commitment.
 //!
 //! **Its state is written after the apply it follows, in a script of its own**
-//! (see `altcanton_view::commitment`). At every start the digests are rebuilt
-//! from the active contracts and compared with the stored ones, S2's
-//! consistency check, and a difference is reported and settled for the
-//! contracts.
+//! (see `altcanton_view::commitment`), and [`Commitments::mark`] writes the
+//! sequence before an apply that changes a digest. At every start the digests
+//! are rebuilt from the active contracts and compared with the stored ones,
+//! S2's consistency check. **The stored digests are authoritative**, and a
+//! difference is only reported, with one exception: a mark left by a crash
+//! after its apply landed, where the rebuild replaces them.
 
 use crate::run::Route;
 use crate::topology::Topologies;
@@ -28,7 +30,7 @@ use altcanton_model::{ContractId, DomainId, PartyId};
 use altcanton_proto::commitment::encode_acs_commitment_bytes;
 use altcanton_proto::Envelope;
 use altcanton_store::SurrealStore;
-use altcanton_validation::commitment::{check_received, checkpoint_before, match_commitment,
+use altcanton_validation::commitment::{check_received, checkpoint_before, compact_periods, match_commitment,
     AcsCommitment, ContractChange, ContractEvent, Digests, Period, PeriodState};
 use altcanton_validation::reassignment::ReassignmentEnvelope;
 use altcanton_validation::signature::sign_commitment;
@@ -62,6 +64,9 @@ struct Domain {
     /// The last sequence delivered, which is `seq(E)` when the next one
     /// closes `E`.
     last_seq: Option<u64>,
+    /// Whether [`Commitments::mark`] marked the delivery being applied, so the
+    /// save after it must clear the mark even when it changed nothing.
+    marked: bool,
 }
 
 /// Every domain's commitment state, for one participant.
@@ -165,6 +170,17 @@ pub fn reassignment_change(env: &ReassignmentEnvelope, local: &BTreeSet<PartyId>
 impl Commitments {
     /// Load every domain's state, and check it (S2): the digests rebuilt from
     /// the active contracts must equal the stored ones.
+    ///
+    /// **A difference is reported, and the stored digests kept.** The store's
+    /// view of a contract's domain is shared by every domain's stream, while a
+    /// digest follows one stream: an assignment applied before its
+    /// unassignment leaves the contract on the target in the store and still
+    /// in the source's digest until the unassignment arrives, which then takes
+    /// it out. A rebuild at that moment would take it out twice. The rebuild
+    /// replaces the stored digests only where they are known to be behind: no
+    /// state stored at all, or a mark whose apply landed and whose save did
+    /// not. That crash window keeps the skew risk above, and it is named
+    /// rather than closed.
     pub async fn load(store: &ParticipantStore, id: &str, domains: &BTreeSet<DomainId>,
         topologies: &Topologies) -> Result<Commitments, String>
     {
@@ -181,35 +197,67 @@ impl Commitments {
             let hosted = topologies.parties_of(domain, id, at);
             let mut rebuilt = Digests::rebuild(&active, |p| hosted.contains(p),
                 peers_of(topologies, domain, id, at));
-            // **Always checked, and the rebuild wins a difference.** The
-            // stored state is written after each apply, so a crash between the
-            // two leaves it behind the contracts, and `through_seq` cannot
-            // tell that from a run of sequences that changed no digest. The
-            // contracts are what this node will act on, so a digest they do
-            // not produce is reported here and then by its peers.
             let stored_digests = Digests { parties: stored.parties.clone(), participants: stored.participants.clone() };
-            let digests = if stored_digests.same_digests(&rebuilt) {
+            // A mark at or below the watermark: the apply landed, its digests did not.
+            let behind = match stored.pending_seq {
+                Some(p) => i64::try_from(p).is_ok_and(|p| p <= applied),
+                None => stored.through_seq.is_none(),
+            };
+            let same = stored_digests.same_digests(&rebuilt);
+            let digests = if same {
                 stored_digests
-            } else {
+            } else if behind {
                 tracing::warn!(node = %id, %domain, applied, through = ?stored.through_seq,
-                    stored_parties = stored_digests.parties.len(), rebuilt_parties = rebuilt.parties.len(),
-                    "digest inconsistent with the stored contracts; using the contracts");
-                out.inconsistent.insert(domain.clone());
+                    pending = ?stored.pending_seq, "ACS digests behind the contracts after a restart; rebuilt from them");
                 let since = stored.e_prev.unwrap_or(0);
                 for t in rebuilt.parties.values_mut().chain(rebuilt.participants.values_mut()) {
                     t.changed_at = since;
                 }
+                // Every key as rebuilt, and every stored key the rebuild lacks deleted.
+                let w = CommitmentWrite {
+                    through_seq: u64::try_from(applied).unwrap_or(0),
+                    settles: true,
+                    e_prev: stored.e_prev,
+                    parties: stored.parties.keys().chain(rebuilt.parties.keys()).collect::<BTreeSet<_>>()
+                        .into_iter().map(|p| (p.clone(), rebuilt.parties.get(p))).collect(),
+                    participants: stored.participants.keys().chain(rebuilt.participants.keys())
+                        .collect::<BTreeSet<_>>().into_iter()
+                        .map(|q| (q.clone(), rebuilt.participants.get(q))).collect(),
+                    ..Default::default()
+                };
+                store_c::save_commitments(&store.inner, domain, &w).await.map_err(|e| store_err(id, domain, e))?;
                 rebuilt
+            } else {
+                tracing::warn!(node = %id, %domain, applied, through = ?stored.through_seq,
+                    stored_parties = stored_digests.parties.len(), rebuilt_parties = rebuilt.parties.len(),
+                    "stored ACS digests inconsistent with the active contracts; keeping the stored ones");
+                out.inconsistent.insert(domain.clone());
+                stored_digests
             };
+            if stored.pending_seq.is_some() && (same || !behind) {
+                // A mark whose apply never landed: the delivery comes again.
+                let w = CommitmentWrite { through_seq: stored.through_seq.unwrap_or(0), settles: true,
+                    e_prev: stored.e_prev, ..Default::default() };
+                store_c::save_commitments(&store.inner, domain, &w).await.map_err(|e| store_err(id, domain, e))?;
+            }
             out.domains.insert(domain.clone(), Domain { digests, e_prev: stored.e_prev,
                 periods: stored.periods, seq_of: BTreeMap::new(),
-                last_seq: u64::try_from(applied).ok() });
+                last_seq: u64::try_from(applied).ok(), marked: false });
             if !stored.pending.is_empty() {
                 tracing::info!(node = %id, %domain, pending = stored.pending.len(),
                     "ACS commitments owed from before the restart");
             }
         }
         Ok(out)
+    }
+
+    /// Mark the delivery at `seq` as about to change `domain`'s digests, before
+    /// its apply writes. Called only for a change this node folds, so a
+    /// delivery that touches no digest costs no write.
+    pub async fn mark(&mut self, store: &ParticipantStore, domain: &DomainId, seq: u64) -> Result<(), String> {
+        store_c::mark_pending(&store.inner, domain, seq).await.map_err(|e| store_err(&self.id, domain, e))?;
+        self.domains.entry(domain.clone()).or_default().marked = true;
+        Ok(())
     }
 
     /// The sends stored as owed and not yet ordered, to be sent again after a
@@ -255,9 +303,10 @@ impl Commitments {
         while d.seq_of.len() > 64 { d.seq_of.pop_first(); }
         let mut pending = Vec::new();
         for o in &owed {
-            d.periods.entry(o.peer.clone()).or_default().push(Period {
-                from_exclusive: o.outstanding_from, to_inclusive: e, digest: o.digest,
+            let ps = d.periods.entry(o.peer.clone()).or_default();
+            ps.push(Period { from_exclusive: o.outstanding_from, to_inclusive: e, digest: o.digest,
                 state: PeriodState::Outstanding });
+            compact_periods(ps);
             pending.push(PendingSend { peer: o.peer.clone(), from_exclusive: o.from_exclusive,
                 to_inclusive: e, digest: o.digest });
         }
@@ -298,7 +347,10 @@ impl Commitments {
     }
 
     /// H4 for a topology delivery at `seq`, stamped `record_time`, once folded:
-    /// every party whose hosts it changed, remote case first, then local.
+    /// every party whose hosts it changed. **Every remote case of the
+    /// delivery first, then every local case**, as Canton runs them, because a
+    /// local case reads the peers after the whole delivery, which a later
+    /// party's remote case would otherwise add to a second time.
     pub async fn hosting_changes(&mut self, store: &ParticipantStore, domain: &DomainId, seq: u64,
         record_time: i64, changed: &BTreeSet<PartyId>, topologies: &Topologies) -> Result<(), String>
     {
@@ -308,22 +360,33 @@ impl Commitments {
         };
         let peers_after = peers_of(topologies, domain, &id, seq + 1);
         let (mut parties, mut participants) = (BTreeSet::new(), BTreeSet::new());
-        for party in changed {
-            let (before, after) = (hosts(party, seq), hosts(party, seq + 1));
-            if before == after { continue; }
-            let contracts = if before.contains(&id) != after.contains(&id) {
-                store_c::active_contracts(store, domain, Some(party)).await
-                    .map_err(|e| store_err(&id, domain, e))?
+        let moves: Vec<(&PartyId, BTreeSet<String>, BTreeSet<String>)> = changed.iter()
+            .map(|p| (p, hosts(p, seq), hosts(p, seq + 1))).filter(|(_, b, a)| b != a).collect();
+        let d = self.domains.entry(domain.clone()).or_default();
+        for (party, before, after) in &moves {
+            for q in before.difference(after).filter(|q| **q != id) {
+                d.digests.peer_hosting_change(q, party, false, record_time);
+            }
+            for q in after.difference(before).filter(|q| **q != id) {
+                d.digests.peer_hosting_change(q, party, true, record_time);
+            }
+            parties.insert((*party).clone());
+            participants.extend(before.union(after).filter(|q| **q != id).cloned());
+        }
+        for (party, before, after) in &moves {
+            let (was, is) = (before.contains(&id), after.contains(&id));
+            let contracts = if was != is {
+                let contracts = store_c::active_contracts(store, domain, Some(party)).await
+                    .map_err(|e| store_err(&id, domain, e))?;
+                let d = self.domains.entry(domain.clone()).or_default();
+                d.digests.local_hosting_change(party, is, &contracts, &peers_after, record_time);
+                for c in &contracts { touched(&c.stakeholders, &peers_after, &mut parties, &mut participants); }
+                contracts.len()
             } else {
-                Vec::new()
+                0
             };
-            let d = self.domains.entry(domain.clone()).or_default();
-            d.digests.hosting_change(&id, party, &before, &after, &contracts, &peers_after, record_time);
-            parties.insert(party.clone());
-            participants.extend(before.union(&after).filter(|q| **q != id).cloned());
-            for c in &contracts { touched(&c.stakeholders, &peers_after, &mut parties, &mut participants); }
             tracing::info!(node = %id, %domain, seq, party = %party.0, before = ?before, after = ?after,
-                local_contracts = contracts.len(), "folded a hosting change into the ACS digests");
+                local_contracts = contracts, "folded a hosting change into the ACS digests");
         }
         self.save(store, domain, seq, parties, participants).await
     }
@@ -331,10 +394,13 @@ impl Commitments {
     async fn save(&mut self, store: &ParticipantStore, domain: &DomainId, seq: u64,
         parties: BTreeSet<PartyId>, participants: BTreeSet<String>) -> Result<(), String>
     {
-        if parties.is_empty() && participants.is_empty() { return Ok(()); }
+        let Some(d) = self.domains.get_mut(domain) else { return Ok(()) };
+        let settles = std::mem::take(&mut d.marked);
+        if parties.is_empty() && participants.is_empty() && !settles { return Ok(()); }
         let d = &self.domains[domain];
         let w = CommitmentWrite {
             through_seq: seq,
+            settles,
             e_prev: d.e_prev,
             parties: parties.into_iter().map(|p| { let t = d.digests.parties.get(&p); (p, t) }).collect(),
             participants: participants.into_iter().map(|q| { let t = d.digests.participants.get(&q); (q, t) }).collect(),
@@ -382,8 +448,10 @@ impl Commitments {
             tracing::info!(node = %id, %domain, seq, peer = %c.sender, from = c.from_exclusive,
                 to = c.to_inclusive, "unexpected commitment");
         }
-        if outcome.periods != periods {
-            d.periods.insert(c.sender.clone(), outcome.periods);
+        let mut after = outcome.periods;
+        compact_periods(&mut after);
+        if after != periods {
+            d.periods.insert(c.sender.clone(), after);
             let w = CommitmentWrite { through_seq: seq, e_prev: d.e_prev,
                 periods: vec![(c.sender.clone(), d.periods[&c.sender].as_slice())], ..Default::default() };
             store_c::save_commitments(&store.inner, domain, &w).await.map_err(|e| store_err(&id, domain, e))?;
