@@ -8,3 +8,7 @@ license.workspace = true
 # depended on as a library — its `export!` symbols collide with the importer's.
 [dependencies]
 altcanton-contract = { path = "../../crates/altcanton-contract" }
+
+# Read by `scripts/tasks.nu` and CI through `cargo metadata`: this crate is a guest.
+[package.metadata.altcanton]
+guest = true

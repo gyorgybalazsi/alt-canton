@@ -134,9 +134,9 @@ fixture = "counter"   # components only
 
 `scripts/tasks.nu` builds its `guests` and `components` tables from `cargo metadata --no-deps
 --format-version 1` instead of two hand-kept lists, and CI's `fixtures` job reads the same metadata
-with `jq` instead of `sed` over `tasks.nu`. Adding a guest then means a root `members` entry and the
-crate itself. A workspace member under `example-contracts/` or `adversarial-guests/` without the
-`guest` key fails `just lint`, so a forgotten line is loud.
+with `jq` instead of `sed` over `tasks.nu`. The root `members` globs `example-contracts/*` and
+`adversarial-guests/*`, so adding a guest means the crate itself and nothing else. A workspace member under `example-contracts/` or `adversarial-guests/` without the
+`guest` key fails `just lint` and `just build-contracts`, so a forgotten line is loud.
 
 ## Staging
 

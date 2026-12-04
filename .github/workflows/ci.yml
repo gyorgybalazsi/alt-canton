@@ -138,7 +138,7 @@ jobs:
   # clean target, and fails if any committed one comes back different or not at all, if a new one
   # appears, or if the build touched anything else in the tree, such as `Cargo.lock` (the overflow
   # guarantee design, O-Q4). `hostile/` holds fixtures that are never rebuilt, so it is left out.
-  # It also fails if a guest in the task's `components` table never compiled: an unchanged hash has
+  # It also fails if a component guest (one whose metadata names a fixture) never compiled: an unchanged hash has
   # two causes, and its `Compiling <name> v` line tells them apart. Nothing is cached.
   fixtures:
     name: guest fixtures reproduce
@@ -180,9 +180,11 @@ jobs:
         run: |
           # The workflow's CARGO_TERM_COLOR colours the log, so strip the escapes first.
           sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/plain.log"
-          # Every crate in tasks.nu's `components` table must have compiled.
-          crates=$(sed -n '/^const components = \[/,/^\]/p' scripts/tasks.nu | sed -nE 's/^ *\[([a-z0-9_]+) +[a-z0-9_]+\]$/\1/p' | tr _ -)
-          test -n "$crates" || { echo "read no crates from the components table"; exit 1; }
+          # Every component, a guest whose `[package.metadata.altcanton]` names a fixture, must
+          # have compiled. tasks.nu reads the same metadata.
+          crates=$(cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.metadata.altcanton.guest == true and .metadata.altcanton.fixture != null) | .name')
+          test -n "$crates" || { echo "read no components from the guests' metadata"; exit 1; }
           missing=0
           for c in $crates; do
             if grep -qE "^ +Compiling $c v" "$RUNNER_TEMP/plain.log"; then echo "compiled $c"
@@ -201,11 +203,11 @@ jobs:
         run: |
           cargo build --locked --release -p altcanton-bundle
           tool=target/release/altcanton-bundle
-          sed -n '/^const components = \[/,/^\]/p' scripts/tasks.nu \
-            | sed -nE 's/^ *\[([a-z0-9_]+) +([a-z0-9_]+)\]$/\1 \2/p' > "$RUNNER_TEMP/components"
+          cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.metadata.altcanton.guest == true and .metadata.altcanton.fixture != null) | "\(.name) \(.metadata.altcanton.fixture)"' \
+            > "$RUNNER_TEMP/components"
           test -s "$RUNNER_TEMP/components" || { echo "read no components"; exit 1; }
-          while read -r crate fixture; do
-            pkg=$(echo "$crate" | tr _ -)
+          while read -r pkg fixture; do
             "$tool" pack "$pkg" "$RUNNER_TEMP/bundles/$pkg"
             "$tool" verify "$RUNNER_TEMP/bundles/$pkg" "crates/altcanton-execution/tests/fixtures/$fixture.wasm"
             rm -rf "$RUNNER_TEMP/bundles/$pkg"
