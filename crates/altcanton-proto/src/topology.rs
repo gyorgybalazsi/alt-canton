@@ -90,14 +90,16 @@ pub fn vetted_package_to_wire(participant: &str, module: &str, package: &Package
         source: source.0.to_vec() }
 }
 
-pub fn domain_parameters_to_wire(ledger_time_tolerance_micros: i64) -> topo::DomainParameters {
-    topo::DomainParameters { ledger_time_tolerance_micros }
+pub fn domain_parameters_to_wire(ledger_time_tolerance_micros: i64, reconciliation_interval_secs: u64)
+    -> topo::DomainParameters {
+    topo::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs }
 }
 
 /// The domain's parameters off the wire. The fold, not the codec, refuses a
 /// tolerance that is not positive, as it refuses every other content fault.
 pub fn domain_parameters_from_wire(p: topo::DomainParameters) -> Mapping {
-    Mapping::DomainParameters { ledger_time_tolerance_micros: p.ledger_time_tolerance_micros }
+    Mapping::DomainParameters { ledger_time_tolerance_micros: p.ledger_time_tolerance_micros,
+        reconciliation_interval_secs: p.reconciliation_interval_secs }
 }
 
 /// A vetting off the wire. The package and the source are 32 bytes each, as every hash is, so
@@ -138,8 +140,9 @@ pub fn encode_topology_transaction_bytes(s: &SignedTopologyTransaction) -> Vec<u
             topo::topology_transaction::Mapping::PartyKey(party_key_to_wire(party, key)),
         Mapping::VettedPackage { participant, module, package, source } =>
             topo::topology_transaction::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, source)),
-        Mapping::DomainParameters { ledger_time_tolerance_micros } =>
-            topo::topology_transaction::Mapping::DomainParameters(domain_parameters_to_wire(*ledger_time_tolerance_micros)),
+        Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs } =>
+            topo::topology_transaction::Mapping::DomainParameters(
+                domain_parameters_to_wire(*ledger_time_tolerance_micros, *reconciliation_interval_secs)),
     };
     topo::TopologyTransaction {
         kind: TOPOLOGY_KIND.to_string(),

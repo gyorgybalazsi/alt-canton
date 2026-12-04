@@ -41,7 +41,7 @@ because the redesign keeps its purpose and its hash.
 1. **Purpose.** Two participants that host stakeholders of the same contract on a domain
    exchange signed commitments to their shared active contracts (`PR:315-325`). In the redesign a
    pair that shares nothing exchanges nothing, because only non-empty digests are sent
-   (`C/AcsCommitmentSender.scala` `makeInternalDigests`, which drops empty digests).
+   (`C/InMemoryDigestAccumulator.scala` `snapshotForUpdate`, `:868`, reports an empty digest as none, and `C/AcsCommitmentSender.scala` `makeInternalDigests` sends nothing for it).
    - **Reason stated** (`PR:273-299`): honest participants that agree on their shared state behave
      alike, and signed commitments let neither later deny that agreement (non-repudiation).
 2. **The element is per pair of parties.** For a contract activation or deactivation, and for
@@ -244,8 +244,8 @@ node, that its period ends at or before the message's `record_time`, and its sig
 the sender's key at `seq(to_inclusive)`. A failure
 logs WARN `commitment refused`. Otherwise it stores the signed commitment and matches it (item 10):
 INFO `commitment matched` per matched period, WARN `ACS commitment mismatch` with both digests,
-the periods and the peer. A commitment that overlaps no outstanding period is logged at INFO as
-`unexpected commitment`, because the redesign has not settled that case. Nothing is applied,
+the periods and the peer. A commitment that overlaps no outstanding or mismatched period is logged at INFO
+as `unexpected commitment`, because the redesign has not settled that case. Nothing is applied,
 rejected or halted. A mismatch is an alarm, as in Canton.
 
 ---
@@ -340,10 +340,17 @@ for the same reason.
 **Sabotage rows**, run and listed in ACS-2's PR body. The review showed that a row symmetric for
 both honest sides reddens nothing in a test of two honest nodes, so each row targets a one-sided
 test:
-- Drop the party pair from H1. A unit test whose two sides disagree on the stakeholder
-  identities (`{a,b,d}` against `{a,b,c}`) must stop reporting a difference.
-- Drop the counter from H1, or deactivate an unassignment at `c` rather than `c − 1`. A unit test
-  that a create followed by an unassignment leaves the source domain's digest empty must redden.
+- Drop the party pair from H1. A unit test whose two sides disagree on a stakeholder must stop
+  reporting a difference. The stakeholder that differs must be one the counter-participant hosts:
+  with Q hosting `b` and `c`, P seeing `{a,b}` against Q seeing `{a,c}`. A stakeholder neither
+  side hosts, as in `{a,b,d}` against `{a,b,c}`, enters neither side's digest for the other, with
+  or without the pair.
+- Drop the counter from H1. A unit test that an assigned contract hashes differently from a
+  created one must redden.
+- Deactivate an unassignment at `c` rather than `c − 1`. A unit test that a create followed by an
+  unassignment leaves the source domain's digest empty must redden.
+- Run H4's local case before its remote one. A unit test of a party moving between two
+  participants must redden.
 - Flip the `≤ E` in A2's checkpoint cut to `< E`. A unit test of the cut with a stamp exactly on a
   grid point, which Solana's whole-second stamps produce, must redden.
 - Remove H4's local case. The removed-host integration test must redden.

@@ -78,9 +78,10 @@ pub async fn apply_topology(
                 ("vetted_package", None, None, None, None, None),
             Mapping::DomainParameters { .. } => ("domain_parameters", None, None, None, None, None),
         };
-        let tolerance = match &signed.tx.mapping {
-            Mapping::DomainParameters { ledger_time_tolerance_micros } => Some(*ledger_time_tolerance_micros),
-            _ => None,
+        let (tolerance, interval) = match &signed.tx.mapping {
+            Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs } =>
+                (Some(*ledger_time_tolerance_micros), Some(*reconciliation_interval_secs as i64)),
+            _ => (None, None),
         };
         let (participant, module, package, source) = match &signed.tx.mapping {
             Mapping::VettedPackage { participant, module, package, source } =>
@@ -105,6 +106,7 @@ pub async fn apply_topology(
         let pkg = sc.bind(opt(package.map(bytes)));
         let src = sc.bind(opt(source.map(bytes)));
         let tol = sc.bind(opt(tolerance.map(int)));
+        let ivl = sc.bind(opt(interval.map(int)));
         let sig = sc.bind(bytes(signed.signature.to_vec()));
         let co = sc.bind(bytes(co_signatures_bytes(&signed.co_signatures)));
         let t = sc.let_var(format!("type::record('topology_transaction', [{d}, {off}, {pos}])"));
@@ -112,7 +114,8 @@ pub async fn apply_topology(
             "CREATE {t} CONTENT {{ domain: {d}, offset: {off}, position: {pos}, op: {op}, \
              serial: {serial}, mapping: {k}, member_id: {mid}, member_key: {mkey}, party: {pty}, \
              threshold: {thr}, hosts: {hps}, permissions: {hpm}, participant: {ptc}, party_key: {pkey}, \
-             module: {md}, package: {pkg}, source: {src}, ledger_time_tolerance_micros: {tol}, signature: {sig}, \
+             module: {md}, package: {pkg}, source: {src}, ledger_time_tolerance_micros: {tol}, \
+             reconciliation_interval_secs: {ivl}, signature: {sig}, \
              co_signatures: {co} }} RETURN NONE"));
         // The edge's table depends on the mapping: a hosting `hosts` its party, a party
         // key `keys` it, and a member names no party.
@@ -189,8 +192,12 @@ pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
                         .map_err(|_| backend("a stored vetting's source is not 32 bytes"))?),
                 }
             }
+            // A record written before the ACS commitments design has no interval, and reads as
+            // the default it was folded under.
             "domain_parameters" => Mapping::DomainParameters {
                 ledger_time_tolerance_micros: r.i64("ledger_time_tolerance_micros")?,
+                reconciliation_interval_secs: r.opt_i64("reconciliation_interval_secs")?
+                    .map(|s| s as u64).unwrap_or(altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS),
             },
             other => return Err(backend(format!("a stored topology mapping is {other:?}"))),
         };

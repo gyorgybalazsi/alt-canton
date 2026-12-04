@@ -72,7 +72,7 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Template.** The type of a contract: its fields, its signatories and observers, and its choices. In alt-canton a template is Rust code compiled into a WASM component.
 
-**Topology ledger.** A domain's ordered history of `Member`, `Hosting`, `PartyKey`, `VettedPackage` and `DomainParameters` transactions, which every node folds into the state it reads: who exists, who hosts whom, which key signs for whom, which builds each participant runs, and the domain's ledger time tolerance. See [The topology ledger](../pieces/topology.md).
+**Topology ledger.** A domain's ordered history of `Member`, `Hosting`, `PartyKey`, `VettedPackage` and `DomainParameters` transactions, which every node folds into the state it reads: who exists, who hosts whom, which key signs for whom, which builds each participant runs, and the domain's ledger time tolerance and reconciliation interval. See [The topology ledger](../pieces/topology.md).
 
 **Verdict.** The mediator's decision on a request: accept or reject. A participant commits a view only on an accepting verdict.
 
