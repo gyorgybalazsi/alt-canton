@@ -1,23 +1,14 @@
 use altcanton_execution::conformance::{conformance_and_commit, ConformanceError};
-use altcanton_execution::interp::Interpreter;
+use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_model::transaction::Action;
 use altcanton_model::{CodeRef, PartyId, Seed};
-use altcanton_store::Neo4jStore;
 use std::sync::Arc;
-use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
+use altcanton_store::testing::TestServer;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn conformance_and_commit_commits_a_faithful_tx() {
-    let container = Neo4j::default()
-        .with_password("password")
-        .start()
-        .await
-        .unwrap();
-    let uri = format!(
-        "neo4j://127.0.0.1:{}",
-        container.get_host_port_ipv4(7687).await.unwrap()
-    );
-    let store = Arc::new(Neo4jStore::connect(&uri, "neo4j", "password").await.unwrap());
+    let _server = TestServer::start().await;
+    let store = Arc::new(_server.store("ledger").await);
     store.bootstrap().await.unwrap();
 
     let interp = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
@@ -37,16 +28,8 @@ async fn conformance_and_commit_commits_a_faithful_tx() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn conformance_and_commit_rejects_tampered_before_commit() {
-    let container = Neo4j::default()
-        .with_password("password")
-        .start()
-        .await
-        .unwrap();
-    let uri = format!(
-        "neo4j://127.0.0.1:{}",
-        container.get_host_port_ipv4(7687).await.unwrap()
-    );
-    let store = Arc::new(Neo4jStore::connect(&uri, "neo4j", "password").await.unwrap());
+    let _server = TestServer::start().await;
+    let store = Arc::new(_server.store("ledger").await);
     store.bootstrap().await.unwrap();
 
     let interp = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
@@ -75,30 +58,25 @@ async fn conformance_and_commit_rejects_tampered_before_commit() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn conformance_and_commit_surfaces_layer1_rejection() {
-    let container = Neo4j::default()
-        .with_password("password")
-        .start()
-        .await
-        .unwrap();
-    let uri = format!(
-        "neo4j://127.0.0.1:{}",
-        container.get_host_port_ipv4(7687).await.unwrap()
-    );
-    let store = Arc::new(Neo4jStore::connect(&uri, "neo4j", "password").await.unwrap());
+    let _server = TestServer::start().await;
+    let store = Arc::new(_server.store("ledger").await);
     store.bootstrap().await.unwrap();
 
     let interp = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
 
-    // owner=alice => signatory alice, recomputed by the code on re-interpretation => conformant.
-    // submitter=bob => Layer 1 authorization rejects (alice not a requester).
-    let tx = interp
-        .run_create_command(
-            vec![PartyId("bob".into())],
-            Seed::ZERO,
-            &CodeRef::new("counter", "Counter"),
-            altcanton_model::fm!{"owner" => "alice", "count" => 0i64},
-        ).await
-        .unwrap();
+    // A transaction the interpreter builds and re-builds the same way, so it conforms, and that
+    // Layer 1 rejects: alice creates a counter and consumes it twice. Until 2026-12-04 this
+    // test used a create submitted by a non-signatory, which the interpreter now refuses as
+    // it goes (design 2026-12-04 A1), so it never reached Layer 1.
+    let create = Command::Create { code_ref: CodeRef::new("counter", "Counter"),
+        args: altcanton_model::fm!{"owner" => "alice", "count" => 0i64} };
+    let first = interp.run_commands(vec![PartyId("alice".into())], Seed::ZERO, std::slice::from_ref(&create))
+        .await.unwrap();
+    let Action::Create(c) = &first.roots[0] else { panic!("expected a create") };
+    let consume = Command::Exercise { target: c.contract_id.0.clone(), code_ref: None,
+        choice: "Increment".into(), arg: altcanton_model::fm!{} };
+    let tx = interp.run_commands(vec![PartyId("alice".into())], Seed::ZERO,
+        &[create, consume.clone(), consume]).await.unwrap();
 
     let err = conformance_and_commit(&interp, &store, &tx).await.unwrap_err();
     assert!(

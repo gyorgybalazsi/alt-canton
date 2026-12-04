@@ -33,8 +33,8 @@ use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_proto::codec::CodecError;
 use altcanton_proto::confirmation::{
     decode_confirmation_response_bytes, decode_informee_tree_bytes, decode_verdict,
-    decode_verdict_bytes, decode_view_envelope, decode_view_envelope_bytes,
-    encode_confirmation_response_bytes, encode_informee_tree_bytes, encode_verdict,
+    decode_verdict_bytes, decode_view_envelope, decode_view_envelope_bytes, decode_informee_tree,
+    encode_confirmation_response_bytes, encode_informee_tree, encode_informee_tree_bytes, encode_verdict,
     encode_verdict_bytes, encode_view_envelope, encode_view_envelope_bytes,
 };
 use altcanton_validation::confirmation::{
@@ -56,7 +56,7 @@ fn seed(b: u8) -> Seed { Seed([b; 32]) }
 /// through `actors` alone and has never stored the target, so the view carries
 /// it (§6.3 item 3). The codec must round-trip its field map.
 fn input(id: &str) -> InputContract {
-    InputContract {
+    InputContract { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("m", "T"),
         signatories: vec![p("alice")],
@@ -129,7 +129,7 @@ fn folded_view() -> View {
             CoreAction {
                 node_seed: seed(3),
                 parent: Some(Anchor { core_index: 1, position: 0 }),
-                kind: CoreKind::Create(Create {
+                kind: CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
                     contract_id: ContractId("c0".into()),
                     code_ref: CodeRef::new("m", "T"),
                     signatories: NonEmpty::one(p("bob")),
@@ -197,7 +197,7 @@ fn envelope_fixture() -> ViewEnvelope {
     // Two party signatures with distinct values: a repeated field is not self-defending.
     ViewEnvelope { request_signature: [6; 64],
         party_signatures: vec![(p("carol"), [7; 64]), (p("dave"), [8; 64])],
-        ..envelope_for(&[root_view()], &[p("alice")], &bob) }
+        ..envelope_for(&[root_view()], &[p("alice")], LT, &bob) }
 }
 
 // A round trip must be the identity on the whole envelope, not on a summary of
@@ -265,7 +265,7 @@ fn an_exercise_with_no_actors_is_rejected() {
 // The tree fixture reuses Task 8's views, so the two halves of the codec are
 // tested against one shape.
 fn tree_fixture() -> InformeeTree {
-    InformeeTree { request_signature: [6; 64], ..informee_tree(&[root_view()], &[p("alice")]) }
+    InformeeTree { request_signature: [6; 64], ..informee_tree(&[root_view()], &[p("alice")], LT) }
 }
 
 #[test]
@@ -456,4 +456,93 @@ fn a_signature_of_any_other_width_is_refused() {
         bad("SettlementNotice.signature", 0));
     // And the whole notice, signature included, round trips.
     assert_eq!(decode_settlement_notice_bytes(&encode_settlement_notice_bytes(&n)).unwrap(), n);
+}
+
+// Every create and every input names a package, the SHA-256 of a component, so a
+// dropped field is 0 bytes and fails decoding rather than naming some default build.
+fn first_create(v: &mut conf::FullView) -> Option<&mut altcanton_proto::transaction::Create> {
+    if let Some(i) = v.core.iter().position(|a| matches!(a.kind, Some(conf::core_action::Kind::Create(_)))) {
+        let Some(conf::core_action::Kind::Create(c)) = v.core[i].kind.as_mut() else { unreachable!() };
+        return Some(c);
+    }
+    v.subviews.iter_mut().find_map(|s| s.view.as_mut().and_then(first_create))
+}
+
+fn first_input(v: &mut conf::FullView) -> Option<&mut conf::InputContract> {
+    if !v.inputs.is_empty() { return v.inputs.first_mut(); }
+    v.subviews.iter_mut().find_map(|s| s.view.as_mut().and_then(first_input))
+}
+
+#[test]
+fn a_create_with_no_package_is_rejected() {
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    let view = wire.tops.iter_mut().find_map(|t| t.view.as_mut().and_then(first_create))
+        .expect("the fixture holds a create");
+    view.package.clear();
+    assert!(matches!(
+        decode_view_envelope(&wire),
+        Err(CodecError::BadLength { field: "Create.package", len: 0 })
+    ));
+}
+
+#[test]
+fn an_input_with_no_package_is_rejected() {
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    let input = wire.tops.iter_mut().find_map(|t| t.view.as_mut().and_then(first_input))
+        .expect("the fixture holds an input");
+    input.package.clear();
+    assert!(matches!(
+        decode_view_envelope(&wire),
+        Err(CodecError::BadLength { field: "InputContract.package", len: 0 })
+    ));
+}
+
+/// A ledger time for a request built by hand (the ledger time design, L2).
+const LT: i64 = 1_764_000_000_000_000;
+
+// ---- the ledger time (T2) ----
+
+// The root hash covers the ledger time, so a recipient needs it. An envelope with none
+// is malformed, never one at time zero.
+#[test]
+fn an_envelope_with_no_ledger_time_is_rejected() {
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    wire.ledger_time = None;
+    assert!(matches!(decode_view_envelope(&wire),
+        Err(CodecError::MissingField("ViewEnvelope.ledger_time"))));
+}
+
+// A time no store can record is refused at decode, on both messages, one microsecond
+// past each end of the range.
+#[test]
+fn a_ledger_time_outside_the_storable_range_is_rejected() {
+    // The contract crate's `Timestamp::MIN` and `MAX`, which a model test pins to the store's.
+    const MIN: i64 = -8_334_601_228_800_000_000;
+    const MAX: i64 = 8_210_266_876_799_999_999;
+    for (micros, ok) in [(MIN - 1, false), (MIN, true), (MAX, true), (MAX + 1, false)] {
+        let mut env = encode_view_envelope(&envelope_fixture());
+        env.ledger_time = Some(micros);
+        let mut tree = encode_informee_tree(&tree_fixture());
+        tree.ledger_time = Some(micros);
+        assert_eq!(decode_view_envelope(&env).is_ok(), ok, "envelope at {micros}");
+        assert_eq!(decode_informee_tree(&tree).is_ok(), ok, "tree at {micros}");
+        if !ok {
+            assert!(matches!(decode_view_envelope(&env),
+                Err(CodecError::UnstorableLedgerTime { field: "ViewEnvelope.ledger_time", .. })));
+            assert!(matches!(decode_informee_tree(&tree),
+                Err(CodecError::UnstorableLedgerTime { field: "InformeeTree.ledger_time", .. })));
+        }
+    }
+}
+
+// A tree's ledger time says which root hash the mediator recomputes: present for a
+// transaction, absent for a reassignment. Presence survives the wire, a zero included,
+// so a transaction at the epoch is not read as a reassignment.
+#[test]
+fn a_trees_ledger_time_keeps_its_presence_across_the_wire() {
+    for ledger_time in [None, Some(0), Some(LT)] {
+        let tree = InformeeTree { ledger_time, ..tree_fixture() };
+        let back = decode_informee_tree_bytes(&encode_informee_tree_bytes(&tree)).unwrap();
+        assert_eq!(back.ledger_time, ledger_time);
+    }
 }

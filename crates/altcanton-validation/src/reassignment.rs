@@ -14,8 +14,8 @@
 //! the confirming parties it hosts, and every threshold here is unanimous, so an
 //! abstain from a signatory's host ends the request as a reject would (R6, R7).
 
-use crate::hash::{anchors_hash, hash_with, informee_hash, inputs_hash, root_hash,
-    root_hash_from_parts, submitters_hash, view_hash_from_parts, FieldHashes, Hash,
+use crate::hash::{anchors_hash, hash_with, informee_hash, inputs_hash, reassignment_root_hash,
+    reassignment_root_hash_from_parts, submitters_hash, view_hash_from_parts, FieldHashes, Hash,
     REASSIGNMENT_ID_DS, REASSIGN_CORE_DS};
 use crate::informee::{InformeeTree, InformeeView};
 use crate::locks::LockRegistry;
@@ -136,7 +136,7 @@ pub fn view_hash(v: &ReassignmentView) -> Hash { view_hash_from_parts(&field_has
 
 /// The request's identity, over its one view and its one submitter.
 pub fn root_hash_of(env: &ReassignmentEnvelope) -> Hash {
-    root_hash(&[view_hash(&env.view)], std::slice::from_ref(&env.submitter))
+    reassignment_root_hash(&[view_hash(&env.view)], std::slice::from_ref(&env.submitter))
 }
 
 /// The tree the mediator receives: one view, no subviews.
@@ -145,7 +145,8 @@ pub fn informee_tree(env: &ReassignmentEnvelope) -> InformeeTree {
     let vh = view_hash_from_parts(&f, &[]);
     let subs = submitters_hash(std::slice::from_ref(&env.submitter));
     InformeeTree {
-        root_hash: root_hash_from_parts(&[vh], subs),
+        root_hash: reassignment_root_hash_from_parts(&[vh], subs),
+        ledger_time: None,
         submitters_hash: subs,
         root_view_hashes: vec![vh],
         views: vec![InformeeView {
@@ -230,10 +231,13 @@ fn reject(detail: impl Into<String>) -> ViewRejection {
     ViewRejection::new(ReasonCode::Reassignment, detail)
 }
 
-/// Two copies of one contract agree, parties compared as sets.
+/// Two copies of one contract agree, parties compared as sets. The package counts:
+/// a copy naming another build would otherwise be stored under it by a target that
+/// never held the contract.
 fn same_contract(a: &InputContract, b: &InputContract) -> bool {
     let set = |v: &[PartyId]| v.iter().cloned().collect::<BTreeSet<_>>();
-    a.contract_id == b.contract_id && a.code_ref == b.code_ref && a.arguments == b.arguments
+    a.contract_id == b.contract_id && a.package == b.package && a.code_ref == b.code_ref
+        && a.arguments == b.arguments
         && set(&a.signatories) == set(&b.signatories) && set(&a.observers) == set(&b.observers)
 }
 

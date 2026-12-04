@@ -10,8 +10,9 @@
 //! Three families of case. **Deliberately no count here**: a number in prose went stale four times
 //! during this file's own review, once per case added. `ls tests/ui/*.rs` is the count.
 //!
-//! `guard*` covers the five dispatch-table guards. Four are `const`-evaluated assertions; the fifth
-//! is the `ListedIn` trait bound. Guard 1 gets two cases, one per position a foreign template can
+//! `guard*` covers the six dispatch-table guards. Five are `const`-evaluated assertions; guard 4
+//! is the `ListedIn` trait bound. Guard 5 refuses a listed choice named `Archive`, the choice
+//! `guest!` generates for every template. Guard 1 gets two cases, one per position a foreign template can
 //! sit in. Guard 1b gets two, because a hand-written marker reaches both another package's template
 //! and an unlisted one of this package's own. Guard 4 gets three: an unlisted template, a twin type
 //! carrying a listed template's `MODULE` and `NAME`, and a choice on another package's template.

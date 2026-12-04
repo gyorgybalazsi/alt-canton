@@ -4,15 +4,15 @@ error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payloa
 12 | pub struct Bad { pub x: Option<Option<String>> }
    |                         ^^^^^^^^^^^^^^^^^^^^^^ the trait `PayloadInner` is not implemented for `Option<String>`
    |
-   = note: a Neo4j list cannot hold null, and Some(None) is indistinguishable from None
+   = note: a payload list cannot hold an absent element, and Some(None) is indistinguishable from None
    = help: the following other types implement trait `PayloadInner`:
              ContractId
              PartyId
              String
              Vec<T>
+             altcanton_contract::Int
              altcanton_contract::Timestamp
              bool
-             i64
    = note: required for `Option<Option<String>>` to implement `PayloadField`
 note: required by a bound in `assert_field`
   --> tests/ui/payload_nested_option.rs:11:10
@@ -27,15 +27,15 @@ error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payloa
 11 | #[derive(Payload)]
    |          ^^^^^^^ the trait `PayloadInner` is not implemented for `Option<String>`
    |
-   = note: a Neo4j list cannot hold null, and Some(None) is indistinguishable from None
+   = note: a payload list cannot hold an absent element, and Some(None) is indistinguishable from None
    = help: the following other types implement trait `PayloadInner`:
              ContractId
              PartyId
              String
              Vec<T>
+             altcanton_contract::Int
              altcanton_contract::Timestamp
              bool
-             i64
    = note: required for `Option<Option<String>>` to implement `payload::sealed::Field`
 note: required by a bound in `to_leaf`
   --> src/payload.rs
@@ -52,15 +52,15 @@ error[E0277]: `Option<String>` cannot be nested inside Option or Vec in a payloa
 12 | pub struct Bad { pub x: Option<Option<String>> }
    |                         ^^^^^^^^^^^^^^^^^^^^^^ the trait `PayloadInner` is not implemented for `Option<String>`
    |
-   = note: a Neo4j list cannot hold null, and Some(None) is indistinguishable from None
+   = note: a payload list cannot hold an absent element, and Some(None) is indistinguishable from None
    = help: the following other types implement trait `PayloadInner`:
              ContractId
              PartyId
              String
              Vec<T>
+             altcanton_contract::Int
              altcanton_contract::Timestamp
              bool
-             i64
    = note: required for `Option<Option<String>>` to implement `payload::sealed::Field`
 note: required by a bound in `from_leaf`
   --> src/payload.rs

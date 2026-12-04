@@ -59,7 +59,7 @@ pub async fn wait_for_outcome(
 }
 
 use altcanton_execution::interp::{Command, ExErr, Interpreter};
-use altcanton_execution::neo4j::Neo4jReader;
+use altcanton_execution::store_reader::StoreReader;
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
 use std::collections::{BTreeMap, BTreeSet};
 use altcanton_proto::participant::{
@@ -74,14 +74,14 @@ use altcanton_validation::reassignment::{stakeholder_informees, ReassignmentEnve
 use altcanton_validation::{ContractStatus, ReasonCode};
 use altcanton_chain::{OrderError, OrderItem, Orderer};
 use altcanton_proto::{codec, transaction as tx};
-use altcanton_store::Neo4jStore;
+use altcanton_store::SurrealStore;
 use std::path::PathBuf;
 use std::sync::Arc;
 use altcanton_validation::topology::SigningKey;
 use tonic::{Request, Response};
 use tracing::Instrument;
 
-/// Four faults, four statuses. Collapsing them tells a client its request was wrong
+/// Five faults, five statuses. Collapsing them tells a client its request was wrong
 /// when the participant is misconfigured, or when a contract trapped.
 pub fn status_of(e: ExErr) -> Status {
     match e {
@@ -91,6 +91,7 @@ pub fn status_of(e: ExErr) -> Status {
             Status::failed_precondition(format!("this participant has no component for package {m}"))
         }
         ExErr::Trap(e) => Status::internal(format!("{e:#}")),
+        ExErr::Store(m) => Status::unavailable(format!("the contract store failed: {m}")),
     }
 }
 
@@ -123,11 +124,19 @@ fn command_of(c: ProtoCommand) -> Result<Command, Status> {
             choice: x.choice,
             arg: args_of(x.argument)?,
         }),
-        Kind::Fetch(x) => Ok(Command::Fetch {
-            target: x.target,
-            actors: x.actors.into_iter().map(PartyId).collect(),
-        }),
+        // No actors: a fetch's actors are the submitters who are stakeholders of the
+        // target, which the interpreter derives (design A2).
+        Kind::Fetch(x) => Ok(Command::Fetch { target: x.target }),
     }
+}
+
+/// The change a request makes: its command id and the parties it acts as.
+/// An empty command id is refused, as Canton refuses one.
+pub fn change_of(req: &SubmitCommandsRequest) -> Result<crate::dedup::ChangeId, Status> {
+    if req.command_id.is_empty() {
+        return Err(Status::invalid_argument("command_id is empty: name the change this request makes"));
+    }
+    Ok(crate::dedup::ChangeId::new(&req.command_id, &req.act_as))
 }
 
 /// Everything checkable before the interpreter runs. `hosted` is every party
@@ -157,6 +166,41 @@ pub fn validate_request(
     let commands =
         req.commands.into_iter().map(command_of).collect::<Result<Vec<_>, Status>>()?;
     Ok((req.act_as.into_iter().map(PartyId).collect(), Seed(seed), commands))
+}
+
+/// Records a definite answer for a deduplicated change: an accepted request
+/// keeps it refused for the window, and a rejected one frees it for a retry.
+/// An accepted request's transaction is applied at its verdict's sequence.
+/// A skipped request may have committed elsewhere (the network approved it, and
+/// this node was addressed no verdict), so it keeps the change refused.
+async fn settle(pending: crate::dedup::Pending<'_>, response: &SubmitCommandsResponse) {
+    match ending_of(response.outcome) {
+        Ending::Accepted => pending.accepted(response.verdict_sequence).await,
+        Ending::Rejected => pending.rejected().await,
+        Ending::Unknown => pending.unknown(response.sequence).await,
+    }
+}
+
+/// What an answered request leaves its change as.
+#[derive(Debug, PartialEq, Eq)]
+enum Ending { Accepted, Rejected, Unknown }
+
+fn ending_of(outcome: i32) -> Ending {
+    match Outcome::try_from(outcome) {
+        Ok(Outcome::Applied | Outcome::PartiallyApplied) => Ending::Accepted,
+        Ok(Outcome::Rejected) => Ending::Rejected,
+        _ => Ending::Unknown,
+    }
+}
+
+fn prepare_response(p: &Prepared) -> PrepareResponse {
+    PrepareResponse {
+        root_hash: p.root_hash.0.to_vec(),
+        domain: p.domain.as_str().to_string(),
+        submitters: p.submitters.iter().map(|s| s.0.clone()).collect(),
+        views: p.views.iter().map(altcanton_proto::confirmation::encode_full_view).collect(),
+        ledger_time: Some(p.ledger_time),
+    }
 }
 
 /// §7.3. The response names which verdict settled this request and where that
@@ -285,7 +329,7 @@ pub struct SubmissionService<O> {
     /// One route per domain this node orders on. A client's answer is the
     /// verdict the routed domain's mediator reached, and no other domain's.
     routes: BTreeMap<DomainId, SubmitRoute<O>>,
-    store: Neo4jStore,
+    store: SurrealStore,
     components: Vec<(String, PathBuf)>,
     /// A receiver, not a sender, so that the apply loop holds the last sender. A
     /// broadcast channel closes only when every sender drops, so a sender kept
@@ -298,6 +342,8 @@ pub struct SubmissionService<O> {
     /// `PrepareReassign`'s unassignments, by source and root hash, until
     /// `ExecuteReassign` orders them (K13). `PREPARED_CAPACITY` bounds each map.
     prepared_reassign: std::sync::Mutex<BTreeMap<(DomainId, Hash), ReassignmentEnvelope>>,
+    /// Command deduplication over `SubmitCommands` and `Execute`.
+    dedup: crate::dedup::Dedup,
 }
 
 impl<O> SubmissionService<O> {
@@ -306,14 +352,22 @@ impl<O> SubmissionService<O> {
     pub fn new(
         id: String,
         routes: BTreeMap<DomainId, SubmitRoute<O>>,
-        store: Neo4jStore,
+        store: SurrealStore,
         components: Vec<(String, PathBuf)>,
         outcomes: Receiver<ReportedOutcome>,
         topologies: Topologies,
     ) -> Self {
         assert!(!routes.is_empty(), "a submission service needs at least one route");
+        let dedup = crate::dedup::Dedup::new(crate::dedup::DEFAULT_WINDOW, store.clone());
         Self { id, topologies, routes, store, components, outcomes, prepared: Default::default(),
-            prepared_reassign: Default::default() }
+            prepared_reassign: Default::default(), dedup }
+    }
+
+    /// The same service, remembering an accepted change for `window` rather
+    /// than [`crate::dedup::DEFAULT_WINDOW`].
+    pub fn with_dedup_window(mut self, window: std::time::Duration) -> Self {
+        self.dedup = crate::dedup::Dedup::new(window, self.store.clone());
+        self
     }
 }
 
@@ -543,11 +597,31 @@ where
 /// keeps for `Execute`, and what `SubmitCommands` orders at once.
 #[derive(Clone)]
 struct Prepared {
+    change: crate::dedup::ChangeId,
+    /// The `Prepare` request this answers, so that a second `Prepare` of the
+    /// same change is answered only when it asks for the same thing.
+    request: Option<SubmitCommandsRequest>,
     domain: DomainId,
     root_hash: Hash,
+    /// The ledger time design, L2: the time this request was interpreted at,
+    /// which its root hash covers.
+    ledger_time: i64,
     views: Vec<altcanton_validation::View>,
     submitters: Vec<PartyId>,
     nullifiers: Vec<Hash>,
+}
+
+/// How many times `prepare` re-interprets one request to settle its ledger time
+/// against the routed domain's (the ledger time design, L2).
+const LEDGER_TIME_ATTEMPTS: u32 = 3;
+
+/// Whether a provisional ledger time stands against the routed domain's current
+/// time (the ledger time design, L2): within half the tolerance of it, so the
+/// record time the request gets a little later is still within the whole
+/// tolerance. Saturating, so no time near `i64`'s ends overflows.
+pub fn provisional_time_stands(provisional: i64, domain_time: i64, tolerance: i64) -> bool {
+    let half = tolerance / 2;
+    provisional >= domain_time.saturating_sub(half) && provisional <= domain_time.saturating_add(half)
 }
 
 /// How many prepared requests a node keeps for `Execute`. A full table refuses
@@ -558,39 +632,171 @@ impl<O> SubmissionService<O>
 where
     O: Orderer + Send + Sync + 'static,
 {
-    /// §8's first four steps: interpret, index, route, decompose. Nothing is
-    /// ordered, and the root hash is the one the request will carry.
-    async fn prepare(&self, (submitters, seed, commands): (Vec<PartyId>, Seed, Vec<Command>),
-        named: Option<DomainId>) -> Result<Prepared, Status>
+    /// One interpretation of the commands, creating under `packages`, this node's vettings
+    /// on one domain, and the domain its inputs route it to.
+    async fn interpret(&self, submitters: &[PartyId], seed: Seed, commands: &[Command],
+        packages: BTreeMap<String, altcanton_model::PackageId>, named: Option<&DomainId>, ledger_time: i64)
+        -> Result<(altcanton_model::transaction::Transaction, DomainId), Status>
     {
-        let act_as = submitters.clone();
         // The interpreter awaits: a guest's `fetch` reads the store through
-        // `Neo4jReader`, and this worker serves other requests while it waits.
-        let reader = Arc::new(Neo4jReader::new(Arc::new(self.store.clone())));
+        // `StoreReader`, and this worker serves other requests while it waits.
+        let reader = Arc::new(StoreReader::new(Arc::new(self.store.clone())));
         let interp = Interpreter::new(self.components.clone())
             .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
-            .with_reader(reader);
-        let txn = interp.run_commands(submitters, seed, &commands).await.map_err(status_of)?;
-
-        // §8's third step: build the index this decomposition needs.
-        let index = crate::request::contract_index(&self.store, &txn)
-            .await
-            .map_err(|e| Status::failed_precondition(format!("{e}")))?;
+            .with_reader(reader)
+            .with_packages(packages)
+            .with_ledger_time(ledger_time);
+        let txn = interp.run_commands(submitters.to_vec(), seed, commands).await.map_err(status_of)?;
         // Piece 2a: the domain every input sits on is where this request orders.
         let inputs = crate::request::input_domains(&self.store, &txn)
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
-        let domain = route_of(&inputs, named.as_ref(), &self.routes)?;
+        let domain = route_of(&inputs, named, &self.routes)?;
+        Ok((txn, domain))
+    }
+
+    /// §8's first four steps: interpret, index, route, decompose. Nothing is
+    /// ordered, and the root hash is the one the request will carry.
+    async fn prepare(&self, change: crate::dedup::ChangeId,
+        (submitters, seed, commands): (Vec<PartyId>, Seed, Vec<Command>),
+        named: Option<DomainId>) -> Result<Prepared, Status>
+    {
+        let act_as = submitters.clone();
+        // The client's seed is mixed in, never trusted: this participant draws its
+        // own entropy per request, so a reused or guessable seed still gives fresh,
+        // blinded contract ids (`derive_transaction_seed` names Canton's source).
+        let mut entropy = [0u8; 32];
+        getrandom::fill(&mut entropy)
+            .map_err(|e| Status::unavailable(format!("no randomness for the transaction seed: {e}")))?;
+        let seed = altcanton_model::ids::derive_transaction_seed(&seed, &self.id, &entropy);
+
+        // Code identity C4(b): a new create runs the build this node vetted last for its
+        // module, on the domain the request orders on, which every recipient reads at the
+        // request's sequence. **The domain follows the inputs, which only interpretation
+        // finds**, so the first pass guesses it (the named domain, or the only one) and a
+        // second runs if the inputs route elsewhere. Inputs run their recorded packages,
+        // so the second pass routes the same way unless a new contract's code chose them.
+        let vetted = |d: &DomainId| self.topologies.snapshot(d).vetted_modules(&self.id, LATEST);
+        let guess = named.clone()
+            .or_else(|| (self.routes.len() == 1).then(|| self.routes.keys().next().expect("one route").clone()));
+        //
+        // The ledger time design, L2: each pass runs at a provisional ledger time, the
+        // guessed domain's current time, or this node's clock when there is no guess.
+        let (mut txn, domain, mut ledger_time) = match guess {
+            Some(guess) => {
+                // One pass when the inputs route where the guess said, a second when they
+                // route elsewhere.
+                let mut packages = vetted(&guess);
+                let ledger_time = self.domain_time(&guess).await?;
+                let mut passes = 0;
+                loop {
+                    passes += 1;
+                    let (txn, domain) = self.interpret(&submitters, seed, &commands, packages.clone(),
+                        named.as_ref(), ledger_time).await?;
+                    let resolved = vetted(&domain);
+                    if resolved == packages { break (txn, domain, ledger_time); }
+                    if passes == 2 {
+                        return Err(Status::failed_precondition(format!(
+                            "the request's inputs route it to {domain} only under another domain's \
+                             vettings; name the domain")));
+                    }
+                    packages = resolved;
+                }
+            }
+            // **Several domains and none named: try each domain's vettings**, and keep the
+            // first interpretation whose inputs route to that same domain. A first pass under
+            // the configured components cannot serve, because a module with several builds
+            // loaded has no configured build (found by independent review).
+            None => {
+                let mut found = None;
+                let mut last = None;
+                for d in self.routes.keys() {
+                    // A domain whose time cannot be read is skipped like one whose
+                    // interpretation fails, so one unreachable domain does not refuse a
+                    // request another would carry (found by independent review).
+                    let ledger_time = match self.domain_time(d).await {
+                        Ok(t) => t,
+                        Err(e) => { last = Some(e); continue; }
+                    };
+                    match self.interpret(&submitters, seed, &commands, vetted(d), named.as_ref(), ledger_time).await {
+                        Ok((txn, domain)) if &domain == d => { found = Some((txn, domain, ledger_time)); break; }
+                        Ok(_) => {}
+                        Err(e) => last = Some(e),
+                    }
+                }
+                match (found, last) {
+                    (Some(found), _) => found,
+                    (None, Some(e)) => return Err(e),
+                    (None, None) => return Err(Status::failed_precondition(
+                        "the request's inputs route it under no domain's vettings to that domain; name the domain")),
+                }
+            }
+        };
+        // The ledger time design, L2: the routed domain's time settles the provisional one.
+        // It stands within half the tolerance; otherwise the request runs again at the
+        // domain's time, because the time may change what the contracts do and, from T3,
+        // every contract id.
+        let mut attempts = 1;
+        loop {
+            let now = self.domain_time(&domain).await?;
+            let tolerance = self.topologies.snapshot(&domain).ledger_time_tolerance(LATEST);
+            if provisional_time_stands(ledger_time, now, tolerance) { break; }
+            if attempts >= LEDGER_TIME_ATTEMPTS {
+                return Err(Status::unavailable(format!(
+                    "domain {domain}'s time stayed more than half the tolerance from the ledger time \
+                     over {LEDGER_TIME_ATTEMPTS} settling interpretations; submit the request again")));
+            }
+            attempts += 1;
+            tracing::info!(node = %self.id, %domain, provisional = ledger_time, domain_time = now,
+                "the routed domain's time is far from the provisional ledger time; interpreting again");
+            ledger_time = now;
+            let (again, routed) = self.interpret(&submitters, seed, &commands, vetted(&domain),
+                named.as_ref(), ledger_time).await?;
+            if routed != domain {
+                return Err(Status::failed_precondition(format!(
+                    "at the ledger time of domain {domain} the request's inputs route it to {routed}; \
+                     name the domain")));
+            }
+            txn = again;
+        }
         hosted_on(&self.id, &domain, &self.topologies, &act_as)?;
+        // §8's third step: build the index this decomposition needs.
+        let index = crate::request::contract_index(&self.store, &txn)
+            .await
+            .map_err(|e| Status::failed_precondition(format!("{e}")))?;
         let views = altcanton_validation::decompose(&txn, &index)
             .map_err(|e| Status::failed_precondition(format!("cannot decompose: {e}")))?;
+        // Code identity C5: the check every recipient runs, here before ordering, as
+        // Canton's submitter refuses with `PackageNotVettedByRecipients`. At this node's
+        // applied head, so a vetting ordered since can still change the recipients' answer.
+        let topology = self.topologies.snapshot(&domain);
+        for top in &views {
+            for v in crate::confirm::views_in_order(top) {
+                let sub = v.subtree()
+                    .map_err(|e| Status::internal(format!("a view this node decomposed does not reassemble: {e:?}")))?;
+                altcanton_validation::check_view_vetting(v, &sub, &topology, LATEST)
+                    .map_err(|r| Status::failed_precondition(format!("not every recipient will run this code: {}",
+                        r.detail)))?;
+            }
+        }
         // Piece 4, N6: one nullifier per contract the transaction consumes, so
         // the ordering authority refuses a second request on the same contract.
         let nullifiers = crate::request::consumed_nullifiers(&self.store, &txn, &domain)
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
-        let root_hash = altcanton_validation::informee_tree(&views, &txn.submitters).root_hash;
-        Ok(Prepared { domain, root_hash, views, submitters: txn.submitters, nullifiers })
+        let root_hash = altcanton_validation::informee_tree(&views, &txn.submitters, ledger_time).root_hash;
+        Ok(Prepared { change, request: None, domain, root_hash, ledger_time, views, submitters: txn.submitters,
+            nullifiers })
+    }
+
+    /// `domain`'s current time, read fresh from its orderer (the ledger time
+    /// design, L2). A domain this node cannot read refuses the request before
+    /// anything is ordered.
+    async fn domain_time(&self, domain: &DomainId) -> Result<i64, Status> {
+        let route = self.routes.get(domain).ok_or_else(|| Status::failed_precondition(format!(
+            "this participant does not order on domain {domain}")))?;
+        route.orderer.domain_time().await.map_err(|e| Status::unavailable(format!(
+            "cannot read domain {domain}'s time: {e}")))
     }
 
     /// The prepared request's external submitters and their keys, on its domain
@@ -606,7 +812,8 @@ where
     /// node's own outcome. `party_signatures` ride on every view envelope.
     async fn order_prepared(&self, p: Prepared,
         party_signatures: &[(PartyId, altcanton_validation::signature::Signature)],
-        sequenced_at: &std::sync::Mutex<Option<u64>>) -> Result<SubmitCommandsResponse, Status>
+        sequenced_at: &std::sync::Mutex<Option<u64>>,
+        pending: &mut crate::dedup::Pending<'_>) -> Result<SubmitCommandsResponse, Status>
     {
         let route = &self.routes[&p.domain];
         // §8's fourth step. A party the map cannot place is a local rejection,
@@ -614,6 +821,7 @@ where
         let (root_hash, envelopes) = crate::request::confirmation_request_signed(
             &p.views,
             &p.submitters,
+            p.ledger_time,
             &self.topologies.snapshot(&p.domain),
             LATEST,
             &route.mediator,
@@ -630,7 +838,14 @@ where
         // `Sender::subscribe` does, so this request sees no earlier outcome.
         let mut rx = self.outcomes.resubscribe();
         let item = OrderItem { sender: self.id.clone(), envelopes, nullifiers: p.nullifiers, release: None };
-        let sequence = route.orderer.order(item).await.map_err(order_status)?;
+        pending.ordering();
+        let sequence = match route.orderer.order(item).await {
+            Ok(sequence) => sequence,
+            Err(e) => {
+                if !may_have_landed(&e) { pending.not_ordered(); }
+                return Err(order_status(e));
+            }
+        };
         tracing::Span::current().record("seq", sequence);
         *sequenced_at.lock().expect("not poisoned: nothing panics holding it") = Some(sequence);
         tracing::info!(node = %self.id, domain = %p.domain, seq = sequence, root_hash = %root_hash, "submitted");
@@ -640,18 +855,29 @@ where
 
     /// `Prepare` (K5): the request kept, and what its wallet signs over.
     async fn prepare_inner(&self, mut request: SubmitCommandsRequest) -> Result<PrepareResponse, Status> {
+        let original = request.clone();
         let named = request.domain.take();
+        let change = change_of(&request)?;
+        // A change already accepted, or in flight, is refused before any work.
+        self.dedup.check(&change).await?;
+        self.forget_stale_prepared(&change).await?;
+        // A change already prepared answers with what was prepared, so a wallet
+        // that asks again signs the same root hash, and the table gains no entry.
+        if let Some(answer) = self.already_prepared(&change, &original) {
+            return answer;
+        }
         let hosted_parties = self.topologies.hosted_anywhere(&self.id);
         let hosted: Vec<&str> = hosted_parties.iter().map(|p| p.0.as_str()).collect();
         let validated = validate_request(request, &hosted)?;
         let named = named_domain(named, &self.routes)?;
-        let p = self.prepare(validated, named).await?;
-        let response = PrepareResponse {
-            root_hash: p.root_hash.0.to_vec(),
-            domain: p.domain.as_str().to_string(),
-            submitters: p.submitters.iter().map(|s| s.0.clone()).collect(),
-            views: p.views.iter().map(altcanton_proto::confirmation::encode_full_view).collect(),
-        };
+        let mut p = self.prepare(change, validated, named).await?;
+        p.request = Some(original.clone());
+        let response = prepare_response(&p);
+        // Another `Prepare` of this change may have finished while this one ran;
+        // the first one's answer stands, so both callers sign one root hash.
+        if let Some(answer) = self.already_prepared(&p.change, &original) {
+            return answer;
+        }
         let mut prepared = self.prepared.lock().expect("not poisoned");
         if prepared.len() >= PREPARED_CAPACITY {
             return Err(Status::resource_exhausted(format!(
@@ -661,6 +887,47 @@ where
             external = self.external(&p).len(), "prepared");
         prepared.insert((p.domain.clone(), p.root_hash), p);
         Ok(response)
+    }
+
+    /// The ledger time design, L2 and L5. A prepared request whose ledger time its domain
+    /// has left more than half the tolerance behind would soon be rejected by every
+    /// confirmer, so it is dropped, and a repeated `Prepare` of its change prepares it
+    /// again at the domain's time rather than answer with a doomed one (found by
+    /// independent review). An `Execute` of the dropped root fails as not prepared.
+    async fn forget_stale_prepared(&self, change: &crate::dedup::ChangeId) -> Result<(), Status> {
+        let held = {
+            let prepared = self.prepared.lock().expect("not poisoned");
+            prepared.iter().find(|(_, p)| &p.change == change)
+                .map(|(key, p)| (key.clone(), p.ledger_time))
+        };
+        let Some((key, ledger_time)) = held else { return Ok(()) };
+        let now = self.domain_time(&key.0).await?;
+        let tolerance = self.topologies.snapshot(&key.0).ledger_time_tolerance(LATEST);
+        if !provisional_time_stands(ledger_time, now, tolerance) {
+            let mut prepared = self.prepared.lock().expect("not poisoned");
+            if prepared.get(&key).is_some_and(|p| p.ledger_time == ledger_time) {
+                prepared.remove(&key);
+                tracing::info!(node = %self.id, domain = %key.0, root_hash = %key.1, ledger_time,
+                    domain_time = now, "a prepared request's ledger time went stale; preparing it again");
+            }
+        }
+        Ok(())
+    }
+
+    /// The answer to a `Prepare` of a change already prepared: what was prepared,
+    /// if the request asks for the same thing, and a refusal if it does not.
+    fn already_prepared(&self, change: &crate::dedup::ChangeId, request: &SubmitCommandsRequest)
+        -> Option<Result<PrepareResponse, Status>>
+    {
+        let prepared = self.prepared.lock().expect("not poisoned");
+        let p = prepared.values().find(|p| &p.change == change)?;
+        Some(if p.request.as_ref() == Some(request) {
+            Ok(prepare_response(p))
+        } else {
+            Err(Status::already_exists(format!(
+                "command {} is already prepared with another request: execute that one, or use \
+                 another command id", change.command_id)))
+        })
     }
 
     /// `Execute` (K5): a prepared request, signed by every external submitter
@@ -696,7 +963,25 @@ where
             return Err(Status::invalid_argument(why));
         }
         let sequenced_at = std::sync::Mutex::new(None::<u64>);
-        self.order_prepared(p, &signatures, &sequenced_at).await
+        let mut pending = match self.dedup.begin(&p.change, &sequenced_at).await {
+            Ok(pending) => pending,
+            Err(refused) => {
+                // In flight elsewhere: the client may execute again once that
+                // one answers. A duplicate can never be executed, so it goes.
+                if refused.code() == tonic::Code::Aborted {
+                    self.prepared.lock().expect("not poisoned").insert((domain, root_hash), p);
+                }
+                return Err(refused);
+            }
+        };
+        if let Err(e) = pending.record(&p.domain, &p.root_hash).await {
+            // Nothing was ordered, so the client may execute again.
+            self.prepared.lock().expect("not poisoned").insert((domain, root_hash), p);
+            return Err(e);
+        }
+        let response = self.order_prepared(p, &signatures, &sequenced_at, &mut pending).await?;
+        settle(pending, &response).await;
+        Ok(response)
     }
 }
 
@@ -820,7 +1105,8 @@ where
             // `status_of` maps `ExErr::Reject` to `InvalidArgument`, the same code a
             // malformed request carries, and the interpreter raises `Reject` for a
             // guest that fails a precondition or returns a bad result.
-            let validated = validate_request(request, &hosted)
+            let validated = change_of(&request)
+                .and_then(|change| Ok((change, validate_request(request, &hosted)?)))
                 .and_then(|v| Ok((v, named_domain(named, &self.routes)?)));
             let from_client = validated.is_err();
             // The sequence, once one exists. `request failed` carries it as a field
@@ -836,8 +1122,10 @@ where
 
             // Annotated: the `?`s inside leave the error type unconstrained.
             let result: Result<Response<SubmitCommandsResponse>, Status> = async {
-            let (validated, named) = validated?;
-            let prepared = self.prepare(validated, named).await?;
+            let ((change, validated), named) = validated?;
+            // In flight from here until this request has its answer.
+            let mut pending = self.dedup.begin(&change, &sequenced_at).await?;
+            let prepared = self.prepare(change, validated, named).await?;
             // Piece 5-3 (K5): an external submitter's key never reaches this node,
             // so its request goes through Prepare and Execute, where its wallet signs.
             if let Some(party) = self.external(&prepared).first() {
@@ -845,7 +1133,10 @@ where
                     "party {} is external on domain {}: submit through Prepare and Execute, where its own \
                      key signs", party.0 .0, prepared.domain)));
             }
-            self.order_prepared(prepared, &[], &sequenced_at).await.map(Response::new)
+            pending.record(&prepared.domain, &prepared.root_hash).await?;
+            let response = self.order_prepared(prepared, &[], &sequenced_at, &mut pending).await?;
+            settle(pending, &response).await;
+            Ok(Response::new(response))
             }
             .await;
             // Four faults end this path, and each one is a `Status`: a request that
@@ -911,6 +1202,14 @@ where
     }
 }
 
+/// Whether an order that failed may still have been ordered. A call that timed
+/// out, a transport failure and a chain send left unresolved may all have
+/// landed; every other error says nothing was ordered.
+fn may_have_landed(e: &OrderError) -> bool {
+    matches!(e, OrderError::Rpc(_) | OrderError::Unresolved { .. } | OrderError::NoReturnData { .. }
+        | OrderError::SequencerStopped)
+}
+
 /// A refused order, as the client sees it. **A conflict is `ABORTED` and its
 /// message starts with §7.2's `conflict` code** (N4): the request lost a race to
 /// another in flight, and nothing was ordered, so the client may retry once that
@@ -925,6 +1224,46 @@ fn order_status(e: OrderError) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A provisional ledger time stands within half the tolerance of the domain's time,
+    /// inclusive on both sides, so the recipients' full-tolerance check keeps a margin of
+    /// half the tolerance for the time ordering takes. Saturation keeps an extreme
+    /// domain time from wrapping.
+    #[test]
+    fn a_provisional_time_stands_within_half_the_tolerance() {
+        let (now, tol) = (1_000_000_000, 60_000_000);
+        for t in [now - 30_000_000, now, now + 30_000_000] {
+            assert!(provisional_time_stands(t, now, tol), "{t}");
+        }
+        for t in [now - 30_000_001, now + 30_000_001] {
+            assert!(!provisional_time_stands(t, now, tol), "{t}");
+        }
+        assert!(provisional_time_stands(i64::MAX, i64::MAX, tol));
+        assert!(provisional_time_stands(i64::MIN, i64::MIN, tol));
+    }
+
+    /// Only a rejection frees a change. `Skipped` is a request the network
+    /// approved and this node wrote nothing of, so it may have committed.
+    #[test]
+    fn only_a_rejection_frees_a_change() {
+        assert_eq!(ending_of(Outcome::Applied as i32), Ending::Accepted);
+        assert_eq!(ending_of(Outcome::PartiallyApplied as i32), Ending::Accepted);
+        assert_eq!(ending_of(Outcome::Rejected as i32), Ending::Rejected);
+        assert_eq!(ending_of(Outcome::Skipped as i32), Ending::Unknown);
+        assert_eq!(ending_of(Outcome::Unspecified as i32), Ending::Unknown);
+    }
+
+    /// An order error that may hide a landed order keeps the change refused;
+    /// one that says nothing was ordered frees it.
+    #[test]
+    fn only_an_ambiguous_order_error_may_have_landed() {
+        assert!(may_have_landed(&OrderError::Rpc(Status::deadline_exceeded("timed out"))));
+        assert!(may_have_landed(&OrderError::Unresolved { signature: None }));
+        assert!(may_have_landed(&OrderError::SequencerStopped));
+        assert!(!may_have_landed(&OrderError::Conflict { nullifier: Hash([0; 32]) }));
+        assert!(!may_have_landed(&OrderError::Expired { signature: "s".into() }));
+        assert!(!may_have_landed(&OrderError::NotAMember("p1".into())));
+    }
     use altcanton_validation::{ReasonCode, ViewRejection};
     use tokio::sync::broadcast;
 

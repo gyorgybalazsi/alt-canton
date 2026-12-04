@@ -3,7 +3,7 @@ use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_proto::codec::{decode_bytes, encode_bytes, CodecError};
 use altcanton_proto::transaction as pb;
 use altcanton_model::fm;
-use altcanton_model::fieldmap::Scalar;
+use altcanton_model::value::{Value, ValueError};
 use prost::Message;
 
 #[test]
@@ -12,7 +12,7 @@ fn round_trip_every_scalar_kind_and_consequences() {
         seed: Seed([7u8; 32]),
         submitters: vec![PartyId("alice".into())],
         roots: vec![
-            Action::Create(Create {
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("c0".into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("alice".into())),
@@ -42,7 +42,7 @@ fn empty_args_round_trip() {
     let t = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
@@ -81,45 +81,6 @@ fn action_without_a_kind_is_an_error() {
 }
 
 #[test]
-fn field_entry_without_a_value_is_an_error() {
-    let bad = pb::Transaction {
-        seed: vec![0u8; 32],
-        submitters: vec![],
-        roots: vec![pb::Action {
-            kind: Some(pb::action::Kind::Create(pb::Create {
-                contract_id: "c0".into(),
-                code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
-                signatories: vec!["alice".into()],
-                observers: vec![],
-                arguments: vec![pb::FieldEntry { key: "amount".into(), value: None }],
-            })),
-        }],
-    };
-    assert!(matches!(decode_bytes(&bad.encode_to_vec()), Err(CodecError::MissingField("FieldEntry.value"))));
-}
-
-#[test]
-fn value_without_a_variant_is_an_error() {
-    let bad = pb::Transaction {
-        seed: vec![0u8; 32],
-        submitters: vec![],
-        roots: vec![pb::Action {
-            kind: Some(pb::action::Kind::Create(pb::Create {
-                contract_id: "c0".into(),
-                code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
-                signatories: vec!["alice".into()],
-                observers: vec![],
-                arguments: vec![pb::FieldEntry {
-                    key: "amount".into(),
-                    value: Some(pb::Value { v: None }),
-                }],
-            })),
-        }],
-    };
-    assert!(matches!(decode_bytes(&bad.encode_to_vec()), Err(CodecError::MissingField("Value.v"))));
-}
-
-#[test]
 fn truncated_bytes_are_a_decode_error() {
     assert!(matches!(decode_bytes(&[0xff, 0xff, 0xff]), Err(CodecError::Decode(_))));
 }
@@ -132,102 +93,138 @@ fn a_timestamp_stays_a_timestamp_and_does_not_arrive_as_an_int() {
     let t = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
             observers: vec![],
-            arguments: fm!{"at" => Scalar::Timestamp(1_700_000_000_000_000), "n" => 1i64},
+            arguments: fm!{"at" => Value::Timestamp(1_700_000_000_000_000), "n" => 1i64},
         })],
     };
     let back = decode_bytes(&encode_bytes(&t)).unwrap();
     let Action::Create(c) = &back.roots[0] else { panic!("expected a create") };
-    assert_eq!(c.arguments.0.get("at"), Some(&Scalar::Timestamp(1_700_000_000_000_000)));
-    assert_eq!(c.arguments.0.get("n"), Some(&Scalar::Int(1)));
+    assert_eq!(c.arguments.0.get("at"), Some(&Value::Timestamp(1_700_000_000_000_000)));
+    assert_eq!(c.arguments.0.get("n"), Some(&Value::Int64(1)));
     assert_eq!(back, t);
 }
 
-// A guest's leaves are checked in `altcanton_execution::wire`. A peer's arrive through the
-// codec, and were checked nowhere until these two.
+// A peer's payload arrives as canonical bytes, and the codec runs the strict decoder over
+// them (`altcanton_model::value`), so it meets every rule a guest's payload does. The
+// decoder's own tests cover each rule; these show the codec runs it, on both payload fields.
 
-/// An empty field name reaches Neo4j as a property name, and it answers
-/// `Neo.ClientError.Schema.TokenNameError`. That is a store error, and a store error stops
-/// the node — so one peer could halt every participant with one nameless field.
-#[test]
-fn an_empty_payload_field_name_is_rejected_on_decode() {
-    let p = pb::Transaction {
+/// A wire create whose payload field holds `arguments`.
+fn create_with(arguments: Vec<u8>) -> pb::Transaction {
+    pb::Transaction {
         seed: vec![0u8; 32],
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
                 signatories: vec!["alice".to_string()],
                 observers: vec![],
-                arguments: vec![pb::FieldEntry {
-                    key: String::new(),
-                    value: Some(pb::Value { v: Some(pb::value::V::Int(1)) }),
-                }],
+                arguments,
             })),
         }],
-    };
+    }
+}
+
+/// A wire exercise whose payload field holds `argument`.
+fn exercise_with(argument: Vec<u8>) -> pb::Transaction {
+    pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Exercise(pb::Exercise {
+                target: "c0".into(),
+                choice: "Go".into(),
+                actors: vec!["alice".to_string()],
+                choice_observers: vec![],
+                consuming: true,
+                consequences: vec![],
+                argument,
+            })),
+        }],
+    }
+}
+
+/// A dropped payload field decodes as empty bytes, and empty bytes are no payload: even
+/// an empty one holds its 4-byte count. So the field defends itself, as `hash_of` does.
+#[test]
+fn a_dropped_payload_field_is_rejected_rather_than_read_as_empty() {
     assert_eq!(
-        decode_bytes(&p.encode_to_vec()),
-        Err(CodecError::BadFieldName(String::new())),
+        decode_bytes(&create_with(vec![]).encode_to_vec()),
+        Err(CodecError::BadPayload { field: "Create.arguments", error: ValueError::Truncated }),
+    );
+    assert_eq!(
+        decode_bytes(&exercise_with(vec![]).encode_to_vec()),
+        Err(CodecError::BadPayload { field: "Exercise.argument", error: ValueError::Truncated }),
     );
 }
 
-/// A repeated name silently overwrote, because the field map is a `BTreeMap`. The decoded
-/// payload then held fewer fields than the message listed, and nothing said so.
+/// A repeated name would silently overwrite, because the field map is a `BTreeMap`, and an
+/// empty one is no identifier. The strict decoder refuses both, and keys out of order.
 #[test]
-fn a_repeated_payload_field_name_is_rejected_rather_than_overwriting() {
-    let entry = |k: &str, n: i64| pb::FieldEntry {
-        key: k.into(),
-        value: Some(pb::Value { v: Some(pb::value::V::Int(n)) }),
+fn a_peers_malformed_payload_is_rejected_on_decode() {
+    let unit = |name: &str| {
+        let mut b = (name.len() as u32).to_be_bytes().to_vec();
+        b.extend(name.as_bytes());
+        b.push(0x06);
+        b
     };
-    let p = pb::Transaction {
-        seed: vec![0u8; 32],
-        submitters: vec!["alice".to_string()],
-        roots: vec![pb::Action {
-            kind: Some(pb::action::Kind::Create(pb::Create {
-                contract_id: "c0".into(),
-                code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
-                signatories: vec!["alice".to_string()],
-                observers: vec![],
-                arguments: vec![entry("a", 1), entry("a", 2)],
-            })),
-        }],
+    let payload = |names: &[&str]| {
+        let mut b = (names.len() as u32).to_be_bytes().to_vec();
+        for n in names { b.extend(unit(n)); }
+        b
     };
-    assert_eq!(
-        decode_bytes(&p.encode_to_vec()),
-        Err(CodecError::BadFieldName("a".into())),
-    );
+    let bad = |names: &[&str]| match decode_bytes(&create_with(payload(names)).encode_to_vec()) {
+        Err(CodecError::BadPayload { field: "Create.arguments", error }) => error,
+        other => panic!("{names:?}: {other:?}"),
+    };
+    assert_eq!(bad(&["a", "a"]), ValueError::Duplicate("payload"));
+    assert_eq!(bad(&["b", "a"]), ValueError::Unsorted("payload"));
+    assert_eq!(bad(&[""]), ValueError::BadName(String::new()));
+    assert_eq!(bad(&["a.b"]), ValueError::BadName("a.b".into()));
+    // The control: two distinct names in order decode. Without it a codec that rejected
+    // every payload would read the same.
+    let ok = decode_bytes(&create_with(payload(&["a", "b"])).encode_to_vec()).unwrap();
+    let Action::Create(c) = &ok.roots[0] else { panic!("expected a create") };
+    assert_eq!(c.arguments, fm!{"a" => Value::Unit, "b" => Value::Unit});
 }
 
-/// The control for both: two distinct, non-empty names decode. Without it a check that
-/// rejected every payload would read the same.
+/// Every kind crosses the wire unchanged, nested, in both payload fields.
 #[test]
-fn two_distinct_field_names_still_decode() {
-    let entry = |k: &str, n: i64| pb::FieldEntry {
-        key: k.into(),
-        value: Some(pb::Value { v: Some(pb::value::V::Int(n)) }),
+fn a_nested_payload_round_trips_through_the_wire() {
+    let record = Value::Record(std::collections::BTreeMap::from([
+        ("owner".to_string(), Value::Party("alice::12".into())),
+        ("price".to_string(), Value::Numeric(altcanton_model::Numeric::new(12_345, 2).unwrap())),
+        ("tags".to_string(), Value::TextMap(std::collections::BTreeMap::from([
+            ("k".to_string(), Value::Optional(Some(Box::new(Value::Date(19_000))))),
+        ]))),
+    ]));
+    let args = fm!{
+        "order" => record,
+        "side" => Value::Enum("Buy".into()),
+        "fill" => Value::Variant("Partial".into(), Box::new(Value::Int64(3))),
+        "book" => Value::gen_map(vec![(Value::ContractId("00ab".into()), Value::Unit)]).unwrap(),
     };
-    let p = pb::Transaction {
-        seed: vec![0u8; 32],
-        submitters: vec!["alice".to_string()],
-        roots: vec![pb::Action {
-            kind: Some(pb::action::Kind::Create(pb::Create {
-                contract_id: "c0".into(),
-                code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
-                signatories: vec!["alice".to_string()],
-                observers: vec![],
-                arguments: vec![entry("a", 1), entry("b", 2)],
-            })),
-        }],
+    let t = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+            contract_id: ContractId("c0".into()),
+            code_ref: CodeRef::new("m", "T"),
+            signatories: NonEmpty::one(PartyId("alice".into())),
+            observers: vec![],
+            arguments: args.clone(),
+        })],
     };
+    assert_eq!(decode_bytes(&encode_bytes(&t)).unwrap(), t);
+    let p = exercise_with(altcanton_proto::codec::args_to_bytes(&args));
     let back = decode_bytes(&p.encode_to_vec()).unwrap();
-    let Action::Create(c) = &back.roots[0] else { panic!("expected a create") };
-    assert_eq!(c.arguments, fm!{"a" => 1i64, "b" => 2i64});
+    let Action::Exercise(e) = &back.roots[0] else { panic!("expected an exercise") };
+    assert_eq!(e.argument, args);
 }
 
 #[test]
@@ -240,11 +237,12 @@ fn a_create_with_no_signatory_is_rejected_on_decode() {
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: "mod".into(), name: "Iou".into() }),
                 signatories: vec![],            // the fault under test
                 observers: vec![],
-                arguments: vec![],
+                arguments: vec![0, 0, 0, 0], // an empty payload: its count, zero
             })),
         }],
     };
@@ -272,7 +270,7 @@ fn an_exercise_with_no_actor_is_rejected_on_decode() {
                 choice: "Do".into(),
                 actors: vec![],            // the fault under test
                 choice_observers: vec![],
-                argument: vec![],
+                argument: vec![0, 0, 0, 0], // an empty payload: its count, zero
                 consuming: false,
                 consequences: vec![],
             })),
@@ -314,11 +312,12 @@ fn decode_reads_the_module_from_the_module_field() {
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
                 signatories: vec!["alice".to_string()],
                 observers: vec![],
-                arguments: vec![],
+                arguments: vec![0, 0, 0, 0], // an empty payload: its count, zero
             })),
         }],
     };
@@ -333,7 +332,7 @@ fn encode_writes_the_module_to_the_module_field() {
     let t = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
@@ -357,11 +356,12 @@ fn a_create_with_no_code_ref_is_rejected_on_decode() {
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: None,                 // the fault under test
                 signatories: vec!["alice".to_string()],
                 observers: vec![],
-                arguments: vec![],
+                arguments: vec![0, 0, 0, 0], // an empty payload: its count, zero
             })),
         }],
     };
@@ -384,15 +384,41 @@ fn an_empty_module_and_name_decode_successfully() {
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
             kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: String::new(), name: String::new() }),
                 signatories: vec!["alice".to_string()],
                 observers: vec![],
-                arguments: vec![],
+                arguments: vec![0, 0, 0, 0], // an empty payload: its count, zero
             })),
         }],
     };
     let model = altcanton_proto::codec::decode(&p).unwrap();
     let Action::Create(c) = &model.roots[0] else { panic!("expected a create") };
     assert_eq!(c.code_ref, CodeRef::new("", ""));
+}
+
+/// A create names its package in exactly 32 bytes. An unset field is 0 bytes, and
+/// decoding refuses it rather than recording a create under no build.
+#[test]
+fn a_create_with_no_package_is_rejected_on_decode() {
+    let p = pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action {
+            kind: Some(pb::action::Kind::Create(pb::Create {
+                package: vec![],                // the fault under test
+                contract_id: "c0".into(),
+                code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
+                signatories: vec!["alice".to_string()],
+                observers: vec![],
+                arguments: vec![0, 0, 0, 0], // an empty payload: its count, zero
+            })),
+        }],
+    };
+    let err = altcanton_proto::codec::decode(&p).unwrap_err();
+    assert!(
+        matches!(err, CodecError::BadLength { field: "Create.package", len: 0 }),
+        "expected BadLength(Create.package, 0), got {err:?}"
+    );
 }

@@ -9,7 +9,7 @@
 //! altcanton-wallet reassign <participant-url> <keypair-file> <name> <contract-id> <target-domain>
 //! ```
 //!
-//! `cargo xtask party` runs it, and adds `register`. A keypair file is a Solana CLI keypair file.
+//! `just party` runs it, and adds `register`. A keypair file is a Solana CLI keypair file.
 //! `<name>` is the party's plain name, completed to `name::fingerprint` with the file's key (K12).
 //! A field value that parses as an integer is an `int`, `true` and `false` are a `bool`, and
 //! anything else is a `str`.
@@ -93,16 +93,18 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
             let party = party_of(name, &keypair);
             let key = SigningKey::from_bytes(keypair.secret_bytes());
             let request = SubmitCommandsRequest {
+                // A new change on every call: this command is one submission, never a resend.
+                command_id: altcanton_participant::dedup::fresh_command_id(),
                 act_as: vec![party.0.clone()],
-                // Random, so two submissions of one command create two contracts.
+                // The participant mixes this with its own entropy.
                 seed: Keypair::new().secret_bytes().to_vec(),
                 commands: vec![command_of(rest)?],
                 domain: None,
             };
             let mut client = SubmissionClient::connect(url.clone()).await?;
             let (reviewed, response) = wallet::submit(&mut client, request, &party, &key).await?;
-            println!("prepared on domain {}, root hash {} (recomputed from {} views)",
-                reviewed.domain, reviewed.root_hash, reviewed.views.len());
+            println!("prepared on domain {}, root hash {} (recomputed from {} views), ledger time {} µs",
+                reviewed.domain, reviewed.root_hash, reviewed.views.len(), reviewed.ledger_time);
             for line in wallet::summary(&reviewed) {
                 println!("  {line}");
             }

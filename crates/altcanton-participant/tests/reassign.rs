@@ -20,7 +20,8 @@ use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_validation::ContractStatus;
 use altcanton_view::ParticipantStore;
 use std::collections::BTreeMap;
-use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
+use altcanton_store::testing::{strings, TestServer};
+use altcanton_store::StoreConfig;
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tokio_stream::StreamExt;
@@ -57,18 +58,18 @@ async fn start_domain(domain: &str, mediator: &str, map: &Topology) -> String {
 
 /// alice-node on domains `a` and `b`, whose party maps are the two given, with
 /// its submission service. Returns the store and a client of the service.
-async fn start_node(uri: &str, map_a: &str, map_b: &str)
+async fn start_node(uri: &StoreConfig, map_a: &str, map_b: &str)
     -> (ParticipantStore, SubmissionClient<Channel>)
 {
-    let keyed = |m: &str| altcanton_validation::testing::keyed(Topology::parse(m).unwrap());
-    start_node_with(uri, keyed(map_a), keyed(map_b)).await
+    let keyed = |m: &str| altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse(m).unwrap()));
+    start_node_with(uri, altcanton_execution::testing::vet_fixtures(keyed(map_a)), altcanton_execution::testing::vet_fixtures(keyed(map_b))).await
 }
 
 /// [`start_node`], with each domain's map given whole.
-async fn start_node_with(uri: &str, map_a: Topology, map_b: Topology)
+async fn start_node_with(uri: &StoreConfig, map_a: Topology, map_b: Topology)
     -> (ParticipantStore, SubmissionClient<Channel>)
 {
-    let store = ParticipantStore::connect(NODE, uri, "neo4j", "password").await.unwrap();
+    let store = ParticipantStore::connect(NODE, uri).await.unwrap();
     store.bootstrap().await.unwrap();
     let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
     let mut streams = Vec::new();
@@ -122,6 +123,7 @@ async fn submit(client: &mut SubmissionClient<Channel>, domain: Option<&str>, se
     command: Command) -> altcanton_proto::participant::SubmitCommandsResponse
 {
     client.submit_commands(SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: domain.map(String::from),
         act_as: vec!["alice".into()],
         seed: vec![seed; 32],
@@ -131,24 +133,23 @@ async fn submit(client: &mut SubmissionClient<Channel>, domain: Option<&str>, se
 
 /// The one contract this node's store holds.
 async fn only_contract(store: &ParticipantStore) -> altcanton_model::ContractId {
-    let mut rows = store.inner.graph.execute(neo4rs::query(
-        "MATCH (c:Created) RETURN c.contract_id AS id")).await.unwrap();
-    let id: String = rows.next().await.unwrap().unwrap().get("id").unwrap();
-    assert!(rows.next().await.unwrap().is_none(), "the store holds more than one contract");
+    let ids = strings(&store.inner, "SELECT VALUE contract_id FROM created").await;
+    assert_eq!(ids.len(), 1, "the store holds one contract: {ids:?}");
+    let id = ids[0].clone();
     altcanton_model::ContractId(id)
 }
 
-async fn neo4j() -> (impl Sized, String) {
-    let c = Neo4j::default().with_password("password").start().await.unwrap();
-    let uri = format!("neo4j://127.0.0.1:{}", c.get_host_port_ipv4(7687).await.unwrap());
-    (c, uri)
+async fn surreal() -> (TestServer, StoreConfig) {
+    let server = TestServer::start().await;
+    let uri = server.database("store").await;
+    (server, uri)
 }
 
 /// Create on `a`, reassign to `b`, then exercise with no domain named: the
 /// router sends it to `b`, where the contract now sits, and `b` applies it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_contract_created_on_one_domain_is_exercised_on_the_other() {
-    let (_c, uri) = neo4j().await;
+    let (_c, uri) = surreal().await;
     let (store, mut client) = start_node(&uri, "alice=alice-node", "alice=alice-node").await;
 
     let r = submit(&mut client, Some("a"), 1, create("counter", "Counter", vec![
@@ -185,7 +186,7 @@ async fn a_contract_created_on_one_domain_is_exercised_on_the_other() {
 /// no assignment is sent.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_observer_with_no_participant_on_the_target_makes_the_signatory_abstain() {
-    let (_c, uri) = neo4j().await;
+    let (_c, uri) = surreal().await;
     let (store, mut client) = start_node(&uri,
         "alice=alice-node,bob=bob-node", "alice=alice-node").await;
 
@@ -223,7 +224,7 @@ fn carol() -> altcanton_model::PartyId {
 /// mappings fold at 0, so they take effect from 1 (T2).
 fn with_carol() -> Topology {
     use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
-    let mut t = altcanton_validation::testing::keyed(Topology::parse("alice=alice-node").unwrap());
+    let mut t = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=alice-node").unwrap()));
     for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
         Mapping::Hosting { party: carol(), participant: NODE.into() }]
     {
@@ -237,7 +238,7 @@ fn with_carol() -> Topology {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_external_party_reassigns_through_its_wallet() {
     use altcanton_participant::wallet;
-    let (_c, uri) = neo4j().await;
+    let (_c, uri) = surreal().await;
     let (store, mut client) = start_node_with(&uri, with_carol(), with_carol()).await;
     // alice orders first on each domain, so carol is hosted on both.
     for (d, seed) in [("a", 10), ("b", 11)] {
@@ -245,7 +246,7 @@ async fn an_external_party_reassigns_through_its_wallet() {
             entry("owner", tx::value::V::Str("alice".into())), entry("count", tx::value::V::Int(0))])).await;
         assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     }
-    let request = SubmitCommandsRequest { domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
+    let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(), domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
         commands: vec![create("counter", "Counter", vec![entry("owner", tx::value::V::Str(carol().0)),
             entry("count", tx::value::V::Int(0))])] };
     let (reviewed, r) = wallet::submit(&mut client, request, &carol(), &carol_key()).await.unwrap();

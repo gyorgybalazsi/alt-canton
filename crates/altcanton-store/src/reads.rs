@@ -1,8 +1,10 @@
-use crate::Neo4jStore;
+use crate::script::{self, fieldmap_from_canon, string, Row, Script};
+use crate::SurrealStore;
 use altcanton_model::{CodeRef, ContractId, DomainId, PartyId};
 use altcanton_validation::{ContractInfo, ContractStatus, LedgerStore, StoreError};
-use neo4rs::query;
 use std::collections::HashMap;
+
+fn backend(e: impl std::fmt::Display) -> StoreError { StoreError::Backend(e.to_string()) }
 
 /// A read-only snapshot of the contracts a transaction references, prefetched so
 /// the sync rule engine can run without touching the DB.
@@ -19,61 +21,59 @@ impl LedgerStore for SnapshotStore {
     }
 }
 
-impl Neo4jStore {
-    pub async fn contract_info_async(&self, id: &ContractId) -> Result<ContractInfo, StoreError> {
-        // status: active unless a CONSUMES edge points at it; Unknown if the node is absent.
-        let mut rows = self.graph.execute(query(
-            "OPTIONAL MATCH (c:Created {contract_id: $cid}) \
-             WITH c, c IS NOT NULL AS exists, \
-                  EXISTS { (c)<-[:CONSUMES]-() } AS archived \
-             OPTIONAL MATCH (c)-[:SIGNATORY]->(s:Party) \
-             OPTIONAL MATCH (c)-[:OBSERVER]->(o:Party) \
-             RETURN exists, archived, c.domain AS domain, c.reassigned_to AS reassigned_to, \
-                    coalesce(c.reassignment_counter, 0) AS counter, \
-                    collect(DISTINCT s.party_id) AS sigs, collect(DISTINCT o.party_id) AS obs"
-        ).param("cid", id.0.clone()))
-        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
+/// What both reads ask of one contract: whether it exists, whether a CONSUMES edge points
+/// at it, its parties, and the fields piece 2a and 2c keep on it.
+fn contract_query(s: &mut Script, id: &ContractId) -> usize {
+    let cid = s.bind(string(id.0.clone()));
+    let c = s.let_var(format!("type::record('created', {cid})"));
+    s.stmt(format!(
+        "RETURN {{ exists: record::exists({c}), archived: array::len({c}<-consumes) > 0, \
+         domain: {c}.domain, reassigned_to: {c}.reassigned_to, \
+         counter: {c}.reassignment_counter ?? 0, \
+         package: {c}.package, module: {c}.template_module, name: {c}.template_name, create_arguments_canon: {c}.create_arguments_canon, \
+         sigs: array::distinct({c}->signatory->party.party_id), \
+         obs: array::distinct({c}->observer->party.party_id) }}"))
+}
 
-        let row = rows.next().await.map_err(|e| StoreError::Backend(e.to_string()))?;
-        let Some(row) = row else {
-            return Ok(ContractInfo { status: ContractStatus::Unknown, signatories: vec![], observers: vec![], domain: None, counter: 0 });
-        };
-        let exists: bool = row.get("exists").unwrap_or(false);
-        if !exists {
-            return Ok(ContractInfo { status: ContractStatus::Unknown, signatories: vec![], observers: vec![], domain: None, counter: 0 });
+impl SurrealStore {
+    pub async fn contract_info_async(&self, id: &ContractId) -> Result<ContractInfo, StoreError> {
+        let unknown = ContractInfo { status: ContractStatus::Unknown, signatories: vec![],
+            observers: vec![], domain: None, counter: 0 };
+        let mut s = Script::new();
+        let i = contract_query(&mut s, id);
+        let mut response = self.run(s).await?;
+        let v = script::take(&mut response, i)?;
+        let row = Row::of(&v)?;
+        // status: active unless a CONSUMES edge points at it; Unknown if the record is absent.
+        if !row.bool("exists")? {
+            return Ok(unknown);
         }
-        let archived: bool = row.get("archived").unwrap_or(false);
-        let sigs: Vec<String> = row.get("sigs").unwrap_or_default();
-        let obs: Vec<String> = row.get("obs").unwrap_or_default();
-        // **Absent is `None`, and a malformed name is an error.** A node written
-        // before piece 2a has no `domain` property; `check_view_domain` then
-        // refuses it closed. A name `DomainId::new` refuses was never written by
-        // this code, so it is reported rather than read as absent.
-        let domain = match row.get::<Option<String>>("domain")
-            .map_err(|e| StoreError::Backend(format!("domain: {e}")))?
-        {
+        let archived = row.bool("archived")?;
+        // **Absent is `None`, and a malformed name is an error.** A record without a
+        // `domain` makes `check_view_domain` refuse it closed. A name `DomainId::new`
+        // refuses was never written by this code, so it is reported rather than read as
+        // absent.
+        let domain = match row.opt_str("domain")? {
             None => None,
-            Some(d) => Some(DomainId::new(d).map_err(|e| StoreError::Backend(e.to_string()))?),
+            Some(d) => Some(DomainId::new(d).map_err(backend)?),
         };
         // Piece 2c. A contract with `reassigned_to` set is in transit, which is
         // neither active nor archived. Archived wins: a consumed contract is never
         // reassigned, and one that somehow carried both is not usable either way.
-        let reassigned_to = row.get::<Option<String>>("reassigned_to")
-            .map_err(|e| StoreError::Backend(format!("reassigned_to: {e}")))?;
-        let counter: i64 = row.get("counter")
-            .map_err(|e| StoreError::Backend(format!("reassignment_counter: {e}")))?;
+        let reassigned_to = row.opt_str("reassigned_to")?;
+        let counter = row.i64("counter").map_err(|e| backend(format!("reassignment_counter: {e}")))?;
         let status = match (archived, reassigned_to) {
             (true, _) => ContractStatus::Archived,
             (false, Some(t)) => ContractStatus::ReassignedAway {
-                target: DomainId::new(t).map_err(|e| StoreError::Backend(e.to_string()))?,
+                target: DomainId::new(t).map_err(backend)?,
                 counter: counter as u64,
             },
             (false, None) => ContractStatus::Active,
         };
         Ok(ContractInfo {
             status,
-            signatories: sigs.into_iter().map(PartyId).collect(),
-            observers: obs.into_iter().map(PartyId).collect(),
+            signatories: row.strs("sigs")?.into_iter().map(PartyId).collect(),
+            observers: row.strs("obs")?.into_iter().map(PartyId).collect(),
             domain,
             counter: counter as u64,
         })
@@ -89,80 +89,41 @@ impl Neo4jStore {
 
     /// Read-only resolution of a committed contract's code reference, create
     /// arguments, signatories/observers, and active status. Returns `None` if
-    /// no `Created` node with this `contract_id` exists. Additive — does not
-    /// alter any existing method.
+    /// no `created` record with this `contract_id` exists.
     pub async fn resolve_contract(&self, id: &ContractId) -> Result<Option<ContractRow>, StoreError> {
-        let mut rows = self.graph.execute(query(
-            "MATCH (c:Created {contract_id: $cid}) \
-             OPTIONAL MATCH (c)-[:SIGNATORY]->(s:Party) \
-             OPTIONAL MATCH (c)-[:OBSERVER]->(o:Party) \
-             RETURN c.template_module AS module, c.template_name AS name, properties(c) AS props, \
-                    NOT EXISTS { (c)<-[:CONSUMES]-() } AND c.reassigned_to IS NULL AS active, \
-                    collect(DISTINCT s.party_id) AS sigs, collect(DISTINCT o.party_id) AS obs"
-        ).param("cid", id.0.clone()))
-        .await.map_err(|e| StoreError::Backend(e.to_string()))?;
-
-        let Some(row) = rows.next().await.map_err(|e| StoreError::Backend(e.to_string()))? else {
+        let mut s = Script::new();
+        let i = contract_query(&mut s, id);
+        let mut response = self.run(s).await?;
+        let v = script::take(&mut response, i)?;
+        let row = Row::of(&v)?;
+        if !row.bool("exists")? {
             return Ok(None);
-        };
-        // Two typed columns rather than two lookups in `props`: an absent property
-        // then fails loudly. neo4rs deserializes a null column into unit and
-        // `String` rejects it, so a node written before the split reports a
-        // Backend error instead of yielding an empty module.
-        // Name the property in the error. neo4rs reports only "Invalid type: unit
-        // value, expected a string", which does not say which column was null.
-        let module: String = row.get("module")
-            .map_err(|e| StoreError::Backend(format!("template_module: {e}")))?;
-        let name: String = row.get("name")
-            .map_err(|e| StoreError::Backend(format!("template_name: {e}")))?;
+        }
+        // An absent module or name fails loudly, naming the field, rather than yielding
+        // an empty code reference.
+        let module = row.str("module").map_err(|e| backend(format!("template_module: {e}")))?;
+        let name = row.str("name").map_err(|e| backend(format!("template_name: {e}")))?;
         let code_ref = CodeRef::new(module, name);
-        let props: HashMap<String, neo4rs::BoltType> =
-            row.get("props").map_err(|e| StoreError::Backend(e.to_string()))?;
-        let active: bool = row.get("active").map_err(|e| StoreError::Backend(e.to_string()))?;
-        let signatories: Vec<String> = row.get("sigs").map_err(|e| StoreError::Backend(e.to_string()))?;
-        let observers: Vec<String> = row.get("obs").map_err(|e| StoreError::Backend(e.to_string()))?;
-
-        let mut fm = std::collections::BTreeMap::new();
-        for (k, v) in props {
-            // skip structural properties that are not payload leaves
-            if crate::commit::RESERVED_CREATED.contains(&k.as_str()) {
-                continue;
-            }
-            if let Some(sc) = bolt_to_scalar(&v) { fm.insert(k, sc); }
-        }
-        let arguments = altcanton_model::fieldmap::FieldMap(fm);
-        Ok(Some(ContractRow { code_ref, arguments, signatories, observers, active }))
+        let package = row.str("package").ok().as_deref().and_then(altcanton_model::PackageId::from_hex)
+            .ok_or_else(|| backend("package: a created record holds no 64-hex-digit package id"))?;
+        let active = !row.bool("archived")? && row.get("reassigned_to").is_none();
+        let arguments = fieldmap_from_canon("create_arguments_canon", row.get("create_arguments_canon"))?;
+        Ok(Some(ContractRow {
+            package,
+            code_ref,
+            arguments,
+            signatories: row.strs("sigs")?,
+            observers: row.strs("obs")?,
+            active,
+        }))
     }
 }
 
-/// Reconstruct a payload `Scalar` leaf from a raw Bolt value. Returns `None` for
-/// Bolt types that never appear as payload leaves (e.g. `Null`), so callers can
-/// filter them out of the reconstructed field map.
-fn bolt_to_scalar(v: &neo4rs::BoltType) -> Option<altcanton_model::fieldmap::Scalar> {
-    use altcanton_model::fieldmap::Scalar;
-    use neo4rs::BoltType as B;
-    match v {
-        B::Integer(i) => Some(Scalar::Int(i.value)),
-        B::Boolean(b) => Some(Scalar::Bool(b.value)),
-        B::String(s) => Some(Scalar::Str(s.value.clone())),
-        B::List(l) => {
-            let items: Option<Vec<Scalar>> = l.value.iter().map(bolt_to_scalar).collect();
-            items.map(Scalar::List)
-        }
-        // The write side stores a `Timestamp` as a Neo4j temporal value, so without
-        // this arm a timestamp field would read back as absent: the leaf would vanish
-        // from the reconstructed map, and any id re-derived from it would differ.
-        B::DateTime(dt) => {
-            let fixed: chrono::DateTime<chrono::FixedOffset> = dt.try_into().ok()?;
-            Some(Scalar::Timestamp(fixed.timestamp_micros()))
-        }
-        _ => None, // Null / other -> not a payload leaf
-    }
-}
-
-/// Read-only projection of a committed contract, returned by `Neo4jStore::resolve_contract`.
+/// Read-only projection of a committed contract, returned by `SurrealStore::resolve_contract`.
 #[derive(Debug, Clone)]
 pub struct ContractRow {
+    /// The package the contract was created under.
+    pub package: altcanton_model::PackageId,
     pub code_ref: CodeRef,
     pub arguments: altcanton_model::FieldMap,
     pub signatories: Vec<String>,

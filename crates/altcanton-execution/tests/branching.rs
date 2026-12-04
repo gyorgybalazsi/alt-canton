@@ -1,4 +1,5 @@
 use altcanton_model::CodeRef;
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::interp::Interpreter;
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::Action;
@@ -6,10 +7,12 @@ use altcanton_model::PartyId;
 use altcanton_model::fm;
 use std::sync::Arc;
 
+/// Alice observes bob's Iou, so her `FetchAndFlag` body may read it: a fetch needs a
+/// stakeholder's authority (design 2026-12-04 A2).
 async fn run(other_id: &str, other_amount: i64) -> altcanton_model::transaction::Transaction {
     let mut r = InMemoryContracts::new();
-    r.insert("1#0", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 10i64}, &["alice"], &[]);
-    r.insert(other_id, CodeRef::new("iou", "Iou"), fm!{"owner" => "bob", "amount" => other_amount}, &["bob"], &[]);
+    r.insert(fixture_package("iou"), "1#0", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 10i64}, &["alice"], &[]);
+    r.insert(fixture_package("iou"), other_id, CodeRef::new("iou", "Iou"), fm!{"owner" => "bob", "amount" => other_amount}, &["bob"], &["alice"]);
     Interpreter::new(vec![("iou".into(), "tests/fixtures/iou.wasm".into())]).unwrap()
         .with_reader(Arc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "1#0", "FetchAndFlag", fm!{"other" => other_id}).await.unwrap()
@@ -19,7 +22,7 @@ fn created_amount(tx: &altcanton_model::transaction::Transaction) -> i64 {
     match &tx.roots[0] {
         Action::Exercise(ex) => {
             assert!(matches!(ex.consequences[0], Action::Fetch(_)), "fetch recorded first");
-            match &ex.consequences[1] { Action::Create(c) => match &c.arguments.0["amount"] { altcanton_model::Scalar::Int(i) => *i, other => panic!("{other:?}") }, _ => panic!() }
+            match &ex.consequences[1] { Action::Create(c) => match &c.arguments.0["amount"] { altcanton_model::Value::Int64(i) => *i, other => panic!("{other:?}") }, _ => panic!() }
         }
         _ => panic!("expected exercise"),
     }

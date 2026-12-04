@@ -1,19 +1,24 @@
 use crate::builder::PartialTx;
-use crate::host::{fresh_store, ComponentRegistry, Contract, Mode};
+use crate::host::{fresh_store, refund, ComponentRegistry, Contract, HostState, Mode, StoreStart};
+use crate::limits::Budget;
 use crate::reader::{ContractReader, InMemoryContracts, Layered, ReadError};
 use crate::wire::{check_agreement, parse_ref, payload_to_wit, to_wit, Claim};
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::fieldmap::FieldMap;
-use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId};
 use altcanton_validation::view::InputContract;
 use anyhow::anyhow;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const MAX_DEPTH: u32 = 100;
 
+/// `Store` is the contract store failing under the interpreter. It is no verdict on the
+/// transaction, so it must not become a rejection: §19's eighth point says a store
+/// failure stops the node (safety report, finding 10).
 #[derive(Debug)]
-pub enum ExErr { Reject(String), Trap(anyhow::Error), NotFound(String), MissingModule(String) }
+pub enum ExErr { Reject(String), Trap(anyhow::Error), NotFound(String), MissingModule(String), Store(String) }
 
 // wasmtime 45 made `wasmtime::Error` a distinct type from `anyhow::Error` (no longer a type
 // alias), so bindgen-generated call results (`wasmtime::Result<T>`) need an explicit conversion
@@ -21,8 +26,95 @@ pub enum ExErr { Reject(String), Trap(anyhow::Error), NotFound(String), MissingM
 // `From<wasmtime::Error> for anyhow::Error`.
 fn trap(e: wasmtime::Error) -> ExErr { ExErr::Trap(e.into()) }
 
-fn component<'a>(ctx: &'a InterpCtx, module: &str) -> Result<&'a wasmtime::component::Component, ExErr> {
-    ctx.registry.get(module).map_err(|_| ExErr::MissingModule(module.to_string()))
+fn deadline_passed(ctx: &InterpCtx) -> ExErr {
+    let m = format!("the transaction ran past its {:?} deadline",
+        crate::limits::TRANSACTION_DEADLINE);
+    *ctx.store_failure.lock().expect("store failure lock poisoned") = Some(m.clone());
+    ExErr::Store(m)
+}
+
+/// A store for one call. Past the fuel budget that is a trap, a deterministic fault.
+/// Past the deadline it is `ExErr::Store`, because wall time is no verdict.
+fn store_for(ctx: &InterpCtx, mode: Mode, actors: Vec<PartyId>) -> Result<wasmtime::Store<HostState>, ExErr> {
+    fresh_store(ctx, mode, actors).map_err(|e| match e {
+        StoreStart::Deadline => deadline_passed(ctx),
+        StoreStart::Fuel(m) => ExErr::Trap(anyhow!(m)),
+    })
+}
+
+/// Refunds a finished call's unspent fuel, then hands back its result. An epoch
+/// interrupt is the deadline firing inside guest code, so it is reported the same way.
+fn metered<T>(store: &wasmtime::Store<HostState>, r: wasmtime::Result<T>) -> Result<T, ExErr> {
+    refund(store);
+    r.map_err(|e| match e.downcast_ref::<wasmtime::Trap>() {
+        Some(wasmtime::Trap::Interrupt) => deadline_passed(&store.data().ctx),
+        _ => trap(e),
+    })
+}
+
+/// The component of `package`. A participant without that build cannot run the
+/// contract, which conformance reports as missing code rather than a verdict on it.
+fn component<'a>(ctx: &'a InterpCtx, package: &PackageId, code_ref: &CodeRef)
+    -> Result<&'a wasmtime::component::Component, ExErr>
+{
+    ctx.registry.component(package)
+        .ok_or_else(|| ExErr::MissingModule(format!("{} (package {package})", code_ref.module)))
+}
+
+/// The package a new contract of `code_ref` is created under (design C4(b)).
+///
+/// **With vettings, the topology decides**: the package its submitting participant vetted
+/// most recently for the module, as of the request's sequence, so the submitter and every
+/// recipient resolve the same create to the same build. The package must be loaded here,
+/// and its own `module()` must name the module, so a vetting under the wrong module fails
+/// as missing code rather than as an unknown template. **Without vettings**, the module's
+/// configured component: Layer 2's tests and every caller with no domain.
+fn package_for_create(ctx: &InterpCtx, code_ref: &CodeRef) -> Result<PackageId, ExErr> {
+    let module = &code_ref.module;
+    let Some(vetted) = &ctx.packages else {
+        return match ctx.registry.packages_of(module) {
+            [one] => Ok(*one),
+            [] => Err(ExErr::MissingModule(module.clone())),
+            several => Err(ExErr::MissingModule(format!(
+                "{module} ({} builds are loaded and no vetting says which one creates)", several.len()))),
+        };
+    };
+    let package = *vetted.get(module)
+        .ok_or_else(|| ExErr::MissingModule(format!("{module} (the submitting participant vets no build of it)")))?;
+    if ctx.registry.component(&package).is_none() {
+        return Err(ExErr::MissingModule(format!("{module} (package {package})")));
+    }
+    let served = module_of(&ctx.registry, package).map_err(ExErr::Trap)?;
+    if &served != module {
+        return Err(ExErr::MissingModule(format!("{module} (package {package} serves module {served})")));
+    }
+    Ok(package)
+}
+
+/// The module a component says it serves, through its `module()` export. Read once per
+/// package per process: `ComponentRegistry::new` runs per request and calls this for
+/// every component, and the answer is a property of the bytes.
+pub(crate) fn module_of(registry: &Arc<ComponentRegistry>, package: PackageId) -> anyhow::Result<String> {
+    static KNOWN: std::sync::OnceLock<Mutex<std::collections::HashMap<PackageId, String>>> =
+        std::sync::OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+    if let Some(m) = known.lock().expect("module cache lock poisoned").get(&package) {
+        return Ok(m.clone());
+    }
+    let builder = Arc::new(Mutex::new(PartialTx::new(Vec::new(), altcanton_model::Seed::ZERO)));
+    let ctx = InterpCtx::new(registry.clone(), Arc::new(EmptyReader), builder);
+    let comp = registry.component(&package).expect("the caller loaded this package");
+    // No ledger import runs and nothing awaits I/O, so a plain executor serves, inside a
+    // runtime or outside one.
+    let served = pollster::block_on(async {
+        let mut store = store_for(&ctx, Mode::Pure, vec![]).map_err(|e| anyhow!("{e:?}"))?;
+        let b = Contract::instantiate_async(&mut store, comp, registry.linker()).await
+            .map_err(anyhow::Error::from)?;
+        let r = b.call_module(&mut store).await;
+        metered(&store, r).map_err(|e| anyhow!("calling module(): {e:?}"))
+    })?;
+    known.lock().expect("module cache lock poisoned").insert(package, served.clone());
+    Ok(served)
 }
 
 /// One transaction's interpretation. It is `Send`, because a `fetch` awaits the store and the
@@ -33,10 +125,69 @@ pub struct InterpCtx {
     pub registry: Arc<ComponentRegistry>,
     pub reader: Arc<dyn ContractReader>,
     pub builder: Arc<Mutex<PartialTx>>,
+    /// The package each module's new contracts are created under, from the
+    /// submitting participant's vettings. `None` uses the registry's configuration.
+    pub packages: Option<Arc<BTreeMap<String, PackageId>>>,
     pub depth: Arc<AtomicU32>,
+    /// What the whole transaction may still spend, shared by every store it starts.
+    pub budget: Arc<Budget>,
+    /// Set when the contract store fails under any call of this transaction. The
+    /// failure reaches the guest as a trap and comes back up as one, so this is what
+    /// lets the top level report it as `ExErr::Store` rather than a contract trap.
+    pub store_failure: Arc<Mutex<Option<String>>>,
+    /// The transaction's ledger time, in microseconds since the epoch (the ledger time
+    /// design, L2). `None` when the caller gave none, and then a guest that asks traps.
+    pub ledger_time: Option<i64>,
+    /// Set by the first authorization failure under any call of this transaction. Speedy's
+    /// `FailedAuthorization` is an interpreter error, not a Daml exception, so no body can
+    /// recover from it. The host traps on it, and the top level reports this message as
+    /// `ExErr::Reject` whatever the guest made of the trap.
+    pub auth_failure: Arc<Mutex<Option<String>>>,
 }
 
 impl InterpCtx {
+    /// A context for one transaction, with a fresh budget.
+    pub fn new(registry: Arc<ComponentRegistry>, reader: Arc<dyn ContractReader>,
+        builder: Arc<Mutex<PartialTx>>) -> Self
+    {
+        Self::with_budget(registry, reader, builder, Arc::new(Budget::new()))
+    }
+
+    /// A context drawing on a budget shared with other contexts.
+    pub fn with_budget(registry: Arc<ComponentRegistry>, reader: Arc<dyn ContractReader>,
+        builder: Arc<Mutex<PartialTx>>, budget: Arc<Budget>) -> Self
+    {
+        Self { registry, reader, builder, packages: None, depth: Arc::new(AtomicU32::new(0)),
+            budget, store_failure: Arc::default(), ledger_time: None, auth_failure: Arc::default() }
+    }
+
+    /// `r`, or `ExErr::Store` when the store failed anywhere under it, or else `ExErr::Reject`
+    /// when an authorization check failed anywhere under it.
+    fn surface_store_failure<T>(&self, r: Result<T, ExErr>) -> Result<T, ExErr> {
+        if let Some(m) = self.store_failure.lock().expect("store failure lock poisoned").take() {
+            return Err(ExErr::Store(m));
+        }
+        match self.auth_failure.lock().expect("auth failure lock poisoned").take() {
+            Some(m) => Err(ExErr::Reject(m)),
+            None => r,
+        }
+    }
+
+    /// Records an authorization failure, the first one only, and returns it as a rejection.
+    fn unauthorized(&self, m: String) -> ExErr {
+        self.auth_failure.lock().expect("auth failure lock poisoned").get_or_insert_with(|| m.clone());
+        ExErr::Reject(m)
+    }
+
+    /// Whether an authorization check has failed under this transaction.
+    pub fn is_unauthorized(&self) -> bool {
+        self.auth_failure.lock().expect("auth failure lock poisoned").is_some()
+    }
+
+    fn count_node(&self) -> Result<(), ExErr> {
+        self.budget.count_node().map_err(|m| ExErr::Trap(anyhow!(m)))
+    }
+
     /// The builder, locked. A poisoned lock means an earlier panic left the builder half-written,
     /// and nothing built from it can be trusted, so it panics too.
     pub fn builder(&self) -> MutexGuard<'_, PartialTx> { self.builder.lock().expect("builder lock poisoned") }
@@ -53,12 +204,12 @@ fn out(code_ref: &CodeRef, choice: Option<&str>, fm: &FieldMap)
     payload_to_wit(code_ref, choice, fm).map_err(|e| ExErr::Trap(anyhow!(e)))
 }
 
-pub async fn party_list_export(ctx: &InterpCtx, code_ref: &CodeRef, which: PartyExport,
+pub async fn party_list_export(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, which: PartyExport,
     contract_arg: &FieldMap, choice: &str, choice_arg: &FieldMap) -> Result<Vec<PartyId>, ExErr> {
-    let comp = component(ctx, &code_ref.module)?;
+    let comp = component(ctx, package, code_ref)?;
     let code = to_wit(code_ref);
     let ca = out(code_ref, None, contract_arg)?;
-    let mut store = fresh_store(ctx, Mode::Pure, vec![]);
+    let mut store = store_for(ctx, Mode::Pure, vec![])?;
     let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
     // The choice payload is built only for the two exports that take one. `do_create`
     // calls the other two with no choice at all, and building a payload claiming
@@ -74,7 +225,8 @@ pub async fn party_list_export(ctx: &InterpCtx, code_ref: &CodeRef, which: Party
             let a = out(code_ref, Some(choice), choice_arg)?;
             b.call_choice_observers(&mut store, &code, &ca, choice, &a).await
         }
-    }.map_err(trap)?;
+    };
+    let raw = metered(&store, raw)?;
     // A guest that cannot answer names its own fault. That is a deterministic
     // contract logic error, like a failed precondition, so it rejects rather
     // than trapping.
@@ -98,35 +250,37 @@ pub async fn party_list_export(ctx: &InterpCtx, code_ref: &CodeRef, which: Party
 /// An empty answer is a contract logic error: deterministic, reproducible, and
 /// the author's to fix. So it rejects, like a failed precondition, rather than
 /// trapping the guest.
-pub async fn required_parties(ctx: &InterpCtx, code_ref: &CodeRef, which: PartyExport,
+pub async fn required_parties(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, which: PartyExport,
     contract_arg: &FieldMap, choice: &str, choice_arg: &FieldMap) -> Result<NonEmpty<PartyId>, ExErr> {
-    let parties = party_list_export(ctx, code_ref, which, contract_arg, choice, choice_arg).await?;
+    let parties = party_list_export(ctx, package, code_ref, which, contract_arg, choice, choice_arg).await?;
     NonEmpty::new(parties).map_err(|_| {
         ExErr::Reject(format!("{which:?} on {code_ref} returned no parties"))
     })
 }
 
-pub async fn consuming_of(ctx: &InterpCtx, code_ref: &CodeRef, choice: &str) -> Result<bool, ExErr> {
-    let comp = component(ctx, &code_ref.module)?;
-    let mut store = fresh_store(ctx, Mode::Pure, vec![]);
+pub async fn consuming_of(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, choice: &str) -> Result<bool, ExErr> {
+    let comp = component(ctx, package, code_ref)?;
+    let mut store = store_for(ctx, Mode::Pure, vec![])?;
     let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
-    b.call_consuming(&mut store, &to_wit(code_ref), choice).await
-        .map_err(trap)?
+    let r = b.call_consuming(&mut store, &to_wit(code_ref), choice).await;
+    metered(&store, r)?
         .map_err(|msg| ExErr::Reject(format!("Consuming on {code_ref} failed: {msg}")))
 }
 
-pub async fn precond(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &FieldMap) -> Result<(), ExErr> {
-    let comp = component(ctx, &code_ref.module)?;
+pub async fn precond(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, contract_arg: &FieldMap) -> Result<(), ExErr> {
+    let comp = component(ctx, package, code_ref)?;
     let ca = out(code_ref, None, contract_arg)?;
-    let mut store = fresh_store(ctx, Mode::Pure, vec![]);
+    let mut store = store_for(ctx, Mode::Pure, vec![])?;
     let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
-    match b.call_precond(&mut store, &to_wit(code_ref), &ca).await.map_err(trap)? {
+    let r = b.call_precond(&mut store, &to_wit(code_ref), &ca).await;
+    match metered(&store, r)? {
         Ok(()) => Ok(()),
         Err(msg) => Err(ExErr::Reject(format!("Precondition on {code_ref} failed: {msg}"))),
     }
 }
 
-struct Resolved { target: ContractId, code_ref: CodeRef, arguments: FieldMap }
+struct Resolved { target: ContractId, package: PackageId, code_ref: CodeRef, arguments: FieldMap,
+    signatories: Vec<PartyId>, observers: Vec<PartyId> }
 
 async fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
     let target = parse_ref(cid);
@@ -134,45 +288,92 @@ async fn resolve(ctx: &InterpCtx, cid: &str) -> Result<Resolved, ExErr> {
     // then fall back to the committed store via the reader.
     let in_tx = {
         let b = ctx.builder();
-        b.local(&target).map(|lc| Resolved { target: target.clone(), code_ref: lc.code_ref.clone(), arguments: lc.arguments.clone() })
+        b.local(&target).map(|lc| Resolved { target: target.clone(), package: lc.package, code_ref: lc.code_ref.clone(),
+            arguments: lc.arguments.clone(), signatories: lc.signatories.clone(), observers: lc.observers.clone() })
     };
     if let Some(r) = in_tx {
         return Ok(r);
     }
     match ctx.reader.resolve(&target).await {
-        Ok(rc) => Ok(Resolved { target, code_ref: rc.code_ref, arguments: rc.arguments }),
+        Ok(rc) => Ok(Resolved { target, package: rc.package, code_ref: rc.code_ref, arguments: rc.arguments,
+            signatories: rc.signatories, observers: rc.observers }),
         Err(ReadError::NotFound) => Err(ExErr::NotFound(format!("contract {cid} not found"))),
-        Err(ReadError::Backend(e)) => Err(ExErr::Trap(anyhow!("reader backend: {e}"))),
+        // A trap here, because a guest that called `fetch` or `exercise` gets no
+        // other way out. The flag is what the top level reports instead.
+        Err(ReadError::Backend(e)) => {
+            *ctx.store_failure.lock().expect("store failure lock poisoned") = Some(e.clone());
+            Err(ExErr::Trap(anyhow!("reader backend: {e}")))
+        }
     }
 }
 
-pub async fn do_create(ctx: &InterpCtx, code_ref: &CodeRef, args: FieldMap) -> Result<ContractId, ExErr> {
+/// The parties of `required` that `authorizers` lacks, or `None` when it holds them all.
+fn missing(required: &[PartyId], authorizers: &[PartyId]) -> Option<Vec<PartyId>> {
+    let m: Vec<PartyId> = required.iter().filter(|p| !authorizers.contains(p)).cloned().collect();
+    (!m.is_empty()).then_some(m)
+}
+
+fn names(parties: &[PartyId]) -> String {
+    parties.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// `authorizers` is the context the create runs in: the submitters at the root, a
+/// body's target signatories and actors below it (design A1). The check follows the
+/// precondition and the party exports, as Canton's `insertCreate` follows Speedy's
+/// evaluation of them, and comes before the create is recorded.
+pub async fn do_create(ctx: &InterpCtx, authorizers: &[PartyId], code_ref: &CodeRef, args: FieldMap)
+    -> Result<ContractId, ExErr>
+{
+    ctx.count_node()?;
     let empty = FieldMap::default();
-    precond(ctx, code_ref, &args).await?;
-    let sigs = required_parties(ctx, code_ref, PartyExport::Signatories, &args, "", &empty).await?;
-    let obs = party_list_export(ctx, code_ref, PartyExport::Observers, &args, "", &empty).await?;
-    Ok(ctx.builder().record_create(code_ref.clone(), args, sigs, obs))
+    let package = package_for_create(ctx, code_ref)?;
+    precond(ctx, &package, code_ref, &args).await?;
+    let sigs = required_parties(ctx, &package, code_ref, PartyExport::Signatories, &args, "", &empty).await?;
+    let obs = party_list_export(ctx, &package, code_ref, PartyExport::Observers, &args, "", &empty).await?;
+    if let Some(m) = missing(&sigs, authorizers) {
+        return Err(ctx.unauthorized(format!(
+            "Create of {code_ref} is not authorized: its signatories need the authority of {}, which this context lacks",
+            names(&m))));
+    }
+    Ok(ctx.builder().record_create(package, code_ref.clone(), args, sigs, obs))
 }
 
 /// The fetched contract's own code ref travels with its arguments, because the guest
 /// now receives a payload that names the template it is decoding.
-pub async fn do_fetch(ctx: &InterpCtx, cid: &str, actors: Vec<PartyId>) -> Result<(CodeRef, FieldMap), ExErr> {
+///
+/// The actors are the context's authorizers that are stakeholders of the target, and
+/// there must be one: Canton's `insertFetch` and `authorizeFetch` (design A2).
+pub async fn do_fetch(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str) -> Result<(CodeRef, FieldMap), ExErr> {
+    ctx.count_node()?;
     let r = resolve(ctx, cid).await?;
-    let actors = NonEmpty::new(actors)
-        .map_err(|_| ExErr::Reject(format!("Fetch on {cid} has no actors")))?;
+    let actors = fetch_actors(authorizers, &r.signatories, &r.observers);
+    let actors = NonEmpty::new(actors).map_err(|_| ctx.unauthorized(format!(
+        "Fetch of {cid} is not authorized: none of {} is a stakeholder of it",
+        names(authorizers))))?;
     ctx.builder().record_fetch(r.target, actors);
     Ok((r.code_ref, r.arguments))
+}
+
+/// The authorizers that are stakeholders of a contract with these signatories and
+/// observers, sorted and without repeats, so every participant records one order.
+pub fn fetch_actors(authorizers: &[PartyId], signatories: &[PartyId], observers: &[PartyId]) -> Vec<PartyId> {
+    let mut a: Vec<PartyId> = authorizers.iter()
+        .filter(|p| signatories.contains(p) || observers.contains(p)).cloned().collect();
+    a.sort();
+    a.dedup();
+    a
 }
 
 /// `claim` is what the caller said the target is. A client command carries the
 /// choice's template, from `exercise_args`; a guest's nested exercise carries a
 /// payload naming both the template and the choice. The host resolves the target
 /// independently, so the comparison has two real sources. That is what closes #40.
-pub async fn run_exercise(ctx: &InterpCtx, cid: &str, claim: &Claim, choice: &str, arg: FieldMap)
+pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, claim: &Claim, choice: &str, arg: FieldMap)
     -> Result<FieldMap, ExErr>
 {
     let d = ctx.depth.load(Ordering::Relaxed);
     if d >= MAX_DEPTH { return Err(ExErr::Trap(anyhow!("max exercise depth {MAX_DEPTH} exceeded"))); }
+    ctx.count_node()?;
     ctx.depth.store(d + 1, Ordering::Relaxed);
     // Boxed: a nested exercise reaches this function again through the guest's `exercise` import,
     // so its future would otherwise contain itself.
@@ -183,14 +384,28 @@ pub async fn run_exercise(ctx: &InterpCtx, cid: &str, claim: &Claim, choice: &st
         check_agreement(&code_ref, claim.code_ref.as_ref(), choice, claim.choice.as_deref())
             .map_err(ExErr::Reject)?;
         let contract_args = r.arguments.clone();
-        let consuming = consuming_of(ctx, &code_ref, choice).await?;
-        let actors = required_parties(ctx, &code_ref, PartyExport::Controllers, &contract_args, choice, &arg).await?;
-        let cobs = party_list_export(ctx, &code_ref, PartyExport::ChoiceObservers, &contract_args, choice, &arg).await?;
+        // An existing contract runs the build it was created under, never whatever the
+        // module's newest component is (design C4: no contract changes code under its holders).
+        let package = r.package;
+        let consuming = consuming_of(ctx, &package, &code_ref, choice).await?;
+        let actors = required_parties(ctx, &package, &code_ref, PartyExport::Controllers, &contract_args, choice, &arg).await?;
+        let cobs = party_list_export(ctx, &package, &code_ref, PartyExport::ChoiceObservers, &contract_args, choice, &arg).await?;
+        // Before the body, as Canton's `beginExercises` checks before Speedy runs it, so
+        // a party without the authority never sees what the body would say (design A1).
+        if let Some(m) = missing(&actors, authorizers) {
+            return Err(ctx.unauthorized(format!(
+                "Exercise of {choice} on {code_ref} is not authorized: its controllers need the authority of {}, which this context lacks",
+                names(&m))));
+        }
+        // The body's own context: the target's signatories and this exercise's actors,
+        // and nothing inherited from above (one-level authorization, #214). The same
+        // function names an exercise's confirmers, which check 6's gap rule relies on.
+        let body_auth = altcanton_validation::projection::exercise_authority(&r.signatories, &actors);
         // Re-entrancy discipline: push a per-body frame, run the guest with NO builder borrow held
         // (the guest may re-enter create/fetch/exercise, each of which borrows the builder), then
         // pop the frame and record this exercise once the body has fully returned.
         ctx.builder().push_frame();
-        let body = run_choice_body(ctx, &code_ref, &contract_args, choice, &arg, actors.to_vec()).await;
+        let body = run_choice_body(ctx, &package, &code_ref, &contract_args, choice, &arg, body_auth).await;
         let (consequences, derived_at) = ctx.builder().pop_frame();
         let result = body?;
         ctx.builder().record_exercise(r.target, choice.to_string(), actors, cobs, arg, consuming, consequences, derived_at);
@@ -200,16 +415,17 @@ pub async fn run_exercise(ctx: &InterpCtx, cid: &str, claim: &Claim, choice: &st
     out
 }
 
-async fn run_choice_body(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &FieldMap,
-    choice: &str, choice_arg: &FieldMap, actors: Vec<PartyId>) -> Result<FieldMap, ExErr> {
-    let comp = component(ctx, &code_ref.module)?;
+async fn run_choice_body(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, contract_arg: &FieldMap,
+    choice: &str, choice_arg: &FieldMap, authorizers: Vec<PartyId>) -> Result<FieldMap, ExErr> {
+    let comp = component(ctx, package, code_ref)?;
     let ca = out(code_ref, None, contract_arg)?;
     let a = out(code_ref, Some(choice), choice_arg)?;
-    let mut store = fresh_store(ctx, Mode::Update, actors);
+    let mut store = store_for(ctx, Mode::Update, authorizers)?;
     let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
-    match b.call_exercise_choice(&mut store, &to_wit(code_ref), &ca, choice, &a).await.map_err(trap)? {
-        // A result comes from the same untrusted guest a payload does, so its leaf
-        // names get the same four checks. The reserved-name rule reaches a result that
+    let r = b.call_exercise_choice(&mut store, &to_wit(code_ref), &ca, choice, &a).await;
+    match metered(&store, r)? {
+        // A result comes from the same untrusted guest a payload does, so it gets the
+        // same checks: no duplicate or reserved name, and `value::validate`. The reserved-name rule reaches a result that
         // never becomes a node property, which the uniform rule accepts on purpose.
         Ok(leaves) => crate::wire::fieldmap_from_leaves(leaves)
             .map_err(|e| ExErr::Reject(format!("Exercise on {code_ref} returned a bad result: {e}"))),
@@ -221,7 +437,10 @@ async fn run_choice_body(ctx: &InterpCtx, code_ref: &CodeRef, contract_arg: &Fie
 /// calls it once. Sharing it is what gives a view core the same leaf-name rules
 /// a submitted command gets — and on the wire a core's arguments come from a
 /// submitter this participant does not trust.
-async fn run_one(ctx: &InterpCtx, cmd: &Command) -> Result<(), ExErr> {
+///
+/// `authorizers` is the root context: the submitters for a transaction, and a view
+/// core's recorded required authorizers for a core (design A1).
+async fn run_one(ctx: &InterpCtx, authorizers: &[PartyId], cmd: &Command) -> Result<(), ExErr> {
     // A command's arguments never become leaves, so they miss the leaf path's
     // rules entirely. Without this a client submitting a field named `offset`
     // or `_lock` builds a transaction that only fails at commit, which is the
@@ -233,12 +452,12 @@ async fn run_one(ctx: &InterpCtx, cmd: &Command) -> Result<(), ExErr> {
         Command::Fetch { .. } => {}
     }
     match cmd {
-        Command::Create { code_ref, args } => { do_create(ctx, code_ref, args.clone()).await?; }
+        Command::Create { code_ref, args } => { do_create(ctx, authorizers, code_ref, args.clone()).await?; }
         Command::Exercise { target, code_ref, choice, arg } => {
             let claim = Claim { code_ref: code_ref.clone(), choice: None };
-            run_exercise(ctx, target, &claim, choice, arg.clone()).await?;
+            run_exercise(ctx, authorizers, target, &claim, choice, arg.clone()).await?;
         }
-        Command::Fetch { target, actors } => { do_fetch(ctx, target, actors.clone()).await?; }
+        Command::Fetch { target } => { do_fetch(ctx, authorizers, target).await?; }
     }
     Ok(())
 }
@@ -249,28 +468,56 @@ impl ContractReader for EmptyReader {
     async fn resolve(&self, _: &ContractId) -> Result<crate::reader::ResolvedContract, ReadError> { Err(ReadError::NotFound) }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Command {
     Create { code_ref: CodeRef, args: FieldMap },
     /// `code_ref` names the choice's **template**, which `exercise_args` supplies. It
     /// is optional because `reinterpret` rebuilds commands from a recorded tree, and
     /// an `Exercise` action does not record one. `None` asserts nothing.
     Exercise { target: String, code_ref: Option<CodeRef>, choice: String, arg: FieldMap },
-    Fetch { target: String, actors: Vec<PartyId> },
+    /// Names no actors: they are the root context's stakeholders of the target.
+    Fetch { target: String },
 }
 
-pub struct Interpreter { registry: Arc<ComponentRegistry>, reader: Arc<dyn ContractReader> }
+/// One per envelope on a validating participant: every `run_core` on it shares
+/// `core_budget`, so the tops of one envelope share one budget (`limits` module docs).
+pub struct Interpreter {
+    registry: Arc<ComponentRegistry>,
+    reader: Arc<dyn ContractReader>,
+    packages: Option<Arc<BTreeMap<String, PackageId>>>,
+    core_budget: Arc<Budget>,
+    ledger_time: Option<i64>,
+}
 
 impl Interpreter {
     pub fn new(components: Vec<(String, std::path::PathBuf)>) -> anyhow::Result<Self> {
-        Ok(Self { registry: Arc::new(ComponentRegistry::new(components)?), reader: Arc::new(EmptyReader) })
+        Ok(Self { registry: Arc::new(ComponentRegistry::new(components)?), reader: Arc::new(EmptyReader),
+            packages: None, core_budget: Arc::new(Budget::new()), ledger_time: None })
     }
     pub fn with_reader(mut self, reader: Arc<dyn ContractReader>) -> Self { self.reader = reader; self }
 
+    /// New creates resolve their module through `packages`, the submitting participant's
+    /// vetted modules (`Topology::vetted_modules`), rather than through the registry's
+    /// configuration. A module absent from it cannot be created (design C4(b)).
+    pub fn with_packages(mut self, packages: BTreeMap<String, PackageId>) -> Self {
+        self.packages = Some(Arc::new(packages));
+        self
+    }
+
+    /// Every transaction this interpreter runs sees `micros` as its ledger time (the
+    /// ledger time design, L2 and L6): the submitter's choice when it submits, and the
+    /// envelope's when a confirmer re-runs a view. Without it, a guest that asks for the
+    /// time traps.
+    pub fn with_ledger_time(mut self, micros: i64) -> Self {
+        self.ledger_time = Some(micros);
+        self
+    }
+
     fn start(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed) -> (InterpCtx, Arc<Mutex<PartialTx>>) {
         let builder = Arc::new(Mutex::new(PartialTx::new(submitters, seed)));
-        let ctx = InterpCtx { registry: self.registry.clone(), reader: self.reader.clone(),
-            builder: builder.clone(), depth: Arc::new(AtomicU32::new(0)) };
+        let mut ctx = InterpCtx::new(self.registry.clone(), self.reader.clone(), builder.clone());
+        ctx.packages = self.packages.clone();
+        ctx.ledger_time = self.ledger_time;
         ctx.builder().push_frame(); // root frame
         (ctx, builder)
     }
@@ -284,9 +531,10 @@ impl Interpreter {
     }
 
     pub async fn run_commands(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, commands: &[Command]) -> Result<Transaction, ExErr> {
-        let (ctx, builder) = self.start(submitters, seed);
+        let (ctx, builder) = self.start(submitters.clone(), seed);
         for cmd in commands {
-            run_one(&ctx, cmd).await?;
+            let r = run_one(&ctx, &submitters, cmd).await;
+            ctx.surface_store_failure(r)?;
         }
         Self::finish(ctx, builder)
     }
@@ -317,7 +565,7 @@ impl Interpreter {
             // so replay has no independent source to claim one from. The original
             // command already passed that check when it ran.
             Action::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(), code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone() },
-            Action::Fetch(f) => Command::Fetch { target: f.target.0.clone(), actors: f.actors.to_vec() },
+            Action::Fetch(f) => Command::Fetch { target: f.target.0.clone() },
         }).collect();
         self.run_commands(tx.submitters.clone(), tx.seed, &cmds).await
     }
@@ -335,18 +583,26 @@ impl Interpreter {
     /// `inputs` stand in front of the interpreter's own reader, and they are the
     /// whole subtree's inputs rather than one core's: running a core runs every
     /// subview below it.
+    ///
+    /// `authorizers` is the topmost action's recorded required authorizers: a create's
+    /// signatories, an exercise's or a fetch's actors. A recipient does not hold the
+    /// parent's context, so this stands in for it, as Canton's `RootAction.authorizers`
+    /// does, and §9's check 6 judges the top itself.
     pub async fn run_core(&self, node_seed: altcanton_model::Seed, command: &Command,
-        inputs: &[InputContract]) -> Result<Action, ExErr>
+        authorizers: &[PartyId], inputs: &[InputContract]) -> Result<Action, ExErr>
     {
         let builder = Arc::new(Mutex::new(PartialTx::for_core(node_seed)));
         let reader: Arc<dyn ContractReader> = Arc::new(Layered {
             front: Arc::new(InMemoryContracts::from_inputs(inputs)),
             back: self.reader.clone(),
         });
-        let ctx = InterpCtx { registry: self.registry.clone(), reader,
-            builder: builder.clone(), depth: Arc::new(AtomicU32::new(0)) };
+        let mut ctx = InterpCtx::with_budget(self.registry.clone(), reader, builder.clone(),
+            self.core_budget.clone());
+        ctx.packages = self.packages.clone();
+        ctx.ledger_time = self.ledger_time;
         ctx.builder().push_frame();
-        run_one(&ctx, command).await?;
+        let r = run_one(&ctx, authorizers, command).await;
+        ctx.surface_store_failure(r)?;
         let mut actions = Self::unwrap_builder(ctx, builder)?.finish_actions();
         match actions.len() {
             1 => Ok(actions.pop().expect("length checked")),

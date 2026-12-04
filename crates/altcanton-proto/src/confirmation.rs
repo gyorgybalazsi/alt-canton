@@ -9,7 +9,7 @@
 //! length of `bytes`, so decoding reports a `CodecError` rather than trusting
 //! the sender.
 
-use crate::codec::{args_to_proto, proto_to_args, ps, sp, sp_required, CodecError};
+use crate::codec::{args_from_bytes, args_to_bytes, ps, sp, sp_required, CodecError};
 use crate::confirmation_proto as conf;
 // The participant service's generated code names these two as
 // `super::confirmation::*`, which is this module, not the wire types'. They are
@@ -71,17 +71,18 @@ fn input_contract(c: &InputContract) -> conf::InputContract {
         code_ref: Some(code_ref(&c.code_ref)),
         signatories: ps(&c.signatories),
         observers: ps(&c.observers),
-        arguments: args_to_proto(&c.arguments),
+        package: c.package.0.to_vec(),
+        arguments: args_to_bytes(&c.arguments),
     }
 }
 
 fn input_contract_of(p: &conf::InputContract) -> Result<InputContract, CodecError> {
-    Ok(InputContract {
+    Ok(InputContract { package: crate::codec::package_of(&p.package, "InputContract.package")?,
         contract_id: ContractId(p.contract_id.clone()),
         code_ref: code_ref_of(&p.code_ref, "InputContract.code_ref")?,
         signatories: sp(&p.signatories),
         observers: sp(&p.observers),
-        arguments: proto_to_args(&p.arguments)?,
+        arguments: args_from_bytes(&p.arguments, "InputContract.arguments")?,
     })
 }
 
@@ -91,7 +92,7 @@ fn core_exercise(e: &CoreExercise) -> conf::CoreExercise {
         choice: e.choice.clone(),
         actors: ps(&e.actors),
         choice_observers: ps(&e.choice_observers),
-        argument: args_to_proto(&e.argument),
+        argument: args_to_bytes(&e.argument),
         consuming: e.consuming,
     }
 }
@@ -102,7 +103,7 @@ fn core_exercise_of(p: &conf::CoreExercise) -> Result<CoreExercise, CodecError> 
         choice: p.choice.clone(),
         actors: sp_required(&p.actors, "CoreExercise.actors")?,
         choice_observers: sp(&p.choice_observers),
-        argument: proto_to_args(&p.argument)?,
+        argument: args_from_bytes(&p.argument, "CoreExercise.argument")?,
         consuming: p.consuming,
     })
 }
@@ -117,17 +118,18 @@ fn core_create(c: &Create) -> tx::Create {
         code_ref: Some(code_ref(&c.code_ref)),
         signatories: ps(&c.signatories),
         observers: ps(&c.observers),
-        arguments: args_to_proto(&c.arguments),
+        package: c.package.0.to_vec(),
+        arguments: args_to_bytes(&c.arguments),
     }
 }
 
 fn core_create_of(p: &tx::Create) -> Result<Create, CodecError> {
-    Ok(Create {
+    Ok(Create { package: crate::codec::package_of(&p.package, "Create.package")?,
         contract_id: ContractId(p.contract_id.clone()),
         code_ref: code_ref_of(&p.code_ref, "Create.code_ref")?,
         signatories: sp_required(&p.signatories, "Create.signatories")?,
         observers: sp(&p.observers),
-        arguments: proto_to_args(&p.arguments)?,
+        arguments: args_from_bytes(&p.arguments, "Create.arguments")?,
     })
 }
 
@@ -272,6 +274,7 @@ pub fn encode_view_envelope(e: &ViewEnvelope) -> conf::ViewEnvelope {
         submitters: ps(&e.submitters),
         root_view_hashes: e.root_view_hashes.iter().map(|x| h(*x)).collect(),
         tops: e.tops.iter().map(top_view).collect(),
+        ledger_time: Some(e.ledger_time),
         request_signature: e.request_signature.to_vec(),
         party_signatures: e.party_signatures.iter().map(|(p, s)| encode_party_signature(p, s)).collect(),
     }
@@ -282,6 +285,8 @@ pub fn decode_view_envelope(p: &conf::ViewEnvelope) -> Result<ViewEnvelope, Code
         root_hash: hash_of(&p.root_hash)?,
         submitters: sp(&p.submitters),
         root_view_hashes: p.root_view_hashes.iter().map(|b| hash_of(b)).collect::<Result<_, _>>()?,
+        ledger_time: ledger_time_of(p.ledger_time.ok_or(CodecError::MissingField("ViewEnvelope.ledger_time"))?,
+            "ViewEnvelope.ledger_time")?,
         tops: p.tops.iter().map(top_view_of).collect::<Result<_, _>>()?,
         request_signature: sig_of(&p.request_signature, "ViewEnvelope.request_signature")?,
         party_signatures: p.party_signatures.iter().map(decode_party_signature).collect::<Result<_, _>>()?,
@@ -322,11 +327,19 @@ fn informee_view_of(p: &conf::InformeeView) -> Result<InformeeView, CodecError> 
     })
 }
 
+/// A ledger time a store can record, or the codec's refusal (the ledger time
+/// design, L2). The same range bounds a payload's `Timestamp`.
+fn ledger_time_of(micros: i64, field: &'static str) -> Result<i64, CodecError> {
+    if altcanton_model::value::timestamp_is_storable(micros) { Ok(micros) }
+    else { Err(CodecError::UnstorableLedgerTime { field, micros }) }
+}
+
 pub fn encode_informee_tree(t: &InformeeTree) -> conf::InformeeTree {
     conf::InformeeTree {
         root_hash: h(t.root_hash),
         submitters_hash: h(t.submitters_hash),
         root_view_hashes: t.root_view_hashes.iter().map(|x| h(*x)).collect(),
+        ledger_time: t.ledger_time,
         views: t.views.iter().map(informee_view).collect(),
         request_signature: t.request_signature.to_vec(),
     }
@@ -337,6 +350,7 @@ pub fn decode_informee_tree(p: &conf::InformeeTree) -> Result<InformeeTree, Code
         root_hash: hash_of(&p.root_hash)?,
         submitters_hash: hash_of(&p.submitters_hash)?,
         root_view_hashes: p.root_view_hashes.iter().map(|b| hash_of(b)).collect::<Result<_, _>>()?,
+        ledger_time: p.ledger_time.map(|t| ledger_time_of(t, "InformeeTree.ledger_time")).transpose()?,
         views: p.views.iter().map(informee_view_of).collect::<Result<_, _>>()?,
         request_signature: sig_of(&p.request_signature, "InformeeTree.request_signature")?,
     })

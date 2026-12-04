@@ -2,12 +2,12 @@
 name = "probes-guest"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
 altcanton-contract = { path = "../../crates/altcanton-contract" }
-wit-bindgen = "0.63"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# No default features: the defaults pull in std, and a guest is `no_std`.
+wit-bindgen = { version = "0.63", default-features = false, features = ["macros", "realloc"] }

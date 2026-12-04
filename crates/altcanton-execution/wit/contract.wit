@@ -47,6 +47,20 @@ interface ledger {
   fetch: func(cid: string) -> result<payload, string>;
   exercise: func(cid: string, choice: string, arg: payload) -> result<list<leaf>, string>;
   log: func(msg: string);
+  /// Ends the transaction with `msg` as its reason. A guest's panic handler calls it, so a
+  /// `panic!` or an overflow reaches the host as a reason rather than a bare `unreachable`.
+  /// It never returns: the host traps.
+  abort: func(msg: string);
+  /// The transaction's ledger time, microseconds since the epoch: the time its submitter chose
+  /// before running it, which every confirmer re-runs it at (the ledger time design, L2 and L6).
+  /// Daml's `getTime`. Allowed only while a transaction runs, never in a party-set or
+  /// precondition function.
+  ledger-time: func() -> s64;
+  /// Whether the ledger time is before `t`, microseconds since the epoch. Daml 3's
+  /// `isLedgerTimeLT`. Under a ledger time fixed before the run it answers as reading the time
+  /// would; it exists so a contract written now keeps working if a later design lets the ledger
+  /// time be chosen inside bounds.
+  ledger-time-before: func(t: s64) -> bool;
 }
 
 world contract {
@@ -60,4 +74,7 @@ world contract {
   export choice-observers: func(code: code-ref, contract-arg: payload, choice: string, choice-arg: payload) -> result<list<string>, string>;
   export consuming: func(code: code-ref, choice: string) -> result<bool, string>;
   export precond: func(code: code-ref, contract-arg: payload) -> result<_, string>;
+  // The module this component serves, from its `module!` declaration. The host reads
+  // it at load, so a component listed under another module's name is refused there.
+  export module: func() -> string;
 }

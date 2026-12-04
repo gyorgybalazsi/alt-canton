@@ -3,7 +3,8 @@ use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction}
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_validation::{Hash, ReasonCode};
 use altcanton_view::{apply_sequenced, apply_views, record_skipped, ApplyOutcome, ParticipantStore};
-use testcontainers_modules::{neo4j::Neo4j, testcontainers::runners::AsyncRunner};
+use altcanton_store::testing::TestServer;
+use altcanton_store::testing::{count, query, strings};
 
 /// The domain a node runs when its configuration names none, which is every
 /// node these tests start.
@@ -70,19 +71,47 @@ impl Buffer {
     }
 }
 
-async fn start() -> (impl Sized, ParticipantStore) {
-    let container = Neo4j::default().with_password("password").start().await.unwrap();
-    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect("alice-node", &uri, "neo4j", "password").await.unwrap();
+/// A global subscriber that records nothing and never lets `tracing` cache a callsite as
+/// disabled. Without it, a test thread with no subscriber of its own that is first to reach a
+/// callsite caches it as `never` for the whole process: while at most one dispatcher is
+/// registered, tracing-core 0.1.36 (`callsite.rs`, `rebuild_callsite_interest` under
+/// `Rebuilder::JustOne`) asks only the *calling thread's* default. A capturing test on another
+/// thread then receives nothing from that callsite. `recording_a_skip_cannot_jump_the_watermark_over_a_gap`
+/// reaches the gap event uncaptured, and the gap test's capture came back empty 3 times in 100
+/// runs on 2026-12-02. Answering `sometimes` makes every event ask the current thread's
+/// subscriber instead.
+struct Undecided;
+
+impl tracing::Subscriber for Undecided {
+    fn register_callsite(&self, _: &'static tracing::Metadata<'static>) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        false
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+async fn start() -> (TestServer, ParticipantStore) {
+    static UNDECIDED: std::sync::Once = std::sync::Once::new();
+    UNDECIDED.call_once(|| tracing::subscriber::set_global_default(Undecided).unwrap());
+    let container = TestServer::start().await;
+    let uri = container.database("store").await;
+    let store = ParticipantStore::connect("alice-node", &uri).await.unwrap();
     store.bootstrap().await.unwrap();
     (container, store)
 }
 
-async fn count_rel(store: &ParticipantStore, rel: &str) -> i64 {
-    let mut r = store.inner.graph
-        .execute(neo4rs::query(&format!("MATCH ()-[x:{rel}]->() RETURN count(x) AS c")))
-        .await.unwrap();
-    r.next().await.unwrap().unwrap().get::<i64>("c").unwrap()
+/// How many `rel` edges the store holds. `rel` is the relation table's name.
+async fn count_rel(store: &ParticipantStore, rel: &str) -> usize {
+    count(&store.inner, &format!("SELECT VALUE id FROM {rel}")).await
 }
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
@@ -90,7 +119,7 @@ fn p(s: &str) -> PartyId { PartyId(s.into()) }
 /// One root create, as an `Action` rather than a `Transaction`: `apply_views`
 /// takes reassembled subtrees, not a transaction.
 fn a_create_action(cid: &str) -> Action {
-    Action::Create(Create {
+    Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(cid.into()),
         code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p("alice")),
@@ -103,7 +132,7 @@ fn create_tx(cid: &str, sig: &str) -> Transaction {
     Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId(sig.into())],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId(sig.into())),
@@ -206,15 +235,12 @@ async fn divulged_targets_stored_without_edges() {
     };
     assert!(matches!(apply_sequenced(&store, &dom(), 0, &tx, &carol).await.unwrap(), ApplyOutcome::Applied));
     // Both witnessed events stored, but no target/consumes edges (divulged, unheld).
-    let mut n = store.inner.graph
-        .execute(neo4rs::query("MATCH (x) WHERE x:Exercised OR x:Fetched RETURN count(x) AS c"))
-        .await.unwrap();
-    assert_eq!(n.next().await.unwrap().unwrap().get::<i64>("c").unwrap(), 2);
-    assert_eq!(count_rel(&store, "TARGET").await, 0);
-    assert_eq!(count_rel(&store, "CONSUMES").await, 0);
+    assert_eq!(count(&store.inner, "SELECT VALUE id FROM exercised, fetched").await, 2);
+    assert_eq!(count_rel(&store, "target").await, 0);
+    assert_eq!(count_rel(&store, "consumes").await, 0);
     // Both nodes are witnessed, so the tree edge between them survives the
     // projection: the fetch is stored as a consequence of the exercise.
-    assert_eq!(count_rel(&store, "CONSEQUENCE").await, 1);
+    assert_eq!(count_rel(&store, "consequence").await, 1);
 }
 
 fn create_then_consume_tx(cid: &str, sig: &str) -> Transaction {
@@ -222,7 +248,7 @@ fn create_then_consume_tx(cid: &str, sig: &str) -> Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId(sig.into())],
         roots: vec![
-            Action::Create(Create {
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId(cid.into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId(sig.into())),
@@ -255,8 +281,8 @@ async fn contract_created_and_consumed_in_one_transaction_is_archived() {
         apply_sequenced(&store, &dom(), 0, &create_then_consume_tx("c1", "alice"), &alice).await.unwrap(),
         ApplyOutcome::Applied
     ));
-    assert_eq!(count_rel(&store, "CONSUMES").await, 1);
-    assert_eq!(count_rel(&store, "TARGET").await, 1);
+    assert_eq!(count_rel(&store, "consumes").await, 1);
+    assert_eq!(count_rel(&store, "target").await, 1);
 
     // The contract is gone, so consuming it again is rejected.
     assert!(matches!(
@@ -277,27 +303,21 @@ async fn stored_contract_reads_back_with_its_payload_intact() {
     let row = store.inner.resolve_contract(&ContractId("c0".into())).await.unwrap().unwrap();
     assert_eq!(row.arguments, fm!{"v" => 1i64});
     assert_eq!(row.code_ref, CodeRef::new("m", "T"));
+    assert_eq!(row.package, altcanton_model::PackageId([7; 32]), "the view writes the package the store reads back");
     assert_eq!(row.signatories, vec!["alice".to_string()]);
     assert!(row.active);
 
-    // The view writes the node and the store reads it. Reading the two
-    // properties by name is the only cross-crate check that both agree on which
+    // The view writes the record and the store reads it. Reading the two
+    // fields by name is the only cross-crate check that both agree on which
     // half is which; the typed read above round-trips and so cannot fail on a
     // swap.
-    let mut r = store.inner.graph.execute(neo4rs::query(
-        "MATCH (c:Created {contract_id:'c0'}) \
-         RETURN c.template_module AS module, c.template_name AS name"
-    )).await.unwrap();
-    let props = r.next().await.unwrap().unwrap();
-    assert_eq!(props.get::<String>("module").unwrap(), "m");
-    assert_eq!(props.get::<String>("name").unwrap(), "T");
+    assert_eq!(strings(&store.inner, "SELECT VALUE template_module FROM created:c0").await, ["m"]);
+    assert_eq!(strings(&store.inner, "SELECT VALUE template_name FROM created:c0").await, ["T"]);
 }
 
-async fn count_label(store: &ParticipantStore, label: &str) -> i64 {
-    let mut r = store.inner.graph
-        .execute(neo4rs::query(&format!("MATCH (n:{label}) RETURN count(n) AS c")))
-        .await.unwrap();
-    r.next().await.unwrap().unwrap().get::<i64>("c").unwrap()
+/// How many records the table `label` holds.
+async fn count_label(store: &ParticipantStore, label: &str) -> usize {
+    count(&store.inner, &format!("SELECT VALUE id FROM {label}")).await
 }
 
 /// A participant groups its slice under a Transaction node of its own, so events
@@ -310,21 +330,16 @@ async fn each_applied_transaction_gets_its_own_node() {
     apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &alice).await.unwrap();
     apply_sequenced(&store, &dom(), 1, &archive_tx("c0", "alice"), &alice).await.unwrap();
 
-    assert_eq!(count_label(&store, "Transaction").await, 2);
+    assert_eq!(count_label(&store, "transaction").await, 2);
     // One ACTION edge per transaction: each has a single witnessed root.
-    assert_eq!(count_rel(&store, "ACTION").await, 2);
+    assert_eq!(count_rel(&store, "action").await, 2);
     // The submitter is recorded, because root authorization is judged against it.
-    assert_eq!(count_rel(&store, "REQUESTED").await, 2);
+    assert_eq!(count_rel(&store, "requested").await, 2);
 
-    let mut r = store.inner.graph
-        .execute(neo4rs::query(
-            "MATCH (t:Transaction)-[a:ACTION]->(n) RETURN t.offset AS seq, a.index AS idx, labels(n)[0] AS kind ORDER BY seq"))
-        .await.unwrap();
-    let mut rows = Vec::new();
-    while let Some(row) = r.next().await.unwrap() {
-        rows.push((row.get::<i64>("seq").unwrap(), row.get::<i64>("idx").unwrap(), row.get::<String>("kind").unwrap()));
-    }
-    assert_eq!(rows, vec![(0, 0, "Created".to_string()), (1, 0, "Exercised".to_string())]);
+    let rows = strings(&store.inner,
+        "SELECT VALUE <string> in.offset + ' ' + <string> index + ' ' + record::tb(out) FROM action ORDER BY in.offset"
+    ).await;
+    assert_eq!(rows, ["0 0 created", "1 0 exercised"]);
 }
 
 /// A participant that witnesses only a nested action stores that action as a
@@ -346,7 +361,7 @@ async fn a_pruned_root_keeps_its_position_in_the_original_tree() {
             choice_observers: vec![],
             argument: fm!{},
             consuming: false,
-            consequences: vec![Action::Create(Create {
+            consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("c9".into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("bob".into())),
@@ -358,23 +373,21 @@ async fn a_pruned_root_keeps_its_position_in_the_original_tree() {
     assert!(matches!(apply_sequenced(&store, &dom(), 0, &tx, &bob).await.unwrap(), ApplyOutcome::Applied));
 
     // Bob stored the create and not the exercise above it.
-    assert_eq!(count_label(&store, "Created").await, 1);
-    assert_eq!(count_label(&store, "Exercised").await, 0);
-    assert_eq!(count_rel(&store, "CONSEQUENCE").await, 0);
+    assert_eq!(count_label(&store, "created").await, 1);
+    assert_eq!(count_label(&store, "exercised").await, 0);
+    assert_eq!(count_rel(&store, "consequence").await, 0);
 
-    let mut r = store.inner.graph
-        .execute(neo4rs::query("MATCH (t:Transaction)-[a:ACTION]->(n:Created) RETURN a.index AS idx, n.contract_id AS cid"))
-        .await.unwrap();
-    let row = r.next().await.unwrap().unwrap();
-    assert_eq!(row.get::<i64>("idx").unwrap(), 1, "the create sat at preorder index 1");
-    assert_eq!(row.get::<String>("cid").unwrap(), "c9");
+    let rows = strings(&store.inner,
+        "SELECT VALUE <string> index + ' ' + out.contract_id FROM action WHERE record::tb(out) = 'created'"
+    ).await;
+    assert_eq!(rows, ["1 c9"], "the create sat at preorder index 1");
 }
 
 fn create_with_payload(cid: &str, sig: &str, args: altcanton_model::FieldMap) -> Transaction {
     Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId(sig.into())],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId(sig.into())),
@@ -403,15 +416,13 @@ async fn payload_field_colliding_with_a_structural_property_is_rejected() {
             "payload key `{key}` should reject, not error"
         );
         // The store advanced past it and stored nothing.
-        assert_eq!(count_label(&store, "Created").await, 0);
-        store.inner.graph
-            .run(neo4rs::query("MERGE (c:Counter {name:'applied_seq', domain:'default'}) SET c.value = 0"))
-            .await.unwrap();
+        assert_eq!(count_label(&store, "created").await, 0);
+        query(&store.inner, "UPSERT counter:['applied_seq', 'default'] SET value = 0").await;
     }
 }
 
-/// A choice argument is stored under an `arg.` prefix, so `arg.offset` cannot collide
-/// with anything. The check still tests the **raw** name, because
+/// A choice argument is stored as its own `choice_argument` object, so an `offset` inside it
+/// cannot collide with anything. The check still tests the **raw** name, because
 /// `altcanton-execution` does. Testing the prefixed key here would leave the two
 /// paths disagreeing about the same action: rejected when a guest builds it, accepted
 /// when a peer sends it.
@@ -454,6 +465,37 @@ async fn a_payload_field_named_choice_name_applies_and_reads_back() {
     assert_eq!(row.arguments, fm!{"choice_name" => "Transfer", "v" => 1i64});
 }
 
+/// The stored payload fields carry canton-event-graph-syncer's names, `create_arguments`
+/// and `choice_argument`, so one SurrealDB Explorer query reads both sources. Nothing
+/// else reads back the exercise payload this crate writes, so without this a writer that
+/// drifted back to another name would pass every test.
+#[tokio::test]
+async fn payload_fields_are_stored_under_the_syncers_names() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    let tx = create_with_payload("c0", "alice", fm!{"v" => 7i64});
+    assert!(matches!(apply_sequenced(&store, &dom(), 0, &tx, &alice).await, Ok(ApplyOutcome::Applied)));
+    let tx = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("c0".into()),
+            choice: "Touch".into(),
+            actors: NonEmpty::one(PartyId("alice".into())),
+            choice_observers: vec![],
+            argument: fm!{"note" => "hi"},
+            consuming: false,
+            consequences: vec![],
+        })],
+    };
+    assert!(matches!(apply_sequenced(&store, &dom(), 1, &tx, &alice).await, Ok(ApplyOutcome::Applied)));
+
+    assert_eq!(strings(&store.inner, "SELECT VALUE <string> create_arguments.v FROM created").await,
+               vec!["7".to_string()]);
+    assert_eq!(strings(&store.inner, "SELECT VALUE choice_argument.note FROM exercised").await,
+               vec!["hi".to_string()]);
+}
+
 /// A peer can put any i64 in a timestamp leaf, and chrono cannot represent every one.
 /// Left to the write path that is a store error, and a store error stops the node — so one
 /// peer could halt every participant with a single far-future timestamp. It rejects the
@@ -464,16 +506,34 @@ async fn an_unrepresentable_timestamp_is_rejected_rather_than_stopping_the_node(
     let alice = [PartyId("alice".into())];
     for t in [i64::MAX, i64::MIN] {
         let tx = create_with_payload("cx", "alice",
-            fm!{"at" => altcanton_model::fieldmap::Scalar::Timestamp(t)});
+            fm!{"at" => altcanton_model::value::Value::Timestamp(t)});
         let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
         assert!(
             matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
             "timestamp {t} should reject, not error: got {outcome:?}"
         );
-        assert_eq!(count_label(&store, "Created").await, 0);
-        store.inner.graph
-            .run(neo4rs::query("MERGE (c:Counter {name:'applied_seq', domain:'default'}) SET c.value = 0"))
-            .await.unwrap();
+        assert_eq!(count_label(&store, "created").await, 0);
+        query(&store.inner, "UPSERT counter:['applied_seq', 'default'] SET value = 0").await;
+    }
+}
+
+/// The same timestamp as an item of a list. the projection converts a list's items, so
+/// before this was checked a peer could halt the node by wrapping the value in a list.
+#[tokio::test]
+async fn an_unrepresentable_timestamp_inside_a_list_is_rejected_rather_than_stopping_the_node() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    use altcanton_model::value::Value;
+    for t in [i64::MAX, i64::MIN] {
+        let tx = create_with_payload("cx", "alice",
+            fm!{"at" => Value::List(vec![Value::Timestamp(0), Value::Timestamp(t)])});
+        let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
+        assert!(
+            matches!(outcome, Ok(ApplyOutcome::Rejected(_))),
+            "timestamp {t} in a list should reject, not error: got {outcome:?}"
+        );
+        assert_eq!(count_label(&store, "created").await, 0);
+        query(&store.inner, "UPSERT counter:['applied_seq', 'default'] SET value = 0").await;
     }
 }
 
@@ -484,24 +544,64 @@ async fn a_representable_timestamp_still_applies() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
     let tx = create_with_payload("cx", "alice",
-        fm!{"at" => altcanton_model::fieldmap::Scalar::Timestamp(1_700_000_000_000_000)});
+        fm!{"at" => altcanton_model::value::Value::Timestamp(1_700_000_000_000_000)});
     let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
     assert!(matches!(outcome, Ok(ApplyOutcome::Applied)), "got {outcome:?}");
-    assert_eq!(count_label(&store, "Created").await, 1);
+    assert_eq!(count_label(&store, "created").await, 1);
 }
 
-/// A peer can nest a list: `proto_to_scalar` recurses into `ValueList`, and the model's
-/// `Scalar::List` holds `Vec<Scalar>`. Nothing between the wire and Neo4j flattens it now
-/// that `lower` is gone from the commit path.
+/// A peer's canonical bytes can carry any kind at any depth, and each applies: the store
+/// keeps the bytes and a projection. Before stage N3 every kind but the flat ones rejected
+/// here, because the store could not write one, and a store error stops the node.
 #[tokio::test]
-async fn a_nested_list_from_a_peer_does_not_stop_the_node() {
+async fn every_kind_from_a_peer_applies_and_reads_back() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
-    use altcanton_model::fieldmap::Scalar;
-    let nested = Scalar::List(vec![Scalar::List(vec![Scalar::Int(1)])]);
-    let tx = create_with_payload("cx", "alice", fm!{"xs" => nested});
-    let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
-    assert!(matches!(outcome, Ok(ApplyOutcome::Rejected(_))), "got {outcome:?}");
+    use altcanton_model::value::{Numeric, Value};
+    let kinds = [
+        Value::Unit, Value::Numeric(Numeric::new(1, 0).unwrap()), Value::Date(0),
+        Value::Party("alice".into()), Value::ContractId("c0".into()), Value::Optional(None),
+        Value::TextMap(Default::default()), Value::GenMap(vec![]), Value::Record(Default::default()),
+        Value::Variant("A".into(), Box::new(Value::Unit)), Value::Enum("A".into()),
+        Value::List(vec![Value::List(vec![Value::Int64(1)])]),
+    ];
+    for (seq, v) in kinds.into_iter().enumerate() {
+        let cid = format!("cx{seq}");
+        let args = fm!{"v" => v.clone()};
+        let tx = create_with_payload(&cid, "alice", args.clone());
+        let outcome = apply_sequenced(&store, &dom(), seq as u64, &tx, &alice).await;
+        assert!(matches!(outcome, Ok(ApplyOutcome::Applied)), "{v:?}: got {outcome:?}");
+        let row = store.inner.resolve_contract(&ContractId(cid)).await.unwrap().unwrap();
+        assert_eq!(row.arguments, args, "{v:?}");
+    }
+}
+
+/// An exercise's argument keeps its canonical bytes too, beside the projection.
+#[tokio::test]
+async fn a_choice_argument_keeps_its_canonical_bytes() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    use altcanton_model::value::Value;
+    let arg = fm!{"to" => Value::Party("bob".into()), "note" => Value::Optional(None)};
+    apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &alice).await.unwrap();
+    let tx = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("c0".into()),
+            choice: "Touch".into(),
+            actors: NonEmpty::one(PartyId("alice".into())),
+            choice_observers: vec![],
+            argument: arg.clone(),
+            consuming: false,
+            consequences: vec![],
+        })],
+    };
+    assert!(matches!(apply_sequenced(&store, &dom(), 1, &tx, &alice).await, Ok(ApplyOutcome::Applied)));
+    let mut r = store.inner.db.query("SELECT VALUE choice_argument_canon FROM exercised").await.unwrap();
+    let canon: Vec<surrealdb::types::Value> = r.take(0).unwrap();
+    let [surrealdb::types::Value::Bytes(b)] = canon.as_slice() else { panic!("{canon:?}") };
+    assert_eq!(altcanton_model::FieldMap::decode(b), Ok(arg));
 }
 
 /// The codec rejects an empty field name on the way in, so a peer's transaction cannot
@@ -516,21 +616,21 @@ async fn an_empty_field_name_is_rejected_by_the_view_too() {
         Ok(ApplyOutcome::Rejected(r)) => assert_eq!(r.code, ReasonCode::Payload),
         other => panic!("expected a rejection, got {other:?}"),
     }
-    assert_eq!(count_label(&store, "Created").await, 0);
+    assert_eq!(count_label(&store, "created").await, 0);
 }
 
-/// The control for the test above: a flat list is a perfectly good Neo4j property, so a
+/// The control for the test above: a flat list is a perfectly good payload value, so a
 /// check that rejected every list would read the same as one that rejects only nesting.
 #[tokio::test]
 async fn a_flat_list_still_applies() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
-    use altcanton_model::fieldmap::Scalar;
-    let flat = Scalar::List(vec![Scalar::Str("x".into()), Scalar::Str("y".into())]);
+    use altcanton_model::value::Value;
+    let flat = Value::List(vec![Value::Text("x".into()), Value::Text("y".into())]);
     let tx = create_with_payload("cx", "alice", fm!{"xs" => flat});
     let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
     assert!(matches!(outcome, Ok(ApplyOutcome::Applied)), "got {outcome:?}");
-    assert_eq!(count_label(&store, "Created").await, 1);
+    assert_eq!(count_label(&store, "created").await, 1);
 }
 
 /// Contract ids arrive from the wire as arbitrary strings and nothing re-derives
@@ -548,7 +648,7 @@ async fn a_contract_id_this_store_already_holds_is_rejected() {
         ApplyOutcome::Rejected(r) => assert_eq!(r.code, ReasonCode::DuplicateContract),
         other => panic!("expected a rejection, got {other:?}"),
     }
-    assert_eq!(count_label(&store, "Created").await, 1);
+    assert_eq!(count_label(&store, "created").await, 1);
 }
 
 /// Delivery is live-only with no catch-up, so a hole in the sequence is
@@ -561,7 +661,7 @@ async fn a_gap_in_the_sequence_is_an_error_not_silent_progress() {
     apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &alice).await.unwrap();
 
     // Captured, because the apply loop reports every `StoreError` under one label,
-    // `store error`. An operator who reads only that label goes to Neo4j for a
+    // `store error`. An operator who reads only that label goes to the database for a
     // delivery problem, so the gap has to name itself here.
     let buffer = Buffer::new();
     let err = {
@@ -753,23 +853,15 @@ async fn apply_views_writes_the_root_hash_the_request_signature_and_no_seed() {
         .unwrap();
     assert_eq!(out, ApplyOutcome::Applied);
 
-    let mut rows = store
-        .inner
-        .graph
-        .execute(neo4rs::query(
-            "MATCH (t:Transaction {offset:0}) RETURN t.root_hash AS rh, t.seed AS seed, \
-             t.request_signature AS sig, t.party_signers AS signers, t.party_signatures AS psigs",
-        ))
-        .await
-        .unwrap();
-    let row = rows.next().await.unwrap().unwrap();
-    assert_eq!(row.get::<Vec<u8>>("rh").unwrap(), root.0.to_vec());
+    let row = query(&store.inner, "SELECT * FROM ONLY transaction:['default', 0]").await;
+    let row = altcanton_store::script::Row::of(&row).unwrap();
+    assert_eq!(row.bytes("root_hash").unwrap(), root.0.to_vec());
     // Piece 5-2, K14: the submitting participant's signature, as evidence.
-    assert_eq!(row.get::<Vec<u8>>("sig").unwrap(), vec![7u8; 64]);
+    assert_eq!(row.bytes("request_signature").unwrap(), vec![7u8; 64]);
     // Piece 5-3, K4 and K14: each external submitter's own signature, in step with its signer.
-    assert_eq!(row.get::<Vec<String>>("signers").unwrap(), vec!["carol".to_string(), "dave".to_string()]);
-    assert_eq!(row.get::<Vec<u8>>("psigs").unwrap(), [vec![8u8; 64], vec![9u8; 64]].concat());
-    assert!(row.get::<Vec<u8>>("seed").is_err(), "the participant's node carries no seed");
+    assert_eq!(row.strs("party_signers").unwrap(), vec!["carol".to_string(), "dave".to_string()]);
+    assert_eq!(row.bytes("party_signatures").unwrap(), [vec![8u8; 64], vec![9u8; 64]].concat());
+    assert!(row.get("seed").is_none(), "the participant's record carries no seed");
 }
 
 /// §11: a transaction this participant applied in part is neither applied
@@ -781,7 +873,7 @@ async fn a_partly_applied_transaction_reports_how_many_views_went() {
         vec![a_create_action("kept")], 2, None).await.unwrap();
     assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 2 });
 
-    assert_eq!(count_label(&store, "Created").await, 1, "only the subtree that passed is written");
+    assert_eq!(count_label(&store, "created").await, 1, "only the subtree that passed is written");
 }
 
 /// A participant whose every view failed writes nothing and still moves its
@@ -792,8 +884,8 @@ async fn every_view_discarded_writes_nothing_and_still_advances_the_watermark() 
     let (_c, store) = start().await;
     let out = apply_views(&store, &dom(), 0, Hash([2u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![], 3, None).await.unwrap();
     assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 3 });
-    assert_eq!(count_label(&store, "Created").await, 0);
-    assert_eq!(count_label(&store, "Transaction").await, 0);
+    assert_eq!(count_label(&store, "created").await, 0);
+    assert_eq!(count_label(&store, "transaction").await, 0);
     assert_eq!(store.applied_seq(&dom()).await.unwrap(), 0);
 }
 
@@ -804,17 +896,10 @@ async fn every_view_discarded_writes_nothing_and_still_advances_the_watermark() 
 async fn apply_sequenced_still_writes_a_seed_and_no_root_hash() {
     let (_c, store) = start().await;
     apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &[p("alice")]).await.unwrap();
-    let mut rows = store
-        .inner
-        .graph
-        .execute(neo4rs::query(
-            "MATCH (t:Transaction {offset:0}) RETURN t.seed AS seed, t.root_hash AS rh",
-        ))
-        .await
-        .unwrap();
-    let row = rows.next().await.unwrap().unwrap();
-    assert!(row.get::<Vec<u8>>("seed").is_ok());
-    assert!(row.get::<Vec<u8>>("rh").is_err());
+    let row = query(&store.inner, "SELECT * FROM ONLY transaction:['default', 0]").await;
+    let row = altcanton_store::script::Row::of(&row).unwrap();
+    assert!(row.bytes("seed").is_ok());
+    assert!(row.get("root_hash").is_none());
 }
 
 /// The Solana ordering design's reader resumes from the signature stored beside
@@ -895,7 +980,8 @@ fn named(d: &str) -> altcanton_model::DomainId { altcanton_model::DomainId::new(
 /// Every ordering authority numbers its sequences from 0, so a participant
 /// reading two meets the same integer on both at once. Before piece 2a the
 /// store's `tx_offset_unique` constraint refused the second `Transaction` node
-/// inside the apply transaction, a store error that stops the node.
+/// inside the apply transaction, a store error that stops the node. A
+/// `transaction` record's id is `[domain, offset]` now, so the two cannot meet.
 #[tokio::test]
 async fn sequence_zero_applies_on_two_domains() {
     let (_c, store) = start().await;
@@ -905,11 +991,8 @@ async fn sequence_zero_applies_on_two_domains() {
     let on_b = apply_views(&store, &b, 0, Hash([2u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("cb")], 0, None)
         .await.unwrap();
     assert_eq!((on_a, on_b), (ApplyOutcome::Applied, ApplyOutcome::Applied));
-    let mut rows = store.inner.graph
-        .execute(neo4rs::query("MATCH (t:Transaction {offset:0}) RETURN t.domain AS d ORDER BY d"))
-        .await.unwrap();
-    let mut domains = Vec::new();
-    while let Some(r) = rows.next().await.unwrap() { domains.push(r.get::<String>("d").unwrap()); }
+    let domains = strings(&store.inner,
+        "SELECT VALUE domain FROM transaction WHERE offset = 0 ORDER BY domain").await;
     assert_eq!(domains, vec!["domain-a", "domain-b"]);
 }
 
@@ -959,17 +1042,4 @@ async fn a_create_records_the_domain_that_ordered_it() {
     let absent = store.snapshot_for(&[ContractId("nope".into())]).await.unwrap()
         .contract_info(&ContractId("nope".into())).unwrap();
     assert_eq!(absent.domain, None, "an unknown contract has no domain");
-}
-
-/// A store written before piece 2a holds one watermark with no domain. Nothing
-/// can say which authority it counted, so the store is refused rather than
-/// guessed at.
-#[tokio::test]
-async fn bootstrap_refuses_a_store_written_before_per_domain_watermarks() {
-    let (_c, store) = start().await;
-    store.inner.graph
-        .run(neo4rs::query("MERGE (c:Counter {name:'applied_seq'}) SET c.value = 4"))
-        .await.unwrap();
-    let err = store.bootstrap().await.unwrap_err();
-    assert!(format!("{err:?}").contains("fresh database"), "{err:?}");
 }

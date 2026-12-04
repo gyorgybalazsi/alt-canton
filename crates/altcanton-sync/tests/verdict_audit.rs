@@ -69,7 +69,7 @@ fn nested_views() -> Vec<View> {
             view: View {
                 core: vec![CoreAction {
                     node_seed: seed(2), parent: None,
-                    kind: CoreKind::Create(Create {
+                    kind: CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
                         contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                         signatories: NonEmpty::one(p("bob")), observers: vec![],
                         arguments: fm!{"n" => 1i64},
@@ -115,7 +115,7 @@ async fn read_verdict(rx: &mut mpsc::Receiver<SequencedMessage>) -> Verdict {
 /// transaction: `confirming_by_view` over every view it received, which is what
 /// `ApplyState::on_envelope` builds from `views_in_order` per top.
 fn pending_for(views: &[View], submitters: &[PartyId], parties: &BTreeSet<PartyId>) -> Pending {
-    let env = envelope_for(views, submitters, parties);
+    let env = envelope_for(views, submitters, LT, parties);
     let mut confirming_by_view = BTreeMap::new();
     for top in &env.tops {
         for v in views_in_order(&top.view) {
@@ -158,7 +158,7 @@ async fn a_narrowed_verdict_satisfies_the_audit_of_the_recipient_it_was_narrowed
 
     let views = nested_views();
     let submitters = [p("alice")];
-    let tree = informee_tree(&views, &submitters);
+    let tree = informee_tree(&views, &submitters, LT);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&tree))]).await.unwrap();
     for v in &tree.views {
@@ -213,7 +213,7 @@ async fn a_plain_informees_participant_receives_the_verdict() {
     let mut views = nested_views();
     views[0].informees.push(Informee { party: p("carol"), role: Role::Plain });
     let submitters = [p("alice")];
-    let tree = informee_tree(&views, &submitters);
+    let tree = informee_tree(&views, &submitters, LT);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&tree))]).await.unwrap();
     for v in &tree.views {
@@ -235,3 +235,7 @@ async fn a_plain_informees_participant_receives_the_verdict() {
     assert!(verdict.approve, "{verdict:?}");
     assert_eq!(verdict.root_hash, tree.root_hash);
 }
+
+/// A ledger time for a request built by hand (the ledger time design, L2). The mediator
+/// checks no time, and a test that runs the recipient tolerance check says so.
+const LT: i64 = 1_764_000_000_000_000;

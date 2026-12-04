@@ -16,7 +16,7 @@ async fn graph_integrity_after_commit() {
 
     // 1. A plain create.
     let create_a = Transaction { seed: altcanton_model::Seed::ZERO, submitters: sig("alice"), roots: vec![
-        Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+        Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::new(sig("alice")).unwrap(), observers: vec![], arguments: fm!{} })
     ] };
     let cid_a = validate_and_commit(&store, &create_a).await.unwrap().contract_ids[0].clone();
@@ -32,7 +32,7 @@ async fn graph_integrity_after_commit() {
 
     // 3. A self-contained create-then-consume.
     let create_then_consume = Transaction { seed: altcanton_model::Seed::ZERO, submitters: sig("alice"), roots: vec![
-        Action::Create(Create { contract_id: ContractId("c1".into()), code_ref: CodeRef::new("m", "T"),
+        Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c1".into()), code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::new(sig("alice")).unwrap(), observers: vec![], arguments: fm!{} }),
         Action::Exercise(Exercise { target: ContractId("c1".into()), choice: "Archive".into(),
             actors: NonEmpty::new(sig("alice")).unwrap(), choice_observers: vec![], argument: fm!{},
@@ -40,11 +40,10 @@ async fn graph_integrity_after_commit() {
     ] };
     validate_and_commit(&store, &create_then_consume).await.unwrap();
 
-    // No TARGET/CONSUMES edge points at a non-existent Created.
-    let mut rows = store.graph.execute(neo4rs::query(
-        "MATCH ()-[r:TARGET|CONSUMES]->(c) WHERE NOT c:Created RETURN count(r) AS dangling"
-    )).await.unwrap();
-    let dangling: i64 = rows.next().await.unwrap().unwrap().get("dangling").unwrap();
+    // No TARGET/CONSUMES edge points at a non-existent contract.
+    let dangling = common::count(&store,
+        "SELECT VALUE id FROM target, consumes WHERE !record::exists(out) OR record::tb(out) != 'created'"
+    ).await;
     assert_eq!(dangling, 0);
 
     // Causal-DAG acyclicity (§4, §11 #4): a causal edge runs from the transaction that
@@ -52,34 +51,37 @@ async fn graph_integrity_after_commit() {
     // transaction only ever references already-committed contracts (lower offset) or its
     // own new ones (same offset), such an edge never runs from a higher offset to a lower
     // one — which is exactly what forbids a cycle. Assert no backward causal edge exists.
+    // Every event record carries its transaction's domain and offset, so an edge's two
+    // ends name the two transactions.
     //
     // **Offsets compare only within one domain.** Every ordering authority numbers
     // from 0, so an offset from one domain says nothing about an offset from another.
     // Layer 1 writes every transaction on the one domain `local`, so the comparison
     // keeps its meaning here; the `domain` term stops it spreading to a store that
     // holds two.
-    let mut rows = store.graph.execute(neo4rs::query(
-        "MATCH (creator:Transaction)-[:ACTION|CONSEQUENCE*1..]->(:Created)<-[:TARGET|CONSUMES]-(ue), \
-               (user:Transaction)-[:ACTION|CONSEQUENCE*1..]->(ue) \
-         WHERE creator.domain = user.domain AND creator.offset > user.offset \
-         RETURN count(*) AS backward"
-    )).await.unwrap();
-    let backward: i64 = rows.next().await.unwrap().unwrap().get("backward").unwrap();
+    let backward = common::count(&store,
+        "SELECT VALUE id FROM target, consumes WHERE out.domain = in.domain AND out.offset > in.offset"
+    ).await;
     assert_eq!(backward, 0);
+    // The check above is not vacuous: the archive's edge runs from a later offset to
+    // the create's earlier one, so a flipped comparison would find it.
+    let forward = common::count(&store,
+        "SELECT VALUE id FROM target, consumes WHERE out.domain = in.domain AND out.offset < in.offset"
+    ).await;
+    assert!(forward > 0, "the archive of c0 is a cross-transaction edge");
 
-    // **The `domain` term above is vacuous unless every transaction carries one**:
-    // `null = null` is not true in Cypher, so a commit path that dropped the domain
-    // would pass the acyclicity check by comparing nothing.
-    let mut rows = store.graph.execute(neo4rs::query(
-        "MATCH (t:Transaction) WHERE t.domain IS NULL OR t.domain <> 'local' RETURN count(t) AS n"
-    )).await.unwrap();
-    let off_local: i64 = rows.next().await.unwrap().unwrap().get("n").unwrap();
+    // **The `domain` term above is vacuous unless every record carries one**:
+    // `NONE = NONE` is true in SurrealQL, so a commit path that dropped the domain from
+    // both ends would compare offsets across domains without anyone noticing.
+    let off_local = common::count(&store,
+        "SELECT VALUE id FROM transaction, created, exercised, fetched WHERE domain != 'local'"
+    ).await;
     assert_eq!(off_local, 0, "Layer 1 writes every transaction on the domain `local`");
 }
 
 // §11 #1 (real-store subset): draw a handful of generated well-formed transactions and
-// commit each against the real Neo4j store, so the generator's invariants are exercised
-// against the Cypher commit path (not just the in-memory fake).
+// commit each against the real SurrealDB store, so the generator's invariants are
+// exercised against the SurrealQL commit path (not just the in-memory fake).
 #[tokio::test]
 async fn real_store_generated_transactions_commit() {
     use altcanton_testkit::generators::arb_valid_transaction;
@@ -112,7 +114,7 @@ fn projection_round_trip_divulgence() {
         Action::Exercise(Exercise { target: ContractId("c1".into()),
             choice: "Do".into(), actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![],
             argument: fm!{}, consuming: false,
-            consequences: vec![Action::Create(Create { contract_id: ContractId("c2".into()), code_ref: CodeRef::new("m", "T"),
+            consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c2".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("carol".into())), observers: vec![], arguments: fm!{} })] })
     ] };
     // alice (root actor) witnesses root(0) and, by divulgence, its consequence(1);
@@ -133,7 +135,7 @@ async fn real_store_create_only_invariant() {
     let (_c, store) = common::start().await;
     for party in ["a", "alice", "z9z"] {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId(party.into())], roots: vec![
-            Action::Create(Create { contract_id: ContractId(format!("c-{party}")), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId(format!("c-{party}")), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId(party.into())), observers: vec![], arguments: fm!{} })
         ] };
         let committed = validate_and_commit(&store, &tx).await.unwrap();

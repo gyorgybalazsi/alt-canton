@@ -1,0 +1,116 @@
+# alt-canton's dev tasks. `just` lists them, and `just <task>` runs one. just
+# finds this file from any folder inside the repository and runs every recipe
+# from the repository root.
+
+# Recipes run in Nushell: one-line ones with `nu -c`, longer ones in
+# scripts/tasks.nu, which `nu scripts/tasks.nu --help` lists.
+set shell := ["nu", "--no-config-file", "-c"]
+
+tasks := "nu --no-config-file " + quote(justfile_directory() / "scripts/tasks.nu")
+
+# List the tasks
+default:
+    @just --list --unsorted
+
+# --- SurrealDB and the demos ---
+
+# Start a fresh local SurrealDB for every demo (ws://localhost:8000, namespace altcanton, databases ledger, alice and bob, each with a user of its name and password `password`)
+surreal:
+    @{{tasks}} surreal
+
+# Stop the SurrealDB started by `surreal`, and its data with it
+surreal-stop:
+    @{{tasks}} surreal-stop
+
+# Run the ledger demo (Layer 1: validate and commit transactions, no contracts or network) against an already-running SurrealDB (see `surreal`)
+demo-ledger:
+    cargo run -p altcanton-ledger --example demo
+
+# One-shot: start SurrealDB, wait until it accepts connections, then run the ledger demo
+demo-ledger-up: surreal demo-ledger
+
+# Run the contracts demo (Layer 2: commands run through the WASM contracts) against an already-running SurrealDB, with the guest fixtures already built
+demo-contracts:
+    cargo run -p altcanton-execution --example demo
+
+# One-shot: start SurrealDB, build the guest fixtures, then run the contracts demo
+demo-contracts-up: surreal build-contracts demo-contracts
+
+# Run the network demo (Layer 3: alice's and bob's participant processes and a synchronizer) against an already-running SurrealDB, with the guest fixtures already built
+demo-network:
+    cargo run -p altcanton-participant --example demo_network
+
+# One-shot: start SurrealDB, open SurrealDB Explorer on alice's and bob's stores, then run the network demo; `ordering` is grpc or solana
+demo-network-up ordering="grpc":
+    @{{tasks}} demo-up demo_network {{ordering}}
+
+# One-shot: start SurrealDB, open SurrealDB Explorer on alice's store, then run piece 2a's demo, one participant against two synchronizers; `ordering` is grpc or solana
+demo-multidomain-up ordering="grpc":
+    @{{tasks}} demo-up demo_multidomain {{ordering}}
+
+# Stop a demo and everything it started: its processes, the explorer windows, SurrealDB and its data, and the Solana validator and its ledger
+demo-stop:
+    @{{tasks}} demo-stop
+
+# --- SurrealDB Explorer ---
+
+# Open SurrealDB Explorer's Canton view on one demo database (alice, bob or ledger) in the background, installing it into .demo/ on the first run
+explorer db="alice":
+    @{{tasks}} explorer {{db}}
+
+# Close every explorer window that `explorer` opened
+explorer-stop:
+    @{{tasks}} explorer-stop
+
+# --- Admin clients ---
+
+# These two hand every argument over unchanged, through `sh` rather than a `nu -c` line, which would
+# parse the arguments again: a value with a space would split, and `007` would arrive as 7.
+
+# Order one topology transaction through a running synchronizer: `topology <url> add|remove member <id> [<key>]`, `... hosting <party> <participant>`, `... party-key <party> <key>` or `... vet <participant> <module> <package-hex|component.wasm>`, each with a `--sign <keypair>` per consenting key
+[positional-arguments]
+topology *args:
+    #!/bin/sh
+    exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" topology "$@"
+
+# An external party's wallet (piece 5-3): `party keygen <file>`, `party id <name> <file>`, `party register <synchronizer-url> <name> <file> <participant> <participant-keypair>`, `party submit <participant-url> <file> <name> --create <module>:<template> [field=value]...` (or `--exercise <contract-id> <choice> [field=value]...`), or `party reassign <participant-url> <file> <name> <contract-id> <target-domain>`
+[positional-arguments]
+party *args:
+    #!/bin/sh
+    exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" party "$@"
+
+# --- The Solana validator ---
+
+# Start a local solana-test-validator for the Solana ordering demo (RPC: http://127.0.0.1:8899)
+solana-validator:
+    @{{tasks}} solana-validator
+
+# Stop the validator started by `solana-validator` and delete its ledger
+solana-validator-stop:
+    @{{tasks}} solana-validator-stop
+
+# --- Builds, tests and lints ---
+
+# Run the full workspace test suite in one command (needs the `surreal` program; CLAUDE.md gives the seven groups that count)
+test:
+    cargo test --workspace
+
+# Run the guest crates' own tests on the host target, alone
+test-contracts:
+    @{{tasks}} test-contracts
+
+# Clippy over the workspace, the guests at -D warnings, and the Anchor programs
+lint:
+    @{{tasks}} lint
+
+# Build the example-contract WASM components and copy them into the execution crate's test fixtures
+build-contracts:
+    @{{tasks}} build-contracts
+
+# Build the ordering program and its test probe with Anchor, and copy both `.so` files into the chain crate's fixtures
+build-program:
+    @{{tasks}} build-program
+
+# Check the scripts' own helpers (the loopback-listener parser behind `surreal`)
+self-test:
+    @{{tasks}} self-test

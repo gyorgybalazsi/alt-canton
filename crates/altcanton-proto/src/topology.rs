@@ -5,7 +5,7 @@
 use crate::codec::CodecError;
 use crate::topology_proto as topo;
 use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
-use altcanton_model::PartyId;
+use altcanton_model::{PackageId, PartyId};
 use altcanton_validation::topology::{CoSignature, SignedTopologyTransaction};
 
 /// Field 1 of every topology payload. The decoder refuses anything else, which
@@ -55,6 +55,27 @@ pub fn party_key_from_wire(k: topo::PartyKey) -> Result<Mapping, CodecError> {
     Ok(Mapping::PartyKey { party: PartyId(k.party), key })
 }
 
+pub fn vetted_package_to_wire(participant: &str, module: &str, package: &PackageId) -> topo::VettedPackage {
+    topo::VettedPackage { participant: participant.into(), module: module.into(), package: package.0.to_vec() }
+}
+
+pub fn domain_parameters_to_wire(ledger_time_tolerance_micros: i64) -> topo::DomainParameters {
+    topo::DomainParameters { ledger_time_tolerance_micros }
+}
+
+/// The domain's parameters off the wire. The fold, not the codec, refuses a
+/// tolerance that is not positive, as it refuses every other content fault.
+pub fn domain_parameters_from_wire(p: topo::DomainParameters) -> Mapping {
+    Mapping::DomainParameters { ledger_time_tolerance_micros: p.ledger_time_tolerance_micros }
+}
+
+/// A vetting off the wire. The package is 32 bytes, as every hash is.
+pub fn vetted_package_from_wire(v: topo::VettedPackage) -> Result<Mapping, CodecError> {
+    let package = v.package.as_slice().try_into()
+        .map_err(|_| CodecError::BadLength { field: "VettedPackage.package", len: v.package.len() })?;
+    Ok(Mapping::VettedPackage { participant: v.participant, module: v.module, package: PackageId(package) })
+}
+
 pub fn co_signatures_to_wire(c: &[CoSignature]) -> Vec<topo::CoSignature> {
     c.iter().map(|(key, signature)| topo::CoSignature { key: key.to_vec(), signature: signature.to_vec() })
         .collect()
@@ -81,6 +102,10 @@ pub fn encode_topology_transaction_bytes(s: &SignedTopologyTransaction) -> Vec<u
                 party: party.0.clone(), participant: participant.clone() }),
         Mapping::PartyKey { party, key } =>
             topo::topology_transaction::Mapping::PartyKey(party_key_to_wire(party, key)),
+        Mapping::VettedPackage { participant, module, package } =>
+            topo::topology_transaction::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package)),
+        Mapping::DomainParameters { ledger_time_tolerance_micros } =>
+            topo::topology_transaction::Mapping::DomainParameters(domain_parameters_to_wire(*ledger_time_tolerance_micros)),
     };
     topo::TopologyTransaction {
         kind: TOPOLOGY_KIND.to_string(),
@@ -104,6 +129,8 @@ pub fn decode_topology_transaction_bytes(b: &[u8]) -> Result<SignedTopologyTrans
         topo::topology_transaction::Mapping::Member(m) => member_from_wire(m)?,
         topo::topology_transaction::Mapping::Hosting(h) => hosting_from_wire(h),
         topo::topology_transaction::Mapping::PartyKey(k) => party_key_from_wire(k)?,
+        topo::topology_transaction::Mapping::VettedPackage(v) => vetted_package_from_wire(v)?,
+        topo::topology_transaction::Mapping::DomainParameters(p) => domain_parameters_from_wire(p),
     };
     let signature = t.signature.as_slice().try_into().map_err(|_| CodecError::BadLength {
         field: "TopologyTransaction.signature", len: t.signature.len() })?;

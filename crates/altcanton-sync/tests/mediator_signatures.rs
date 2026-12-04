@@ -36,7 +36,7 @@ fn tree_of(seed: u8) -> InformeeTree {
         threshold: 1,
         subviews: vec![],
     };
-    informee_tree(&[view], &[p("alice")])
+    informee_tree(&[view], &[p("alice")], LT)
 }
 
 fn tree() -> InformeeTree { tree_of(1) }
@@ -189,3 +189,7 @@ async fn every_verdict_and_notice_is_signed_by_the_topology_key() {
     // Another domain's hash does not verify, so the signature binds this one.
     assert!(!verify(&key, &verdict_hash(&DomainId::new("domain-b").unwrap(), &v), &v.signature));
 }
+
+/// A ledger time for a request built by hand (the ledger time design, L2). The mediator
+/// checks no time, and a test that runs the recipient tolerance check says so.
+const LT: i64 = 1_764_000_000_000_000;

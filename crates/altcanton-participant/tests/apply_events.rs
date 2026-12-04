@@ -5,7 +5,7 @@
 //! knowing which node said what about which sequence. The `participant` span
 //! carries the node and every event carries the sequence.
 //!
-//! Needs Docker. One test in this file on purpose: `set_global_default` takes
+//! Needs the `surreal` program. One test in this file on purpose: `set_global_default` takes
 //! effect once per process, and a second test here would share this buffer.
 
 use altcanton_model::Topology;
@@ -16,8 +16,8 @@ use altcanton_sync::{mediator, SequencerHandle, SequencerService};
 use altcanton_view::ParticipantStore;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
-use testcontainers_modules::neo4j::{Neo4j, Neo4jImage};
-use testcontainers_modules::testcontainers::{runners::AsyncRunner, ContainerAsync};
+use altcanton_store::testing::TestServer;
+use altcanton_store::testing::strings;
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
@@ -62,7 +62,7 @@ async fn start_sequencer() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn(1024);
-    let parties = altcanton_validation::testing::keyed(Topology::parse("alice=p1").unwrap());
+    let parties = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=p1").unwrap()));
     // Subscribe, then spawn. Delivery is live-only, so a mediator that
     // subscribed inside its own spawned future could miss a tree submitted
     // meanwhile.
@@ -88,12 +88,11 @@ async fn start_sequencer() -> String {
     format!("http://{addr}")
 }
 
-async fn start_store() -> (ContainerAsync<Neo4jImage>, ParticipantStore) {
-    let container = Neo4j::default().with_password("password").start().await.unwrap();
-    let uri = format!("neo4j://127.0.0.1:{}", container.get_host_port_ipv4(7687).await.unwrap());
-    let store = ParticipantStore::connect("p1", &uri, "neo4j", "password").await.unwrap();
+async fn start_store() -> (TestServer, ParticipantStore) {
+    let server = TestServer::start().await;
+    let store = ParticipantStore::connect("p1", &server.database("p1").await).await.unwrap();
     store.bootstrap().await.unwrap();
-    (container, store)
+    (server, store)
 }
 
 /// A participant with both halves running: the apply loop, and the submission
@@ -111,7 +110,7 @@ async fn start_participant(
     let submission_outcomes = outcomes.subscribe();
     let mut c = client::connect(seq_addr.to_string()).await.unwrap();
     let stream = run::subscribe(&mut c, "p1").await.unwrap();
-    let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap()))]);
+    let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap())))]);
     tokio::spawn(run::apply_stream(
         vec![(dom(), stream)],
         store,
@@ -181,27 +180,18 @@ fn exercise_increment(target: &str) -> altcanton_proto::participant::Command {
 
 /// The one active contract of a template, read from the participant's own graph.
 async fn active_contract_id(store: &ParticipantStore, module: &str, name: &str) -> String {
-    let mut rows = store
-        .inner
-        .graph
-        .execute(
-            neo4rs::query(
-                "MATCH (c:Created {template_module:$m, template_name:$n}) \
-                 WHERE NOT (c)<-[:CONSUMES]-() RETURN c.contract_id AS id",
-            )
-            .param("m", module)
-            .param("n", name),
-        )
-        .await
-        .unwrap();
-    let row = rows.next().await.unwrap().expect("exactly one active contract");
-    row.get::<String>("id").unwrap()
+    let sql = format!("SELECT VALUE contract_id FROM created WHERE template_module = '{module}' \
+         AND template_name = '{name}' AND array::len(<-consumes) = 0");
+    let ids = strings(&store.inner, &sql).await;
+    assert_eq!(ids.len(), 1, "exactly one active contract: {ids:?}");
+    ids[0].clone()
 }
 
 fn submit(commands: Vec<altcanton_proto::participant::Command>, seed: u8)
     -> altcanton_proto::participant::SubmitCommandsRequest
 {
     altcanton_proto::participant::SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None,
         act_as: vec!["alice".into()],
         seed: vec![seed; 32],
@@ -226,7 +216,7 @@ async fn the_apply_loop_names_the_node_the_sequence_and_the_reason() {
     // Scoped to this project's targets rather than a bare max level. These
     // assertions match on `fields.message` alone, so an unscoped capture would be
     // correct only for as long as no dependency emits an event by the same name.
-    // It also keeps the buffer small: bollard, hyper, h2, tonic, neo4rs and a
+    // It also keeps the buffer small: hyper, h2, tonic, surrealdb and a
     // wasmtime compile all run under this subscriber.
     let subscriber = tracing_subscriber::fmt()
         .json()

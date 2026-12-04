@@ -611,11 +611,24 @@ where
                     let snapshot = snapshot_for_subtrees(&store, &subtrees)
                         .await
                         .map_err(|e| format!("[{id}] store error at seq {}: {e:?}", msg.sequence))?;
+                    // Code identity C4(b): a create in this request runs the build its
+                    // sender vetted last for the module, as of the request's sequence, so
+                    // this node re-derives the same package the sender recorded.
+                    let topology = topologies.snapshot(domain);
                     let interp = Interpreter::new(components.clone())
-                        .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?;
+                        .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?
+                        .with_packages(topology.vetted_modules(&msg.sender, msg.sequence))
+                        // The ledger time design, L2: every view re-runs at the time the
+                        // submitter chose, which the root hash binds and check 1 verifies.
+                        .with_ledger_time(decoded.ledger_time);
+                    // This node's own copies, for the input check (issue #71). Not
+                    // the interpreter's reader, which reads the view's inputs alone.
+                    let own = altcanton_execution::store_reader::StoreReader::new(
+                        std::sync::Arc::new(store.inner.clone()));
                     let answered = state
-                        .on_envelope(&id, domain, &decoded, &interp, &hosted, &snapshot,
-                            declared.as_deref())
+                        .on_envelope(&id, domain, &decoded, &interp, &own, &hosted, &snapshot,
+                            declared.as_deref(), Some(crate::confirm::Ordered { topology: &topology,
+                                sequence: msg.sequence, record_time: msg.record_time }))
                         .await
                         .map_err(|e| format!("[{id}] store error at seq {}: {e:?}",
                             msg.sequence))?;

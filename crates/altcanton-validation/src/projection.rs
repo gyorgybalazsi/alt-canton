@@ -98,11 +98,20 @@ pub(crate) fn action_confirmers(
 ) -> Result<Vec<PartyId>, StoreError> {
     Ok(match action {
         Action::Create(c) => dedup(c.signatories.to_vec()),
-        Action::Exercise(ex) =>
-            dedup([target_signatories(&ex.target, store, local_sigs)?, ex.actors.to_vec()].concat()),
+        Action::Exercise(ex) => exercise_authority(&target_signatories(&ex.target, store, local_sigs)?, &ex.actors),
         Action::Fetch(f) =>
             dedup([target_signatories(&f.target, store, local_sigs)?, f.actors.to_vec()].concat()),
     })
+}
+
+/// The authority an exercise carries: its target's signatories and its actors,
+/// in that order, without repeats. It is an exercise's confirmers here, and the
+/// interpreter gives a choice body exactly this as its context. One function,
+/// because check 6's gap rule rests on their agreement: a hosted authorizer of
+/// a child sits in its parent's context, so it confirms the parent. A party
+/// added to one and not the other would break that premise with no test red.
+pub fn exercise_authority(signatories: &[PartyId], actors: &[PartyId]) -> Vec<PartyId> {
+    dedup([signatories, actors].concat())
 }
 
 /// One action's informees, each with its role (§6.2). `BTreeMap` so two actions'
@@ -204,7 +213,7 @@ mod tests {
     #[test]
     fn create_informees_are_its_stakeholders() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("alice")), observers: vec![p("carol")], arguments: fm!{} })
         ] };
         let inf = informees(&tx, &EmptyStore).unwrap();
@@ -221,7 +230,7 @@ mod tests {
     #[test]
     fn consuming_exercise_informs_the_targets_observers() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("alice")), observers: vec![p("bob")], arguments: fm!{} }),
             Action::Exercise(Exercise {
                 target: ContractId("c0".into()), choice: "Archive".into(),
@@ -242,7 +251,7 @@ mod tests {
     #[test]
     fn non_consuming_exercise_does_not_inform_the_targets_observers() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("alice")), observers: vec![p("bob")], arguments: fm!{} }),
             Action::Exercise(Exercise {
                 target: ContractId("c0".into()), choice: "Touch".into(),
@@ -265,7 +274,7 @@ mod tests {
                 target: ContractId("c1".into()), choice: "Do".into(),
                 actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
                 consuming: false,
-                consequences: vec![Action::Create(Create { contract_id: ContractId("c2".into()),
+                consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c2".into()),
                     code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p("carol")),
                     observers: vec![], arguments: fm!{} })],
             })
@@ -282,7 +291,7 @@ mod tests {
     fn fetch_informees_are_target_signatories_and_actors() {
         // create local0 (signatory bob), then fetch it with actor alice.
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: fm!{} }),
             Action::Fetch(Fetch { target: ContractId("c0".into()), actors: NonEmpty::one(p("alice")) }),
         ] };
@@ -301,7 +310,7 @@ mod tests {
         // consequence that fetches local0 with actor bob. alice is an informee of the
         // exercise but NOT of the fetch (fetch informees = {bob}), yet witnesses it.
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: fm!{} }),
             Action::Exercise(Exercise { target: ContractId("c0".into()), choice: "Do".into(),
                 actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},

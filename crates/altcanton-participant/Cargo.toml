@@ -2,6 +2,7 @@
 name = "altcanton-participant"
 version = "0.1.0"
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
@@ -14,10 +15,12 @@ altcanton-view = { path = "../altcanton-view" }
 # From 3d the participant runs §9's eight checks over a delivered envelope
 # (`confirm`), and every one of them lives here.
 altcanton-validation = { path = "../altcanton-validation" }
-# From 3c the binary links the interpreter and names Neo4jStore: the submission
+# From 3c the binary links the interpreter and names SurrealStore: the submission
 # service interprets a client's commands against this participant's own store.
 altcanton-execution = { path = "../altcanton-execution" }
 altcanton-store = { path = "../altcanton-store" }
+# The participant draws its own entropy for every transaction seed.
+getrandom = "0.3"
 # Piece 3: `--topology-key` is a base58 public key, parsed as `altcanton-chain` parses one.
 solana-address = { version = "2.6.1", features = ["curve25519"] }
 # Piece 5-2: `--signing-keypair` is a Solana keypair file, read as `altcanton-chain` reads one.
@@ -33,7 +36,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
-# The `disclosure` package's templates, so `examples/demo_layer3.rs` builds its commands from the
+# The `disclosure` package's templates, so `examples/demo_network.rs` builds its commands from the
 # very types the `disclosure` component compiles instead of writing the package and choice names as
 # strings. An example is compiled by `cargo test`, so a dev-dependency reaches it.
 altcanton-contract = { path = "../altcanton-contract" }
@@ -46,9 +49,10 @@ altcanton-validation = { path = "../altcanton-validation", features = ["testing"
 anyhow = { workspace = true }
 disclosure-lib = { path = "../../example-contracts/disclosure-lib" }
 altcanton-sync = { path = "../altcanton-sync", features = ["testing"] }
-testcontainers = { workspace = true }
-testcontainers-modules = { workspace = true }
-neo4rs = { workspace = true }
+altcanton-execution = { path = "../altcanton-execution", features = ["testing"] }
+async-trait = "0.1"
+altcanton-store = { path = "../altcanton-store", features = ["testing"] }
+surrealdb = { workspace = true }
 # Reading back the JSON the event tests capture. This is the *direct* dependency
 # only: serde_json already builds for this crate through altcanton-model and
 # altcanton-execution, and tracing-subscriber's `json` feature pulls it in to emit

@@ -129,7 +129,9 @@ impl ApplyState {
     /// participant answers for no view of that request, and stops.
     ///
     /// `domain` is the domain that delivered the envelope. The domain check
-    /// reads it, and the pending entry is filed under it.
+    /// reads it, and the pending entry is filed under it. `ordered` is its topology,
+    /// the request's sequence and its record time, for the vetting and ledger time
+    /// checks (`validate_envelope`).
     #[allow(clippy::too_many_arguments)]
     pub async fn on_envelope(
         &mut self,
@@ -137,9 +139,11 @@ impl ApplyState {
         domain: &DomainId,
         env: &ViewEnvelope,
         interp: &Interpreter,
+        own: &dyn altcanton_execution::reader::ContractReader,
         hosted: &BTreeSet<PartyId>,
         store: &(dyn LedgerStore + Sync),
         declared: Option<&[Hash]>,
+        ordered: Option<crate::confirm::Ordered<'_>>,
     ) -> Result<Option<ConfirmationResponse>, StoreError> {
         // §11: two in-flight requests can share a root hash, because §6.6
         // makes it content-addressed. **Rejected before validation, and
@@ -159,7 +163,8 @@ impl ApplyState {
             return Ok(refusal(node, env, hosted, &r));
         }
 
-        let verdicts = validate_envelope(env, domain, interp, hosted, &self.locks, store, declared).await?;
+        let verdicts = validate_envelope(env, domain, interp, own, hosted, &self.locks, store, declared,
+            ordered).await?;
 
         // The tops every one of whose views passed, reassembled, and the
         // contracts those tops consume. `at` walks the verdict list in the
@@ -754,7 +759,7 @@ mod tests {
     }
 
     fn create_of(id: &str) -> CoreKind {
-        CoreKind::Create(Create {
+        CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: cid(id),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(party("acme")),

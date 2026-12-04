@@ -1,17 +1,11 @@
 use std::collections::BTreeMap;
 
-/// One payload leaf's value.
-///
-/// `Timestamp` is a distinct case rather than an `Int`, because the store writes it as a
-/// Neo4j temporal value and `canonical_bytes` tags it separately. An `i64` of micros that
-/// merely *means* a time would hash like any other integer.
-#[derive(Clone, PartialEq, Debug)]
-pub enum Scalar { Int(i64), Bool(bool), Str(String), List(Vec<Scalar>), Timestamp(i64) }
+pub use crate::value::Value;
 
-/// A payload: flat field names to scalars. Names carry no dots, because payloads
-/// do not nest.
+/// A payload: a top-level record, field names to values. A name is an identifier, and a
+/// value may nest, up to the limits `value::validate` enforces.
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct FieldMap(pub BTreeMap<String, Scalar>);
+pub struct FieldMap(pub BTreeMap<String, Value>);
 
 /// Builds a `FieldMap` literal: `fm!{"owner" => "alice", "count" => 4}`.
 #[macro_export]
@@ -19,53 +13,29 @@ macro_rules! fm {
     () => { $crate::fieldmap::FieldMap::default() };
     ($($k:expr => $v:expr),+ $(,)?) => {{
         let mut m = ::std::collections::BTreeMap::new();
-        $(m.insert($k.to_string(), $crate::fieldmap::Scalar::from($v));)+
+        $(m.insert($k.to_string(), $crate::value::Value::from($v));)+
         $crate::fieldmap::FieldMap(m)
     }};
 }
 
-impl From<i64> for Scalar { fn from(v: i64) -> Self { Scalar::Int(v) } }
-impl From<bool> for Scalar { fn from(v: bool) -> Self { Scalar::Bool(v) } }
-impl From<&str> for Scalar { fn from(v: &str) -> Self { Scalar::Str(v.to_string()) } }
-impl From<String> for Scalar { fn from(v: String) -> Self { Scalar::Str(v) } }
-// A list literal, so `fm!{"tags" => vec!["a", "b"]}` works. The element bound is
-// `Into<Scalar>`, which is what makes a nested list expressible here even though a
-// payload cannot carry one — the payload traits are what forbid it, on the guest side.
-impl<T: Into<Scalar>> From<Vec<T>> for Scalar {
-    fn from(v: Vec<T>) -> Self { Scalar::List(v.into_iter().map(Into::into).collect()) }
+impl FieldMap {
+    /// Every rule a payload must meet. See `value::validate`.
+    pub fn validate(&self) -> Result<(), crate::value::ValueError> { crate::value::validate(&self.0) }
+
+    /// A payload from its canonical bytes, by the strict decoder. See `value::decode_fields`.
+    pub fn decode(bytes: &[u8]) -> Result<FieldMap, crate::value::ValueError> {
+        crate::value::decode_fields(bytes).map(FieldMap)
+    }
 }
 
-// No `From<i64>` for Timestamp: i64 already means Int. A test that wants a
-// timestamp writes `Scalar::Timestamp(micros)` directly.
-
-/// Deterministic byte encoding of a field map. Leaves are already sorted by the
-/// `BTreeMap`. Every variable-length field is length-prefixed (u32 big-endian),
-/// so distinct maps never produce equal bytes.
+/// Deterministic byte encoding of a field map: a count, then each (length-prefixed name,
+/// value), sorted by name, which is a record's body without its tag. Every encoding is
+/// framed by a tag and a fixed width, a length or a count (u32 big-endian), so distinct
+/// maps never produce equal bytes. `value.rs` holds the per-kind encoding.
 pub fn canonical_bytes(fm: &FieldMap) -> Vec<u8> {
     let mut out = Vec::new();
-    put_u32(&mut out, fm.0.len() as u32);
-    for (path, scalar) in &fm.0 {
-        put_bytes(&mut out, path.as_bytes());
-        put_scalar(&mut out, scalar);
-    }
+    crate::value::put_entries(&mut out, &fm.0);
     out
-}
-
-fn put_u32(out: &mut Vec<u8>, n: u32) { out.extend_from_slice(&n.to_be_bytes()); }
-fn put_bytes(out: &mut Vec<u8>, b: &[u8]) { put_u32(out, b.len() as u32); out.extend_from_slice(b); }
-
-fn put_scalar(out: &mut Vec<u8>, s: &Scalar) {
-    match s {
-        Scalar::Int(i) => { out.push(0x01); out.extend_from_slice(&i.to_be_bytes()); }
-        Scalar::Bool(b) => { out.push(0x02); out.push(*b as u8); }
-        Scalar::Str(s) => { out.push(0x03); put_bytes(out, s.as_bytes()); }
-        Scalar::List(items) => {
-            out.push(0x04);
-            put_u32(out, items.len() as u32);
-            for it in items { put_scalar(out, it); }
-        }
-        Scalar::Timestamp(t) => { out.push(0x05); out.extend_from_slice(&t.to_be_bytes()); }
-    }
 }
 
 /// The leaves a guest built, as the host's field map.
@@ -86,24 +56,24 @@ impl From<Vec<altcanton_contract::Leaf>> for FieldMap {
     }
 }
 
-fn guest_scalar(s: altcanton_contract::Scalar) -> Scalar {
+fn guest_scalar(s: altcanton_contract::Scalar) -> Value {
     use altcanton_contract::Scalar as G;
     match s {
-        G::Boolean(b) => Scalar::Bool(b),
-        G::Num(n) => Scalar::Int(n),
-        G::Text(t) => Scalar::Str(t),
-        G::Items(xs) => Scalar::List(xs.into_iter().map(guest_leaf_scalar).collect()),
-        G::Timestamp(t) => Scalar::Timestamp(t),
+        G::Boolean(b) => Value::Bool(b),
+        G::Num(n) => Value::Int64(n),
+        G::Text(t) => Value::Text(t),
+        G::Items(xs) => Value::List(xs.into_iter().map(guest_leaf_scalar).collect()),
+        G::Timestamp(t) => Value::Timestamp(t),
     }
 }
 
-fn guest_leaf_scalar(s: altcanton_contract::ScalarLeaf) -> Scalar {
+fn guest_leaf_scalar(s: altcanton_contract::ScalarLeaf) -> Value {
     use altcanton_contract::ScalarLeaf as G;
     match s {
-        G::Boolean(b) => Scalar::Bool(b),
-        G::Num(n) => Scalar::Int(n),
-        G::Text(t) => Scalar::Str(t),
-        G::Timestamp(t) => Scalar::Timestamp(t),
+        G::Boolean(b) => Value::Bool(b),
+        G::Num(n) => Value::Int64(n),
+        G::Text(t) => Value::Text(t),
+        G::Timestamp(t) => Value::Timestamp(t),
     }
 }
 
@@ -133,29 +103,10 @@ mod canon_tests {
     /// one holding `Int(1)`, and two different contracts would share an id.
     #[test]
     fn a_timestamp_and_an_int_of_the_same_value_do_not_alias() {
-        let ts = canonical_bytes(&fm!{"x" => Scalar::Timestamp(1)});
+        let ts = canonical_bytes(&fm!{"x" => Value::Timestamp(1)});
         let int = canonical_bytes(&fm!{"x" => 1i64});
         assert_ne!(ts, int);
         assert_eq!(ts.len(), int.len(), "they differ by the tag byte, not by length");
-    }
-
-    /// Every kind gets its own tag. A pair sharing one would let two distinct payloads
-    /// mint the same contract id, and no other test compares the tags to each other.
-    #[test]
-    fn every_scalar_kind_has_its_own_tag() {
-        let kinds = [
-            Scalar::Int(0), Scalar::Bool(false), Scalar::Str(String::new()),
-            Scalar::List(Vec::new()), Scalar::Timestamp(0),
-        ];
-        let tags: Vec<u8> = kinds.iter().map(|s| {
-            let mut out = Vec::new();
-            put_scalar(&mut out, s);
-            out[0]
-        }).collect();
-        let mut sorted = tags.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(sorted.len(), kinds.len(), "two kinds share a tag: {tags:?}");
     }
 
     #[test]
@@ -199,12 +150,12 @@ mod guest_leaves_tests {
         ];
         let fm: FieldMap = leaves.into();
         assert_eq!(fm, FieldMap(BTreeMap::from([
-            ("b".to_string(), Scalar::Bool(true)),
-            ("n".to_string(), Scalar::Int(-7)),
-            ("t".to_string(), Scalar::Str("x".into())),
-            ("ts".to_string(), Scalar::Timestamp(99)),
-            ("xs".to_string(), Scalar::List(vec![
-                Scalar::Bool(false), Scalar::Int(1), Scalar::Str("y".into()), Scalar::Timestamp(2),
+            ("b".to_string(), Value::Bool(true)),
+            ("n".to_string(), Value::Int64(-7)),
+            ("t".to_string(), Value::Text("x".into())),
+            ("ts".to_string(), Value::Timestamp(99)),
+            ("xs".to_string(), Value::List(vec![
+                Value::Bool(false), Value::Int64(1), Value::Text("y".into()), Value::Timestamp(2),
             ])),
         ])));
     }

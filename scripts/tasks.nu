@@ -1,0 +1,589 @@
+#!/usr/bin/env nu
+# alt-canton's dev tasks that take more than one line. The justfile runs them,
+# and `nu scripts/tasks.nu --help` lists them. Every task moves to the
+# repository root first, so it works from anywhere.
+#
+#   nu scripts/tasks.nu surreal | surreal-stop
+#   nu scripts/tasks.nu solana-validator | solana-validator-stop
+#   nu scripts/tasks.nu demo-up <example> <grpc|solana> | demo-stop
+#   nu scripts/tasks.nu explorer <database> | explorer-stop
+#   nu scripts/tasks.nu topology <args...>
+#   nu scripts/tasks.nu party <args...>
+#   nu scripts/tasks.nu test-contracts | lint
+#   nu scripts/tasks.nu build-contracts | build-program
+#   nu scripts/tasks.nu self-test
+
+use std/assert
+
+# The repository: this file's folder's parent, fixed when the script is parsed.
+const root = path self ..
+
+# Every demo's store: one SurrealDB 4 server, holding one database per store. The Layer 1 and
+# Layer 2 demos write `ledger`, and Layer 3 gives every participant its own database, `alice` and
+# `bob`. Each database has a user of its own name, which is what a node signs in as, as the
+# canton-event-graph-syncer does: a node never signs in as root.
+const surreal_image = "surrealdb/surrealdb:v4"
+const surreal_name = "altcanton-surreal"
+const surreal_port = 8000
+const surreal_ns = "altcanton"
+const surreal_databases = [ledger alice bob]
+const surreal_password = "password"
+
+# SurrealDB Explorer draws a store's event graph in its Canton view. The demos open one window per
+# participant, so alice's and bob's graphs sit side by side. It is installed with `cargo install`
+# from its repository at a release tag into `.demo/`, as the canton-event-graph-demo repository
+# installs it, and EXPLORER_PATH names a local clone to install from instead.
+const explorer_git = "https://github.com/gyorgybalazsi/surrealdb-explorer"
+const explorer_tag = "v0.2.0"
+const demo_dir = path self ../.demo
+
+# The demo's chain. It mirrors `surreal`: one task starts it, one stops it, and
+# `demo-up ... solana` calls the first. The ledger goes under the system temporary
+# directory, so `solana-validator-stop` can delete it by name.
+const validator_ledger = "altcanton-demo-ledger"
+const validator_rpc_port = 8899
+# The validator's gossip port defaults to 8000, which `surreal` already publishes. On a Mac the two
+# binds can coexist (see `loopback-listeners`), but on Linux the validator panics with "gossip_addr
+# bind_to port 8000: Address already in use" and the demo waits 60 s for a slot (measured
+# 2026-11-30). The test harness sets its own gossip port for the same reason.
+const validator_gossip_port = 8901
+
+# Where Agave's installer puts `solana-test-validator`. A shell that never sourced the installer's
+# PATH line still finds it here.
+def agave-bin [] { $env.HOME | path join .local/share/solana/install/active_release/bin }
+
+# The ordering program's address, which `solana-validator` preloads the program at. A fourth copy of
+# `altcanton_chain::ORDERING_PROGRAM_ID`, and `the_four_copies_of_the_program_address_agree`
+# reads this file, so the copy cannot drift.
+const ordering_program_id = "3NSz6X49CBjTFPvY7fudNKBQ8X1t2mqQHCYQWQJokTS3"
+
+# The guest crates, in the order `test-contracts` and `lint` name them. A new guest needs an entry
+# here, a `members` entry in the root `Cargo.toml`, and, for a component, a row in `components`.
+const guests = [
+    counter-guest
+    iou-guest
+    disclosure-lib
+    disclosure-guest
+    probes-guest
+    token-lib
+    token-guest
+    market-guest
+]
+
+# The WASM components `build-contracts` builds: the crate, and the fixture it becomes.
+const components = [
+    [crate          fixture];
+    [counter_guest  counter]
+    [iou_guest      iou]
+    [probes_guest   probes]
+    [disclosure_guest disclosure]
+    [token_guest    token]
+    [market_guest   market]
+]
+
+def die [message: string] {
+    print -e $"error: ($message)"
+    exit 1
+}
+
+def guest-flags [] { $guests | each {|g| [-p $g] } | flatten }
+
+# alt-canton's dev tasks; the justfile runs them, and `just` lists them.
+def main [] {
+    help main
+}
+
+# --- SurrealDB ---
+
+# Starts the demos' SurrealDB server fresh, waits until it answers, and defines the namespace,
+# each database and its user, as an administrator does once. **Fresh every run**: an earlier
+# server is removed first, and the server keeps its data in memory, so no demo meets another run's
+# records. The root login exists only inside this task; every demo signs in as a database user.
+@category surrealdb
+def "main surreal" [] {
+    main surreal-stop
+    refuse-shadowed-ports [$surreal_port]
+    ^docker run -d --rm --name $surreal_name -p $"($surreal_port):8000" $surreal_image start --log warn --user root --pass root --bind 0.0.0.0:8000 memory
+    print "Waiting for SurrealDB to accept connections..."
+    mut ready = false
+    for _ in 1..40 {
+        if (^docker exec $surreal_name /surreal is-ready --endpoint http://localhost:8000 | complete).exit_code == 0 {
+            $ready = true
+            break
+        }
+        sleep 500ms
+    }
+    if not $ready {
+        die $"SurrealDB did not become ready within 20 s; see `docker logs ($surreal_name)`"
+    }
+    let setup = (
+        [$"DEFINE NAMESPACE IF NOT EXISTS ($surreal_ns); USE NS ($surreal_ns);"]
+        | append ($surreal_databases | each {|db|
+            $"DEFINE DATABASE IF NOT EXISTS ($db); USE DB ($db); DEFINE USER IF NOT EXISTS ($db) ON DATABASE PASSWORD '($surreal_password)' ROLES EDITOR;"
+        })
+        | str join "\n"
+    )
+    $setup | ^docker exec -i $surreal_name /surreal sql --endpoint http://localhost:8000 -u root -p root --hide-welcome
+    print $"ready: ws://localhost:($surreal_port), namespace ($surreal_ns), databases ($surreal_databases | str join ', ')"
+}
+
+# Stops the SurrealDB started by `surreal`, and its data with it. No container to remove is not
+# an error here.
+@category surrealdb
+def "main surreal-stop" [] {
+    ^docker rm -f $surreal_name | complete | ignore
+}
+
+# Names every process that listens on loopback alone, given one `lsof` listing.
+#
+# **A loopback-only bind is the whole fault.** Docker publishes on the wildcard address and a
+# local app — a Neo4j Desktop then, a local `surreal start` now — binds `127.0.0.1`. The two are
+# different addresses, so both binds succeed and neither call errors. A client then dials
+# `127.0.0.1`, the kernel prefers the more specific bind, and the connection reaches the app
+# rather than the container. Measured 2026-09-20: `com.docke` held `*:7787` while `java` held
+# `127.0.0.1:7687`.
+#
+# A wildcard listener is left alone. Docker cannot bind over it, so `docker run` refuses and
+# names the port itself.
+#
+# **This matches on the address, never on the process name.** `lsof` truncates COMMAND to nine
+# characters, so Docker reads as `com.docke`, and any name test would be guessing at that width.
+#
+# `lsof` prints one header line and then one line per socket, so a process on both stacks appears
+# twice; `uniq` deduplicates it. `self-test` drives this with captured listings, because no test
+# can arrange for a real listener.
+def loopback-listeners [listing: string] {
+    $listing | lines | skip 1 | each {|line|
+        let fields = ($line | split row --regex '\s+' | where $it != "")
+        if ($fields | length) < 2 {
+            null
+        } else if ($fields | skip 2 | any {|field| binds-loopback $field }) {
+            $"($fields.0), pid ($fields.1)"
+        } else {
+            null
+        }
+    } | compact | uniq
+}
+
+# True for an `lsof` address field bound to loopback: `127.0.0.1:7687`, `[::1]:7687` or
+# `localhost:7687`. A wildcard bind reads `*:7687`, and every other column either holds no colon
+# or no digits after one.
+def binds-loopback [field: string] {
+    let parsed = ($field | parse --regex '^(?P<host>.*):(?P<port>[0-9]+)$')
+    if ($parsed | is-empty) { return false }
+    let host = $parsed.0.host
+    ($host | str starts-with "127.") or $host == "[::1]" or $host == "localhost"
+}
+
+# Stops before `docker run` when a loopback-only listener already holds one of these ports. A
+# machine without `lsof` skips the check.
+def refuse-shadowed-ports [ports: list<int>] {
+    if (which lsof | is-empty) { return }
+    let held = ($ports | each {|port|
+        let listing = (^lsof -nP $"-iTCP:($port)" -sTCP:LISTEN | complete).stdout
+        loopback-listeners $listing | each {|who| $"    port ($port) is held by ($who)" }
+    } | flatten)
+    if ($held | is-empty) { return }
+    die ([
+        "another process already listens on a port this task publishes:"
+        ...$held
+        "Docker would bind it too, on the wildcard address, and neither bind would fail. A client"
+        "dialling 127.0.0.1 then reaches that process rather than the container, and the demo dies"
+        "with its password. Stop it and run this again."
+    ] | str join "\n")
+}
+
+# --- The Solana validator ---
+
+def validator-ledger [] { $nu.temp-dir | path join $validator_ledger }
+
+# Starts a local solana-test-validator for the Solana ordering demo, in the background.
+#
+# **`--reset` and a named ledger.** The demo starts from sequence 0 every run, and the relay key
+# it generates is fresh anyway, so a stale ledger would only cost disk. The program is preloaded at
+# its constant address, exactly as the validator group does it, so nothing deploys and no deploy
+# keypair exists.
+#
+# **This task does not wait for the chain; the demo does**, in `wait_for_chain`, because it is the
+# consumer that must not race. So this returns before the chain is up, and the lines it prints say
+# so. It needs no watchdog either, because `solana-validator-stop` is what stops it.
+#
+# **The output goes to a log, not `/dev/null`.** A start that fails at once (the RPC port already
+# bound by a validator nothing stopped) would otherwise leave no trace, and the demo would report
+# a 60 s timeout minutes later with no cause. The log sits beside the ledger, and `solana-validator-stop`
+# removes both.
+@category solana
+def "main solana-validator" [] {
+    cd $root
+    # A validator left by an earlier run holds the ports and the ledger path, and the start check
+    # below would find it by that path and report the new one as starting. Stop it first, as
+    # `surreal` stops its predecessor.
+    main solana-validator-stop
+    $env.PATH = ($env.PATH | prepend (agave-bin))
+    if (which solana-test-validator | is-empty) {
+        die $"solana-test-validator is neither on PATH nor in (agave-bin); the demo needs Agave 4.2.2"
+    }
+    let ledger = (validator-ledger)
+    let log = $"($ledger).log"
+    let so = ($root | path join crates/altcanton-chain/tests/fixtures/altcanton_ordering.so)
+    # The one job Nushell can't do: start a process that outlives it. `sh` only backgrounds it.
+    (^sh -c 'exec "$@" < /dev/null > "$0" 2>&1 &' $log
+        solana-test-validator --reset --quiet --ledger $ledger
+        --bind-address 127.0.0.1 --rpc-port $validator_rpc_port --gossip-port $validator_gossip_port
+        --ticks-per-slot 8 --bpf-program $ordering_program_id $so)
+    # A validator that cannot bind its ports dies within a second or two. Say so now, with its
+    # log, rather than leave the demo to time out a minute later.
+    sleep 3sec
+    if (^pgrep -f $ledger | complete).exit_code != 0 {
+        print -e (open --raw $log | decode utf-8 | lines | last 15 | str join "\n")
+        die $"solana-test-validator exited at start; see ($log) and ($ledger | path join validator.log)"
+    }
+    print $"solana-test-validator starting on http://127.0.0.1:($validator_rpc_port)"
+    print $"Its ledger is ($ledger); `just solana-validator-stop` removes both."
+}
+
+# Stops the validator started by `solana-validator` and deletes its ledger. The pattern matches the
+# ledger path, which is what makes it this demo's validator rather than any other. No validator
+# to kill is not an error here.
+@category solana
+def "main solana-validator-stop" [] {
+    let ledger = (validator-ledger)
+    ^pkill -f $validator_ledger | complete | ignore
+    rm -rf $ledger $"($ledger).log"
+}
+
+# --- SurrealDB Explorer ---
+
+def explorer-bin [] { $demo_dir | path join bin surrealdb-explorer }
+
+# Installs the explorer into `.demo/bin`, unless cargo's install record there already holds the
+# pinned tag. EXPLORER_PATH reinstalls from a local clone every time, so its changes show.
+def explorer-install [] {
+    let local = ($env.EXPLORER_PATH? | default "")
+    let record_file = ($demo_dir | path join .crates.toml)
+    let record = (if ($record_file | path exists) { open --raw $record_file } else { "" })
+    if ($local | is-not-empty) {
+        print $"Installing SurrealDB Explorer from ($local)..."
+        ^cargo install --locked --force --quiet --root $demo_dir --path $local
+    } else if not ($record =~ $"surrealdb-explorer .*tag=($explorer_tag)") {
+        print $"Installing SurrealDB Explorer ($explorer_tag) into ($demo_dir), once; the first build takes a few minutes..."
+        ^cargo install --locked --quiet --root $demo_dir --git $explorer_git --tag $explorer_tag surrealdb-explorer
+    }
+}
+
+# The explorer's settings for one demo database. It signs in as that database's own user, as the
+# participant does, and the Canton view redraws every 2 s and follows the newest transaction, so
+# the graph grows while the demo runs. Its MCP server stays off, because two windows would both
+# want its port.
+def explorer-config [db: string] {
+    $"# Written by `just explorer ($db)` on every run.
+
+[database]
+server = \"ws://127.0.0.1:($surreal_port)\"
+user_level = \"database\"
+username = \"($db)\"
+password = \"($surreal_password)\"
+namespace = \"($surreal_ns)\"
+database = \"($db)\"
+
+[graph]
+visualization = \"canton\"
+auto_refresh = true
+refresh_seconds = 2
+canton_follow_newest = true
+connect_results = true
+
+[logging]
+level = \"info\"
+directory = \"logs\"
+
+[mcp]
+enabled = false
+"
+}
+
+# Opens SurrealDB Explorer's Canton view on one demo database, in the background, and installs
+# the explorer first if needed. Each database gets its own folder under `.demo/explorer`, because
+# the explorer reads `config.toml` from the folder it starts in. A window this task opened earlier
+# for the same database is closed first, since a fresh `surreal` leaves it holding a dead
+# connection.
+@category explorer
+@example "bob's store" { nu scripts/tasks.nu explorer bob }
+def "main explorer" [db: string = "alice"] {
+    cd $root
+    if $db not-in $surreal_databases {
+        die $"the explorer opens one of ($surreal_databases | str join ', '), not ($db)"
+    }
+    explorer-install
+    let dir = ($demo_dir | path join explorer $db)
+    mkdir $dir
+    explorer-config $db | save -f ($dir | path join config.toml)
+    let pid_file = ($dir | path join pid)
+    if ($pid_file | path exists) {
+        ^kill (open --raw $pid_file | str trim) | complete | ignore
+        rm -f $pid_file
+    }
+    # As with the validator, `sh` only backgrounds it, from the database's own folder. The `cd`
+    # stands alone: in `cd && app &` the whole list goes to the background, so the pid file would
+    # land in the repository root.
+    ^sh -c 'cd "$0" || exit 1; "$1" < /dev/null > explorer.log 2>&1 & echo $! > pid' $dir (explorer-bin)
+    print $"SurrealDB Explorer is opening on ($surreal_ns)/($db); its log is ($dir | path join explorer.log)"
+}
+
+# Closes every window `explorer` opened. None open is not an error here.
+@category explorer
+def "main explorer-stop" [] {
+    ^pkill -f (explorer-bin) | complete | ignore
+    let pids = (glob ($demo_dir | path join explorer * pid))
+    if ($pids | is-not-empty) { rm -f ...$pids }
+}
+
+# --- Demos and admin clients ---
+
+# One-shot for a participant example (the network or the multi-domain demo): start SurrealDB
+# (and with `solana` the Solana validator), open SurrealDB Explorer on each participant's
+# database, build the guest fixtures, then run the example with that ordering. The explorer
+# windows open before the example runs, so each graph fills in as the participant applies
+# transactions. DEMO_EXPLORER=0 leaves them closed.
+@category demo
+@example "the network demo on the chain" { nu scripts/tasks.nu demo-up demo_network solana }
+def "main demo-up" [example: string, ordering: string] {
+    cd $root
+    if $ordering not-in [grpc solana] {
+        die $"the demo takes grpc or solana, not ($ordering)"
+    }
+    # The network demo runs alice's and bob's participants; the multi-domain demo runs alice's.
+    let stores = (if $example == "demo_network" { [alice bob] } else { [alice] })
+    main surreal
+    if $ordering == "solana" { main solana-validator }
+    # The explorer is a view, not part of the demo: a failed install (offline, or a machine
+    # without its GUI libraries) warns and the demo runs without it.
+    if ($env.DEMO_EXPLORER? | default "1") != "0" {
+        main explorer-stop
+        try {
+            for db in $stores { main explorer $db }
+        } catch {|err|
+            print -e $"warning: SurrealDB Explorer did not open \(($err.msg)\); the demo runs without it. `just explorer alice` retries."
+        }
+    }
+    main build-contracts
+    ^cargo run -p altcanton-participant --example $example -- --ordering $ordering
+}
+
+# Stops a demo and everything it started: the demo's processes, the explorer windows, SurrealDB
+# and its data, and the Solana validator and its ledger. Ctrl-C stops only the demo's processes,
+# because SurrealDB runs in a detached container and the validator ignores the terminal's SIGINT.
+# Nothing to stop is not an error here.
+@category demo
+def "main demo-stop" [] {
+    ^pkill -f "examples/demo_(network|multidomain)" | complete | ignore
+    main explorer-stop
+    main surreal-stop
+    main solana-validator-stop
+    print "Stopped the demo, the explorer windows, SurrealDB and the Solana validator."
+}
+
+def --wrapped topology [...args] {
+    ^cargo run -q -p altcanton-sync --bin altcanton-topology -- ...$args
+}
+
+def --wrapped wallet [...args] {
+    ^cargo run -q -p altcanton-participant --bin altcanton-wallet -- ...$args
+}
+
+# Piece 3, T6: orders one topology transaction through a running synchronizer. Every argument
+# goes to the admin client as is.
+@category admin
+def --wrapped "main topology" [...args] {
+    cd $root
+    topology ...$args
+}
+
+# Piece 5-3, K5: an external party's wallet. `register` orders the party's key and then its
+# hosting, the party's key consenting to both and the participant's key to the hosting. The key
+# comes first, because a party key cannot follow a hosting. Every other form goes to the wallet
+# as is.
+@category admin
+def --wrapped "main party" [...args] {
+    cd $root
+    if ($args | length) == 6 and $args.0 == "register" {
+        let url = $args.1
+        let name = $args.2
+        let file = $args.3
+        let participant = $args.4
+        let participant_key = $args.5
+        let key = (wallet pubkey $file | str trim)
+        let id = (wallet id $name $file | str trim)
+        topology $url add party-key $id $key --sign $file
+        topology $url add hosting $id $participant --sign $participant_key --sign $file
+        print $"($id) is hosted on ($participant), and only its own key can submit for it"
+    } else {
+        wallet ...$args
+    }
+}
+
+# --- Builds, tests and lints ---
+
+# The guests are root workspace members, so `cargo test --workspace` runs these tests too. Each
+# one pins the code refs the host registers. `token-lib` and `disclosure-lib` are plain libraries
+# rather than components, and they are where their packages' templates live; `token` and `market`
+# are the components that cross the package boundary, and `disclosure` is the component the
+# Layer 3 demo drives.
+@category build
+def "main test-contracts" [] {
+    cd $root
+    ^cargo test ...(guest-flags)
+}
+
+# Both lines run at `-D warnings`, because `cargo clippy` exits 0 on warnings: three unused
+# imports once shipped from a guest when no lint line reached the guests. The workspace line
+# reaches every crate and the eight guests; it carried pre-existing warnings until 2026-11-30, when
+# the last four went. The second line lints the Anchor programs. They are a workspace of their own,
+# so the first line never reaches them.
+@category build
+def "main lint" [] {
+    cd $root
+    ^cargo clippy --workspace --all-targets -- -D warnings
+    ^cargo clippy --manifest-path solana-programs/ordering/Cargo.toml --workspace --all-targets -- -D warnings
+}
+
+# Builds the example-contract WASM components and copies them into the execution crate's test
+# fixtures.
+#
+# The guests are root workspace members, so each build lands in the root `target/`. A guest is
+# `no_std`, so it is built for `wasm32-unknown-unknown`, the target with no WASI under it. The
+# `wasm32-wasip3` target cannot link one: its startup object needs wasi-libc's symbols (measured
+# 2026-11-30). The toolchain's `wasm-component-ld`, named as the linker, makes the component, so a
+# plain `cargo build` still produces each fixture. Count the `Compiling <crate>` lines to see that
+# a build ran.
+#
+# `overflow-checks` makes an `i64` overflow trap, as Daml's `Int` overflow fails a transaction,
+# where a release build would otherwise wrap silently (#215, D4).
+#
+# The fixtures are built stripped. Rust's mangled symbol names carry a per-crate hash that Cargo
+# derives from, among other inputs, the host in `rustc -vV`. So a Mac and the Linux container
+# built different bytes from the same commit, under the same pin, with no local path in either
+# (all six fixtures, measured 2026-11-14). Stripping drops the wasm name section that holds those
+# names. The workspace's release profile stays as it is, so only this build strips.
+@category build
+def "main build-contracts" [] {
+    cd $root
+    ^rustup target add wasm32-unknown-unknown
+    let fixtures = "crates/altcanton-execution/tests/fixtures"
+    mkdir $fixtures
+    # The toolchain's own component linker. It links the core module and wraps it as a component
+    # from the type section wit-bindgen embeds, so no separate tool is needed.
+    let host = (^rustc -vV | lines | where ($it | str starts-with "host: ") | first | str replace "host: " "")
+    let linker = ([(^rustc --print sysroot | str trim) lib rustlib $host bin wasm-component-ld] | path join)
+    # A panic location in a dependency, `dlmalloc`'s among them, names its source file under Cargo's
+    # home, which differs from machine to machine. Remapped, every machine writes `/cargo`.
+    let cargo_home = ($env.CARGO_HOME? | default ($env.HOME | path join .cargo) | path expand)
+    # With `rust-src` installed, std code inlined into a guest names its source under the local
+    # sysroot, `/root/.rustup/...` on one machine and `/home/runner/.rustup/...` on another. Since
+    # the panic handler formats its message (#226), every guest compiles such code. Remapped to the
+    # `/rustc/<commit>` prefix rustc itself writes without `rust-src`, every machine writes the same.
+    let rust_src = ([(^rustc --print sysroot | str trim) lib rustlib src rust] | path join)
+    let rustc_commit = (^rustc -vV | lines | where ($it | str starts-with "commit-hash: ") | first | str replace "commit-hash: " "")
+    let rustflags = $'target.wasm32-unknown-unknown.rustflags=["--remap-path-prefix=($cargo_home)=/cargo", "--remap-path-prefix=($rust_src)=/rustc/($rustc_commit)"]'
+    # A `RUSTFLAGS` in the environment would make cargo ignore the target's `rustflags`, and the
+    # remap with them, so the build runs without it.
+    hide-env -i RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+    for component in $components {
+        let package = ($component.crate | str replace --all "_" "-")
+        (^cargo build --release --target wasm32-unknown-unknown -p $package
+            --config $'target.wasm32-unknown-unknown.linker="($linker)"'
+            --config $rustflags
+            --config 'profile.release.strip="symbols"'
+            --config 'profile.release.overflow-checks=true')
+        cp $"target/wasm32-unknown-unknown/release/($component.crate).wasm" $"($fixtures)/($component.fixture).wasm"
+    }
+    # `counter` once more with `overflow-checks` off: the build an author who forgot the flag
+    # would ship. `Int` covers that author. A hostile one can still compute after `Int::get`,
+    # which only verified builds (O2) close.
+    # `tests/overflow.rs` runs it and expects `Int`'s own check to trap all the same, which is the
+    # point of `Int` (overflow guarantee design, O1).
+    (^cargo build --release --target wasm32-unknown-unknown -p counter-guest
+        --config $'target.wasm32-unknown-unknown.linker="($linker)"'
+        --config $rustflags
+        --config 'profile.release.strip="symbols"'
+        --config 'profile.release.overflow-checks=false')
+    cp "target/wasm32-unknown-unknown/release/counter_guest.wasm" $"($fixtures)/counter_unchecked.wasm"
+}
+
+# Builds the ordering program and its test probe with Anchor, and copies both `.so` files into the
+# chain crate's fixtures.
+#
+# A task of its own: no other task runs this build, so no second silent fixture rewrite exists,
+# and only this one needs avm's anchor-cli 1.2.0, Agave 4.2.2 and platform-tools v1.57. Both `.so`
+# files are committed, because the build reproduces byte for byte (measured 2026-09-15).
+#
+# The PATH prefix is there for two programs. avm installs its `anchor` proxy in Cargo's bin
+# directory, which `cargo xtask` found because rustup's `cargo` proxy put that directory on the
+# PATH of every process it started, and a shell started by `just` does not get it (`Command
+# \`anchor\` not found`, 2026-11-30). And the proxy calls `agave-install`, so a shell without
+# Agave's bin directory fails the build. `--ignore-keys` silences a warning about the deploy
+# keypair `anchor build` writes to `target/deploy`. Nothing deploys these programs: a test loads
+# the `.so`.
+#
+# `RUSTUP_TOOLCHAIN` is removed because rustup sets it for every process a `cargo` or `rustup`
+# proxy starts, and anchor-lang-idl 0.1.4's IDL build then runs `cargo` with the literal argument
+# `+{toolchain}`, a missing `format!` (`build.rs`, `fn build`). Without it the IDL build reads
+# `rust-toolchain.toml`.
+@category build
+def "main build-program" [] {
+    cd $root
+    do {
+        cd solana-programs/ordering
+        let cargo_home = ($env.CARGO_HOME? | default ($env.HOME | path join .cargo) | path expand)
+    # A `RUSTFLAGS` in the environment would make cargo ignore the target's `rustflags`, and the
+    # remap with them, so the build runs without it.
+    hide-env -i RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+        $env.PATH = ($env.PATH | prepend [
+            (agave-bin)
+            ($cargo_home | path join bin)
+            ($env.HOME | path join .avm/bin)
+        ])
+        if (which anchor | is-empty) {
+            die "anchor is not on PATH, nor in Cargo's bin directory or ~/.avm/bin; install avm and anchor-cli 1.2.0"
+        }
+        hide-env --ignore-errors RUSTUP_TOOLCHAIN
+        ^anchor build --ignore-keys
+    }
+    let fixtures = "crates/altcanton-chain/tests/fixtures"
+    mkdir $fixtures
+    for so in [altcanton_ordering altcanton_ordering_probe] {
+        cp $"solana-programs/ordering/target/deploy/($so).so" $"($fixtures)/($so).so"
+    }
+}
+
+# --- The scripts' own checks ---
+
+# Captured from `lsof -nP -iTCP:7687 -sTCP:LISTEN` on 2026-09-20, with a Neo4j Desktop instance
+# running. It is the listener that breaks the demo.
+const desktop = "COMMAND     PID          USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME
+java       9356 gyorgybalazsi  783u  IPv6 0xdff7570450618055      0t0  TCP 127.0.0.1:7687 (LISTEN)"
+
+# Captured the same day from `lsof -nP -iTCP:7787 -sTCP:LISTEN`, with `docker run -p 7787:7687
+# neo4j:5` publishing. **`lsof` truncates COMMAND to nine characters**, so the name reads
+# `com.docke`, which is why nothing here matches on the process name.
+const docker = "COMMAND     PID          USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME
+com.docke 83849 gyorgybalazsi  285u  IPv6 0xb409e91e76661a36      0t0  TCP *:7787 (LISTEN)"
+
+# Checks the loopback-listener parser against captured `lsof` listings.
+@category check
+def "main self-test" [] {
+    # A loopback listener is named with its pid.
+    assert equal (loopback-listeners $desktop) ["java, pid 9356"]
+    # A wildcard listener is ignored.
+    assert equal (loopback-listeners $docker) []
+    # A free port names nobody.
+    assert equal (loopback-listeners "") []
+    # A dual-stack process gets one `lsof` line per stack. Reporting it twice would read as two
+    # programs fighting over one port.
+    let both = $"($desktop)\njava       9356 gyorgybalazsi  784u  IPv4 0x18540ff00fd14e33      0t0  TCP 127.0.0.1:7687 \(LISTEN\)"
+    assert equal (loopback-listeners $both) ["java, pid 9356"]
+    # The IPv6 loopback renders as `[::1]`, not `127.0.0.1`.
+    let six = "COMMAND     PID          USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\nnode       4242 gyorgybalazsi   23u  IPv6 0x0000000000000001      0t0  TCP [::1]:7574 (LISTEN)"
+    assert equal (loopback-listeners $six) ["node, pid 4242"]
+    print "self-test: 5 checks passed"
+}

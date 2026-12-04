@@ -8,6 +8,13 @@ logic derived from Canton (https://github.com/digital-asset/canton), Copyright
 Digital Asset (Switzerland) GmbH and/or its affiliates, licensed under the
 Apache License, Version 2.0.
 
+It also reimplements one rule from the Daml standard library
+(https://github.com/digital-asset/daml), Copyright Digital Asset (Switzerland)
+GmbH and/or its affiliates, licensed under the Apache License, Version 2.0: the
+implicit Archive choice every template has, declared in
+sdk/compiler/damlc/daml-stdlib-src/DA/Internal/Template.daml, read at commit
+9d1d92a on 2026-12-04. No Daml source code is bundled or copied.
+
 Each derivation is reimplemented in Rust rather than copied, and each one is
 named in the design document that adopts it, together with the Canton file, the
 symbol, and the date its source was read. See docs/superpowers/specs/ and the

@@ -12,8 +12,8 @@ use altcanton_contract::Payload;
 
 #[derive(Payload)]
 pub struct Bad {
-    pub amount: i64,
-    pub аmount: i64,
+    pub amount: altcanton_contract::Int,
+    pub аmount: altcanton_contract::Int,
 }
 
 fn main() {}

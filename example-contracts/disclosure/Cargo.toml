@@ -2,6 +2,7 @@
 name = "disclosure-guest"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 
 [lib]
 crate-type = ["cdylib"]
@@ -9,4 +10,5 @@ crate-type = ["cdylib"]
 [dependencies]
 altcanton-contract = { path = "../../crates/altcanton-contract" }
 disclosure-lib = { path = "../disclosure-lib" }
-wit-bindgen = "0.63"
+# No default features: the defaults pull in std, and a guest is `no_std`.
+wit-bindgen = { version = "0.63", default-features = false, features = ["macros", "realloc"] }

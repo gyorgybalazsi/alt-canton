@@ -18,7 +18,7 @@ fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn dom(s: &str) -> DomainId { DomainId::new(s).unwrap() }
 
 fn contract() -> InputContract {
-    InputContract {
+    InputContract { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId("c1".into()), code_ref: CodeRef::new("iou", "Iou"),
         signatories: vec![p("alice")], observers: vec![p("bob")],
         arguments: fm!{"amount" => 7i64},
@@ -51,7 +51,7 @@ fn unsigned(counter: u64) -> ReassignmentEnvelope {
 
 /// bob-node's view of domains `a` and `b`: alice on alice-node, bob on bob-node, on both.
 fn maps() -> BTreeMap<DomainId, Topology> {
-    let t = altcanton_validation::testing::keyed(Topology::parse("alice=alice-node,bob=bob-node").unwrap());
+    let t = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=alice-node,bob=bob-node").unwrap()));
     BTreeMap::from([(dom("a"), t.clone()), (dom("b"), t)])
 }
 

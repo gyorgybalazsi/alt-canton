@@ -34,6 +34,87 @@ impl std::fmt::Display for CodeRef {
     }
 }
 
+/// The code a contract runs: the SHA-256 of its component's bytes (code-identity
+/// design C1, 2026-12-01). The fixtures build byte for byte the same on every host,
+/// so the hash is a stable name for one build. A `CodeRef` names a template inside
+/// a package; the package id says which build of that package.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PackageId(pub [u8; 32]);
+
+impl PackageId {
+    /// The package id of a component's bytes.
+    pub fn of_bytes(bytes: &[u8]) -> Self { PackageId(Sha256::digest(bytes).into()) }
+
+    /// Lowercase hex, 64 characters.
+    pub fn to_hex(&self) -> String { hex(&self.0) }
+
+    /// The inverse of [`PackageId::to_hex`]. `None` unless exactly 64 hex characters.
+    pub fn from_hex(s: &str) -> Option<Self> {
+        if s.len() != 64 { return None; }
+        let mut out = [0u8; 32];
+        for (i, b) in out.iter_mut().enumerate() {
+            *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
+        }
+        Some(PackageId(out))
+    }
+}
+
+/// The first 12 hex characters, for messages. The full id is `to_hex`.
+impl std::fmt::Display for PackageId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", &self.to_hex()[..12])
+    }
+}
+impl std::fmt::Debug for PackageId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PackageId({})", self.to_hex())
+    }
+}
+
+pub const SOURCE_DS: &[u8] = b"altcanton-source-bundle-v1";
+
+/// The source a package was built from: the hash of its source bundle (the overflow guarantee
+/// design, O2). An operator vets a package after rebuilding it from that bundle, and the vetting
+/// names the bundle, so a second operator can check the same source.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SourceId(pub [u8; 32]);
+
+impl SourceId {
+    /// `SHA-256(DS ‖ n ‖ (path ‖ contents)…)` over a bundle's files, each part length-prefixed and
+    /// the files in byte order of their paths, so neither the order the files were read in nor a
+    /// boundary between a path and its contents can change the hash. A path is relative, with `/`
+    /// between its parts, whatever the host's separator.
+    pub fn of_files(files: &[(String, Vec<u8>)]) -> Self {
+        let mut sorted: Vec<&(String, Vec<u8>)> = files.iter().collect();
+        sorted.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        let mut h = Sha256::new();
+        h.update(SOURCE_DS);
+        h.update((sorted.len() as u32).to_be_bytes());
+        for (path, contents) in sorted {
+            put_lp(&mut h, path.as_bytes());
+            put_lp(&mut h, contents);
+        }
+        SourceId(h.finalize().into())
+    }
+
+    /// Lowercase hex, 64 characters.
+    pub fn to_hex(&self) -> String { hex(&self.0) }
+
+    /// The inverse of [`SourceId::to_hex`]. `None` unless exactly 64 hex characters.
+    pub fn from_hex(s: &str) -> Option<Self> { PackageId::from_hex(s).map(|p| SourceId(p.0)) }
+}
+
+impl std::fmt::Display for SourceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", &self.to_hex()[..12])
+    }
+}
+impl std::fmt::Debug for SourceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SourceId({})", self.to_hex())
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Offset(pub i64);
@@ -43,10 +124,10 @@ pub struct Seed(pub [u8; 32]);
 
 impl Seed { pub const ZERO: Seed = Seed([0u8; 32]); }
 
-const CID_DS: &[u8] = b"altcanton-cid-v1";
+pub const CID_DS: &[u8] = b"altcanton-cid-v2";
 
 /// Authenticated, content-addressed contract id (§4.1):
-/// `SHA-256(DS ‖ node_seed ‖ module ‖ name ‖ args_canonical ‖ sigs ‖ obs)`,
+/// `SHA-256(DS ‖ node_seed ‖ package ‖ module ‖ name ‖ args_canonical ‖ sigs ‖ obs)`,
 /// hex-rendered. Party sets are sorted (they are sets). All variable-length
 /// fields are length-prefixed, so the module/name split is committed to: the pair
 /// `("a", "b#c")` and the pair `("a#b", "c")` give different ids.
@@ -56,12 +137,15 @@ const CID_DS: &[u8] = b"altcanton-cid-v1";
 /// can re-derive every id inside it, because the seed of that subtree's top is all
 /// it needs.
 pub fn derive_contract_id(
-    node_seed: &Seed, code_ref: &CodeRef, args_canonical: &[u8],
+    node_seed: &Seed, package: &PackageId, code_ref: &CodeRef, args_canonical: &[u8],
     signatories: &[PartyId], observers: &[PartyId],
 ) -> ContractId {
     let mut h = Sha256::new();
     h.update(CID_DS);
     h.update(node_seed.0);
+    // Fixed 32 bytes, so it needs no length prefix: the next field's prefix still
+    // starts at a fixed offset.
+    h.update(package.0);
     put_lp(&mut h, code_ref.module.as_bytes());
     put_lp(&mut h, code_ref.name.as_bytes());
     put_lp(&mut h, args_canonical);
@@ -71,7 +155,7 @@ pub fn derive_contract_id(
     ContractId(hex(digest.as_slice()))
 }
 
-const SEED_DS: &[u8] = b"altcanton-node-seed-v1";
+pub const SEED_DS: &[u8] = b"altcanton-node-seed-v1";
 
 /// A node's seed, from its parent's seed and its position among that parent's
 /// consequences (§6.4): `SHA-256(DS ‖ parent ‖ position)`. The transaction's own
@@ -87,6 +171,35 @@ pub fn derive_node_seed(parent: &Seed, position: u32) -> Seed {
     h.update(position.to_be_bytes());
     let out: [u8; 32] = h.finalize().into();
     Seed(out)
+}
+
+/// Domain separator of [`derive_transaction_seed`].
+pub const TX_SEED_DS: &[u8] = b"altcanton-tx-seed-v1";
+
+/// The transaction's seed, which stands as the parent of every root action:
+/// `SHA-256(DS ‖ entropy ‖ len ‖ participant ‖ client)`.
+///
+/// The submitting participant derives it, so a contract id is fresh and blinded
+/// whatever seed the client sent. `entropy` is the participant's own 32 random
+/// bytes, drawn per request; `participant` is its id; `client` is the request's
+/// seed. A client that reuses a seed, or picks a guessable one, then still gets
+/// fresh ids, and a non-witness cannot test a guessed contract against one.
+///
+/// Derived from Canton, read 2026-11-30 at commit 3694e3f: the participant draws
+/// the submission seed itself (`SubmissionSeed.generate`, ledger-api-core's
+/// `platform/apiserver/SubmissionSeed.scala`), and
+/// `Hash.deriveTransactionSeed` (daml-lf `crypto/Hash.scala`) keys it with the
+/// participant id and the preparation time. alt-canton has no preparation time,
+/// so the participant's fresh entropy alone carries the freshness. Canton's
+/// client sends no seed; alt-canton's still does, and it is mixed in rather than
+/// trusted, so the wire stays as it is.
+pub fn derive_transaction_seed(client: &Seed, participant: &str, entropy: &[u8; 32]) -> Seed {
+    let mut h = Sha256::new();
+    h.update(TX_SEED_DS);
+    h.update(entropy);
+    put_lp(&mut h, participant.as_bytes());
+    h.update(client.0);
+    Seed(h.finalize().into())
 }
 
 pub const FINGERPRINT_DS: &[u8] = b"altcanton-fingerprint-v1";
@@ -143,6 +256,22 @@ mod tests {
 
     fn canon(fm: FieldMap) -> Vec<u8> { canonical_bytes(&fm) }
 
+    /// O2: a bundle's hash ignores the order its files were read in, and moves when a path, a
+    /// file's contents, or the split between the two moves.
+    #[test]
+    fn a_source_id_hashes_paths_and_contents_in_path_order() {
+        let f = |p: &str, c: &[u8]| (p.to_string(), c.to_vec());
+        let base = SourceId::of_files(&[f("a/x.rs", b"one"), f("b.toml", b"two")]);
+        assert_eq!(base, SourceId::of_files(&[f("b.toml", b"two"), f("a/x.rs", b"one")]));
+        assert_ne!(base, SourceId::of_files(&[f("a/y.rs", b"one"), f("b.toml", b"two")]));
+        assert_ne!(base, SourceId::of_files(&[f("a/x.rs", b"One"), f("b.toml", b"two")]));
+        assert_ne!(base, SourceId::of_files(&[f("a/x.rs", b"one"), f("b.toml", b"two"), f("c", b"")]));
+        assert_ne!(SourceId::of_files(&[f("ab", b"c")]), SourceId::of_files(&[f("a", b"bc")]));
+        assert_eq!(SourceId::from_hex(&base.to_hex()), Some(base));
+        assert_eq!(hex(&SourceId::of_files(&[]).0),
+            hex(&Sha256::digest([SOURCE_DS, &0u32.to_be_bytes()[..]].concat())));
+    }
+
     /// K12: the id splits back into the name and the key's fingerprint, and
     /// every malformed shape is refused.
     #[test]
@@ -180,8 +309,8 @@ mod tests {
         let seed = Seed([7u8; 32]);
         let cr = CodeRef::new("m", "Iou");
         let a = canon(fm!{"amount" => 5i64});
-        let id1 = derive_contract_id(&seed, &cr, &a, &[PartyId("alice".into())], &[]);
-        let id2 = derive_contract_id(&seed, &cr, &a, &[PartyId("alice".into())], &[]);
+        let id1 = derive_contract_id(&seed, &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
+        let id2 = derive_contract_id(&seed, &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
         assert_eq!(id1, id2);
     }
 
@@ -190,8 +319,8 @@ mod tests {
         let cr = CodeRef::new("m", "Iou");
         let a = canon(fm!{"amount" => 5i64});
         let tx = Seed([7u8; 32]);
-        let id0 = derive_contract_id(&derive_node_seed(&tx, 0), &cr, &a, &[PartyId("alice".into())], &[]);
-        let id1 = derive_contract_id(&derive_node_seed(&tx, 1), &cr, &a, &[PartyId("alice".into())], &[]);
+        let id0 = derive_contract_id(&derive_node_seed(&tx, 0), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
+        let id1 = derive_contract_id(&derive_node_seed(&tx, 1), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
         assert_ne!(id0, id1);
     }
 
@@ -199,10 +328,32 @@ mod tests {
     fn differ_by_seed_and_by_contents_and_by_parties() {
         let cr = CodeRef::new("m", "Iou");
         let a = canon(fm!{"amount" => 5i64});
-        let base = derive_contract_id(&Seed([1u8;32]), &cr, &a, &[PartyId("alice".into())], &[]);
-        assert_ne!(base, derive_contract_id(&Seed([2u8;32]), &cr, &a, &[PartyId("alice".into())], &[]));
-        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), &cr, &canon(fm!{"amount" => 6i64}), &[PartyId("alice".into())], &[]));
-        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), &cr, &a, &[PartyId("bob".into())], &[]));
+        let base = derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]);
+        assert_ne!(base, derive_contract_id(&Seed([2u8;32]), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("alice".into())], &[]));
+        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &canon(fm!{"amount" => 6i64}), &[PartyId("alice".into())], &[]));
+        assert_ne!(base, derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &[PartyId("bob".into())], &[]));
+    }
+
+    /// Two builds of one template mint different ids from the same create, so a
+    /// contract id names the code that created it (code identity, C2).
+    #[test]
+    fn differ_by_package() {
+        let cr = CodeRef::new("m", "Iou");
+        let a = canon(fm!{"amount" => 5i64});
+        let sigs = [PartyId("alice".into())];
+        assert_ne!(
+            derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &sigs, &[]),
+            derive_contract_id(&Seed([1u8;32]), &crate::PackageId([8; 32]), &cr, &a, &sigs, &[]),
+        );
+    }
+
+    #[test]
+    fn package_id_hex_round_trips_and_refuses_bad_lengths() {
+        let p = crate::PackageId::of_bytes(b"component");
+        assert_eq!(crate::PackageId::from_hex(&p.to_hex()), Some(p));
+        assert_eq!(crate::PackageId::from_hex(&p.to_hex()[..62]), None);
+        assert_eq!(crate::PackageId::from_hex(&format!("{}zz", &p.to_hex()[..62])), None);
+        assert_eq!(p.to_string().len(), 12);
     }
 
     #[test]
@@ -212,8 +363,8 @@ mod tests {
         let s1 = vec![PartyId("alice".into()), PartyId("bob".into())];
         let s2 = vec![PartyId("bob".into()), PartyId("alice".into())];
         assert_eq!(
-            derive_contract_id(&Seed([1u8;32]), &cr, &a, &s1, &[]),
-            derive_contract_id(&Seed([1u8;32]), &cr, &a, &s2, &[]),
+            derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &s1, &[]),
+            derive_contract_id(&Seed([1u8;32]), &crate::PackageId([7; 32]), &cr, &a, &s2, &[]),
         );
     }
 
@@ -241,8 +392,8 @@ mod tests {
         let a = canon(fm!{"amount" => 5i64});
         let sigs = [PartyId("alice".into())];
         assert_ne!(
-            derive_contract_id(&seed, &CodeRef::new("a", "b#c"), &a, &sigs, &[]),
-            derive_contract_id(&seed, &CodeRef::new("a#b", "c"), &a, &sigs, &[]),
+            derive_contract_id(&seed, &crate::PackageId([7; 32]), &CodeRef::new("a", "b#c"), &a, &sigs, &[]),
+            derive_contract_id(&seed, &crate::PackageId([7; 32]), &CodeRef::new("a#b", "c"), &a, &sigs, &[]),
         );
     }
 
@@ -251,9 +402,9 @@ mod tests {
         let seed = Seed([7u8; 32]);
         let a = canon(fm!{"amount" => 5i64});
         let sigs = [PartyId("alice".into())];
-        let base = derive_contract_id(&seed, &CodeRef::new("m", "T"), &a, &sigs, &[]);
-        assert_ne!(base, derive_contract_id(&seed, &CodeRef::new("n", "T"), &a, &sigs, &[]));
-        assert_ne!(base, derive_contract_id(&seed, &CodeRef::new("m", "U"), &a, &sigs, &[]));
+        let base = derive_contract_id(&seed, &crate::PackageId([7; 32]), &CodeRef::new("m", "T"), &a, &sigs, &[]);
+        assert_ne!(base, derive_contract_id(&seed, &crate::PackageId([7; 32]), &CodeRef::new("n", "T"), &a, &sigs, &[]));
+        assert_ne!(base, derive_contract_id(&seed, &crate::PackageId([7; 32]), &CodeRef::new("m", "U"), &a, &sigs, &[]));
     }
 
     /// Pins the byte format for sub-project 3d. The literal is captured from a
@@ -263,10 +414,10 @@ mod tests {
     #[test]
     fn derive_contract_id_byte_format_is_pinned() {
         let id = derive_contract_id(
-            &derive_node_seed(&Seed([7u8; 32]), 0), &CodeRef::new("m", "Iou"),
+            &derive_node_seed(&Seed([7u8; 32]), 0), &crate::PackageId([7; 32]), &CodeRef::new("m", "Iou"),
             &canon(fm!{"amount" => 5i64}), &[PartyId("alice".into())], &[],
         );
-        assert_eq!(id.0, "656aa78c8ec88c59de62139d41192c67b633f7f6868be98527093c5b15c04d15");
+        assert_eq!(id.0, "9e73a373849965f754de784f87d6c16016fff5866ed4bae6246c71780e35726b");
     }
 
     #[test]
@@ -291,6 +442,29 @@ mod tests {
     #[test]
     fn node_seed_changes_with_parent() {
         assert_ne!(derive_node_seed(&Seed([1u8; 32]), 0), derive_node_seed(&Seed([2u8; 32]), 0));
+    }
+
+    #[test]
+    fn transaction_seed_changes_with_each_input() {
+        let (c, e) = (Seed([1u8; 32]), [2u8; 32]);
+        let base = derive_transaction_seed(&c, "p1", &e);
+        assert_eq!(base, derive_transaction_seed(&c, "p1", &e));
+        assert_ne!(base, derive_transaction_seed(&Seed([3u8; 32]), "p1", &e), "client seed");
+        assert_ne!(base, derive_transaction_seed(&c, "p2", &e), "participant");
+        assert_ne!(base, derive_transaction_seed(&c, "p1", &[4u8; 32]), "entropy");
+        assert_ne!(base, c, "the client's seed is not passed through");
+    }
+
+    #[test]
+    fn transaction_seed_byte_format_is_pinned() {
+        let mut h = Sha256::new();
+        h.update(b"altcanton-tx-seed-v1");
+        h.update([2u8; 32]);
+        h.update(2u32.to_be_bytes());
+        h.update(b"p1");
+        h.update([1u8; 32]);
+        let want: [u8; 32] = h.finalize().into();
+        assert_eq!(derive_transaction_seed(&Seed([1u8; 32]), "p1", &[2u8; 32]), Seed(want));
     }
 
     /// Pins the byte format, the way `derive_contract_id_byte_format_is_pinned` does.
