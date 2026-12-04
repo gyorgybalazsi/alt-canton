@@ -213,7 +213,7 @@ mod tests {
     #[test]
     fn create_informees_are_its_stakeholders() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("alice")), observers: vec![p("carol")], arguments: fm!{} })
         ] };
         let inf = informees(&tx, &EmptyStore).unwrap();
@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn consuming_exercise_informs_the_targets_observers() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("alice")), observers: vec![p("bob")], arguments: fm!{} }),
             Action::Exercise(Exercise {
                 target: ContractId("c0".into()), choice: "Archive".into(),
@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn non_consuming_exercise_does_not_inform_the_targets_observers() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("alice")), observers: vec![p("bob")], arguments: fm!{} }),
             Action::Exercise(Exercise {
                 target: ContractId("c0".into()), choice: "Touch".into(),
@@ -274,7 +274,7 @@ mod tests {
                 target: ContractId("c1".into()), choice: "Do".into(),
                 actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
                 consuming: false,
-                consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c2".into()),
+                consequences: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c2".into()),
                     code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p("carol")),
                     observers: vec![], arguments: fm!{} })],
             })
@@ -291,7 +291,7 @@ mod tests {
     fn fetch_informees_are_target_signatories_and_actors() {
         // create local0 (signatory bob), then fetch it with actor alice.
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: fm!{} }),
             Action::Fetch(Fetch { target: ContractId("c0".into()), actors: NonEmpty::one(p("alice")) }),
         ] };
@@ -310,7 +310,7 @@ mod tests {
         // consequence that fetches local0 with actor bob. alice is an informee of the
         // exercise but NOT of the fetch (fetch informees = {bob}), yet witnesses it.
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: fm!{} }),
             Action::Exercise(Exercise { target: ContractId("c0".into()), choice: "Do".into(),
                 actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},

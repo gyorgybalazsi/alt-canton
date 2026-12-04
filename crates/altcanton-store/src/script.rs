@@ -370,6 +370,21 @@ impl<'a> Row<'a> {
     }
 }
 
+/// A contract's creation time as the three values every `created` writer stores (the
+/// ledger time design, L3): the salt as bytes, `created_at_micros`, the authoritative
+/// integer every read takes, and `created_at`, a datetime projection in the shape
+/// canton-event-graph-syncer writes (`syncer/src/model.rs`, read 2026-12-04), for
+/// queries and the explorer. Nothing reads the projection back.
+///
+/// Fallible as `project` is: a time chrono cannot hold has no datetime, and every
+/// writer upstream refuses one first, so reaching the error is a bug, reported.
+pub fn creation_values(salt: &altcanton_model::Salt, micros: i64) -> Result<[Value; 3], StoreError> {
+    let dt = chrono::DateTime::from_timestamp_micros(micros).ok_or_else(|| {
+        backend(format!("creation time {micros} is outside the range a SurrealDB datetime can hold"))
+    })?;
+    Ok([bytes(salt.0.to_vec()), int(micros), Value::Datetime(Datetime::from(dt))])
+}
+
 /// A byte string as a SurrealDB bytes value.
 pub fn bytes(b: impl Into<Vec<u8>>) -> Value {
     Value::Bytes(Bytes::from(b.into()))

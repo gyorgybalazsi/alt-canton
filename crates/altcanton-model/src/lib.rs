@@ -7,7 +7,7 @@ pub mod nonempty;
 pub mod topology;
 pub mod domain;
 
-pub use ids::{CodeRef, ContractId, Offset, PackageId, PartyId, Seed, SourceId, derive_contract_id, derive_node_seed, fingerprint};
+pub use ids::{CodeRef, ContractId, Offset, PackageId, PartyId, Salt, Seed, SourceId, derive_contract_id, derive_node_seed, derive_salt, fingerprint};
 pub use fieldmap::FieldMap;
 pub use value::{Numeric, Value, ValueError};
 pub use nonempty::{EmptySet, NonEmpty};

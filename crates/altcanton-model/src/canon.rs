@@ -29,6 +29,12 @@ pub fn put_bool(out: &mut Vec<u8>, b: bool) { out.push(b as u8); }
 pub fn put_seed(out: &mut Vec<u8>, s: &Seed) { out.extend_from_slice(&s.0); }
 
 /// Fixed 32 bytes, like a seed, so it carries no length prefix.
+pub fn put_salt(out: &mut Vec<u8>, s: &crate::Salt) { out.extend_from_slice(&s.0); }
+
+/// Fixed eight bytes, big-endian, as the root hash writes the ledger time.
+pub fn put_i64(out: &mut Vec<u8>, n: i64) { out.extend_from_slice(&n.to_be_bytes()); }
+
+/// Fixed 32 bytes, like a seed, so it carries no length prefix.
 pub fn put_package(out: &mut Vec<u8>, p: &crate::PackageId) { out.extend_from_slice(&p.0); }
 
 /// Module then name, each length-prefixed, so the split is committed to: the

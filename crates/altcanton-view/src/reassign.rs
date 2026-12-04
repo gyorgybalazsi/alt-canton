@@ -16,7 +16,7 @@ use crate::pipeline::{advance_watermark, check_payloads_of_create, check_waterma
     ApplyOutcome, Position};
 use crate::store::ParticipantStore;
 use altcanton_model::{ContractId, DomainId, PartyId};
-use altcanton_store::script::{self, bytes, fieldmap_canon, fieldmap_to_value, int, string, Row, Script};
+use altcanton_store::script::{self, bytes, creation_values, fieldmap_canon, fieldmap_to_value, int, string, Row, Script};
 use altcanton_validation::reassignment::{reassignment_id, ReassignmentEnvelope,
     ReassignmentKind, ReassignmentState};
 use altcanton_validation::{ContractStatus, Hash, InputContract, ReasonCode, StoreError,
@@ -57,7 +57,7 @@ pub async fn reassignment_state(store: &ParticipantStore, id: &ContractId)
         status: info.status,
         domain: info.domain,
         counter,
-        stored: row.map(|r| InputContract { package: r.package,
+        stored: row.map(|r| InputContract { salt: r.salt, created_at: r.created_at, package: r.package,
             contract_id: id.clone(),
             code_ref: r.code_ref,
             signatories: r.signatories.into_iter().map(PartyId).collect(),
@@ -139,11 +139,13 @@ pub async fn apply_reassignment(
         let name = sc.bind(string(c.code_ref.name.clone()));
         let canon = sc.bind(fieldmap_canon(&c.arguments)?);
         let args = sc.bind(fieldmap_to_value(&c.arguments)?);
+        let [salt, micros, at] = creation_values(&c.salt, c.created_at)?.map(|v| sc.bind(v));
         let fresh = sc.let_var(format!("!record::exists({cv})"));
         sc.stmt(format!(
             "IF {fresh} {{ CREATE {cv} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
              template_name: {name}, domain: {d}, offset: {off}, reassignment_counter: {n}, \
-             create_arguments: {args}, create_arguments_canon: {canon} }} RETURN NONE; }}"));
+             create_arguments: {args}, create_arguments_canon: {canon}, salt: {salt}, \
+             created_at_micros: {micros}, created_at: {at} }} RETURN NONE; }}"));
         // Its parties are wired only when this write created it. A held contract
         // already has its own.
         for (rel, parties) in [("signatory", &c.signatories), ("observer", &c.observers)] {

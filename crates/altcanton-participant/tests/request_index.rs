@@ -26,11 +26,15 @@ async fn start_store() -> (TestServer, ParticipantStore) {
 /// One create, applied, so the store holds the contract the next transaction
 /// exercises. `apply_views` is Task 6's; until then a create goes in through
 /// `apply_sequenced`, which is the entry point the pilot kept for exactly this.
+/// Neither is a value a dropped field reads back as: not 0, and not all zero bytes.
+const SALT: altcanton_model::Salt = altcanton_model::Salt([3; 32]);
+const CREATED_AT: i64 = 1_764_000_123_456_789;
+
 async fn commit_a_create(store: &ParticipantStore, cid: &str) {
     let tx = Transaction {
         seed: Seed::ZERO,
         submitters: vec![p("alice")],
-        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+        roots: vec![Action::Create(Create { salt: SALT, created_at: CREATED_AT, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(p("alice")),
@@ -74,8 +78,13 @@ async fn a_transaction_exercising_a_held_contract_decomposes() {
         index.get(&ContractId("c0".into())).map(|i| i.observers.clone()),
         Some(vec![p("bob")])
     );
+    // The ledger time design, L3 and L4: the salt and the creation time survive the
+    // store, so the view's input copy can be authenticated by its recipients.
+    let held = index.get(&ContractId("c0".into())).unwrap();
+    assert_eq!((held.salt, held.created_at), (SALT, CREATED_AT));
     let views = decompose(&tx, &index).unwrap();
     assert_eq!(views.len(), 1);
+    assert_eq!((views[0].inputs[0].salt, views[0].inputs[0].created_at), (SALT, CREATED_AT));
 }
 
 /// **This is the one that matters.** An index built by skipping a missing row
@@ -102,7 +111,7 @@ async fn an_exercise_on_a_locally_created_contract_needs_no_store_row() {
     let tx = Transaction {
         seed: Seed::ZERO,
         submitters: vec![p("alice")],
-        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+        roots: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("local".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(p("alice")),

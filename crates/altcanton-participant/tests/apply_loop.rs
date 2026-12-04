@@ -102,7 +102,7 @@ fn a_create(cid: &str) -> Transaction {
     Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+        roots: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
@@ -1827,13 +1827,15 @@ async fn p1_answers_a_create_vetted_as(built_with: &str, p1_components: &[&str],
     // alice's counter. The test builds it under alice and then names bob as the submitter,
     // which is the request a submitter that skips the check would send. No seed or contract
     // id depends on the submitters, so the tree is the one bob's interpreter would build.
+    let ledger_time = altcanton_chain::wall_clock_micros();
     let p2 = Interpreter::new(vec![("counter".into(), fixture(built_with).into())]).unwrap()
-        .with_packages([("counter".to_string(), package(built_with))].into());
+        .with_packages([("counter".to_string(), package(built_with))].into())
+        .with_ledger_time(ledger_time);
     let mut tx = p2.run_create_command(vec![PartyId("alice".into())], Seed([21; 32]), &CodeRef::new("counter", "Counter"),
         fm!{"owner" => "alice", "count" => 0i64}).await.unwrap();
     tx.submitters = vec![PartyId("bob".into())];
     let views = altcanton_validation::decompose(&tx, &altcanton_validation::ContractIndex::new()).unwrap();
-    let (root, envelopes) = altcanton_participant::request::confirmation_request(&views, &tx.submitters, altcanton_chain::wall_clock_micros(),
+    let (root, envelopes) = altcanton_participant::request::confirmation_request(&views, &tx.submitters, ledger_time,
         &topo, u64::MAX, "mediator", &dom(), &member_key("p2")).unwrap();
     handle.submit("p2".to_string(), envelopes).await.unwrap();
     let response = tokio::time::timeout(std::time::Duration::from_secs(60),

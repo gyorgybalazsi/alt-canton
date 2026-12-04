@@ -73,12 +73,16 @@ fn input_contract(c: &InputContract) -> conf::InputContract {
         observers: ps(&c.observers),
         package: c.package.0.to_vec(),
         arguments: args_to_bytes(&c.arguments),
+        salt: c.salt.0.to_vec(),
+        created_at: c.created_at,
     }
 }
 
 fn input_contract_of(p: &conf::InputContract) -> Result<InputContract, CodecError> {
     Ok(InputContract { package: crate::codec::package_of(&p.package, "InputContract.package")?,
         contract_id: ContractId(p.contract_id.clone()),
+        salt: crate::codec::salt_of(&p.salt, "InputContract.salt")?,
+        created_at: crate::codec::created_at_of(p.created_at, "InputContract.created_at")?,
         code_ref: code_ref_of(&p.code_ref, "InputContract.code_ref")?,
         signatories: sp(&p.signatories),
         observers: sp(&p.observers),
@@ -120,12 +124,16 @@ fn core_create(c: &Create) -> tx::Create {
         observers: ps(&c.observers),
         package: c.package.0.to_vec(),
         arguments: args_to_bytes(&c.arguments),
+        salt: c.salt.0.to_vec(),
+        created_at: c.created_at,
     }
 }
 
 fn core_create_of(p: &tx::Create) -> Result<Create, CodecError> {
     Ok(Create { package: crate::codec::package_of(&p.package, "Create.package")?,
         contract_id: ContractId(p.contract_id.clone()),
+        salt: crate::codec::salt_of(&p.salt, "Create.salt")?,
+        created_at: crate::codec::created_at_of(p.created_at, "Create.created_at")?,
         code_ref: code_ref_of(&p.code_ref, "Create.code_ref")?,
         signatories: sp_required(&p.signatories, "Create.signatories")?,
         observers: sp(&p.observers),
