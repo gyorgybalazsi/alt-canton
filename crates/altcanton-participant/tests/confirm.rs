@@ -963,7 +963,7 @@ async fn the_tolerance_is_the_domains_at_the_requests_sequence() {
     use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
     let mut t = altcanton_validation::testing::keyed(vetting_topology(&["counter"], &["counter"]));
     t.fold(3, TopologyTransaction { op: Op::Replace, serial: 1,
-        mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 10_000_000 } }).unwrap();
+        mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 10_000_000, reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS } }).unwrap();
     let env = envelope_for(&two_views().await, &[p("alice")], LT, &hosted(&["alice"]));
     for (seq, approved) in [(3, true), (4, false)] {
         let out = validate_envelope(&env, &dom(), &interp(), &InMemoryContracts::new(), &hosted(&["alice"]),
