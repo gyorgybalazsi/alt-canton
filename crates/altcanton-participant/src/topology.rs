@@ -62,9 +62,19 @@ impl Topologies {
         altcanton_chain::relay::MemberView::new(DomainMembers { all: self.clone(), domain: domain.clone() })
     }
 
-    /// The participant hosting `party` on `domain`, as of `seq`.
+    /// The participant hosting `party` on `domain`, as of `seq`, when it is
+    /// the party's sole host ([`Topology::hosts`]). Every production path reads
+    /// [`Topologies::hosts_of`] since piece 6.
     pub fn hosts(&self, domain: &DomainId, party: &PartyId, seq: u64) -> Option<String> {
         self.read().get(domain)?.hosts(party, seq).map(str::to_string)
+    }
+
+    /// Every host of `party` on `domain` and its permission, as of `seq`
+    /// (piece 6).
+    pub fn hosts_of(&self, domain: &DomainId, party: &PartyId, seq: u64)
+        -> Option<BTreeMap<String, altcanton_model::topology::Permission>>
+    {
+        self.read().get(domain)?.hosts_of(party, seq).cloned()
     }
 
     /// The parties `participant` hosts on `domain`, as of `seq`. T7: this is

@@ -355,7 +355,7 @@ where
             println!("   {}: {} at sequence {seq}, serial {serial}", d.name, describe(&mapping));
         }
         // The admin call returns once the mediator has folded it; the node folds on its own.
-        while topologies.hosts(&d.name, &alice, LATEST).is_none() {
+        while topologies.hosts_of(&d.name, &alice, LATEST).is_none() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }

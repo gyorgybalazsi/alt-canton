@@ -11,8 +11,9 @@
 //!
 //! **Only a reassigning participant judges.** A participant is reassigning when
 //! it hosts some stakeholder on both domains. Any other participant abstains for
-//! the confirming parties it hosts, and every threshold here is unanimous, so an
-//! abstain from a signatory's host ends the request as a reject would (R6, R7).
+//! the confirming parties it hosts (R6, R7). Since piece 6 an abstain counts
+//! towards its party's threshold becoming unreachable (H4), and H11 makes sure
+//! each signatory has enough reassigning hosts to reach it.
 
 use crate::hash::{anchors_hash, hash_with, informee_hash, inputs_hash, reassignment_root_hash,
     reassignment_root_hash_from_parts, submitters_hash, view_hash_from_parts, FieldHashes, Hash,
@@ -274,6 +275,60 @@ pub fn check_reassignment_signatures(env: &ReassignmentEnvelope, root: Hash, sen
     }
 }
 
+/// Piece 6, H11, Canton's `ReassigningParticipantsComputation`
+/// (`participant/.../reassignment/ReassigningParticipantsComputation.scala`,
+/// read 2026-11-30 at c548c9ba): **a stakeholder's reassigning participants are
+/// its hosts on both domains, and every stakeholder needs at least one.** Every
+/// confirming informee, a signatory, needs `t` of them that confirm on each
+/// domain, its threshold there, or that side's vote could never settle it.
+/// Piece 2c's "the same host on both domains" is the `n = 1, t = 1` case.
+///
+/// The `Err` names no party, for the reason `check_reassignment` gives.
+pub fn check_reassigning_participants(informees: &[Informee], (src, source_seq): (&Topology, u64),
+    (tgt, target_seq): (&Topology, u64)) -> Result<(), &'static str>
+{
+    for i in informees {
+        let (Some(on_src), Some(on_tgt)) = (src.hosts_of(&i.party, source_seq), tgt.hosts_of(&i.party, target_seq))
+        else {
+            return Err("a stakeholder has no participant hosting it on both domains");
+        };
+        let both: Vec<&String> = on_src.keys().filter(|h| on_tgt.contains_key(*h)).collect();
+        if both.is_empty() {
+            return Err("a stakeholder has no participant hosting it on both domains");
+        }
+        if i.role != Role::Confirming { continue; }
+        for (hosts, map, seq) in [(on_src, src, source_seq), (on_tgt, tgt, target_seq)] {
+            let confirming = both.iter().filter(|h| hosts[h.as_str()].can_confirm()).count();
+            if confirming < map.threshold_of(&i.party, seq).unwrap_or(1) as usize {
+                return Err("a signatory has fewer confirming participants on both domains than its threshold");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The stakeholders `node` hosts on both domains, each side read at the
+/// sequence that side names, given the delivering domain's `seq`. Empty when
+/// `node` is not reassigning, or does not read both domains.
+///
+/// **Piece 6: a reassigning participant approves only for these**, and
+/// abstains for any other confirming party it hosts, so a host on the source
+/// alone never counts towards a signatory's threshold there (H11), even when
+/// another stakeholder makes it reassigning.
+pub fn reassigning_for(v: &ReassignmentView, seq: u64, maps: &BTreeMap<DomainId, Topology>, node: &str)
+    -> BTreeSet<PartyId>
+{
+    let (source_seq, target_seq) = match &v.kind {
+        ReassignmentKind::Unassign { target_topology_seq } => (seq, *target_topology_seq),
+        ReassignmentKind::Assign { unassignment_seq, .. } => (*unassignment_seq, seq),
+    };
+    let (Some(src), Some(tgt)) = (maps.get(&v.source), maps.get(&v.target)) else { return BTreeSet::new() };
+    let on = |map: &Topology, seq: u64, party: &PartyId| map.hosts_of(party, seq)
+        .is_some_and(|h| h.contains_key(node));
+    v.informees.iter().filter(|i| on(src, source_seq, &i.party) && on(tgt, target_seq, &i.party))
+        .map(|i| i.party.clone()).collect()
+}
+
 /// The design's §6, over one delivered reassignment. `Ok` approves; an `Err`
 /// whose code `is_abstain` abstains; any other `Err` rejects.
 ///
@@ -320,7 +375,7 @@ pub fn check_reassignment(env: &ReassignmentEnvelope, root: Hash, j: &Judge<'_>,
     }
     if let Some(map) = j.maps.get(j.delivering)
         && !map.is_empty()
-        && map.hosts(&env.submitter, j.seq) != Some(j.sender)
+        && !map.may_submit(&env.submitter, j.sender, j.seq)
     {
         return Err(reject(format!("the submitter is not hosted by the sender on domain {}",
             j.delivering)));
@@ -375,23 +430,15 @@ pub fn check_reassignment(env: &ReassignmentEnvelope, root: Hash, j: &Judge<'_>,
         return Err(ViewRejection::new(ReasonCode::NotReassigning,
             "this participant does not read both of the reassignment's domains"));
     };
-    let reassigning = v.informees.iter().any(|i| {
-        src.hosts(&i.party, source_seq) == Some(j.node)
-            && tgt.hosts(&i.party, target_seq) == Some(j.node)
-    });
-    if !reassigning {
+    if reassigning_for(v, j.seq, j.maps, j.node).is_empty() {
         return Err(ViewRejection::new(ReasonCode::NotReassigning,
             "this participant hosts no stakeholder on both domains"));
     }
-    // Every stakeholder needs a reassigning participant. One host per party, so
-    // its host on the source must be its host on the target. A target-side
-    // failure, so an abstain, as Canton's is.
-    for i in &v.informees {
-        let here = src.hosts(&i.party, source_seq);
-        if here.is_none() || here != tgt.hosts(&i.party, target_seq) {
-            return Err(ViewRejection::new(ReasonCode::NotReassigning,
-                "a stakeholder has no participant hosting it on both domains"));
-        }
+    // Piece 6, H11: every stakeholder has a reassigning participant, and every
+    // signatory enough confirming ones on each side. A target-side failure, so
+    // an abstain, as Canton's is.
+    if let Err(detail) = check_reassigning_participants(&v.informees, (src, source_seq), (tgt, target_seq)) {
+        return Err(ViewRejection::new(ReasonCode::NotReassigning, detail));
     }
 
     // An assignment at a reassigning participant needs its own unassignment.

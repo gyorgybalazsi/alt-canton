@@ -353,12 +353,25 @@ impl ApplyState {
         let root = root_hash_of(env);
         let vh = reassignment::view_hash(&env.view);
         let mine = confirming_hosted(&env.view, hosted);
+        // Piece 6, H11: an approve speaks only for the parties this node hosts
+        // on both domains, and every other confirming party it hosts abstains.
+        let both = reassignment::reassigning_for(&env.view, seq, maps, node);
         let answer = |outcome: &Result<(), ViewRejection>| {
             if mine.is_empty() { return None; }
-            response(node, root, vec![ViewResponse {
-                view_hash: vh, parties: mine.clone(), approve: outcome.is_ok(),
-                reason: outcome.as_ref().err().cloned(),
-            }])
+            let (approving, abstaining): (Vec<PartyId>, Vec<PartyId>) = match outcome {
+                Ok(()) => mine.iter().cloned().partition(|q| both.contains(q)),
+                Err(_) => (Vec::new(), mine.clone()),
+            };
+            let mut views = Vec::new();
+            if !approving.is_empty() {
+                views.push(ViewResponse { view_hash: vh, parties: approving, approve: true, reason: None });
+            }
+            if !abstaining.is_empty() {
+                let reason = outcome.as_ref().err().cloned().unwrap_or_else(|| ViewRejection::new(
+                    ReasonCode::NotReassigning, "this participant does not host the party on both domains"));
+                views.push(ViewResponse { view_hash: vh, parties: abstaining, approve: false, reason: Some(reason) });
+            }
+            response(node, root, views)
         };
         if self.locks.is_pending(root) {
             return answer(&Err(ViewRejection::new(ReasonCode::DuplicateRequest,
@@ -382,6 +395,13 @@ impl ApplyState {
                 _ => check_reassignment(env, root, &j, state),
             }
         };
+        // **An outvoted reassigning host does not record the half, a named
+        // accept (piece 6).** Unlike a transaction's checks 5 and 6 (H9), no
+        // reassignment rejection depends on what a host hosts: every one reads
+        // the envelope and this node's own store. Co-hosts that disagree here
+        // already hold different states, and writing the half onto this one
+        // would apply a move to a contract it holds otherwise. It is discarded,
+        // with its warning, and the stores stay as divergent as they were.
         let writes = match &outcome {
             Ok(()) => true,
             Err(r) => r.code.is_abstain(),
@@ -394,9 +414,17 @@ impl ApplyState {
         if let Err(r) = self.locks.take(root, lock_ids) {
             return answer(&Err(r));
         }
+        // Piece 6, H10: each confirming stakeholder's rule on the delivering
+        // domain, which is the topology the mediator counts it under.
+        let rules = maps.get(domain).filter(|m| !m.is_empty())
+            .map(|m| altcanton_validation::reassignment::confirming(&env.view).into_iter().map(|party| {
+                let rule = VoteRule::of(m, &party, seq);
+                (party, rule)
+            }).collect())
+            .unwrap_or_default();
         self.pending.insert((domain.clone(), root), Pending {
             node: node.to_string(),
-            rules: BTreeMap::new(),
+            rules,
             root_hash: root,
             submitters: vec![env.submitter.clone()],
             request_signature: env.request_signature,
