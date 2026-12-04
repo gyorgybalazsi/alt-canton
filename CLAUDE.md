@@ -152,10 +152,14 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   rebuilt, so the job does not check it. The two Solana groups stay
   manual. **Copilot review is unavailable** on this repo. A claim about the Solana groups still
   rests on a local run whose output you paste.
-- **The global Branch Protection rules cannot hold here.** GitHub refuses branch protection and
-  rulesets on this free private repo, with a 403 for both. The only gate is a local `pre-push`
-  hook in `~/.config/git/hooks-personal/`. It refuses a direct push to `main`, and
-  `ALLOW_MAIN_PUSH=1` overrides it. No approvals or signed commits exist, and CI cannot be made a required check.
+- **`main` is protected by a ruleset, since the repository went public on 2026-12-04.** A change
+  lands through a pull request, squash-merged, with no approvals required. The ruleset requires two
+  checks, `build / clippy / five local test groups` and `guest fixtures reproduce`, and blocks
+  force pushes and deleting `main`. A PR of only Markdown and `docs/` files, except
+  `docs/demo-surrealql.md`, skips both jobs, and GitHub counts a skipped job
+  as passed. Signed commits are not required. The local `pre-push` hook in
+  `~/.config/git/hooks-personal/` still refuses a direct push to `main`, and `ALLOW_MAIN_PUSH=1`
+  overrides the hook only; the ruleset refuses that push anyway.
 - **A public interface is not gated here.** The global rule to ask before changing one does not
   apply, because nothing outside this repo consumes the code. Change the signature and fix every
   in-repo caller. Ask the pilot about scope, such as whether a sub-project is in or out. Revisit
