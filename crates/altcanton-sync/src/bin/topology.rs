@@ -52,9 +52,14 @@ fn key(s: &str, what: &str) -> Result<[u8; 32], String> {
     Ok(key.to_bytes())
 }
 
-/// A package as 64 hex digits, or the SHA-256 of the component file at that path.
+/// A package as 64 hex digits, or the SHA-256 of the `.wasm` component file at that path. Any
+/// other file is refused, so a path into a bundle (`bundle/BUNDLE`) cannot fall through to the
+/// bypass form and be vetted unbuilt.
 fn package(s: &str) -> Result<PackageId, String> {
     if let Some(p) = PackageId::from_hex(s) { return Ok(p); }
+    if !s.ends_with(".wasm") {
+        return Err(format!("package: {s} is neither 64 hex digits nor a .wasm component file"));
+    }
     let bytes = std::fs::read(s).map_err(|e| format!("package: {s} is neither 64 hex digits nor a readable file: {e}"))?;
     Ok(PackageId::of_bytes(&bytes))
 }
@@ -113,11 +118,19 @@ fn parse(args: &[String]) -> Result<(String, Op, Target, Vec<PathBuf>), String> 
 /// O2: rebuild a bundle under the pinned recipe, check it serves `module`, and refuse a package
 /// other than the one expected. Nothing is ordered when this fails.
 fn resolve(target: Target) -> Result<Mapping, String> {
+    resolve_with(target, |dir, module| altcanton_bundle::vetting(dir, module, &std::env::temp_dir())
+        .map_err(|e| format!("vet: {e:#}")))
+}
+
+/// `resolve`, with the rebuild passed in, so a test reaches the expected-package check without
+/// a 40 s build.
+fn resolve_with(target: Target, rebuild: impl FnOnce(&std::path::Path, &str) -> Result<altcanton_bundle::Vetting, String>)
+    -> Result<Mapping, String> {
     let (participant, module, dir, expect) = match target {
         Target::Ready(mapping) => return Ok(mapping),
         Target::Bundle { participant, module, dir, expect } => (participant, module, dir, expect),
     };
-    let v = altcanton_bundle::vetting(&dir, &module, &std::env::temp_dir()).map_err(|e| format!("vet: {e:#}"))?;
+    let v = rebuild(&dir, &module)?;
     expected(&dir, &v, expect)?;
     eprintln!("rebuilt {} (source {}) to package {}, serving module {module}",
         dir.display(), v.source.to_hex(), v.package.to_hex());
@@ -232,6 +245,32 @@ mod tests {
         let err = resolve(target).unwrap_err();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(err.starts_with("vet: ") && err.contains("BUNDLE"), "{err}");
+    }
+
+    /// `resolve` refuses a rebuild to a package other than the one named, and orders it otherwise.
+    #[test]
+    fn a_rebuild_to_another_package_than_the_one_named_is_refused() {
+        let built = || Ok(altcanton_bundle::Vetting { package: PackageId([0xab; 32]), source: SourceId([0xcd; 32]) });
+        let target = |expect| Target::Bundle { participant: "p1".into(), module: "token".into(),
+            dir: PathBuf::from("b"), expect };
+        let vetted = Mapping::VettedPackage { participant: "p1".into(), module: "token".into(),
+            package: PackageId([0xab; 32]), source: SourceId([0xcd; 32]) };
+        assert_eq!(resolve_with(target(None), |_, _| built()), Ok(vetted.clone()));
+        assert_eq!(resolve_with(target(Some(PackageId([0xab; 32]))), |_, _| built()), Ok(vetted));
+        let err = resolve_with(target(Some(PackageId([0xac; 32]))), |_, _| built()).unwrap_err();
+        assert!(err.contains("not the expected"), "{err}");
+    }
+
+    /// A path to a file that is no `.wasm`, such as a file inside a bundle, is refused rather than
+    /// hashed as a component and vetted under the bypass form.
+    #[test]
+    fn a_file_inside_a_bundle_is_no_component() {
+        let src = SourceId([0xcd; 32]).to_hex();
+        let file = std::env::temp_dir().join(format!("altcanton-vet-BUNDLE-{}", std::process::id()));
+        std::fs::write(&file, b"recipe").unwrap();
+        let err = parse(&args(&format!("http://x add vet p1 token {} {src}", file.display()))).unwrap_err();
+        std::fs::remove_file(&file).unwrap();
+        assert!(err.contains("nor a .wasm component file"), "{err}");
     }
 
     /// A directory takes the bundle form, with or without the package the operator expects.
