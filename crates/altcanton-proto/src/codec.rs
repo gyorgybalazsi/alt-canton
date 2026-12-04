@@ -50,6 +50,10 @@ pub enum CodecError {
     BadPayload { field: &'static str, error: ValueError },
     /// A value a client's flat `FieldEntry` has no case for. Carries the field name.
     NotFlat(String),
+    /// Piece 6: a host permission outside 1 to 3. Carries the number.
+    UnknownPermission(u32),
+    /// Piece 6: a hosting that names one participant twice. Carries the name.
+    DuplicateHost(String),
     /// A ledger time outside SurrealDB's datetime range (the ledger time design,
     /// L2), which no store could record. Carries the field's path and the time.
     UnstorableLedgerTime { field: &'static str, micros: i64 },
@@ -72,6 +76,8 @@ impl std::fmt::Display for CodecError {
             CodecError::UnknownOp(n) => write!(f, "topology op {n} is neither 1 (replace) nor 2 (remove)"),
             CodecError::BadPayload { field, error } => write!(f, "{field} is not a payload: {error}"),
             CodecError::NotFlat(k) => write!(f, "payload field `{k}` holds a value a flat FieldEntry cannot carry"),
+            CodecError::UnknownPermission(n) => write!(f, "host permission {n} is not 1, 2 or 3"),
+            CodecError::DuplicateHost(h) => write!(f, "host {h} is named twice"),
         }
     }
 }

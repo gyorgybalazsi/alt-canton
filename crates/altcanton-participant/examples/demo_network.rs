@@ -735,7 +735,7 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         for named in map.parties_of(id, 0) {
             let party = PartyId::with_fingerprint(&named.0, &keys[id].pubkey().to_bytes());
             parties.insert(named.0, party.clone());
-            mappings.push((Mapping::Hosting { party, participant: id.clone() }, keys[id].as_ref()));
+            mappings.push((Mapping::single_host(party, id.clone()), keys[id].as_ref()));
         }
     }
     for (mapping, consent) in &mappings {
@@ -747,7 +747,7 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
     parties.insert("carol".to_string(), carol_id.clone());
     for (mapping, consent) in [
         (Mapping::PartyKey { party: carol_id.clone(), key: carol.pubkey().to_bytes() }, vec![carol]),
-        (Mapping::Hosting { party: carol_id, participant: "alice-node".into() },
+        (Mapping::single_host(carol_id, "alice-node"),
             vec![keys["alice-node"].as_ref(), carol]),
     ] {
         let (seq, serial) = order_remote(url, Op::Replace, &mapping, &consent).await?;

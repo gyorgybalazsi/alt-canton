@@ -346,7 +346,7 @@ where
     // Piece 5: one key per participant process, registered on every domain (K2).
     for d in &domains {
         let member = Mapping::Member { id: NODE.to_string(), key: Some(node_key.pubkey().to_bytes()) };
-        let hosting = Mapping::Hosting { party: alice.clone(), participant: NODE.to_string() };
+        let hosting = Mapping::single_host(alice.clone(), NODE.to_string());
         // Code identity C5: the node creates only under a build it vetted on the domain. The
         // demo vets the committed fixture without rebuilding it, so it names a stand-in source;
         // `altcanton-topology ... vet <participant> counter <bundle>` vets from a real one.
