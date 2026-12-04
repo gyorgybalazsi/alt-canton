@@ -209,6 +209,58 @@ pub fn exercise_args<C: Choice, R>(
     )
 }
 
+/// The name of the choice every template a `guest!` lists has without declaring it: consuming,
+/// with no argument, controlled by the template's signatories, and doing nothing but archive.
+/// Daml's compiler gives every template the same choice (`DA.Internal.Template.Archive`), so no
+/// contract is ever stuck: its signatories can always end it together. A listed choice of this
+/// name is a compile error.
+pub const ARCHIVE: &str = "Archive";
+
+/// Archives `cid`, which must be a `T`, through its implicit [`ARCHIVE`] choice. The body runs
+/// with this choice's authority, so the archive succeeds when every signatory of `T` is among
+/// the body's signatories and controllers.
+pub fn archive<T: Template>(l: &dyn Ledger, cid: &str) -> Result<(), String> {
+    l.exercise(cid, ARCHIVE, &archive_payload::<T>())?;
+    Ok(())
+}
+
+/// The parts of a client's `Command::Exercise` of `T`'s implicit [`ARCHIVE`] choice, as
+/// [`exercise_args`] gives them for a declared choice.
+pub fn archive_args<T: Template, R>(
+    make: impl FnOnce(&'static str, &'static str, &'static str, Vec<Leaf>) -> R,
+) -> R {
+    make(T::MODULE, T::NAME, ARCHIVE, Vec::new())
+}
+
+fn archive_payload<T: Template>() -> Payload {
+    Payload { module: T::MODULE.into(), name: T::NAME.into(), choice: Some(ARCHIVE.into()), leaves: Vec::new() }
+}
+
+/// `Archive` takes no argument, so a leaf is refused as an unknown field would be.
+fn no_archive_argument(a: &Payload) -> Result<(), String> {
+    match a.leaves.first() {
+        None => Ok(()),
+        Some(l) => Err(format!("Archive takes no argument, but got the field {}", l.path)),
+    }
+}
+
+// The contract argument decodes first in all three, as `run_choice` and its siblings do.
+pub fn archive_controllers<T: Template>(ca: &Payload, a: &Payload) -> Result<Vec<Party>, String> {
+    let tpl = <T as ToPayload>::from_leaves(ca)?;
+    no_archive_argument(a)?;
+    Ok(tpl.signatories())
+}
+pub fn archive_choice_observers<T: Template>(ca: &Payload, a: &Payload) -> Result<Vec<Party>, String> {
+    <T as ToPayload>::from_leaves(ca)?;
+    no_archive_argument(a)?;
+    Ok(Vec::new())
+}
+pub fn run_archive<T: Template>(ca: &Payload, a: &Payload) -> Result<Vec<Leaf>, String> {
+    <T as ToPayload>::from_leaves(ca)?;
+    no_archive_argument(a)?;
+    Ok(Vec::new())
+}
+
 // These propagate a decode failure rather than answering emptily. An undecodable
 // argument used to reach the host as an empty party set, which the host reported as
 // an author who computed no parties.

@@ -359,6 +359,17 @@ macro_rules! guest {
                         " shares its template and NAME with another listed choice")
             );)*
 
+            // 5. no listed choice is named `Archive`. Every listed template already has one:
+            //    the arms below generate it, consuming, with no argument, controlled by the
+            //    template's signatories, as Daml's compiler gives every template one
+            //    (`DA.Internal.Template.Archive`). A second would never be dispatched to.
+            $(assert!(
+                !$crate::str_eq(<$ch as $crate::Choice>::NAME, $crate::ARCHIVE),
+                concat!("guest!: ", stringify!($ch),
+                        " is named Archive, which every listed template already has: guest! \
+                         generates it, consuming and controlled by the template's signatories")
+            );)*
+
             // 4. every listed choice's template is itself listed, by type identity
             //    rather than by name. This is what makes the per-template list
             //    sufficient, so the exports need no union with Choice::Tpl.
@@ -411,6 +422,11 @@ macro_rules! guest {
                        <$ch as $crate::Choice>::NAME)
                         => $crate::run_choice::<$ch>(&HostLedger, &ca, &a)
                                .map(__altcanton_bridge::leaves_out),)*
+                    // The implicit Archive choice every listed template has (guard 5).
+                    (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => $crate::run_archive::<$first>(&ca, &a).map(__altcanton_bridge::leaves_out),
+                    $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => $crate::run_archive::<$tpl>(&ca, &a).map(__altcanton_bridge::leaves_out),)*
                     _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
@@ -425,6 +441,11 @@ macro_rules! guest {
                        <$ch as $crate::Choice>::NAME)
                         => $crate::choice_controllers::<$ch>(&ca, &a)
                                .map($crate::party_strings),)*
+                    // The implicit Archive choice every listed template has (guard 5).
+                    (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => $crate::archive_controllers::<$first>(&ca, &a).map($crate::party_strings),
+                    $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => $crate::archive_controllers::<$tpl>(&ca, &a).map($crate::party_strings),)*
                     _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
@@ -439,6 +460,11 @@ macro_rules! guest {
                        <$ch as $crate::Choice>::NAME)
                         => $crate::choice_observers_of::<$ch>(&ca, &a)
                                .map($crate::party_strings),)*
+                    // The implicit Archive choice every listed template has (guard 5).
+                    (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => $crate::archive_choice_observers::<$first>(&ca, &a).map($crate::party_strings),
+                    $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => $crate::archive_choice_observers::<$tpl>(&ca, &a).map($crate::party_strings),)*
                     _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
@@ -454,6 +480,11 @@ macro_rules! guest {
                        <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
                        <$ch as $crate::Choice>::NAME)
                         => ::core::result::Result::Ok($crate::choice_consuming::<$ch>()),)*
+                    // The implicit Archive choice every listed template has (guard 5).
+                    (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => ::core::result::Result::Ok(true),
+                    $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => ::core::result::Result::Ok(true),)*
                     _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
@@ -597,6 +628,44 @@ mod tests {
     /// A matching template name under a module this guest does not define.
     fn foreign(name: &str) -> crate::bindings::CodeRef {
         crate::bindings::CodeRef { module: "other".into(), name: name.into() }
+    }
+
+    fn archive_arg(leaves: Vec<Leaf>) -> crate::bindings::Payload {
+        wit(&crate::archive_args::<Counter, _>(|module, name, choice, _| Payload {
+            module: module.into(), name: name.into(), choice: Some(choice.into()), leaves }))
+    }
+
+    /// Every listed template answers for `Archive` without declaring it: consuming, controlled
+    /// by its signatories, with no choice observers and an empty result, as Daml's compiler
+    /// gives every template the same choice.
+    #[test]
+    fn every_listed_template_has_the_implicit_archive_choice() {
+        assert_eq!(Component::consuming(demo("Counter"), crate::ARCHIVE.into()), Ok(true));
+        assert_eq!(Component::consuming(demo("Ping"), crate::ARCHIVE.into()), Ok(true));
+        assert_eq!(Component::controllers(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
+            archive_arg(vec![])), Ok(vec!["alice".to_string()]));
+        assert_eq!(Component::choice_observers(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
+            archive_arg(vec![])), Ok(vec![]));
+        assert_eq!(Component::exercise_choice(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
+            archive_arg(vec![])).map(|leaves| leaves.is_empty()), Ok(true));
+    }
+
+    /// `Archive` takes no argument, so a leaf is refused as an unknown field would be.
+    #[test]
+    fn the_implicit_archive_choice_refuses_an_argument() {
+        let leaf = Leaf { path: "extra".into(), val: crate::Scalar::Num(1) };
+        let r = Component::exercise_choice(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
+            archive_arg(vec![leaf.clone()]));
+        assert!(matches!(r, Err(ref m) if m.contains("extra")), "{r:?}");
+        let r = Component::controllers(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
+            archive_arg(vec![leaf]));
+        assert!(matches!(r, Err(ref m) if m.contains("extra")), "{r:?}");
+    }
+
+    /// A template this guest does not list has no `Archive` here either.
+    #[test]
+    fn a_foreign_template_has_no_archive_choice_here() {
+        assert!(Component::consuming(foreign("Counter"), crate::ARCHIVE.into()).is_err());
     }
 
     #[test]

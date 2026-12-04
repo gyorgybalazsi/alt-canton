@@ -169,6 +169,13 @@ Daml's `Update` monad:
 - **All-or-nothing** — return `Err(String)` (or propagate one with `?`) and the *entire* transaction is
   discarded. No partial effects.
 - **Consuming vs. not** — `CONSUMING = true` archives the target when exercised; `false` leaves it active.
+- **Every template has `Archive`** — `guest!` gives each listed template an implicit choice named
+  `Archive`: consuming, controlled by the template's signatories, with no argument, no choice
+  observers and an empty body, as Daml's compiler gives every template one. A client archives with
+  `altcanton_contract::archive_args::<T, _>(…)`, and a body with `ac::archive::<T>(l, &cid)`.
+  Declaring a choice of your own named `Archive` is refused at compile time (`guest!`'s guard 5).
+  A guest that hand-writes its dispatch table, as `adversarial-guests/probes` does, gets no
+  `Archive`.
 - **Describe, don't mutate** — `create`/`exercise`/`fetch` *record* effects into a transaction the host is
   building; the body never writes to storage. The host hands the finished transaction to Layer 1 to
   validate and commit.

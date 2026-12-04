@@ -73,7 +73,7 @@ use altcanton_sync::{RelayService, SequencerHandle, SequencerService, SharedTopo
 use altcanton_validation::topology::SigningKey;
 use altcanton_view::ParticipantStore;
 use altcanton_contract::Template as _;
-use disclosure_lib::{Archive, Private, Reveal, Revealed, Shared};
+use disclosure_lib::{Private, Reveal, Revealed, Shared};
 use solana_keypair::Keypair;
 use solana_signer::Signer as _;
 use std::path::PathBuf;
@@ -269,10 +269,11 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     );
     let revealed = active_contract_id(store, Revealed::MODULE, Revealed::NAME).await?;
 
-    // One builder serves both archivals below. `Archive`'s template is `Shared`, and
-    // both archivals aim at the same `Shared` contract, so the claim is the same too.
+    // One builder serves both archivals below. Both aim at the same `Shared` contract, so the
+    // claim is the same too. `Archive` is the implicit choice `guest!` gives every template, so
+    // the template names it rather than a choice type.
     let archive = |target: String| {
-        exercise_args(&Archive, |module, name, choice, leaves| Command {
+        altcanton_contract::archive_args::<Shared, _>(|module, name, choice, leaves| Command {
             kind: Some(Kind::Exercise(ExerciseCommand {
                 target,
                 choice: choice.into(),
