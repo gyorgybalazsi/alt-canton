@@ -1370,7 +1370,7 @@ fn co_hosted() -> Hosted {
 }
 
 /// **H9 needs every blocking check to run after check 5 fails.** The second
-/// request fails check 5, and its consume of a#0, which the first request
+/// request fails check 5, and its consume of alice's contract, which the first request
 /// holds, also fails check 8. An approving verdict must not write it. The
 /// sabotage row that skips the later checks after check 5 reddens this.
 #[tokio::test]
@@ -1380,7 +1380,7 @@ async fn a_top_failing_check_five_and_a_blocking_check_is_not_written() {
     let first = envelope(&two_top_views().await, &["alice", "bob"]);
     state.on_envelope("node", &dom(), &first, &interp(), &InMemoryContracts::new(), &co_hosted(), &store, None, None)
         .await.unwrap().expect("the first request is answered");
-    let second = envelope_for(&one_top_views("a#0", "bob", 12).await, &[p("bob")], LT, &hosted(&["alice", "bob"]));
+    let second = envelope_for(&one_top_views(&a0(), "bob", 12).await, &[p("bob")], LT, &hosted(&["alice", "bob"]));
     let answer = state.on_envelope("node", &dom(), &second, &interp(), &InMemoryContracts::new(), &co_hosted(),
         &store, None, None).await.unwrap().expect("an answer");
     assert!(answer.views.iter().any(|v| v.reason.as_ref().map(|r| r.code) == Some(ReasonCode::RootAuthorization)),
