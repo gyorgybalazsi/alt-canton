@@ -105,6 +105,10 @@ lands before N6, the same signatures use the untyped `ContractId`, and N6 adds t
   `Vec<Party>` or `Option<Party>` its elements. The generated code clones, so the author does not.
 - `ensure(expr)` or `ensure(expr, "message")`. The expression sees the fields by name. Without a
   message the rejection quotes the expression's source text.
+  The expression is typed: the macro pastes it into the generated `precond`, after
+  `let Counter { owner, count } = self;`, so rustc checks it and a non-`bool` fails to compile.
+  `ensure(Self::valid)` names a method `fn valid(&self) -> Update<()>` instead, for a rule long
+  enough to want rust-analyzer's help, which is weaker inside an attribute.
 - `agreement("..")` if #207 has merged by then, with `{field}` substitution as #207 defines it.
 
 `#[template]` on an `impl Template` block keeps today's meaning, for anything computed. The two
