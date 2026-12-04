@@ -868,6 +868,22 @@ async fn a_ledger_time_beyond_the_tolerance_of_the_record_time_rejects_every_vie
     }
 }
 
+/// Piece 6, H9: a ledger time rejection blocks, so an outvoted host never writes a top
+/// whose later checks never ran. Found by independent review of the T2 merge, which set
+/// the outcome without the blocking flag.
+#[tokio::test]
+async fn a_ledger_time_rejection_blocks() {
+    let t = vetting_topology(&["counter"], &["counter"]);
+    let tol = altcanton_model::topology::DEFAULT_LEDGER_TIME_TOLERANCE_MICROS;
+    let env = envelope_for(&two_views().await, &[p("alice")], LT, &hosted(&["alice"]));
+    let out = validate_envelope(&env, &dom(), &interp(), &InMemoryContracts::new(), &hosted(&["alice"]),
+        &LockRegistry::new(), &sound_store(), None,
+        Some(Ordered { topology: &t, sequence: 3, record_time: LT + tol + 1 })).await.unwrap();
+    assert_eq!(out.len(), 2);
+    assert!(out.iter().all(|v| v.blocking && v.outcome.as_ref().err().map(|r| r.code) == Some(ReasonCode::LedgerTime)),
+        "{out:?}");
+}
+
 /// The tolerance is the one the topology sets at the request's sequence, not the default:
 /// at 10 s, a record time 30 s from the ledger time is rejected, and it was not before the
 /// parameter took effect.

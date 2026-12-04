@@ -117,9 +117,9 @@ pub async fn validate_envelope(
         for top in &env.tops {
             push_view_verdicts(&top.view, &mut out);
         }
-        for verdict in &mut out {
-            verdict.outcome = Err(r.clone());
-        }
+        // Piece 6, H9: a ledger time rejection blocks, as every check but 5
+        // and 6 does, so an outvoted host never writes a top it did not check.
+        for verdict in &mut out { fail(verdict, &r); }
         return Ok(out);
     }
 
