@@ -85,6 +85,7 @@ pub async fn apply_reassignment(
     root_hash: Hash,
     env: &ReassignmentEnvelope,
     cursor: Option<&str>,
+    record_time: Option<i64>,
 ) -> Result<ApplyOutcome, StoreError> {
     if let Position::AlreadyPassed = check_watermark(store, domain, seq).await? {
         return Ok(ApplyOutcome::Skipped);
@@ -93,7 +94,7 @@ pub async fn apply_reassignment(
     let c = &v.contract;
     if let Err(r) = check_payloads_of_create(c) {
         tracing::debug!(node = %store.node, seq, gate = "payload", reason = %r, "rejecting");
-        set_applied(store, domain, seq, cursor).await?;
+        set_applied(store, domain, seq, cursor, record_time).await?;
         return Ok(ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, r)));
     }
     let (kind, rid) = match &v.kind {
@@ -169,7 +170,7 @@ pub async fn apply_reassignment(
                UPDATE {cv} SET domain = {d}, reassignment_counter = {n}, reassigned_to = NONE RETURN NONE; \
              }}"));
     }
-    advance_watermark(&mut sc, domain, seq, cursor);
+    advance_watermark(&mut sc, domain, seq, cursor, record_time);
     store.inner.run(sc).await?;
     Ok(ApplyOutcome::Applied)
 }

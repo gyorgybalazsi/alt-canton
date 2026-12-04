@@ -744,16 +744,16 @@ async fn recording_a_skip_cannot_jump_the_watermark_over_a_gap() {
     apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &alice).await.unwrap();
     assert_eq!(store.applied_seq(&dom()).await.unwrap(), 0);
 
-    let err = record_skipped(&store, &dom(), 7, None).await.unwrap_err();
+    let err = record_skipped(&store, &dom(), 7, None, None).await.unwrap_err();
     assert!(format!("{err:?}").contains("sequence gap"), "got: {err:?}");
     assert_eq!(store.applied_seq(&dom()).await.unwrap(), 0, "the watermark must not move");
 
     // The next one in order still works, which is what the apply loop needs.
-    record_skipped(&store, &dom(), 1, None).await.unwrap();
+    record_skipped(&store, &dom(), 1, None, None).await.unwrap();
     assert_eq!(store.applied_seq(&dom()).await.unwrap(), 1);
 
     // And replaying one already accounted for is a no-op rather than a rewind.
-    record_skipped(&store, &dom(), 0, None).await.unwrap();
+    record_skipped(&store, &dom(), 0, None, None).await.unwrap();
     assert_eq!(store.applied_seq(&dom()).await.unwrap(), 1, "the watermark must not go backwards");
 }
 
@@ -848,7 +848,7 @@ async fn apply_views_writes_the_root_hash_the_request_signature_and_no_seed() {
     // Two party signatures with distinct values, because a repeated field is not self-defending.
     let evidence = altcanton_view::Evidence { request_signature: [7; 64],
         party_signatures: vec![(p("carol"), [8; 64]), (p("dave"), [9; 64])] };
-    let out = apply_views(&store, &dom(), 0, root, evidence, &[p("alice")], vec![a_create_action("c0")], 0, None)
+    let out = apply_views(&store, &dom(), 0, root, evidence, &[p("alice")], vec![a_create_action("c0")], 0, None, None)
         .await
         .unwrap();
     assert_eq!(out, ApplyOutcome::Applied);
@@ -870,7 +870,7 @@ async fn apply_views_writes_the_root_hash_the_request_signature_and_no_seed() {
 async fn a_partly_applied_transaction_reports_how_many_views_went() {
     let (_c, store) = start().await;
     let out = apply_views(&store, &dom(), 0, Hash([1u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")],
-        vec![a_create_action("kept")], 2, None).await.unwrap();
+        vec![a_create_action("kept")], 2, None, None).await.unwrap();
     assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 2 });
 
     assert_eq!(count_label(&store, "created").await, 1, "only the subtree that passed is written");
@@ -882,7 +882,7 @@ async fn a_partly_applied_transaction_reports_how_many_views_went() {
 #[tokio::test]
 async fn every_view_discarded_writes_nothing_and_still_advances_the_watermark() {
     let (_c, store) = start().await;
-    let out = apply_views(&store, &dom(), 0, Hash([2u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![], 3, None).await.unwrap();
+    let out = apply_views(&store, &dom(), 0, Hash([2u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![], 3, None, None).await.unwrap();
     assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 3 });
     assert_eq!(count_label(&store, "created").await, 0);
     assert_eq!(count_label(&store, "transaction").await, 0);
@@ -914,12 +914,12 @@ async fn an_applied_view_writes_its_cursor_beside_the_watermark() {
     let (_c, store) = start().await;
     assert_eq!(cursor(&store).await, None, "a fresh store holds no cursor");
     let out = apply_views(&store, &dom(), 0, Hash([3u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("c0")], 0,
-        Some("sig-0")).await.unwrap();
+        Some("sig-0"), None).await.unwrap();
     assert_eq!(out, ApplyOutcome::Applied);
     assert_eq!(store.applied_seq(&dom()).await.unwrap(), 0);
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
     // The same write with no cursor removes the one before it, which ordered another sequence.
-    apply_views(&store, &dom(), 1, Hash([8u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("c1")], 0, None).await.unwrap();
+    apply_views(&store, &dom(), 1, Hash([8u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("c1")], 0, None, None).await.unwrap();
     assert_eq!(store.applied_seq(&dom()).await.unwrap(), 1);
     assert_eq!(cursor(&store).await, None);
 }
@@ -927,7 +927,7 @@ async fn an_applied_view_writes_its_cursor_beside_the_watermark() {
 #[tokio::test]
 async fn a_view_with_nothing_left_to_apply_writes_its_cursor() {
     let (_c, store) = start().await;
-    apply_views(&store, &dom(), 0, Hash([4u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![], 2, Some("sig-0")).await.unwrap();
+    apply_views(&store, &dom(), 0, Hash([4u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![], 2, Some("sig-0"), None).await.unwrap();
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
 }
 
@@ -938,7 +938,7 @@ async fn a_view_rejected_for_its_payload_writes_its_cursor() {
     if let Action::Create(c) = &mut action {
         c.arguments = fm! {"contract_id" => "stolen"};
     }
-    let out = apply_views(&store, &dom(), 0, Hash([5u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![action], 0, Some("sig-0"))
+    let out = apply_views(&store, &dom(), 0, Hash([5u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![action], 0, Some("sig-0"), None)
         .await.unwrap();
     assert!(matches!(out, ApplyOutcome::Rejected(ref r) if r.code == ReasonCode::Payload), "got {out:?}");
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
@@ -949,10 +949,10 @@ async fn a_view_rejected_for_its_payload_writes_its_cursor() {
 #[tokio::test]
 async fn a_view_rejected_as_a_duplicate_writes_its_cursor() {
     let (_c, store) = start().await;
-    apply_views(&store, &dom(), 0, Hash([6u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("c0")], 0, Some("sig-0"))
+    apply_views(&store, &dom(), 0, Hash([6u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("c0")], 0, Some("sig-0"), None)
         .await.unwrap();
     let out = apply_views(&store, &dom(), 1, Hash([7u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("c0")], 0,
-        Some("sig-1")).await.unwrap();
+        Some("sig-1"), None).await.unwrap();
     assert!(matches!(out, ApplyOutcome::Rejected(ref r) if r.code == ReasonCode::DuplicateContract),
         "got {out:?}");
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-1"));
@@ -964,11 +964,11 @@ async fn a_view_rejected_as_a_duplicate_writes_its_cursor() {
 #[tokio::test]
 async fn a_skip_writes_its_cursor_and_a_passed_sequence_writes_none() {
     let (_c, store) = start().await;
-    record_skipped(&store, &dom(), 0, Some("sig-0")).await.unwrap();
+    record_skipped(&store, &dom(), 0, Some("sig-0"), None).await.unwrap();
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
-    record_skipped(&store, &dom(), 0, Some("sig-late")).await.unwrap();
+    record_skipped(&store, &dom(), 0, Some("sig-late"), None).await.unwrap();
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"), "a passed sequence writes nothing");
-    record_skipped(&store, &dom(), 1, None).await.unwrap();
+    record_skipped(&store, &dom(), 1, None, None).await.unwrap();
     assert_eq!(store.applied_seq(&dom()).await.unwrap(), 1);
     assert_eq!(cursor(&store).await, None);
 }
@@ -986,9 +986,9 @@ fn named(d: &str) -> altcanton_model::DomainId { altcanton_model::DomainId::new(
 async fn sequence_zero_applies_on_two_domains() {
     let (_c, store) = start().await;
     let (a, b) = (named("domain-a"), named("domain-b"));
-    let on_a = apply_views(&store, &a, 0, Hash([1u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("ca")], 0, None)
+    let on_a = apply_views(&store, &a, 0, Hash([1u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("ca")], 0, None, None)
         .await.unwrap();
-    let on_b = apply_views(&store, &b, 0, Hash([2u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("cb")], 0, None)
+    let on_b = apply_views(&store, &b, 0, Hash([2u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("cb")], 0, None, None)
         .await.unwrap();
     assert_eq!((on_a, on_b), (ApplyOutcome::Applied, ApplyOutcome::Applied));
     let domains = strings(&store.inner,
@@ -1003,12 +1003,12 @@ async fn sequence_zero_applies_on_two_domains() {
 async fn a_gap_on_one_domain_leaves_the_other_applying() {
     let (_c, store) = start().await;
     let (a, b) = (named("domain-a"), named("domain-b"));
-    record_skipped(&store, &a, 0, None).await.unwrap();
-    record_skipped(&store, &a, 1, None).await.unwrap();
-    record_skipped(&store, &b, 0, None).await.unwrap();
-    let gap = record_skipped(&store, &a, 3, None).await.unwrap_err();
+    record_skipped(&store, &a, 0, None, None).await.unwrap();
+    record_skipped(&store, &a, 1, None, None).await.unwrap();
+    record_skipped(&store, &b, 0, None, None).await.unwrap();
+    let gap = record_skipped(&store, &a, 3, None, None).await.unwrap_err();
     assert!(format!("{gap:?}").contains("domain-a"), "the gap names its domain: {gap:?}");
-    record_skipped(&store, &b, 1, None).await.unwrap();
+    record_skipped(&store, &b, 1, None, None).await.unwrap();
     assert_eq!(store.applied_seq(&a).await.unwrap(), 1);
     assert_eq!(store.applied_seq(&b).await.unwrap(), 1);
 }
@@ -1019,9 +1019,9 @@ async fn a_gap_on_one_domain_leaves_the_other_applying() {
 async fn each_domain_keeps_its_own_cursor() {
     let (_c, store) = start().await;
     let (a, b) = (named("domain-a"), named("domain-b"));
-    record_skipped(&store, &a, 0, Some("sig-a0")).await.unwrap();
-    record_skipped(&store, &b, 0, Some("sig-b0")).await.unwrap();
-    record_skipped(&store, &b, 1, Some("sig-b1")).await.unwrap();
+    record_skipped(&store, &a, 0, Some("sig-a0"), None).await.unwrap();
+    record_skipped(&store, &b, 0, Some("sig-b0"), None).await.unwrap();
+    record_skipped(&store, &b, 1, Some("sig-b1"), None).await.unwrap();
     assert_eq!(store.last_signature(&a).await.unwrap().as_deref(), Some("sig-a0"));
     assert_eq!(store.last_signature(&b).await.unwrap().as_deref(), Some("sig-b1"));
     assert_eq!(store.applied_seq(&named("domain-c")).await.unwrap(), -1, "an unread domain applied nothing");
@@ -1035,7 +1035,7 @@ async fn a_create_records_the_domain_that_ordered_it() {
     use altcanton_validation::LedgerStore;
     let (_c, store) = start().await;
     apply_views(&store, &named("domain-b"), 0, Hash([9u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("c0")], 0,
-        None).await.unwrap();
+        None, None).await.unwrap();
     let info = store.snapshot_for(&[ContractId("c0".into())]).await.unwrap()
         .contract_info(&ContractId("c0".into())).unwrap();
     assert_eq!(info.domain, Some(named("domain-b")));

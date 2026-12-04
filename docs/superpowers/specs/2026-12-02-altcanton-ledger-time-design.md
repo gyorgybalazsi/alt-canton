@@ -501,3 +501,42 @@ T4 is built in two parts. **T4a** is the orderers' refusal and what the submitte
   record time, written by every applying path in the same transaction, and the dedup record
   carries `max_record_time` and the sequence the apply path saw. Until T4b, such a change stays
   refused for the deduplication window, as before T4.
+
+T4b, as built:
+
+- **Every write that moves a domain's watermark writes the sequence's record time beside
+  it**, in the same transaction: a skipped sequence, a topology sequence, a reassignment, a
+  verdict with nothing to write and an applied transaction. Both orderers stamp record times
+  that never decrease along the sequences, so a watermark whose record time passes a request's
+  `max_record_time` has been carried past every sequence the request could have taken.
+- **A `pending` record carries `max_record_time`**, and the apply loop writes `seen`, the
+  sequence of this node's own request, as soon as it decodes it, before anything can refuse it
+  and before the watermark moves. It finds the record by domain and root hash, as
+  `observeSequencedRootHash` finds Canton's (`InFlightSubmissionTracker.scala`, at 3694e3f,
+  read 2026-12-04). Every request reaches its sender, because the sender hosts every submitter
+  (check 0) and a submitter is an informee of its root action.
+- **The settlement is a read, not a write.** `lookup` returns nothing for a `pending` or
+  `unknown` record with no sequence from the submitter, no `seen`, and a maximum its domain's
+  watermark has passed, so the change takes a fresh `pending` record on its next submission.
+  Canton publishes a rejection event at the timeout instead; alt-canton has no command
+  completion stream to publish one on, and the next submission is the only reader.
+- **A record also keeps the watermark it was written under, and settles only once the
+  watermark has moved past it** (found by independent review). The gap check makes every
+  sequence after a domain's first applied one pass through the apply loop, but a fresh store
+  may start part-way through: a node that stopped before its first apply on a domain could
+  resume past its own request without seeing it, and a multi-hosted submitter's other hosts
+  could still commit that request. A record written before the domain's first apply never
+  settles. The same rule keeps a renumbered gRPC sequencer, whose sequences the watermark
+  reads as already applied and whose record time it therefore never updates, from settling
+  anything against the stale time.
+- **Named accepts.** No Solana-group test checks that the reader delivers this node's own
+  order to it so that it is marked `seen`; the mark is the apply loop's, which both orderings
+  share. `record_seen` scans `dedup` by domain and root hash with no index, as the acceptance
+  `write_projection` writes already does. No test pins the record time the apply loop passes
+  to a verdict's write: one dropped there leaves the watermark's time behind until the next
+  sequence, which settles later, never sooner. `lookup` checks the record's state, though a
+  record with no sequence is never `accepted`, so the check is redundant (its sabotage row
+  stays green). A request whose own envelope this node cannot decode is never marked
+  seen; this node then cannot confirm it either, and a submitter it hosts is a confirming
+  party, so the request commits only if another host confirms for that party. A record from
+  before T4b has no maximum and stays refused for the window.
