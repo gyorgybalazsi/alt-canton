@@ -101,15 +101,22 @@ pub async fn check_view_conformance(interp: &Interpreter, view: &View) -> Result
     let top = view.topmost().map_err(ConformanceError::Reassembly)?;
     let expected = view.subtree().map_err(ConformanceError::Reassembly)?;
     let action = &view.core[top];
+    // The top's recorded required authorizers stand in for the parent's context, which
+    // this participant does not hold (design A1, after Canton's `RootAction.authorizers`).
+    let authorizers = match &action.kind {
+        CoreKind::Create(c) => c.signatories.to_vec(),
+        CoreKind::Exercise(ex) => ex.actors.to_vec(),
+        CoreKind::Fetch(f) => f.actors.to_vec(),
+    };
     let command = match &action.kind {
         CoreKind::Create(c) => Command::Create { code_ref: c.code_ref.clone(), args: c.arguments.clone() },
         // No code ref: an exercise records no template, so replay has no
         // independent source to claim one from. `reinterpret` says the same.
         CoreKind::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(),
             code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone() },
-        CoreKind::Fetch(f) => Command::Fetch { target: f.target.0.clone(), actors: f.actors.to_vec() },
+        CoreKind::Fetch(f) => Command::Fetch { target: f.target.0.clone() },
     };
-    match interp.run_core(action.node_seed, &command, &view.inputs_deep()).await {
+    match interp.run_core(action.node_seed, &command, &authorizers, &view.inputs_deep()).await {
         Ok(produced) if produced == expected => Ok(()),
         Ok(produced) => Err(ConformanceError::ViewNonconformant {
             recorded: Box::new(expected), produced: Box::new(produced) }),

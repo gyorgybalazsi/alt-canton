@@ -122,7 +122,11 @@ message ExerciseCommand {
 
 message FetchCommand {
   string target = 1;
-  repeated string actors = 2;
+  // Was `actors`. A fetch's actors are the submitters who are stakeholders of the
+  // target, which the participant derives (design 2026-12-04, A2). An older client
+  // that still sends field 2 has it dropped as an unknown field, without an error.
+  reserved 2;
+  reserved "actors";
 }
 
 // No message field may need Rust code to construct. That rule keeps a client in
