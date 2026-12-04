@@ -98,7 +98,7 @@ async fn an_informee_tree_reaching_the_mediator_produces_a_verdict() {
     let inbox = handle.subscribe(cfg.mediator.clone()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
 
-    let tree = informee_tree(&[one_party_view()], &[p("alice")]);
+    let tree = informee_tree(&[one_party_view()], &[p("alice")], LT);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&tree))]).await.unwrap();
 
@@ -132,7 +132,7 @@ async fn a_malformed_tree_is_rejected_without_waiting_for_a_response() {
     let inbox = handle.subscribe(cfg.mediator.clone()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
 
-    let mut tree = informee_tree(&[one_party_view()], &[p("alice")]);
+    let mut tree = informee_tree(&[one_party_view()], &[p("alice")], LT);
     // §6.6 folds the threshold into the informee hash, so raising it leaves the
     // view's declared hash disagreeing with its own fields: check 1, before the
     // answerability check the same edit would otherwise reach.
@@ -168,13 +168,13 @@ async fn a_malformed_tree_naming_a_live_root_does_not_settle_it() {
     let inbox = handle.subscribe(cfg.mediator.clone()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
 
-    let tree = informee_tree(&[one_party_view()], &[p("alice")]);
+    let tree = informee_tree(&[one_party_view()], &[p("alice")], LT);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&tree))]).await.unwrap();
 
     // mallory's tree, naming alice's root. `check_tree` rejects an empty view
     // list, so this is the cheapest shape that reaches the reject arm.
-    let mut forged = informee_tree(&[one_party_view()], &[p("alice")]);
+    let mut forged = informee_tree(&[one_party_view()], &[p("alice")], LT);
     forged.views.clear();
     forged.root_view_hashes.clear();
     forged.root_hash = tree.root_hash;
@@ -216,8 +216,8 @@ async fn a_valid_tree_after_a_malformed_one_for_its_root_draws_the_same_verdict(
     let inbox = handle.subscribe(cfg.mediator.clone()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
 
-    let tree = informee_tree(&[one_party_view()], &[p("alice")]);
-    let mut forged = informee_tree(&[one_party_view()], &[p("alice")]);
+    let tree = informee_tree(&[one_party_view()], &[p("alice")], LT);
+    let mut forged = informee_tree(&[one_party_view()], &[p("alice")], LT);
     forged.views.clear();
     forged.root_view_hashes.clear();
     forged.root_hash = tree.root_hash;
@@ -297,7 +297,7 @@ async fn a_tree_replayed_after_its_root_was_rejected_orders_the_same_batch_again
     let inbox = handle.subscribe(cfg.mediator.clone()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
 
-    let tree = informee_tree(&[one_party_view()], &[p("alice")]);
+    let tree = informee_tree(&[one_party_view()], &[p("alice")], LT);
     let tree_batch = vec![Envelope::to(vec!["mediator".into()], encode_informee_tree_bytes(&tree))];
     handle.submit("p1".into(), tree_batch.clone()).await.unwrap();
     handle.submit("p1".into(), answer(&tree, true)).await.unwrap();
@@ -331,7 +331,7 @@ async fn a_tree_replayed_after_its_root_was_approved_orders_its_notice_again() {
     let inbox = handle.subscribe(cfg.mediator.clone()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
 
-    let tree = informee_tree(&[one_party_view()], &[p("alice")]);
+    let tree = informee_tree(&[one_party_view()], &[p("alice")], LT);
     let tree_batch = vec![Envelope::to(vec!["mediator".into()], encode_informee_tree_bytes(&tree))];
     handle.submit("p1".into(), tree_batch.clone()).await.unwrap();
     handle.submit("p1".into(), answer(&tree, false)).await.unwrap();
@@ -366,7 +366,7 @@ async fn a_broadcast_envelope_is_ignored_and_an_addressed_one_is_not() {
     let inbox = handle.subscribe(cfg.mediator.clone()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
 
-    let mut tree = informee_tree(&[one_party_view()], &[p("alice")]);
+    let mut tree = informee_tree(&[one_party_view()], &[p("alice")], LT);
     tree.views[0].threshold += 1;
     let payload = encode_informee_tree_bytes(&tree);
 
@@ -404,7 +404,7 @@ async fn junk_addressed_to_the_mediator_does_not_stop_it_serving_the_next_tree()
     let mut other = one_party_view();
     other.threshold = 1;
     other.informees = vec![Informee { party: p("bob"), role: Role::Confirming }];
-    let unknown = informee_tree(&[other], &[p("bob")]);
+    let unknown = informee_tree(&[other], &[p("bob")], LT);
     let orphan = ConfirmationResponse { signature: [6; 64],
         sender: "p1".into(),
         root_hash: unknown.root_hash,
@@ -422,7 +422,7 @@ async fn junk_addressed_to_the_mediator_does_not_stop_it_serving_the_next_tree()
     // root hash and a response needs one too.
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()], vec![0xff])]).await.unwrap();
 
-    let tree = informee_tree(&[one_party_view()], &[p("alice")]);
+    let tree = informee_tree(&[one_party_view()], &[p("alice")], LT);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&tree))]).await.unwrap();
     let response = ConfirmationResponse { signature: [6; 64],
@@ -461,7 +461,7 @@ async fn a_silent_network_times_out_on_the_wall_clock() {
     let inbox = handle.subscribe(cfg.mediator.clone()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
 
-    let tree = informee_tree(&[one_party_view()], &[p("alice")]);
+    let tree = informee_tree(&[one_party_view()], &[p("alice")], LT);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&tree))]).await.unwrap();
 
@@ -503,7 +503,7 @@ async fn a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting() {
     let mut watcher = handle.subscribe("p1".to_string()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
 
-    let tree = informee_tree(&[one_party_view()], &[p("alice")]);
+    let tree = informee_tree(&[one_party_view()], &[p("alice")], LT);
     // Addressed to a name nothing subscribes under. `handle_payload` runs only
     // for an envelope naming the mediator, so this tree reaches no aggregation.
     handle
@@ -681,7 +681,7 @@ async fn verdicts_through(rx: &mut mpsc::Receiver<SequencedMessage>, sequence: u
 async fn run_transaction(handle: &SequencerHandle, views: &[View], rejecting: Option<PartyId>)
     -> altcanton_validation::informee::InformeeTree
 {
-    let tree = informee_tree(views, &[p("alice")]);
+    let tree = informee_tree(views, &[p("alice")], LT);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&tree))]).await.unwrap();
     for v in &tree.views {
@@ -852,7 +852,7 @@ async fn a_malformed_tree_verdict_reaches_a_participant_hosting_nobody() {
 
     // A tree with no views: `check_tree`'s guard 0 refuses it before any
     // aggregation starts, so this is the broadcast path.
-    let mut tree = informee_tree(&two_root_views(), &[p("alice")]);
+    let mut tree = informee_tree(&two_root_views(), &[p("alice")], LT);
     tree.views.clear();
     tree.root_view_hashes.clear();
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
@@ -973,7 +973,7 @@ async fn a_rejected_transactions_notice_carries_its_reason_code() {
 fn malformed_tree(node: u8) -> altcanton_validation::informee::InformeeTree {
     let mut view = one_party_view();
     view.core[0].node_seed = seed(node);
-    let mut tree = informee_tree(&[view], &[p("alice")]);
+    let mut tree = informee_tree(&[view], &[p("alice")], LT);
     tree.views[0].threshold += 1;
     tree
 }
@@ -984,7 +984,7 @@ fn malformed_tree(node: u8) -> altcanton_validation::informee::InformeeTree {
 fn settling_tree(node: u8) -> altcanton_validation::informee::InformeeTree {
     let mut view = one_party_view();
     view.core[0].node_seed = seed(node);
-    informee_tree(&[view], &[p("alice")])
+    informee_tree(&[view], &[p("alice")], LT)
 }
 
 /// The source error every refusing orderer here returns. `Rpc` with a code no other
@@ -1008,6 +1008,10 @@ fn assert_is_chain_refusal(error: &altcanton_chain::OrderError) {
 struct Refusing;
 
 impl altcanton_chain::Orderer for Refusing {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     fn order(&self, _item: altcanton_chain::OrderItem)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
@@ -1024,6 +1028,10 @@ struct NeverFinal {
 }
 
 impl altcanton_chain::Orderer for NeverFinal {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     fn order(&self, item: altcanton_chain::OrderItem)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
@@ -1102,6 +1110,10 @@ async fn the_mediator_keeps_its_loop_while_a_verdict_is_ordering() {
 struct Panicking;
 
 impl altcanton_chain::Orderer for Panicking {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     // An `async fn` in the impl satisfies the trait's `impl Future + Send`, because
     // this future holds nothing that is not `Send`. Clippy's `manual_async_fn`
     // asks for this form over a body that is only an `async` block.
@@ -1122,6 +1134,10 @@ struct Gated {
 }
 
 impl altcanton_chain::Orderer for Gated {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     fn order(&self, _item: altcanton_chain::OrderItem)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
@@ -1344,3 +1360,7 @@ async fn a_failed_verdict_after_the_close_stops_the_mediator_without_waiting_for
     assert!(trees.iter().any(|t| Some(t.root_hash) == err.root_hash), "{err:?}");
     assert_is_chain_refusal(&err.error);
 }
+
+/// A ledger time for a request built by hand (the ledger time design, L2). The mediator
+/// checks no time, and a test that runs the recipient tolerance check says so.
+const LT: i64 = 1_764_000_000_000_000;

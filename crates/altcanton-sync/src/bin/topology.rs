@@ -42,7 +42,11 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove member <id> [<base58-key>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove hosting <party> <host>[,<host>]... [--threshold <n>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove party-key <party> <base58-key> [--sign <keypair>]...\n       \
-    altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> [--sign <keypair>]...";
+    altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> [--sign <keypair>]...\n       \
+    altcanton-topology <synchronizer-url> add|remove ledger-time-tolerance <seconds>\n\n\
+    A ledger time tolerance must cover how far a domain's record time trails the time its\n\
+    participants read: on Solana a finalized block time trails the cluster by seconds, and\n\
+    its record times are whole seconds, so keep it well above 10 s there. 60 s is the default.";
 
 fn key(s: &str, what: &str) -> Result<[u8; 32], String> {
     let key: Address = s.parse().map_err(|e| format!("{what}: not a public key: {e}"))?;
@@ -110,6 +114,9 @@ fn parse(args: &[String]) -> Result<(String, Op, Mapping, Vec<PathBuf>), String>
         ["party-key", party, k] => Mapping::PartyKey { party: PartyId(party.to_string()), key: key(k, "party key")? },
         ["vet", participant, module, p] => Mapping::VettedPackage { participant: participant.to_string(),
             module: module.to_string(), package: package(p)? },
+        ["ledger-time-tolerance", secs] => Mapping::DomainParameters { ledger_time_tolerance_micros: secs.parse::<i64>()
+            .ok().and_then(|s| s.checked_mul(1_000_000))
+            .ok_or_else(|| format!("ledger-time-tolerance: not a whole number of seconds: {secs}"))? },
         _ => return Err(USAGE.into()),
     };
     if threshold.is_some() && !matches!(mapping, Mapping::Hosting { .. }) {
@@ -220,6 +227,15 @@ mod tests {
         assert_eq!(mapping, Mapping::VettedPackage { participant: "p1".into(), module: "token".into(),
             package: PackageId::of_bytes(b"component bytes") });
         assert!(parse(&args("http://x add vet p1 token /no/such/file.wasm")).unwrap_err().contains("neither"));
+    }
+
+    #[test]
+    fn the_ledger_time_tolerance_is_given_in_seconds() {
+        let (_, op, mapping, _) = parse(&args("http://x add ledger-time-tolerance 45")).unwrap();
+        assert_eq!(op, Op::Replace);
+        assert_eq!(mapping, Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000 });
+        assert!(parse(&args("http://x add ledger-time-tolerance 1.5")).unwrap_err().contains("whole number"));
+        assert!(parse(&args(&format!("http://x add ledger-time-tolerance {}", i64::MAX))).is_err());
     }
 
     #[test]

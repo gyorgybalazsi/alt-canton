@@ -233,8 +233,20 @@ async fn a_wallet_refuses_a_root_hash_its_views_do_not_produce() {
     assert!(matches!(wallet::review(&prepared), Err(wallet::WalletError::RootMismatch { .. })),
         "the submitters are under the root hash");
     prepared.submitters = honest;
+    let honest = prepared.root_hash.clone();
     prepared.root_hash[0] ^= 1;
     assert!(matches!(wallet::review(&prepared), Err(wallet::WalletError::RootMismatch { .. })));
+    prepared.root_hash = honest;
+
+    // The ledger time is under the root hash too (the ledger time design, L2), so a
+    // node cannot show its wallet one time and order another; and with none the
+    // wallet has nothing to recompute the root from.
+    let lt = prepared.ledger_time.expect("a transaction's prepare carries its ledger time");
+    prepared.ledger_time = Some(lt + 1);
+    assert!(matches!(wallet::review(&prepared), Err(wallet::WalletError::RootMismatch { .. })),
+        "the ledger time is under the root hash");
+    prepared.ledger_time = None;
+    assert!(matches!(wallet::review(&prepared), Err(wallet::WalletError::Malformed(_))));
 }
 
 /// **A request its own node refuses at check 0 is reported to its client, not left waiting.**

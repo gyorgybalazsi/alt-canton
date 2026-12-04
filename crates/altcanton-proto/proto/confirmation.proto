@@ -9,9 +9,14 @@ import "transaction.proto";
 // Piece 5-2: request_signature is the submitting participant's member key over
 // H(request-sig || domain || root_hash), the same signature every ViewEnvelope of
 // the request carries. Every signature field here is exactly 64 bytes on decode.
+//
+// The ledger time design, L2: ledger_time is a transaction's ledger time in
+// microseconds since the epoch, which its root hash covers, and is absent for a
+// reassignment, whose root hash carries none. It is optional because 0 is a valid
+// time, so only presence can tell the two kinds apart.
 message InformeeTree { bytes root_hash = 1; bytes submitters_hash = 2;
                        repeated bytes root_view_hashes = 3; repeated InformeeView views = 4;
-                       bytes request_signature = 5; }
+                       bytes request_signature = 5; optional int64 ledger_time = 6; }
 message InformeeView { bytes view_hash = 1;
                        bytes core_hash = 2; bytes inputs_hash = 3; bytes anchors_hash = 4;
                        repeated Informee informees = 5; uint32 threshold = 6;
@@ -24,9 +29,13 @@ message Informee     { string party = 1; bool confirming = 2; }
 // H(submitters), so a recipient recomputes it (spec 6.6).
 // Piece 5-3 (K4): party_signatures holds one signature per external submitter,
 // by its own party key over H(party-sig || domain || root_hash).
+// The ledger time design, L2: ledger_time is part of root_hash's preimage too,
+// and a recipient re-runs the contract at it. It is optional so that a dropped
+// field is refused rather than read as 1970.
 message ViewEnvelope { bytes root_hash = 1; repeated string submitters = 2;
                        repeated bytes root_view_hashes = 3; repeated TopView tops = 4;
-                       bytes request_signature = 5; repeated PartySignature party_signatures = 6; }
+                       bytes request_signature = 5; repeated PartySignature party_signatures = 6;
+                       optional int64 ledger_time = 7; }
 message PartySignature { string party = 1; bytes signature = 2; }
 message TopView      { repeated AncestorStep spine = 1; FullView view = 2; }
 

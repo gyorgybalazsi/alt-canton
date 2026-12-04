@@ -88,7 +88,7 @@ fn subs() -> Vec<PartyId> { vec![p("alice")] }
 
 #[test]
 fn an_envelope_of_one_root_view_verifies() {
-    let env = envelope_for(&[root_view()], &subs(), &parties(&["alice"]));
+    let env = envelope_for(&[root_view()], &subs(), LT, &parties(&["alice"]));
     assert_eq!(env.tops.len(), 1);
     assert_eq!(check_inclusion(&env), Ok(()));
 }
@@ -97,7 +97,7 @@ fn an_envelope_of_one_root_view_verifies() {
 /// so its spine is empty and its own hash is a root view hash.
 #[test]
 fn a_top_view_that_is_a_root_view_carries_an_empty_spine() {
-    let env = envelope_for(&[root_view()], &subs(), &parties(&["alice"]));
+    let env = envelope_for(&[root_view()], &subs(), LT, &parties(&["alice"]));
     assert!(env.tops[0].spine.is_empty());
     assert_eq!(env.root_view_hashes, vec![view_hash(&root_view())]);
 }
@@ -106,7 +106,7 @@ fn a_top_view_that_is_a_root_view_carries_an_empty_spine() {
 /// spine each, and both verify.
 #[test]
 fn two_maximal_views_on_different_branches_each_verify() {
-    let env = envelope_for(&[root_view()], &subs(), &parties(&["bob"]));
+    let env = envelope_for(&[root_view()], &subs(), LT, &parties(&["bob"]));
     assert_eq!(env.tops.len(), 2);
     assert_eq!(env.tops[0].spine.len(), 1);
     assert_eq!(env.tops[1].spine.len(), 1);
@@ -116,7 +116,7 @@ fn two_maximal_views_on_different_branches_each_verify() {
 /// §16: a view whose hash is absent from its parent step's subview hashes.
 #[test]
 fn a_view_absent_from_its_parents_subview_hashes_is_rejected() {
-    let mut env = envelope_for(&[root_view()], &subs(), &parties(&["bob"]));
+    let mut env = envelope_for(&[root_view()], &subs(), LT, &parties(&["bob"]));
     env.tops[0].view.core[0].node_seed = seed(9);
     assert_eq!(check_inclusion(&env), Err(InclusionError::NotInParent { top: 0, step: 0 }));
 }
@@ -126,23 +126,23 @@ fn a_view_absent_from_its_parents_subview_hashes_is_rejected() {
 /// recomputes to, so the walk lands nowhere.
 #[test]
 fn an_ancestor_step_that_does_not_recompute_is_rejected() {
-    let mut env = envelope_for(&[root_view()], &subs(), &parties(&["bob"]));
+    let mut env = envelope_for(&[root_view()], &subs(), LT, &parties(&["bob"]));
     env.tops[0].spine[0].fields.informees = Hash([0u8; 32]);
     assert_eq!(check_inclusion(&env), Err(InclusionError::RootViewNotListed { top: 0 }));
 }
 
 #[test]
 fn a_root_view_hash_missing_from_the_list_is_rejected() {
-    let mut env = envelope_for(&[root_view()], &subs(), &parties(&["alice"]));
+    let mut env = envelope_for(&[root_view()], &subs(), LT, &parties(&["alice"]));
     env.root_view_hashes = vec![Hash([0u8; 32])];
     // The list drives the root hash too, so recompute it to isolate this fault.
-    env.root_hash = altcanton_validation::hash::root_hash(&env.root_view_hashes, &env.submitters);
+    env.root_hash = altcanton_validation::hash::root_hash(&env.root_view_hashes, &env.submitters, LT);
     assert_eq!(check_inclusion(&env), Err(InclusionError::RootViewNotListed { top: 0 }));
 }
 
 #[test]
 fn a_declared_root_hash_that_does_not_match_its_list_is_rejected() {
-    let mut env = envelope_for(&[root_view()], &subs(), &parties(&["alice"]));
+    let mut env = envelope_for(&[root_view()], &subs(), LT, &parties(&["alice"]));
     env.root_hash = Hash([0u8; 32]);
     assert!(matches!(check_inclusion(&env), Err(InclusionError::RootHashMismatch { .. })));
 }
@@ -159,7 +159,7 @@ fn a_declared_root_hash_that_does_not_match_its_list_is_rejected() {
 /// field, so it is not the coupling Task 3's lesson warned against.
 #[test]
 fn an_edited_submitter_list_fails_the_root_hash() {
-    let mut env = envelope_for(&[root_view()], &subs(), &parties(&["alice"]));
+    let mut env = envelope_for(&[root_view()], &subs(), LT, &parties(&["alice"]));
     env.submitters = vec![p("mallory")];
     assert!(matches!(check_inclusion(&env), Err(InclusionError::RootHashMismatch { .. })));
 }
@@ -168,7 +168,7 @@ fn an_edited_submitter_list_fails_the_root_hash() {
 /// informees of, and no view above them.
 #[test]
 fn a_recipient_receives_the_maximal_views_its_parties_are_informees_of() {
-    let env = envelope_for(&[root_view()], &subs(), &parties(&["carol"]));
+    let env = envelope_for(&[root_view()], &subs(), LT, &parties(&["carol"]));
     assert!(env.tops.is_empty());
     // The root hash still describes the whole transaction, so a recipient that
     // received nothing can still say which transaction it received nothing of.
@@ -178,7 +178,7 @@ fn a_recipient_receives_the_maximal_views_its_parties_are_informees_of() {
 /// A subview travels inside its top view, so it is never a top of its own.
 #[test]
 fn a_view_selected_as_a_top_does_not_repeat_its_subviews_as_tops() {
-    let env = envelope_for(&[root_view()], &subs(), &parties(&["alice", "bob"]));
+    let env = envelope_for(&[root_view()], &subs(), LT, &parties(&["alice", "bob"]));
     assert_eq!(env.tops.len(), 1);
     assert_eq!(env.tops[0].view.subviews.len(), 2);
 }
@@ -189,7 +189,7 @@ fn a_view_selected_as_a_top_does_not_repeat_its_subviews_as_tops() {
 /// one step if an informee set is edited later.
 #[test]
 fn a_view_two_levels_below_the_root_verifies_through_a_two_step_spine() {
-    let env = envelope_for(&[deep_root_view()], &subs(), &parties(&["bob"]));
+    let env = envelope_for(&[deep_root_view()], &subs(), LT, &parties(&["bob"]));
     assert_eq!(env.tops.len(), 1);
     assert_eq!(env.tops[0].spine.len(), 2);
     assert_eq!(check_inclusion(&env), Ok(()));
@@ -202,7 +202,7 @@ fn a_view_two_levels_below_the_root_verifies_through_a_two_step_spine() {
 /// (`an_ancestor_step_that_does_not_recompute_is_rejected`) already reaches.
 #[test]
 fn tampering_the_outer_step_of_a_two_step_spine_is_rejected() {
-    let mut env = envelope_for(&[deep_root_view()], &subs(), &parties(&["bob"]));
+    let mut env = envelope_for(&[deep_root_view()], &subs(), LT, &parties(&["bob"]));
     env.tops[0].spine[0].fields.informees = Hash([0u8; 32]);
     assert_eq!(check_inclusion(&env), Err(InclusionError::RootViewNotListed { top: 0 }));
 }
@@ -222,7 +222,10 @@ fn tampering_the_outer_step_of_a_two_step_spine_is_rejected() {
 /// that role.
 #[test]
 fn tampering_the_inner_step_of_a_two_step_spine_is_rejected() {
-    let mut env = envelope_for(&[deep_root_view()], &subs(), &parties(&["bob"]));
+    let mut env = envelope_for(&[deep_root_view()], &subs(), LT, &parties(&["bob"]));
     env.tops[0].spine[1].fields.informees = Hash([0u8; 32]);
     assert_eq!(check_inclusion(&env), Err(InclusionError::NotInParent { top: 0, step: 0 }));
 }
+
+/// A ledger time for a request built by hand (the ledger time design, L2).
+const LT: i64 = 1_764_000_000_000_000;
