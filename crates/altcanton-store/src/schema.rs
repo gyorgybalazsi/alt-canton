@@ -13,6 +13,11 @@
 //! | `topology_transaction` | `[domain, offset, position]`: piece 3's place of a topology transaction, which is the order a restarted participant folds them in |
 //! | `reassignment` | `[domain, offset]` |
 //! | `dedup` | `[command id, sorted act-as parties]`: a participant's command deduplication record, a document outside the event graph (`altcanton_view::dedup`) |
+//! | `acs_state` | `[domain]`: the ACS commitment state's covered sequence, last checkpoint and crash-window mark (`altcanton_view::commitment`) |
+//! | `acs_party_digest`, `acs_participant_digest` | `[domain, party]` and `[domain, participant]`: the current digests |
+//! | `acs_period` | `[domain, peer]`: that peer's periods, as bytes |
+//! | `acs_pending` | `[domain, peer, period end]`: a commitment owed and not yet ordered |
+//! | `acs_received` | `[domain, sender, period start, period end, digest]`: a received commitment, kept as evidence |
 //!
 //! **An edge's id is `[in, out]`**, with a unique index on `in, out`, so writing an edge
 //! twice is idempotent the way Neo4j's `MERGE` was.
@@ -33,6 +38,12 @@ DEFINE TABLE IF NOT EXISTS counter TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS topology_transaction TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS reassignment TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS dedup TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS acs_state TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS acs_party_digest TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS acs_participant_digest TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS acs_period TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS acs_pending TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS acs_received TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS action TYPE RELATION IN transaction OUT created | exercised | fetched SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS consequence TYPE RELATION IN exercised OUT created | exercised | fetched SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS target TYPE RELATION IN exercised | fetched OUT created SCHEMALESS;
