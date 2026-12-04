@@ -207,8 +207,6 @@ exercise that fails is undone. The independent review found both gaps in a first
 
 S1 opened once the coordinator reported the open queue merged, and S2 follows S1.
 
-On 2026-12-04 György named S2 the last stage, so S3 and B7 are not scheduled.
-
 ## Sabotage rows to write and run
 
 - B1's consuming default flipped to `false`: a test that exercises `Increment` and expects the old
