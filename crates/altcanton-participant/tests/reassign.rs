@@ -308,7 +308,7 @@ async fn a_signatory_with_too_few_hosts_on_both_domains_is_refused_before_submis
     let b = Topology::from_hostings([Mapping::Hosting { party: p("alice"), threshold: 2,
         hosts: [(NODE.to_string(), Permission::Confirmation), ("p2".to_string(), Permission::Confirmation)].into() },
         bob()]);
-    let keyed = altcanton_validation::testing::keyed;
+    let keyed = |t| altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(t));
     let (store, mut client) = start_node_with(&uri, keyed(a), keyed(b)).await;
 
     let r = submit(&mut client, Some("a"), 1, create("disclosure", "Shared", vec![

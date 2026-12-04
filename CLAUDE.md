@@ -10,12 +10,12 @@ The graph database choice is central: Canton's data (contracts, their creation/a
 
 ## Key Decisions
 
-- **Multi-crate Cargo workspace** — thirteen focused crates under `crates/` rather than one, plus the eight guest crates as members. See Architecture Notes for what each owns.
+- **Multi-crate Cargo workspace** — fourteen focused crates under `crates/` rather than one, plus the eight guest crates as members. See Architecture Notes for what each owns.
 - **The `surrealdb` client with a typed query layer** — store access goes through the `surrealdb` crate over WebSocket, wrapped in a typed query layer (`altcanton_store::script`) so callers work with domain types rather than raw SurrealQL strings and untyped rows. SurrealQL is confined to `altcanton-store` and `altcanton-view`, and every value in it is a bound parameter.
 
 ## Status
 
-**Layers 1, 2 and 3 are built and merged.** The repo holds thirteen crates under `crates/`, eight
+**Layers 1, 2 and 3 are built and merged.** The repo holds fourteen crates under `crates/`, eight
 guest crates, and a Layer 3 demo. The demo runs two participant processes against a real gRPC
 synchronizer. The Solana ordering program and its test probe sit under `solana-programs/ordering/`, in a Cargo workspace of its own.
 
@@ -57,6 +57,16 @@ from the repository root.
 - Explorer: `just explorer <database>` opens SurrealDB Explorer's Canton view on one demo
   database. It installs the release `explorer_tag` in `scripts/tasks.nu` pins into `.demo/`
   (gitignored), and writes each window's `config.toml` under `.demo/explorer/<database>/`.
+- Source bundles: `cargo run -p altcanton-bundle -- pack <guest-crate> <out-dir>` writes a guest's
+  bundle and prints its source id, and `verify <bundle> <component.wasm>` rebuilds it and fails
+  unless the bytes match. `verify` fetches the vendored crates again, from cargo's cache or the
+  registry, and refuses a bundle whose pin, workspace manifest, cargo config or lockfile is not
+  what `pack` writes from the tool's own checkout. It also refuses a bundle whose
+  `altcanton-contract`, `altcanton-contract-macros` or WIT differs from the files the tool's
+  `build.rs` recorded, another crate that takes their names, a file outside every member crate,
+  and any build script or proc macro that `cargo metadata` finds in the publisher's crates. So a tool
+  verifies only bundles packed at the same `Cargo.lock`, pin and platform crates. CI's `fixtures` job packs and verifies all six components. A pack
+  vendors the registry sources, about 55 MB, and takes about 20 s.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
 
@@ -156,6 +166,11 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   identical bytes on Linux and on a Mac, at any checkout path, because `build-contracts` strips
   them: unstripped, the mangled symbol names carry a per-crate hash that follows the host. **An unchanged hash has two causes**: the build reproduced, or it never ran.
   Count the `Compiling <name>-guest v` lines first. Zero lines means the hashes measured nothing.
+- **`build-contracts` and `altcanton-bundle` build one recipe, in two copies.** Both remap
+  `CARGO_HOME`'s registry (the bundle remaps its `vendor/` to the same path), remap the `rust-src`
+  sysroot to `/rustc/<commit>`, strip symbols and turn `overflow-checks` on. Change one and change
+  the other, or CI's bundle step fails. Without the sysroot remap, `alloc/src/string.rs` keeps its
+  rustup path in the counter's bytes.
 - **`altcanton-contract` is a path dependency of every guest**, so editing it moves fixtures for
   guests whose own source never changed. The guests
   also resolve from the root `Cargo.lock`, so updating a package they depend on, such as `serde`,
@@ -282,7 +297,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   hashes, and every participant then rejects every view.
 - **A domain separator carries no length prefix**, so `DS ‖ body` names one domain only while no
   separator is a prefix of another. The bodies are attacker-influenced and the separators are not,
-  so the eighteen constants in `hash.rs`, with `ids.rs`'s `FINGERPRINT_DS`, `TX_SEED_DS`, `CID_DS` and `SEED_DS`, are the whole guarantee.
+  so the eighteen constants in `hash.rs`, with `ids.rs`'s `FINGERPRINT_DS`, `TX_SEED_DS`, `CID_DS`, `SEED_DS` and `SOURCE_DS`, are the whole guarantee.
   `no_domain_separator_is_a_prefix_of_another` checks them, and a new separator has to pass it.
 - **A party a topology hosts is `name::fingerprint`, and only the fold checks it** (K12).
   `Topology::from_pairs` and `Topology::parse` build a genesis without the fold, so Layer 1 tests
@@ -369,7 +384,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 ## Architecture Notes
 
-**Workspace layout.** Thirteen crates under `crates/`, roughly by layer. The eight guest crates are workspace members too, and this table does not list them:
+**Workspace layout.** Fourteen crates under `crates/`, roughly by layer. The eight guest crates are workspace members too, and this table does not list them:
 
 | Crate | Owns |
 |---|---|
@@ -384,6 +399,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 | `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It holds the ordering program's address and the program's LiteSVM tests, which load the committed `.so`. `altcanton_chain::relay` holds what the Solana ordering design's relay and its members agree on: the bytes each one signs, the member-key map, and the wire's conversions to the batch commitment. `altcanton_chain::solana` holds the Solana submitter, `SolanaOrderer`, and `initialize`. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
 | `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-participant::wallet` and the `altcanton-wallet` binary are an external party's wallet: it recomputes the root hash `Prepare` answers with and signs it for `Execute`. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, and serves a member its own leaf and the broadcast leaf. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
+| `altcanton-bundle` | The overflow guarantee design's O2: a guest's source bundle (its path crates, the WIT, a pruned lockfile, vendored registry sources, the toolchain pin), its `SourceId`, and the offline rebuild that must reproduce the published component byte for byte. The `altcanton-bundle` binary packs, builds and verifies one. |
 
 **Confirmation's three modules.** `altcanton_validation::confirmation` holds the model types,
 `altcanton_proto::confirmation` holds the codec, and `altcanton_proto::confirmation_proto` holds
