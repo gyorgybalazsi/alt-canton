@@ -47,6 +47,17 @@ fn a_component_built_with_std_is_refused_for_its_wasi_imports() {
     assert!(err.contains("is refused") && err.contains("wasi:"), "{err}");
 }
 
+/// A component built before the `agreement` export: `counter.wasm` as main built it at e064c5d.
+/// Admission reads imports only, so it passes there, and instantiation then refuses it. Every
+/// vetted package built before the export must be rebuilt, and the error has to say so.
+#[test]
+fn a_component_without_the_agreement_export_is_refused_at_load() {
+    let bytes = std::fs::read("tests/fixtures/hostile/counter_without_agreement.wasm").unwrap();
+    assert!(admit(&bytes).is_ok());
+    let err = load(&bytes).err().expect("the registry loaded a component missing an export").to_string();
+    assert!(err.contains("earlier contract.wit") && err.contains("agreement"), "{err}");
+}
+
 /// Rule 1 admits the ledger itself. Without this, a rule refusing every import would pass the
 /// test above.
 #[test]

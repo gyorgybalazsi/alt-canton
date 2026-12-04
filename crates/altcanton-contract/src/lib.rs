@@ -125,7 +125,7 @@ pub trait Template: ToPayload {
     /// after Daml's `agreement` clause. Optional, so the default declares none.
     ///
     /// It is a pure function of the contract argument. The host evaluates it at create time, so
-    /// a body that fails rejects the create, and again whenever a reader asks for the text. No
+    /// a body that panics aborts the create, and again whenever a reader asks for the text. No
     /// transaction or store carries it: every participant holding the contract recomputes the
     /// same text from the same argument and the same component.
     fn agreement(&self) -> Option<String> { None }
