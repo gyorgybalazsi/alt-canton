@@ -1807,11 +1807,16 @@ async fn p1_answers_a_create_vetted_as(built_with: &str, p1_components: &[&str],
             altcanton_validation::testing::signer("p1")),
         components, outcomes, altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT, topologies));
 
-    // p2's submitter, interpreting under its own vetting of `built_with`.
+    // p2's submitter, interpreting under its own vetting of `built_with`. The interpreter
+    // checks authorization as it goes (design 2026-12-04 A1), so it refuses bob's create of
+    // alice's counter. The test builds it under alice and then names bob as the submitter,
+    // which is the request a submitter that skips the check would send. No seed or contract
+    // id depends on the submitters, so the tree is the one bob's interpreter would build.
     let p2 = Interpreter::new(vec![("counter".into(), fixture(built_with).into())]).unwrap()
         .with_packages([("counter".to_string(), package(built_with))].into());
-    let tx = p2.run_create_command(vec![PartyId("bob".into())], Seed([21; 32]), &CodeRef::new("counter", "Counter"),
+    let mut tx = p2.run_create_command(vec![PartyId("alice".into())], Seed([21; 32]), &CodeRef::new("counter", "Counter"),
         fm!{"owner" => "alice", "count" => 0i64}).await.unwrap();
+    tx.submitters = vec![PartyId("bob".into())];
     let views = altcanton_validation::decompose(&tx, &altcanton_validation::ContractIndex::new()).unwrap();
     let (root, envelopes) = altcanton_participant::request::confirmation_request(&views, &tx.submitters,
         &topo, u64::MAX, "mediator", &dom(), &member_key("p2")).unwrap();

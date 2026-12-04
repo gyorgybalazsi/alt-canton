@@ -127,11 +127,11 @@ async fn the_cores_of_one_envelope_share_one_budget() {
     let cmd = Command::Exercise { target: "c0".into(), code_ref: None, choice: "Burn".into(),
         arg: fm!{"n" => 10i64, "k" => 5_000_000i64} };
     let fresh = || Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap();
-    let alone = fresh().run_core(Seed::ZERO, &cmd, &inputs).await;
+    let alone = fresh().run_core(Seed::ZERO, &cmd, &[PartyId("alice".into())], &inputs).await;
     assert!(alone.is_ok(), "one core fits alone: {alone:?}");
     let shared = fresh();
-    assert!(shared.run_core(Seed::ZERO, &cmd, &inputs).await.is_ok());
-    let second = shared.run_core(Seed::ZERO, &cmd, &inputs).await;
+    assert!(shared.run_core(Seed::ZERO, &cmd, &[PartyId("alice".into())], &inputs).await.is_ok());
+    let second = shared.run_core(Seed::ZERO, &cmd, &[PartyId("alice".into())], &inputs).await;
     assert!(matches!(second, Err(ExErr::Trap(_))), "got {second:?}");
 }
 

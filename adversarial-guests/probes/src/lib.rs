@@ -166,6 +166,30 @@ impl Choice for Dive {
     }
 }
 
+/// Calls `fetch` (`how` 0) or exercises `Increment` (`how` 1) on `other`, ignores the answer, and
+/// succeeds. An authorization failure in either call must abort the whole transaction, as
+/// Speedy's `FailedAuthorization` does, so the host traps rather than letting this body carry on.
+/// `tests/authorization_as_it_goes.rs` drives it.
+#[derive(Payload)]
+pub struct Swallow { pub other: ContractId, pub how: Int }
+#[altcanton_contract::choice]
+impl Choice for Swallow {
+    type Tpl = Ticker;
+    type Result = ();
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, _t: Ticker) -> Result<(), String> {
+        let _ignored = if self.how.get() == 0 {
+            l.fetch(&self.other.0).map(|_| ())
+        } else {
+            let arg = Payload { module: "counter".into(), name: "Counter".into(),
+                choice: Some("Increment".into()), leaves: Vec::new() };
+            l.exercise(&self.other.0, "Increment", &arg).map(|_| ())
+        };
+        Ok(())
+    }
+}
+
 struct HostLedger;
 impl Ledger for HostLedger {
     // No macro generates this one, so it converts by hand, through the bridge.
@@ -204,6 +228,8 @@ impl Guest for Component {
                 ac::run_choice::<Dive>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             ("probes", "Ticker", "Malformed") =>
                 ac::run_choice::<Malformed>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+            ("probes", "Ticker", "Swallow") =>
+                ac::run_choice::<Swallow>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             _ => Err(format!("no choice {c}")),
         }
     }
@@ -263,6 +289,8 @@ impl Guest for Component {
                 ac::choice_controllers::<Dive>(&ca, &a).map(ac::party_strings),
             ("probes", "Ticker", "Malformed") =>
                 ac::choice_controllers::<Malformed>(&ca, &a).map(ac::party_strings),
+            ("probes", "Ticker", "Swallow") =>
+                ac::choice_controllers::<Swallow>(&ca, &a).map(ac::party_strings),
             // `Ok(vec![])`, never `Err`. `Mute` must keep reaching the host as an
             // empty party set, because that is the fault this rig measures. An
             // error here would measure the new channel instead.
@@ -279,6 +307,7 @@ impl Guest for Component {
             ("probes", "Ticker", "Burn") => Ok(ac::choice_consuming::<Burn>()),
             ("probes", "Ticker", "Dive") => Ok(ac::choice_consuming::<Dive>()),
             ("probes", "Ticker", "Malformed") => Ok(ac::choice_consuming::<Malformed>()),
+            ("probes", "Ticker", "Swallow") => Ok(ac::choice_consuming::<Swallow>()),
             _ => Ok(false),
         }
     }
