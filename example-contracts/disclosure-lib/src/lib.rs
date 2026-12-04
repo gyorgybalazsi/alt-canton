@@ -56,19 +56,6 @@ impl Template for Revealed {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
 }
 
-/// Ends a `Shared` contract. Consuming, so it informs the watcher as well as the
-/// owner — that is what stops the two of them disagreeing about its state.
-#[derive(Payload)]
-pub struct Archive;
-#[altcanton_contract::choice]
-impl Choice for Archive {
-    type Tpl = Shared;
-    type Result = ();
-    const CONSUMING: bool = true;
-    fn controllers(&self, t: &Shared) -> Vec<Party> { vec![t.owner.clone()] }
-    fn exercise(self, _l: &dyn Ledger, _t: Shared) -> Result<(), String> { Ok(()) }
-}
-
 /// Consumes a `Private` contract and creates a `Revealed` one. `to` witnesses the
 /// exercise as a choice observer without being a stakeholder of either contract.
 #[derive(Payload)]
@@ -98,7 +85,6 @@ mod tests {
         assert_eq!((Shared::MODULE, Shared::NAME), ("disclosure", "Shared"));
         assert_eq!((Private::MODULE, Private::NAME), ("disclosure", "Private"));
         assert_eq!((Revealed::MODULE, Revealed::NAME), ("disclosure", "Revealed"));
-        assert_eq!(<Archive as Choice>::NAME, "Archive");
         assert_eq!(<Reveal as Choice>::NAME, "Reveal");
     }
 }
