@@ -33,5 +33,8 @@ message SubscribeRequest { string subscriber = 1; reserved 2; reserved "parties"
 // receiver compares it with the domain it subscribed to, and stops on a mismatch.
 // `nullifiers` and `release` are piece 4's, as the ordered item carried them,
 // delivered to every subscriber whatever its envelopes (N6, N15).
+// `record_time` is the ledger time design's L1: microseconds since the Unix epoch, stamped by
+// the ordering authority and never lower than the domain's previous stamp. Every subscriber
+// sees the same value, which is what makes it the one clock confirmers may compare against.
 message SequencedMessage { uint64 sequence = 1; string sender = 2; repeated Envelope envelopes = 3; string domain = 4;
-                           repeated bytes nullifiers = 5; optional uint64 release = 6; }
+                           repeated bytes nullifiers = 5; optional uint64 release = 6; int64 record_time = 7; }

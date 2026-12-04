@@ -61,14 +61,15 @@ fn order_ix(submitter: &Address, counter: &Address, root: [u8; 32]) -> Instructi
 fn order_ix_with_sysvar(submitter: &Address, counter: &Address, root: [u8; 32], sysvar: Address)
     -> Instruction
 {
-    order_ix_full(submitter, counter, root, &[], None, sysvar)
+    order_ix_full(submitter, counter, root, &[], None, sysvar, None)
 }
 
 /// Piece 4's `order`: the root, the nullifiers and the release in Borsh, and the remaining
 /// accounts as the program reads them, the release's `(lock, payer)` pairs first and then one lock
-/// per nullifier.
+/// per nullifier. The ledger time design's L8 adds `max_record_time` after the release.
 fn order_ix_full(submitter: &Address, counter: &Address, root: [u8; 32], nullifiers: &[[u8; 32]],
-    release: Option<(u64, &[(Address, Address)])>, sysvar: Address) -> Instruction
+    release: Option<(u64, &[(Address, Address)])>, sysvar: Address, max_record_time: Option<i64>)
+    -> Instruction
 {
     let mut data = discriminator("order").to_vec();
     data.extend_from_slice(&root);
@@ -76,6 +77,10 @@ fn order_ix_full(submitter: &Address, counter: &Address, root: [u8; 32], nullifi
     for n in nullifiers { data.extend_from_slice(n); }
     match release {
         Some((holder, _)) => { data.push(1); data.extend_from_slice(&holder.to_le_bytes()); }
+        None => data.push(0),
+    }
+    match max_record_time {
+        Some(t) => { data.push(1); data.extend_from_slice(&t.to_le_bytes()); }
         None => data.push(0),
     }
     let mut accounts = vec![
@@ -173,8 +178,33 @@ impl Chain {
         let who = who.insecure_clone();
         let ixs = [receipt_ix(&self.relay, &receipt_message(root, &who.pubkey())),
             order_ix_full(&who.pubkey(), &self.counter, root, nullifiers, release,
-                solana_sdk_ids::sysvar::instructions::ID)];
+                solana_sdk_ids::sysvar::instructions::ID, None)];
         self.send(&who, &ixs, &[])
+    }
+
+    /// `order` from the submitter with a `max_record_time` (the ledger time design's L8).
+    fn order_until(&mut self, root: [u8; 32], nullifiers: &[[u8; 32]], max_record_time: i64)
+        -> Result<litesvm::types::TransactionMetadata, TransactionError>
+    {
+        let who = self.submitter.insecure_clone();
+        let ixs = [receipt_ix(&self.relay, &receipt_message(root, &who.pubkey())),
+            order_ix_full(&who.pubkey(), &self.counter, root, nullifiers, None,
+                solana_sdk_ids::sysvar::instructions::ID, Some(max_record_time))];
+        self.send(&who, &ixs, &[])
+    }
+
+    /// Set the cluster's clock to `seconds` since the Unix epoch.
+    fn set_clock(&mut self, seconds: i64) {
+        let mut clock: solana_clock::Clock = self.svm.get_sysvar();
+        clock.unix_timestamp = seconds;
+        self.svm.set_sysvar(&clock);
+    }
+
+    /// The counter's last record time: after the discriminator, the relay, `next`, the bump, the
+    /// mediator and `lock_ttl`, so at 8 + 32 + 8 + 1 + 32 + 8 = 89.
+    fn record_time(&self) -> i64 {
+        let data = self.svm.get_account(&self.counter).unwrap().data;
+        i64::from_le_bytes(data[89..97].try_into().unwrap())
     }
 
     /// A lock account's holder and payer, as the production reader parses them.
@@ -196,6 +226,13 @@ impl Chain {
     }
 }
 
+/// `order`'s return data: a `u64` sequence then an `i64` record time, sixteen little-endian bytes.
+fn returned(meta: &litesvm::types::TransactionMetadata) -> (u64, i64) {
+    let data = &meta.return_data.data;
+    assert_eq!(data.len(), 16, "order returns a sequence and a record time");
+    (u64::from_le_bytes(data[..8].try_into().unwrap()), i64::from_le_bytes(data[8..].try_into().unwrap()))
+}
+
 fn custom(result: Result<litesvm::types::TransactionMetadata, TransactionError>) -> (u8, u32) {
     match result {
         Err(TransactionError::InstructionError(index, InstructionError::Custom(code))) => (index, code),
@@ -204,13 +241,13 @@ fn custom(result: Result<litesvm::types::TransactionMetadata, TransactionError>)
 }
 
 #[test]
-fn the_counter_starts_at_zero_and_each_order_returns_its_sequence_little_endian() {
+fn the_counter_starts_at_zero_and_each_order_returns_its_sequence() {
     let mut chain = Chain::new();
     let first = chain.order([1u8; 32]).unwrap();
     assert_eq!(first.return_data.program_id.to_bytes(), ordering_id().to_bytes());
-    assert_eq!(first.return_data.data, 0u64.to_le_bytes().to_vec());
+    assert_eq!(returned(&first).0, 0);
     let second = chain.order([2u8; 32]).unwrap();
-    assert_eq!(second.return_data.data, 1u64.to_le_bytes().to_vec());
+    assert_eq!(returned(&second).0, 1);
     assert_eq!(chain.next(), 2);
 }
 
@@ -287,7 +324,7 @@ fn the_submitters_instructions_are_the_bytes_these_tests_send() {
     assert_eq!(solana::initialize_instruction(&relay.pubkey(), &mediator, 9),
         initialize_ix(&relay.pubkey(), &relay.pubkey(), &mediator, 9));
     let counter = counter_address(&relay.pubkey());
-    assert_eq!(solana::order_instruction(&submitter, &relay.pubkey(), &Hash(root), &[], None),
+    assert_eq!(solana::order_instruction(&submitter, &relay.pubkey(), &Hash(root), &[], None, None),
         order_ix(&submitter, &counter, root));
     // Piece 4: two nullifiers and a release of two locks with different payers, so a builder that
     // drops either list, reorders the pairs or swaps a lock for its payer differs here.
@@ -296,9 +333,9 @@ fn the_submitters_instructions_are_the_bytes_these_tests_send() {
         (Keypair::new().pubkey(), Keypair::new().pubkey())];
     let release = solana::ChainRelease { holder: 5, locks: pairs.to_vec() };
     assert_eq!(solana::order_instruction(&submitter, &relay.pubkey(), &Hash(root), &[Hash(n1), Hash(n2)],
-            Some(&release)),
+            Some(&release), Some(-7)),
         order_ix_full(&submitter, &counter, root, &[n1, n2], Some((5, &pairs)),
-            solana_sdk_ids::sysvar::instructions::ID));
+            solana_sdk_ids::sysvar::instructions::ID, Some(-7)));
     assert_eq!(solana::lock_address(&counter, &Hash(n1)), lock_address(&counter, &n1));
     let message = receipt_message(root, &submitter);
     assert_eq!(altcanton_chain::relay::receipt_message(&Hash(root), &submitter).to_vec(), message);
@@ -371,7 +408,7 @@ fn an_instruction_between_the_receipt_and_the_order_is_permitted() {
     let ixs = [receipt_ix(&chain.relay, &receipt_message(root, &submitter.pubkey())), budget,
         order_ix(&submitter.pubkey(), &chain.counter, root)];
     let meta = chain.send(&submitter, &ixs, &[]).unwrap();
-    assert_eq!(meta.return_data.data, 0u64.to_le_bytes().to_vec());
+    assert_eq!(returned(&meta).0, 0);
 }
 
 #[test]
@@ -614,7 +651,7 @@ fn an_order_takes_a_lock_per_nullifier_at_its_own_sequence() {
     chain.order([1u8; 32]).unwrap();
     let submitter = chain.submitter.insecure_clone();
     let meta = chain.order_as(&submitter, [2u8; 32], &[N1, N2], None).unwrap();
-    assert_eq!(meta.return_data.data, 1u64.to_le_bytes().to_vec());
+    assert_eq!(returned(&meta).0, 1);
     assert_eq!(chain.lock(&N1), Some((1, submitter.pubkey())));
     assert_eq!(chain.lock(&N2), Some((1, submitter.pubkey())));
     assert_eq!(chain.next(), 2);
@@ -647,7 +684,7 @@ fn a_lock_account_away_from_its_nullifiers_address_is_refused() {
     let submitter = chain.submitter.insecure_clone();
     let root = [1u8; 32];
     let mut order = order_ix_full(&submitter.pubkey(), &chain.counter, root, &[N1], None,
-        solana_sdk_ids::sysvar::instructions::ID);
+        solana_sdk_ids::sysvar::instructions::ID, None);
     *order.accounts.last_mut().unwrap() = AccountMeta::new(lock_address(&chain.counter, &N2), false);
     let ixs = [receipt_ix(&chain.relay, &receipt_message(root, &submitter.pubkey())), order];
     assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (1, WRONG_LOCK_ACCOUNT));
@@ -759,7 +796,8 @@ fn an_order_of_the_cap_runs_within_the_default_compute_budget() {
     let nullifiers: Vec<Hash> = (0..MAX_NULLIFIERS as u8).map(|i| Hash([i + 1; 32])).collect();
     let root = [1u8; 32];
     let ixs = [receipt_ix(&chain.relay, &receipt_message(root, &submitter.pubkey())),
-        solana::order_instruction(&submitter.pubkey(), &chain.relay.pubkey(), &Hash(root), &nullifiers, None)];
+        solana::order_instruction(&submitter.pubkey(), &chain.relay.pubkey(), &Hash(root), &nullifiers, None,
+            Some(i64::MAX))];
     let meta = chain.send(&submitter, &ixs, &[]).unwrap();
     println!("an order of {MAX_NULLIFIERS} nullifiers consumed {} compute units", meta.compute_units_consumed);
     assert!(meta.compute_units_consumed < 200_000);
@@ -770,7 +808,73 @@ fn an_order_of_the_cap_runs_within_the_default_compute_budget() {
     let mediator = chain.mediator.insecure_clone();
     let ixs = [receipt_ix(&chain.relay, &receipt_message([2u8; 32], &mediator.pubkey())),
         solana::order_instruction(&mediator.pubkey(), &chain.relay.pubkey(), &Hash([2u8; 32]), &[],
-            Some(&release))];
+            Some(&release), None)];
     let meta = chain.send(&mediator, &ixs, &[]).unwrap();
     println!("releasing them consumed {} compute units", meta.compute_units_consumed);
+}
+
+// The ledger time design: L1's record time and L8's `max_record_time`.
+
+const CLOCK_OUT_OF_RANGE: u32 = 6017;
+const ORDERED_TOO_LATE: u32 = 6018;
+const SECOND: i64 = 1_000_000;
+
+/// L1: the record time is the cluster's clock in microseconds, returned beside the sequence and
+/// kept in the counter.
+#[test]
+fn an_order_stamps_the_clusters_clock_in_microseconds() {
+    let mut chain = Chain::new();
+    chain.set_clock(1_796_291_891);
+    let meta = chain.order([1u8; 32]).unwrap();
+    assert_eq!(returned(&meta), (0, 1_796_291_891 * SECOND));
+    assert_eq!(chain.record_time(), 1_796_291_891 * SECOND);
+}
+
+/// L1: a clock that goes back does not take the record time with it. The clock moves on, then
+/// back below the last stamp, and the next order keeps the last stamp.
+#[test]
+fn the_record_time_never_goes_backwards() {
+    let mut chain = Chain::new();
+    chain.set_clock(1_000);
+    chain.order([1u8; 32]).unwrap();
+    chain.set_clock(1_005);
+    assert_eq!(returned(&chain.order([2u8; 32]).unwrap()), (1, 1_005 * SECOND));
+    chain.set_clock(990);
+    assert_eq!(returned(&chain.order([3u8; 32]).unwrap()), (2, 1_005 * SECOND));
+    chain.set_clock(1_006);
+    assert_eq!(returned(&chain.order([4u8; 32]).unwrap()), (3, 1_006 * SECOND));
+}
+
+/// L8: an order whose record time would pass its `max_record_time` takes no sequence and no lock.
+/// At exactly the bound it is ordered, so the comparison is `<=` (a boundary row).
+#[test]
+fn an_order_past_its_max_record_time_is_refused_and_one_at_it_is_ordered() {
+    let mut chain = Chain::new();
+    chain.set_clock(2_000);
+    assert_eq!(custom(chain.order_until([1u8; 32], &[N1], 2_000 * SECOND - 1)), (1, ORDERED_TOO_LATE));
+    assert_eq!((chain.next(), chain.lock(&N1)), (0, None));
+    let meta = chain.order_until([1u8; 32], &[N1], 2_000 * SECOND).unwrap();
+    assert_eq!(returned(&meta), (0, 2_000 * SECOND));
+    assert!(chain.lock(&N1).is_some());
+}
+
+/// L8 compares the clamped record time, not the raw clock: a clock that went back cannot let a
+/// late order in under an earlier bound.
+#[test]
+fn max_record_time_is_judged_against_the_clamped_record_time() {
+    let mut chain = Chain::new();
+    chain.set_clock(3_000);
+    chain.order([1u8; 32]).unwrap();
+    chain.set_clock(2_000);
+    assert_eq!(custom(chain.order_until([2u8; 32], &[], 2_500 * SECOND)), (1, ORDERED_TOO_LATE));
+    assert_eq!(chain.next(), 1);
+}
+
+/// L1: a clock whose seconds overflow microseconds refuses the order rather than wrapping.
+#[test]
+fn a_clock_beyond_microseconds_refuses_the_order() {
+    let mut chain = Chain::new();
+    chain.set_clock(i64::MAX / SECOND + 1);
+    assert_eq!(custom(chain.order([1u8; 32])), (1, CLOCK_OUT_OF_RANGE));
+    assert_eq!(chain.next(), 0);
 }

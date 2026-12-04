@@ -23,11 +23,14 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const ROOT: Hash = Hash([7; 32]);
+/// The record time every fixture's return data carries: not 0, so a parse that dropped it differs.
+const RECORD_TIME: i64 = 1_796_291_891_000_000;
 
 fn return_data(program_id: &str, sequence: u64) -> UiTransactionReturnData {
     use base64::Engine;
+    let bytes = [sequence.to_le_bytes(), RECORD_TIME.to_le_bytes()].concat();
     UiTransactionReturnData { program_id: program_id.into(),
-        data: (base64::engine::general_purpose::STANDARD.encode(sequence.to_le_bytes()), UiReturnDataEncoding::Base64) }
+        data: (base64::engine::general_purpose::STANDARD.encode(bytes), UiReturnDataEncoding::Base64) }
 }
 
 fn ours(sequence: u64) -> UiTransactionReturnData { return_data(altcanton_chain::ORDERING_PROGRAM_ID, sequence) }
@@ -41,22 +44,23 @@ fn transaction(submitter: &Address, relay: &Address, order: Instruction) -> Vers
 #[test]
 fn an_order_parses_to_its_sequence_root_and_submitter() {
     let (submitter, relay) = (Address::new_unique(), Address::new_unique());
-    let tx = transaction(&submitter, &relay, solana::order_instruction(&submitter, &relay, &ROOT, &[], None));
+    let tx = transaction(&submitter, &relay, solana::order_instruction(&submitter, &relay, &ROOT, &[], None, None));
     assert_eq!(parse_order(&tx, false, Some(&ours(258)), &counter_address(&relay)),
-        Some(Ordered { sequence: 258, root: ROOT, submitter, nullifiers: vec![], release: None }));
+        Some(Ordered { sequence: 258, root: ROOT, submitter, nullifiers: vec![], release: None,
+            record_time: RECORD_TIME }));
 }
 
 #[test]
 fn a_failed_order_is_not_an_order() {
     let (submitter, relay) = (Address::new_unique(), Address::new_unique());
-    let tx = transaction(&submitter, &relay, solana::order_instruction(&submitter, &relay, &ROOT, &[], None));
+    let tx = transaction(&submitter, &relay, solana::order_instruction(&submitter, &relay, &ROOT, &[], None, None));
     assert_eq!(parse_order(&tx, true, Some(&ours(258)), &counter_address(&relay)), None);
 }
 
 #[test]
 fn the_same_bytes_sent_to_another_program_are_not_an_order() {
     let (submitter, relay) = (Address::new_unique(), Address::new_unique());
-    let mut order = solana::order_instruction(&submitter, &relay, &ROOT, &[], None);
+    let mut order = solana::order_instruction(&submitter, &relay, &ROOT, &[], None, None);
     order.program_id = Address::new_unique();
     let tx = transaction(&submitter, &relay, order);
     assert_eq!(parse_order(&tx, false, Some(&ours(258)), &counter_address(&relay)), None);
@@ -67,14 +71,15 @@ fn the_same_bytes_sent_to_another_program_are_not_an_order() {
 #[test]
 fn another_instruction_of_the_ordering_program_is_not_an_order() {
     let (submitter, relay) = (Address::new_unique(), Address::new_unique());
-    let mut order = solana::order_instruction(&submitter, &relay, &ROOT, &[], None);
+    let mut order = solana::order_instruction(&submitter, &relay, &ROOT, &[], None, None);
     order.data[..8].copy_from_slice(&solana::discriminator("initialize"));
     let tx = transaction(&submitter, &relay, order);
     assert_eq!(parse_order(&tx, false, Some(&ours(258)), &counter_address(&relay)), None);
 }
 
 /// Piece 4's arguments, non-empty, so a parse that dropped either list would differ: two
-/// nullifiers in order and a release.
+/// nullifiers in order and a release. A `max_record_time` follows them (the ledger time design's
+/// L8), so the parse must read past it to find the end.
 #[test]
 fn an_order_parses_its_nullifiers_and_release() {
     let (submitter, relay) = (Address::new_unique(), Address::new_unique());
@@ -82,9 +87,10 @@ fn an_order_parses_its_nullifiers_and_release() {
     let release = solana::ChainRelease { holder: 0x0102_0304_0506_0708,
         locks: vec![(Address::new_unique(), Address::new_unique())] };
     let tx = transaction(&submitter, &relay,
-        solana::order_instruction(&submitter, &relay, &ROOT, &nullifiers, Some(&release)));
+        solana::order_instruction(&submitter, &relay, &ROOT, &nullifiers, Some(&release), Some(RECORD_TIME)));
     assert_eq!(parse_order(&tx, false, Some(&ours(9)), &counter_address(&relay)),
-        Some(Ordered { sequence: 9, root: ROOT, submitter, nullifiers, release: Some(0x0102_0304_0506_0708) }));
+        Some(Ordered { sequence: 9, root: ROOT, submitter, nullifiers, release: Some(0x0102_0304_0506_0708),
+            record_time: RECORD_TIME }));
 }
 
 /// A vector whose count runs past the data, and an option tag Borsh does not define, are not
@@ -93,10 +99,10 @@ fn an_order_parses_its_nullifiers_and_release() {
 fn an_order_whose_arguments_do_not_parse_is_not_an_order() {
     let (submitter, relay) = (Address::new_unique(), Address::new_unique());
     let counter = counter_address(&relay);
-    let mut long = solana::order_instruction(&submitter, &relay, &ROOT, &[Hash([1; 32])], None);
+    let mut long = solana::order_instruction(&submitter, &relay, &ROOT, &[Hash([1; 32])], None, None);
     long.data[40..44].copy_from_slice(&2u32.to_le_bytes());
     assert_eq!(parse_order(&transaction(&submitter, &relay, long), false, Some(&ours(1)), &counter), None);
-    let mut tag = solana::order_instruction(&submitter, &relay, &ROOT, &[], None);
+    let mut tag = solana::order_instruction(&submitter, &relay, &ROOT, &[], None, None);
     *tag.data.last_mut().unwrap() = 2;
     assert_eq!(parse_order(&transaction(&submitter, &relay, tag), false, Some(&ours(1)), &counter), None);
 }
@@ -104,7 +110,7 @@ fn an_order_whose_arguments_do_not_parse_is_not_an_order() {
 #[test]
 fn an_order_with_a_byte_past_its_arguments_is_not_an_order() {
     let (submitter, relay) = (Address::new_unique(), Address::new_unique());
-    let mut order = solana::order_instruction(&submitter, &relay, &ROOT, &[], None);
+    let mut order = solana::order_instruction(&submitter, &relay, &ROOT, &[], None, None);
     order.data.push(0);
     let tx = transaction(&submitter, &relay, order);
     assert_eq!(parse_order(&tx, false, Some(&ours(258)), &counter_address(&relay)), None);
@@ -115,7 +121,7 @@ fn an_order_with_a_byte_past_its_arguments_is_not_an_order() {
 #[test]
 fn an_order_against_another_counter_is_not_an_order() {
     let (submitter, relay, other) = (Address::new_unique(), Address::new_unique(), Address::new_unique());
-    let mut order = solana::order_instruction(&submitter, &other, &ROOT, &[], None);
+    let mut order = solana::order_instruction(&submitter, &other, &ROOT, &[], None, None);
     order.accounts.push(AccountMeta::new_readonly(counter_address(&relay), false));
     let tx = transaction(&submitter, &relay, order);
     assert_eq!(parse_order(&tx, false, Some(&ours(258)), &counter_address(&relay)), None);
@@ -125,7 +131,7 @@ fn an_order_against_another_counter_is_not_an_order() {
 #[test]
 fn an_order_whose_submitter_did_not_sign_is_not_an_order() {
     let (submitter, relay, payer) = (Address::new_unique(), Address::new_unique(), Address::new_unique());
-    let mut order = solana::order_instruction(&submitter, &relay, &ROOT, &[], None);
+    let mut order = solana::order_instruction(&submitter, &relay, &ROOT, &[], None, None);
     order.accounts[0].is_signer = false;
     let tx = transaction(&payer, &relay, order);
     assert_eq!(parse_order(&tx, false, Some(&ours(258)), &counter_address(&relay)), None);
@@ -136,16 +142,17 @@ fn an_order_whose_submitter_did_not_sign_is_not_an_order() {
 #[test]
 fn an_order_paid_for_by_another_signer_is_attributed_to_its_submitter() {
     let (submitter, relay, payer) = (Address::new_unique(), Address::new_unique(), Address::new_unique());
-    let tx = transaction(&payer, &relay, solana::order_instruction(&submitter, &relay, &ROOT, &[], None));
+    let tx = transaction(&payer, &relay, solana::order_instruction(&submitter, &relay, &ROOT, &[], None, None));
     assert_eq!(tx.message.static_account_keys()[0], payer, "the payer is the first key");
     assert_eq!(parse_order(&tx, false, Some(&ours(7)), &counter_address(&relay)),
-        Some(Ordered { sequence: 7, root: ROOT, submitter, nullifiers: vec![], release: None }));
+        Some(Ordered { sequence: 7, root: ROOT, submitter, nullifiers: vec![], release: None,
+            record_time: RECORD_TIME }));
 }
 
 #[test]
 fn an_order_without_the_ordering_programs_return_data_is_not_an_order() {
     let (submitter, relay) = (Address::new_unique(), Address::new_unique());
-    let tx = transaction(&submitter, &relay, solana::order_instruction(&submitter, &relay, &ROOT, &[], None));
+    let tx = transaction(&submitter, &relay, solana::order_instruction(&submitter, &relay, &ROOT, &[], None, None));
     let counter = counter_address(&relay);
     assert_eq!(parse_order(&tx, false, None, &counter), None);
     let theirs = return_data(&Address::new_unique().to_string(), 258);
@@ -157,7 +164,7 @@ fn an_order_without_the_ordering_programs_return_data_is_not_an_order() {
 #[test]
 fn a_sequenced_message_becomes_a_delivery_with_no_cursor() {
     let message = altcanton_proto::SequencedMessage { sequence: 3, sender: "p1".into(), envelopes: vec![],
-        domain: "domain-a".into(), nullifiers: vec![], release: None };
+        domain: "domain-a".into(), nullifiers: vec![], release: None, record_time: 0 };
     assert_eq!(Delivery::from(message.clone()), Delivery { message, cursor: None });
 }
 
