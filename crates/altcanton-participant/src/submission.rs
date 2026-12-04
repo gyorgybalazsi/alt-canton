@@ -792,9 +792,6 @@ where
             txn = again;
         };
         hosted_on(&self.id, &domain, &self.topologies, &act_as)?;
-        // L2: a ledger time ahead of the domain, because an input was created ahead of it,
-        // waits for the domain rather than failing L5's tolerance at every confirmer.
-        self.wait_for_domain(&domain, ledger_time, now, tolerance).await?;
         let views = altcanton_validation::decompose(&txn, &index)
             .map_err(|e| Status::failed_precondition(format!("cannot decompose: {e}")))?;
         // Code identity C5: the check every recipient runs, here before ordering, as
@@ -815,6 +812,10 @@ where
         let nullifiers = crate::request::consumed_nullifiers(&self.store, &txn, &domain)
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
+        // L2: a ledger time ahead of the domain, because an input was created ahead of it,
+        // waits for the domain rather than failing L5's tolerance at every confirmer. It
+        // waits last, so a request the steps above refuse is refused at once.
+        self.wait_for_domain(&domain, ledger_time, now, tolerance).await?;
         let root_hash = altcanton_validation::informee_tree(&views, &txn.submitters, ledger_time).root_hash;
         Ok(Prepared { change, request: None, domain, root_hash, ledger_time, views, submitters: txn.submitters,
             nullifiers })

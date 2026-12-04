@@ -428,14 +428,22 @@ this, and each point is open to the pilot:
   holder's comparison with its own copy covers the salt and the creation time.
 - **Issue #71's comparison stays, and is now implied for an honest store.** An authentic declared
   copy and a correctly stored one derive the same id, so they cannot differ. It still catches a
-  store record that disagrees with an authentic copy. Removing it would save one store read per
-  input; that is the pilot's call.
+  store record that disagrees with an authentic copy, in every field the id commits to: the
+  independent review found it compared five of the seven, so it now compares the salt and the
+  creation time too. A held record with a wrong `created_at_micros` would otherwise pass it and
+  feed the submitter's floor. Removing the comparison would save one store read per input; that
+  is the pilot's call.
 - **A request whose input is ahead of the domain waits until the domain's time is within half
   the tolerance of the ledger time**, the margin L2 already grants a provisional time, rather
   than until the ledger time itself as Canton's `submitTransactionWithDelay` does. A wait longer
   than the whole tolerance is refused as `unavailable`, so a client retries later rather than
   holding a call open for minutes, and the whole wait is bounded so a domain whose time stops
-  refuses the request.
+  refuses the request. The wait comes after decomposition, the vetting check and the
+  nullifiers, so a request those refuse is refused at once rather than after the wait. No test
+  stops the domain's clock mid-wait: under the default 60 s tolerance the bound is at least a
+  minute, and that is a named accept. The bound also assumes a read of the domain's time
+  returns; the gRPC orderer reads the local clock, and the Solana one makes two RPC calls with
+  no timeout of their own.
 - **A run without a ledger time stamps its creates at 0.** Only Layer 2's own tests run that way;
   both participant paths set the time, and check 2 refuses a create stamped with any other time
   than the envelope's.

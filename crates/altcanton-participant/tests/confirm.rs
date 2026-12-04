@@ -354,7 +354,7 @@ async fn an_input_declaring_any_field_other_than_its_id_derives_reports_contract
 #[tokio::test]
 async fn a_held_copy_that_disagrees_with_an_authentic_declared_one_reports_input_contract() {
     type Held = fn(&mut InMemoryContracts, &str);
-    let disagreements: [(&str, Held); 5] = [
+    let disagreements: [(&str, Held); 7] = [
         ("package", |own, id| own.insert(altcanton_model::PackageId([8; 32]), id,
             CodeRef::new("counter", "Counter"), counter_args("alice", 0), SIGNS_5, &[])),
         ("code ref", |own, id| own.insert(fixture_package("counter"), id,
@@ -365,6 +365,8 @@ async fn a_held_copy_that_disagrees_with_an_authentic_declared_one_reports_input
             CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[])),
         ("observers", |own, id| own.insert(fixture_package("counter"), id,
             CodeRef::new("counter", "Counter"), counter_args("alice", 0), SIGNS_5, &["carol"])),
+        ("salt", |own, id| own.set_creation(id, altcanton_model::Salt([1; 32]), 0)),
+        ("creation time", |own, id| own.set_creation(id, altcanton_model::Salt([0; 32]), 1)),
     ];
     for (field, disagree) in disagreements {
         let mut own = held_copies();

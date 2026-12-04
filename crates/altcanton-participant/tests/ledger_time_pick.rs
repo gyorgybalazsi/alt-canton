@@ -236,3 +236,18 @@ async fn an_input_further_ahead_than_the_tolerance_is_refused_not_waited_for() {
     assert!(refused.message().contains("more than its tolerance"), "{}", refused.message());
     assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
 }
+
+/// The refusal's boundary: an input exactly the whole tolerance past what the domain's
+/// time allows is still waited for, not refused. Ninety seconds ahead, less the 30 s
+/// margin, leaves 60 s to wait, the default tolerance itself. The clock reaches the input
+/// after the first one-second sleep, so the wait is short.
+#[tokio::test]
+async fn an_input_exactly_the_tolerance_ahead_is_waited_for() {
+    let server = TestServer::start().await;
+    let edge = BASE + 90_000_000;
+    let (mut client, _, store) = p1_on(&server,
+        vec![(DomainId::default_domain(), vec![BASE, BASE, BASE, edge])]).await;
+    let target = a_counter_created_at(&store, edge).await;
+    let prepared = client.prepare(increment(&target)).await.unwrap().into_inner();
+    assert_eq!(prepared.ledger_time, Some(edge));
+}
