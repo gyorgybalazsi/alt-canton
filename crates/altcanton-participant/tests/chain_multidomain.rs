@@ -280,12 +280,13 @@ async fn two_chain_domains_route_reassign_and_resume() {
     assert_applied(&r, "domain-b");
     let on_b = net.active_id("domain-b", None).await;
 
-    // 2. An exercise naming the wrong domain is refused before anything is ordered.
+    // 2. An exercise naming a domain this node does not order on is refused before anything
+    //    is ordered. (Naming domain-b would move the input there: the router's, tested on gRPC.)
     let on_a = net.active_id("domain-a", None).await;
     let next_b = net.domain("domain-b").counter_next().await.unwrap();
-    let refused = submit(&mut node.client, &alice, Some("domain-b"), 3, increment(&on_a)).await.unwrap_err();
+    let refused = submit(&mut node.client, &alice, Some("domain-c"), 3, increment(&on_a)).await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{refused:?}");
-    assert!(refused.message().contains("sit on domain-a"), "{refused:?}");
+    assert!(refused.message().contains("domain-c"), "{refused:?}");
     assert_eq!(net.domain("domain-b").counter_next().await.unwrap(), next_b,
         "a refused request must order nothing on domain-b");
 

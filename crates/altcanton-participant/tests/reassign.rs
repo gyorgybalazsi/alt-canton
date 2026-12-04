@@ -69,6 +69,13 @@ async fn start_node(uri: &StoreConfig, map_a: &str, map_b: &str)
 async fn start_node_with(uri: &StoreConfig, map_a: Topology, map_b: Topology)
     -> (ParticipantStore, SubmissionClient<Channel>)
 {
+    start_node_ranked(uri, map_a, map_b, &[]).await
+}
+
+/// [`start_node_with`], with the router's priority for each domain named (G2).
+async fn start_node_ranked(uri: &StoreConfig, map_a: Topology, map_b: Topology, priorities: &[(&str, i32)])
+    -> (ParticipantStore, SubmissionClient<Channel>)
+{
     let store = ParticipantStore::connect(NODE, uri).await.unwrap();
     store.bootstrap().await.unwrap();
     let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
@@ -97,9 +104,10 @@ async fn start_node_with(uri: &StoreConfig, map_a: Topology, map_b: Topology)
     tokio::spawn(run::apply_stream(streams, store, NODE.to_string(),
         routes, components.clone(), outcomes, altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
         topologies.clone()));
+    let priorities: BTreeMap<DomainId, i32> = priorities.iter().map(|(d, p)| (named(d), *p)).collect();
     let svc = SubmissionService::new(NODE.to_string(), submit_routes,
         reader.inner.clone(), components, submission_outcomes,
-        topologies.clone());
+        topologies.clone()).with_priorities(&priorities);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let svc_addr = listener.local_addr().unwrap();
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
@@ -318,3 +326,137 @@ async fn a_signatory_with_too_few_hosts_on_both_domains_is_refused_before_submis
     assert_eq!((state.status, state.domain, state.counter),
         (ContractStatus::Active, Some(named("a")), 0));
 }
+
+/// A counter of alice's on `domain`, and its id.
+async fn counter_on(store: &ParticipantStore, client: &mut SubmissionClient<Channel>, domain: &str, seed: u8)
+    -> altcanton_model::ContractId
+{
+    let before: std::collections::BTreeSet<String> =
+        strings(&store.inner, "SELECT VALUE contract_id FROM created").await.into_iter().collect();
+    let r = submit(client, Some(domain), seed, create("counter", "Counter", vec![
+        entry("owner", tx::value::V::Str("alice".into())), entry("count", tx::value::V::Int(0))])).await;
+    assert_eq!((Outcome::try_from(r.outcome).unwrap(), r.domain.as_str()), (Outcome::Applied, domain),
+        "{}", r.reason);
+    let after = strings(&store.inner, "SELECT VALUE contract_id FROM created").await;
+    let new: Vec<String> = after.into_iter().filter(|c| !before.contains(c)).collect();
+    assert_eq!(new.len(), 1, "{new:?}");
+    altcanton_model::ContractId(new[0].clone())
+}
+
+/// `IncrementOther` on `on`, which increments `other` in a nested exercise.
+fn increment_other(on: &altcanton_model::ContractId, other: &altcanton_model::ContractId) -> Command {
+    Command { kind: Some(Kind::Exercise(ExerciseCommand { target: on.0.clone(), choice: "IncrementOther".into(),
+        argument: Some(Arguments { fields: vec![entry("other", tx::value::V::Str(other.0.clone()))] }),
+        code_ref: None })) }
+}
+
+/// **The router: one command whose inputs sit on two domains** orders on one
+/// of them after moving the other input there. x sits on `a` and y on `b`;
+/// either target needs one move, so the priority decides (G2), and with `b`
+/// ranked higher the command orders on `b`. The move is a separate, earlier
+/// commit: y keeps the counter it moved under, and x's move to `b` shows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_with_inputs_on_two_domains_orders_on_one_after_moving_the_other() {
+    let (_c, uri) = surreal().await;
+    let keyed = |m: &str| altcanton_validation::testing::keyed(Topology::parse(m).unwrap());
+    let (store, mut client) = start_node_ranked(&uri, keyed("alice=alice-node"), keyed("alice=alice-node"),
+        &[("b", 1)]).await;
+    let x = counter_on(&store, &mut client, "a", 1).await;
+    let y = counter_on(&store, &mut client, "b", 2).await;
+
+    let r = submit(&mut client, None, 3, increment_other(&x, &y)).await;
+    assert_eq!((Outcome::try_from(r.outcome).unwrap(), r.domain.as_str()), (Outcome::Applied, "b"),
+        "{}", r.reason);
+    let x_state = altcanton_view::reassignment_state(&store, &x).await.unwrap();
+    assert_eq!((x_state.status, x_state.domain, x_state.counter),
+        (ContractStatus::Active, Some(named("b")), 1), "x moved to b, and IncrementOther does not consume it");
+    let y_state = altcanton_view::reassignment_state(&store, &y).await.unwrap();
+    assert_eq!((y_state.status, y_state.domain, y_state.counter),
+        (ContractStatus::Archived, Some(named("b")), 0), "y never moved, and Increment consumed it");
+}
+
+/// **Priorities tied, the domain id breaks the tie** after the move count:
+/// the same command, from a node that ranks both domains alike, orders on `a`.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_priorities_tied_the_domain_id_breaks_the_tie() {
+    let (_c, uri) = surreal().await;
+    let (store, mut client) = start_node(&uri, "alice=alice-node", "alice=alice-node").await;
+    let x = counter_on(&store, &mut client, "a", 1).await;
+    let y = counter_on(&store, &mut client, "b", 2).await;
+    let r = submit(&mut client, None, 3, increment_other(&x, &y)).await;
+    assert_eq!((Outcome::try_from(r.outcome).unwrap(), r.domain.as_str()), (Outcome::Applied, "a"),
+        "{}", r.reason);
+    let y_state = altcanton_view::reassignment_state(&store, &y).await.unwrap();
+    assert_eq!((y_state.status, y_state.domain, y_state.counter),
+        (ContractStatus::Archived, Some(named("a")), 1), "y moved to a, then Increment consumed it there");
+}
+
+/// **G8: a move that fails leaves the transaction unordered.** bob, the
+/// watcher, is hosted by bob-node on `a` and by another node on `b`, so he has
+/// no reassigning participant. The router's precheck covers signatories only,
+/// as `Reassign`'s does, so the unassignment is ordered and rejected
+/// (`not_reassigning`). The command fails with `ABORTED`, naming the contract,
+/// and the contract stays on `a`. Nothing is ordered on `b`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_move_leaves_the_transaction_unordered() {
+    let (_c, uri) = surreal().await;
+    let (store, mut client) = start_node(&uri,
+        "alice=alice-node,bob=bob-node", "alice=alice-node,bob=bob-node-b").await;
+    let r = submit(&mut client, Some("a"), 1, create("disclosure", "Shared", vec![
+        entry("owner", tx::value::V::Str("alice".into())),
+        entry("watcher", tx::value::V::Str("bob".into())),
+        entry("amount", tx::value::V::Int(5))])).await;
+    assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    let cid = only_contract(&store).await;
+
+    let err = client.submit_commands(SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
+        domain: Some("b".into()),
+        act_as: vec!["alice".into()],
+        seed: vec![2; 32],
+        commands: vec![Command { kind: Some(Kind::Fetch(altcanton_proto::participant::FetchCommand {
+            target: cid.0.clone(), actors: vec!["alice".into()] })) }],
+    }).await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::Aborted, "{err:?}");
+    assert!(err.message().contains(&cid.0) && err.message().contains("not ordered"), "{}", err.message());
+    let state = altcanton_view::reassignment_state(&store, &cid).await.unwrap();
+    assert_eq!((state.status, state.domain, state.counter),
+        (ContractStatus::Active, Some(named("a")), 0));
+    let on_b = strings(&store.inner, "SELECT VALUE domain FROM transaction WHERE domain = 'b'").await;
+    assert!(on_b.is_empty(), "nothing was ordered on b: {on_b:?}");
+}
+
+/// **G6: an external submitter is never the party that moves a contract.**
+/// carol is external on both domains, and her contract sits on `a`; a command
+/// naming `b` is refused before anything is ordered, pointing at her wallet.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_external_submitters_input_is_not_moved_by_the_router() {
+    use altcanton_participant::wallet;
+    let (_c, uri) = surreal().await;
+    let (store, mut client) = start_node_with(&uri, with_carol(), with_carol()).await;
+    for (d, seed) in [("a", 10), ("b", 11)] {
+        let r = submit(&mut client, Some(d), seed, create("counter", "Counter", vec![
+            entry("owner", tx::value::V::Str("alice".into())), entry("count", tx::value::V::Int(0))])).await;
+        assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    }
+    let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
+        domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
+        commands: vec![create("counter", "Counter", vec![entry("owner", tx::value::V::Str(carol().0)),
+            entry("count", tx::value::V::Int(0))])] };
+    let (reviewed, r) = wallet::submit(&mut client, request, &carol(), &carol_key()).await.unwrap();
+    assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    let altcanton_validation::CoreKind::Create(created) = &reviewed.views[0].core[0].kind else {
+        panic!("carol's request creates");
+    };
+    let cid = created.contract_id.clone();
+    let err = client.prepare(SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
+        domain: Some("b".into()), act_as: vec![carol().0], seed: vec![2; 32],
+        commands: vec![Command { kind: Some(Kind::Exercise(ExerciseCommand { target: cid.0.clone(),
+            choice: "Increment".into(), argument: Some(Arguments { fields: vec![] }), code_ref: None })) }] })
+        .await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
+    assert!(err.message().contains("wallet"), "{}", err.message());
+    let state = altcanton_view::reassignment_state(&store, &cid).await.unwrap();
+    assert_eq!((state.status, state.domain), (ContractStatus::Active, Some(named("a"))));
+}
+

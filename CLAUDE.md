@@ -50,9 +50,10 @@ from the repository root.
   `just demo-stop`: Ctrl-C reaches neither SurrealDB's container nor the Solana validator.
 - Piece 2a demo: `just demo-multidomain-up`, one participant against two gRPC synchronizers
   on alice's database, or `just demo-multidomain-up solana` against two counters on one
-  validator. Its steps 6 and 7 are piece 2c's: a contract reassigned from one domain to the other,
-  then exercised where it arrived. It opens an explorer on alice's database. Stop it with
-  `just demo-stop`.
+  validator. Its steps 4 and 5 are piece 2c's: a contract reassigned from one domain to the other
+  by hand, then exercised where it arrived. Its step 7 is the router's: one command whose inputs
+  sit on both domains, which moves one input before ordering on the other domain. It opens an
+  explorer on alice's database. Stop it with `just demo-stop`.
 - Explorer: `just explorer <database>` opens SurrealDB Explorer's Canton view on one demo
   database. It installs the release `explorer_tag` in `scripts/tasks.nu` pins into `.demo/`
   (gitignored), and writes each window's `config.toml` under `.demo/explorer/<database>/`.
@@ -403,8 +404,15 @@ mind.
 
 **A participant reads one stream per domain, configured by `--domain` blocks.** A command line
 with no `--domain` is the one domain `default`. Every `SequencedMessage` carries the domain that
-ordered it, and a stream delivering another domain's stamp stops the node. A request routes to the
-domain its inputs sit on.
+ordered it, and a stream delivering another domain's stamp stops the node.
+
+**The router picks a request's domain, as Canton's does** (`altcanton-participant::router`, the
+router design of 2026-12-03). After interpretation it ranks the domains that host every
+submitter on this node and every informee somewhere, by `--priority` first, then by the
+reassignments each needs, then by id, and reassigns the inputs that sit elsewhere before ordering.
+**Those reassignments are separate, earlier commits**, not part of the transaction, and nothing
+rolls them back. A named domain pulls every input to it. An external submitter is never the party
+that moves a contract (G6).
 
 **A participant's store is per domain inside.** Each ordering authority numbers
 from 0, so the watermark is `counter:['applied_seq', domain]`, a transaction's
