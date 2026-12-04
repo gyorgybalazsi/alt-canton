@@ -25,7 +25,7 @@
 use crate::pipeline::{advance_watermark, check_watermark, ApplyOutcome, Position};
 use crate::store::ParticipantStore;
 use altcanton_model::topology::{Mapping, Op, Permission, Topology, TopologyTransaction};
-use altcanton_model::{DomainId, PartyId};
+use altcanton_model::{DomainId, PackageId, PartyId};
 use altcanton_validation::topology::{consent_and_fold, CoSignature, SignedTopologyTransaction};
 use altcanton_validation::StoreError;
 use altcanton_store::script::{self, bytes, int, opt, rows, string, strings, Script};
@@ -74,6 +74,13 @@ pub async fn apply_topology(
                 ("hosting", None, None, Some(party.0.clone()), Some((*threshold, hosts)), None),
             Mapping::PartyKey { party, key } =>
                 ("party_key", None, None, Some(party.0.clone()), None, Some(key.to_vec())),
+            Mapping::VettedPackage { .. } =>
+                ("vetted_package", None, None, None, None, None),
+        };
+        let (participant, module, package) = match &signed.tx.mapping {
+            Mapping::VettedPackage { participant, module, package } =>
+                (Some(participant.clone()), Some(module.clone()), Some(package.0.to_vec())),
+            _ => (None, None, None),
         };
         let pos = sc.bind(int(position as i64));
         let op = sc.bind(string(signed.tx.op.as_str()));
@@ -88,13 +95,17 @@ pub async fn apply_topology(
         let hps = sc.bind(opt(hosting.map(|(_, h)| strings(h.keys().cloned()))));
         let hpm = sc.bind(opt(hosting.map(|(_, h)| strings(h.values().map(|p| p.as_str().to_string())))));
         let pkey = sc.bind(opt(party_key.map(bytes)));
+        let ptc = sc.bind(opt(participant.map(string)));
+        let md = sc.bind(opt(module.map(string)));
+        let pkg = sc.bind(opt(package.map(bytes)));
         let sig = sc.bind(bytes(signed.signature.to_vec()));
         let co = sc.bind(bytes(co_signatures_bytes(&signed.co_signatures)));
         let t = sc.let_var(format!("type::record('topology_transaction', [{d}, {off}, {pos}])"));
         sc.stmt(format!(
             "CREATE {t} CONTENT {{ domain: {d}, offset: {off}, position: {pos}, op: {op}, \
              serial: {serial}, mapping: {k}, member_id: {mid}, member_key: {mkey}, party: {pty}, \
-             threshold: {thr}, hosts: {hps}, permissions: {hpm}, party_key: {pkey}, signature: {sig}, co_signatures: {co} }} RETURN NONE"));
+             threshold: {thr}, hosts: {hps}, permissions: {hpm}, participant: {ptc}, party_key: {pkey}, \
+             module: {md}, package: {pkg}, signature: {sig}, co_signatures: {co} }} RETURN NONE"));
         // The edge's table depends on the mapping: a hosting `hosts` its party, a party
         // key `keys` it, and a member names no party.
         let rel = match kind { "hosting" => Some("hosts"), "party_key" => Some("keys"), _ => None };
@@ -156,6 +167,15 @@ pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
                 Mapping::PartyKey {
                     party: PartyId(r.str("party")?),
                     key: key.as_slice().try_into().map_err(|_| backend("a stored party key is not 32 bytes"))?,
+                }
+            }
+            "vetted_package" => {
+                let package = r.bytes("package")?;
+                Mapping::VettedPackage {
+                    participant: r.str("participant")?,
+                    module: r.str("module")?,
+                    package: PackageId(package.as_slice().try_into()
+                        .map_err(|_| backend("a stored vetted package is not 32 bytes"))?),
                 }
             }
             other => return Err(backend(format!("a stored topology mapping is {other:?}"))),

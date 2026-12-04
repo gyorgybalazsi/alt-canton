@@ -5,7 +5,12 @@
 //! altcanton-topology <synchronizer-url> add|remove member <id> [<base58-key>] [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove hosting <party> <host>[,<host>]... [--threshold <n>] [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove party-key <party> <base58-key> [--sign <keypair>]...
+//! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> [--sign <keypair>]...
 //! ```
+//!
+//! **Code identity C5: `vet` names the package a participant runs as a module.** The package is
+//! 64 hex digits, or a component file whose SHA-256 is taken here, so the operator can vet the
+//! very file the participant loads. The participant's own key co-signs it.
 //!
 //! `just topology` runs it with the same arguments. The synchronizer fills the serial and
 //! signs with the domain's topology key, so this client holds no topology key of its own.
@@ -25,7 +30,7 @@
 //! it, since no host submits above 1 (H5). One plain host is the single-host hosting of piece 3.
 
 use altcanton_model::topology::{Mapping, Op, Permission};
-use altcanton_model::PartyId;
+use altcanton_model::{PackageId, PartyId};
 use solana_address::Address;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
@@ -36,7 +41,8 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove member <id> [<base58-key>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove hosting <party> <host>[,<host>]... [--threshold <n>] [--sign <keypair>]...\n       \
-    altcanton-topology <synchronizer-url> add|remove party-key <party> <base58-key> [--sign <keypair>]...";
+    altcanton-topology <synchronizer-url> add|remove party-key <party> <base58-key> [--sign <keypair>]...\n       \
+    altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> [--sign <keypair>]...";
 
 fn key(s: &str, what: &str) -> Result<[u8; 32], String> {
     let key: Address = s.parse().map_err(|e| format!("{what}: not a public key: {e}"))?;
@@ -60,6 +66,13 @@ fn hosts(list: &str, threshold: u32) -> Result<BTreeMap<String, Permission>, Str
         }
     }
     Ok(hosts)
+}
+
+/// A package as 64 hex digits, or the SHA-256 of the component file at that path.
+fn package(s: &str) -> Result<PackageId, String> {
+    if let Some(p) = PackageId::from_hex(s) { return Ok(p); }
+    let bytes = std::fs::read(s).map_err(|e| format!("package: {s} is neither 64 hex digits nor a readable file: {e}"))?;
+    Ok(PackageId::of_bytes(&bytes))
 }
 
 /// The url, the op, the mapping and every `--sign` path, in the order given.
@@ -95,6 +108,8 @@ fn parse(args: &[String]) -> Result<(String, Op, Mapping, Vec<PathBuf>), String>
             Mapping::Hosting { party: PartyId(party.to_string()), threshold: t, hosts: hosts(list, t)? }
         }
         ["party-key", party, k] => Mapping::PartyKey { party: PartyId(party.to_string()), key: key(k, "party key")? },
+        ["vet", participant, module, p] => Mapping::VettedPackage { participant: participant.to_string(),
+            module: module.to_string(), package: package(p)? },
         _ => return Err(USAGE.into()),
     };
     if threshold.is_some() && !matches!(mapping, Mapping::Hosting { .. }) {
@@ -189,6 +204,22 @@ mod tests {
         assert!(parse(&args("http://x add hosting alice p1,p1:observe")).unwrap_err().contains("named twice"));
         assert!(parse(&args("http://x add member p1 --threshold 2")).unwrap_err().contains("hosting only"));
         assert!(parse(&args("http://x add hosting alice p1 --threshold")).unwrap_err().contains("needs a number"));
+    }
+
+    #[test]
+    fn a_vetting_takes_a_hex_package_or_hashes_a_file() {
+        let hex = PackageId([0xab; 32]).to_hex();
+        let (_, op, mapping, _) = parse(&args(&format!("http://x remove vet p1 token {hex}"))).unwrap();
+        assert_eq!(op, Op::Remove);
+        assert_eq!(mapping, Mapping::VettedPackage { participant: "p1".into(), module: "token".into(),
+            package: PackageId([0xab; 32]) });
+        let file = std::env::temp_dir().join(format!("altcanton-vet-{}.wasm", std::process::id()));
+        std::fs::write(&file, b"component bytes").unwrap();
+        let (_, _, mapping, _) = parse(&args(&format!("http://x add vet p1 token {}", file.display()))).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(mapping, Mapping::VettedPackage { participant: "p1".into(), module: "token".into(),
+            package: PackageId::of_bytes(b"component bytes") });
+        assert!(parse(&args("http://x add vet p1 token /no/such/file.wasm")).unwrap_err().contains("neither"));
     }
 
     #[test]

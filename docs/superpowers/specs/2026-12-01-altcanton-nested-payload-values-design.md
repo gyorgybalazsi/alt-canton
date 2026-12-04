@@ -230,7 +230,7 @@ The three sealed traits, `PayloadScalar`, `PayloadInner` and `PayloadField`, bec
 
 | Rust | Value |
 |---|---|
-| `()`, `bool`, `i64`, `String` | Unit, Bool, Int64, Text |
+| `()`, `bool`, `Int`, `String` | Unit, Bool, Int64, Text |
 | `Numeric<const S: u8>` (new) | Numeric at scale `S` |
 | `Timestamp`, `Date` (new) | Timestamp, Date |
 | `PartyId`, `ContractId` | Party, ContractId |
@@ -242,6 +242,10 @@ The three sealed traits, `PayloadScalar`, `PayloadInner` and `PayloadField`, bec
 | a struct with `#[derive(Payload)]` | Record |
 | an enum with only unit variants | Enum |
 | any other enum | Variant; a struct variant carries a Record |
+
+`Int` replaced `i64` as the payload integer in #227, and the derive refuses `i64`. `Numeric<S>`'s
+arithmetic is checked in the same way, and a result whose mantissa leaves 38 digits traps whatever
+the build profile says. The overflow guarantee design (O1, O-Q2, approved 2026-12-02) records why.
 
 - **The map rows need no specialization.** A `MapKey` trait says whether a key is text, and
   `String`'s impl says yes.

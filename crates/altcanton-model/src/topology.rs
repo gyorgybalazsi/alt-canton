@@ -20,7 +20,7 @@
 //! The accessors live here rather than in the synchronizer because
 //! participants need the same state, to learn who else is an informee.
 
-use crate::PartyId;
+use crate::{PackageId, PartyId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -41,11 +41,18 @@ use std::fmt;
 ///
 /// **`PartyKey` makes a party external on this domain** (piece 5, K4 and K6):
 /// its own key, held outside every participant, and one active key per party.
+///
+/// **`VettedPackage` says a participant will run one build of a module** (code
+/// identity, C5). It is keyed by participant and package, so a participant can
+/// vet several builds of one module at once: contracts keep running the build
+/// that created them, and a new create uses the build its submitting participant
+/// vetted most recently (C4(b)). Canton's `VettedPackages`, one package per entry.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Mapping {
     Member { id: String, key: Option<[u8; 32]> },
     Hosting { party: PartyId, threshold: u32, hosts: BTreeMap<String, Permission> },
     PartyKey { party: PartyId, key: [u8; 32] },
+    VettedPackage { participant: String, module: String, package: PackageId },
 }
 
 /// What a host may do for a party (piece 6, H2), Canton's
@@ -91,6 +98,7 @@ pub enum MappingKey {
     Member(String),
     Hosting(PartyId),
     PartyKey(PartyId),
+    VettedPackage(String, PackageId),
 }
 
 impl Mapping {
@@ -116,6 +124,8 @@ impl Mapping {
             Mapping::Member { id, .. } => MappingKey::Member(id.clone()),
             Mapping::Hosting { party, .. } => MappingKey::Hosting(party.clone()),
             Mapping::PartyKey { party, .. } => MappingKey::PartyKey(party.clone()),
+            Mapping::VettedPackage { participant, package, .. } =>
+                MappingKey::VettedPackage(participant.clone(), *package),
         }
     }
 }
@@ -208,6 +218,10 @@ pub enum TopologyRejection {
     /// Removing a member that still hosts a party (T5). Canton leaves the
     /// dangling host; this refuses it.
     MemberHostsParty { member: String, party: PartyId },
+    /// A member removal while the member still vets a package. Its vettings could not be
+    /// removed afterwards, since only its key may, and an id admitted again under a new key
+    /// would inherit vettings that key never signed.
+    MemberVetsPackage { member: String, package: PackageId },
     /// A `Member` with no key. Every domain needs one (piece 5, K2).
     MissingKey { member: String },
     /// A consent is needed from a member that has no key. Only a genesis built
@@ -227,6 +241,10 @@ pub enum TopologyRejection {
     /// (K12): a local party's first hosting under another member's key, or an
     /// external party's first key under another key.
     FingerprintMismatch { party: PartyId },
+    /// A `VettedPackage` naming a package this participant already vetted under
+    /// another module. A package's module is a property of its bytes, which
+    /// `module()` reports, so one package never serves two modules.
+    PackageModuleChanged { package: PackageId, module: String },
 }
 
 impl fmt::Display for TopologyRejection {
@@ -252,6 +270,8 @@ impl fmt::Display for TopologyRejection {
                 "party {}'s owner is no longer a member, so it cannot consent", party.0),
             MemberHostsParty { member, party } =>
                 write!(f, "member {member} still hosts party {}", party.0),
+            MemberVetsPackage { member, package } =>
+                write!(f, "member {member} still vets package {package}"),
             MissingKey { member } => write!(f, "member {member} has no key, and every member needs one"),
             UnkeyedMember { member } =>
                 write!(f, "member {member} has no key, so it cannot consent to this transaction"),
@@ -262,6 +282,8 @@ impl fmt::Display for TopologyRejection {
             BadPartyId { party } => write!(f, "party {} is not name::fingerprint", party.0),
             FingerprintMismatch { party } =>
                 write!(f, "party {}'s fingerprint does not name the key that creates it", party.0),
+            PackageModuleChanged { package, module } =>
+                write!(f, "package {package} was vetted for module {module}, and a package's module never changes"),
         }
     }
 }
@@ -274,6 +296,9 @@ impl std::error::Error for TopologyRejection {}
 #[derive(Clone, Debug)]
 struct Entry {
     from: u64,
+    /// The position of this entry among every entry folded, genesis first. Two
+    /// vettings of one module that take effect at one sequence are told apart by it.
+    order: u64,
     tx: TopologyTransaction,
 }
 
@@ -282,6 +307,9 @@ pub struct Topology {
     history: BTreeMap<MappingKey, Vec<Entry>>,
     /// The highest sequence folded, so a fold out of order is refused.
     last: Option<u64>,
+    /// How many entries this topology holds, genesis included: the next entry's
+    /// `order`.
+    entries: u64,
 }
 
 impl Topology {
@@ -299,7 +327,8 @@ impl Topology {
     {
         let mut t = Topology::genesis();
         for (id, key) in members {
-            t.history.insert(MappingKey::Member(id.clone()), vec![Entry { from: 0,
+            let order = t.next_order();
+            t.history.insert(MappingKey::Member(id.clone()), vec![Entry { from: 0, order,
                 tx: TopologyTransaction { op: Op::Replace, serial: 1,
                     mapping: Mapping::Member { id, key } } }]);
         }
@@ -313,15 +342,11 @@ impl Topology {
         // Last pair wins for a party named twice, as the map this replaced did.
         let pairs: BTreeMap<PartyId, String> = pairs.into_iter().collect();
         let mut t = Topology::default();
-        let genesis = |mapping: Mapping| vec![Entry { from: 0,
-            tx: TopologyTransaction { op: Op::Replace, serial: 1, mapping } }];
         for participant in pairs.values().collect::<BTreeSet<_>>() {
-            t.history.insert(MappingKey::Member(participant.clone()),
-                genesis(Mapping::Member { id: participant.clone(), key: None }));
+            t.insert_genesis(Mapping::Member { id: participant.clone(), key: None });
         }
         for (party, participant) in pairs {
-            t.history.insert(MappingKey::Hosting(party.clone()),
-                genesis(Mapping::single_host(party, participant)));
+            t.insert_genesis(Mapping::single_host(party, participant));
         }
         t
     }
@@ -332,17 +357,39 @@ impl Topology {
     /// parties. **The fold's checks do not run**, as they do not for a pair.
     pub fn from_hostings(hostings: impl IntoIterator<Item = Mapping>) -> Topology {
         let mut t = Topology::default();
-        let genesis = |mapping: Mapping| vec![Entry { from: 0,
-            tx: TopologyTransaction { op: Op::Replace, serial: 1, mapping } }];
         for mapping in hostings {
-            let Mapping::Hosting { party, hosts, .. } = &mapping else { continue };
+            let Mapping::Hosting { hosts, .. } = &mapping else { continue };
             for participant in hosts.keys() {
-                t.history.entry(MappingKey::Member(participant.clone()))
-                    .or_insert_with(|| genesis(Mapping::Member { id: participant.clone(), key: None }));
+                if !t.history.contains_key(&MappingKey::Member(participant.clone())) {
+                    t.insert_genesis(Mapping::Member { id: participant.clone(), key: None });
+                }
             }
-            t.history.insert(MappingKey::Hosting(party.clone()), genesis(mapping));
+            t.insert_genesis(mapping);
         }
         t
+    }
+
+    /// This topology with `participant` vetting `package` for `module` from
+    /// sequence 0, as genesis holds it. Tests and fixtures use it: a participant
+    /// runs a new create only under a package its topology says it vetted.
+    pub fn with_vetting(mut self, participant: &str, module: &str, package: PackageId) -> Topology {
+        self.insert_genesis(Mapping::VettedPackage { participant: participant.to_string(),
+            module: module.to_string(), package });
+        self
+    }
+
+    /// `mapping` as a genesis entry, from sequence 0 at serial 1, replacing any
+    /// genesis entry for its key.
+    fn insert_genesis(&mut self, mapping: Mapping) {
+        let order = self.next_order();
+        self.history.insert(mapping.key(), vec![Entry { from: 0, order,
+            tx: TopologyTransaction { op: Op::Replace, serial: 1, mapping } }]);
+    }
+
+    fn next_order(&mut self) -> u64 {
+        let order = self.entries;
+        self.entries += 1;
+        order
     }
 
     /// Every member this topology holds, given the key `key_of` names for it,
@@ -476,6 +523,35 @@ impl Topology {
             .collect()
     }
 
+    /// Whether `participant` vets `package` as `module` as of `seq` (C5). A package vetted
+    /// under another module's name does not count for this one.
+    pub fn vets(&self, participant: &str, module: &str, package: &PackageId, seq: u64) -> bool {
+        matches!(self.active_at(&MappingKey::VettedPackage(participant.to_string(), *package), seq),
+            Some(TopologyTransaction { mapping: Mapping::VettedPackage { module: m, .. }, .. }) if m == module)
+    }
+
+    /// The package each module's new contracts are created under when
+    /// `participant` submits, as of `seq` (C4(b)): of the packages it vets for a
+    /// module, the one it vetted most recently. A module it vets nothing for is
+    /// absent, and a create of it is refused.
+    pub fn vetted_modules(&self, participant: &str, seq: u64) -> BTreeMap<String, PackageId> {
+        let mut newest: BTreeMap<String, (u64, u64, PackageId)> = BTreeMap::new();
+        for (k, entries) in &self.history {
+            let MappingKey::VettedPackage(p, _) = k else { continue };
+            if p != participant { continue; }
+            let Some(entry) = entries.iter().rev().find(|e| e.from <= seq) else { continue };
+            let Mapping::VettedPackage { module, package, .. } = &entry.tx.mapping else { continue };
+            if entry.tx.op != Op::Replace { continue; }
+            // When it took effect, then its place in the fold, so a vetting that
+            // lands in the same batch as another still has a well-defined rank.
+            let rank = (entry.from, entry.order, *package);
+            if newest.get(module).is_none_or(|n| rank > *n) {
+                newest.insert(module.clone(), rank);
+            }
+        }
+        newest.into_iter().map(|(m, (_, _, p))| (m, p)).collect()
+    }
+
     /// Whether no party has ever been hosted here, as of any sequence.
     pub fn is_empty(&self) -> bool {
         !self.history.keys().any(|k| matches!(k, MappingKey::Hosting(_)))
@@ -500,8 +576,9 @@ impl Topology {
     pub fn fold(&mut self, seq: u64, tx: TopologyTransaction) -> Result<(), TopologyRejection> {
         self.check(seq, &tx)?;
         self.last = Some(seq);
+        let order = self.next_order();
         self.history.entry(tx.mapping.key()).or_default()
-            .push(Entry { from: seq.saturating_add(1), tx });
+            .push(Entry { from: seq.saturating_add(1), order, tx });
         Ok(())
     }
 
@@ -611,6 +688,12 @@ impl Topology {
                 if let Some(k) = self.party_key_latest(party) { c.all.insert(k); }
             }
             (Mapping::PartyKey { key, .. }, Op::Remove) => { c.all.insert(*key); }
+            // Only a participant says what it runs, so its own key signs a vetting
+            // and an unvetting both. Canton's `VettedPackages` is the participant's
+            // alone in the same way, so a leaked topology key cannot change it.
+            (Mapping::VettedPackage { participant, .. }, _) => {
+                c.all.insert(self.consenting_member(participant)?);
+            }
         }
         Ok(c)
     }
@@ -660,6 +743,7 @@ impl Topology {
             Mapping::Hosting { party, hosts, .. } =>
                 party.0.is_empty() || hosts.keys().any(|h| h.is_empty()),
             Mapping::PartyKey { party, .. } => party.0.is_empty(),
+            Mapping::VettedPackage { participant, module, .. } => participant.is_empty() || module.is_empty(),
         };
         if empty { return Err(EmptyName); }
         if let Some(last) = self.last
@@ -680,6 +764,15 @@ impl Topology {
                     && let Some(party) = self.hosted_latest(id).into_iter().next()
                 {
                     return Err(MemberHostsParty { member: id.clone(), party });
+                }
+                if let Mapping::Member { id, .. } = &tx.mapping
+                    && let Some(package) = self.history.keys().find_map(|k| match k {
+                        MappingKey::VettedPackage(p, package) if p == id && self.active_latest(k).is_some() =>
+                            Some(*package),
+                        _ => None,
+                    })
+                {
+                    return Err(MemberVetsPackage { member: id.clone(), package });
                 }
             }
             Op::Replace => match &tx.mapping {
@@ -749,6 +842,19 @@ impl Topology {
                     // key its fingerprint names. A rotation keeps the id it had.
                     if self.party_key_latest(party).is_none() && crate::fingerprint(party_key) != fp {
                         return Err(FingerprintMismatch { party: party.clone() });
+                    }
+                }
+                Mapping::VettedPackage { participant, module, package } => {
+                    if self.member_key_latest(participant).is_none() {
+                        return Err(UnknownMember { participant: participant.clone() });
+                    }
+                    let earlier = self.history.get(&key).into_iter().flatten()
+                        .find_map(|e| match &e.tx.mapping {
+                            Mapping::VettedPackage { module: m, .. } if m != module => Some(m),
+                            _ => None,
+                        });
+                    if let Some(m) = earlier {
+                        return Err(PackageModuleChanged { package: *package, module: m.clone() });
                     }
                 }
                 Mapping::Member { id, key: member_key } => {
@@ -1443,5 +1549,114 @@ mod tests {
         let mut rm = multi(2, "alice", 1, &[("p1", S), ("p2", C)]);
         rm.op = Op::Remove;
         assert_eq!(t.consent(&rm).unwrap().any, vec![BTreeSet::from([key_of("p1")])]);
+    }
+
+    fn vet(serial: u32, participant: &str, module: &str, b: u8) -> TopologyTransaction {
+        TopologyTransaction { op: Op::Replace, serial, mapping: Mapping::VettedPackage {
+            participant: participant.into(), module: module.into(), package: PackageId([b; 32]) } }
+    }
+
+    /// C5: a vetting takes effect from the sequence after its own, as every
+    /// mapping does, and a removal ends it the same way.
+    #[test]
+    fn a_vetting_takes_effect_from_the_sequence_after_its_own() {
+        let mut t = ledger();
+        t.fold(6, vet(1, "p1", "token", 1)).unwrap();
+        assert!(!t.vets("p1", "token", &PackageId([1; 32]), 6));
+        assert!(t.vets("p1", "token", &PackageId([1; 32]), 7));
+        assert!(t.vetted_modules("p1", 6).is_empty());
+        assert_eq!(t.vetted_modules("p1", 7), BTreeMap::from([("token".to_string(), PackageId([1; 32]))]));
+        assert!(!t.vets("p2", "token", &PackageId([1; 32]), 7), "a vetting is the one participant's");
+        t.fold(8, remove(vet(1, "p1", "token", 1), 2)).unwrap();
+        assert!(t.vets("p1", "token", &PackageId([1; 32]), 8));
+        assert!(!t.vets("p1", "token", &PackageId([1; 32]), 9));
+        assert!(t.vetted_modules("p1", 9).is_empty());
+    }
+
+    /// C4(b): a participant may vet two builds of one module. Both run, and its
+    /// new creates use the newer, even when both land at one sequence.
+    #[test]
+    fn a_new_create_uses_the_build_vetted_last() {
+        let mut t = ledger();
+        t.fold(6, vet(1, "p1", "token", 2)).unwrap();
+        t.fold(6, vet(1, "p1", "token", 1)).unwrap();
+        t.fold(6, vet(1, "p1", "iou", 5)).unwrap();
+        assert!(t.vets("p1", "token", &PackageId([1; 32]), 7) && t.vets("p1", "token", &PackageId([2; 32]), 7));
+        assert_eq!(t.vetted_modules("p1", 7), BTreeMap::from([
+            ("iou".to_string(), PackageId([5; 32])), ("token".to_string(), PackageId([1; 32]))]));
+        t.fold(9, vet(1, "p1", "token", 3)).unwrap();
+        assert_eq!(t.vetted_modules("p1", 9)["token"], PackageId([1; 32]), "not before it takes effect");
+        assert_eq!(t.vetted_modules("p1", 10)["token"], PackageId([3; 32]));
+        // Unvetting the newest falls back to the one before it.
+        t.fold(11, remove(vet(1, "p1", "token", 3), 2)).unwrap();
+        assert_eq!(t.vetted_modules("p1", 12)["token"], PackageId([1; 32]));
+    }
+
+    /// A package's module is a property of its bytes, so re-vetting one package
+    /// under another module is refused, even after the first was removed.
+    #[test]
+    fn a_package_never_changes_module() {
+        let mut t = ledger();
+        t.fold(6, vet(1, "p1", "token", 1)).unwrap();
+        assert_eq!(t.fold(7, vet(2, "p1", "iou", 1)),
+            Err(TopologyRejection::PackageModuleChanged { package: PackageId([1; 32]), module: "token".into() }));
+        t.fold(8, remove(vet(1, "p1", "token", 1), 2)).unwrap();
+        assert_eq!(t.fold(9, vet(3, "p1", "iou", 1)),
+            Err(TopologyRejection::PackageModuleChanged { package: PackageId([1; 32]), module: "token".into() }));
+        t.fold(10, vet(3, "p1", "token", 1)).unwrap();
+    }
+
+    /// A vetting names an active member and a module.
+    #[test]
+    fn a_vetting_needs_a_member_and_a_module() {
+        let mut t = ledger();
+        assert_eq!(t.fold(6, vet(1, "p9", "token", 1)),
+            Err(TopologyRejection::UnknownMember { participant: "p9".into() }));
+        assert_eq!(t.fold(6, vet(1, "p1", "", 1)), Err(TopologyRejection::EmptyName));
+        assert_eq!(t.fold(6, vet(1, "", "token", 1)), Err(TopologyRejection::EmptyName));
+    }
+
+    /// Only the participant says what it runs: its key signs a vetting and an
+    /// unvetting both.
+    #[test]
+    fn a_vetting_and_an_unvetting_need_the_participant() {
+        let mut t = ledger();
+        let p1 = k("p1").unwrap();
+        assert_eq!(t.consent(&vet(1, "p1", "token", 1)), Ok(consent(&[p1], &[])));
+        t.fold(6, vet(1, "p1", "token", 1)).unwrap();
+        assert_eq!(t.consent(&remove(vet(1, "p1", "token", 1), 2)), Ok(consent(&[p1], &[])));
+        assert_eq!(t.consent(&vet(1, "p9", "token", 1)),
+            Err(TopologyRejection::UnknownMember { participant: "p9".into() }));
+    }
+
+    /// `with_vetting` is a genesis vetting, in effect from sequence 0.
+    #[test]
+    fn with_vetting_vets_from_genesis() {
+        let t = topo().with_vetting("participant-a", "token", PackageId([4; 32]));
+        assert!(t.vets("participant-a", "token", &PackageId([4; 32]), 0));
+        assert_eq!(t.vetted_modules("participant-a", 0)["token"], PackageId([4; 32]));
+    }
+
+    /// A package counts as vetted only under the module it was vetted as.
+    #[test]
+    fn a_vetting_counts_only_for_its_own_module() {
+        let mut t = ledger();
+        t.fold(6, vet(1, "p1", "iou", 1)).unwrap();
+        assert!(t.vets("p1", "iou", &PackageId([1; 32]), 7));
+        assert!(!t.vets("p1", "token", &PackageId([1; 32]), 7));
+    }
+
+    /// A member that still vets a package cannot be removed, as one that hosts a party
+    /// cannot: its vettings would outlive the key that alone can remove them.
+    #[test]
+    fn a_member_that_vets_a_package_cannot_be_removed() {
+        let mut t = Topology::genesis();
+        t.fold(2, member(1, "p1", k("p1"))).unwrap();
+        t.fold(3, vet(1, "p1", "token", 1)).unwrap();
+        assert_eq!(t.fold(4, remove(member(1, "p1", k("p1")), 2)),
+            Err(TopologyRejection::MemberVetsPackage { member: "p1".into(), package: PackageId([1; 32]) }));
+        t.fold(4, remove(vet(1, "p1", "token", 1), 2)).unwrap();
+        t.fold(5, remove(member(1, "p1", k("p1")), 2)).unwrap();
+        assert!(t.members(6).is_empty());
     }
 }
