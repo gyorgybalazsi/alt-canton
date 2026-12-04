@@ -447,8 +447,9 @@ where
 
     /// Piece 2c's `Reassign`: unassign, wait, assign, wait. Canton's router does
     /// the same, and like it this has no rollback: an assignment that never
-    /// succeeds leaves the contract in transit, and sending one again is the
-    /// remedy.
+    /// succeeds leaves the contract in transit. **Nothing here finishes it**:
+    /// `Reassign` refuses a contract in transit, and no call only assigns
+    /// (issue #245, found by the router's independent review).
     async fn reassign_inner(&self, req: ReassignRequest) -> Result<ReassignResponse, Status> {
         let env = self.unassignment(req).await?;
         // Piece 5-3 (K13): an external submitter signs its unassignment, and
@@ -657,13 +658,17 @@ where
                 match (&unassign.outcome, assign) {
                     (ApplyOutcome::Applied, Some((a, _))) if a.outcome == ApplyOutcome::Applied => Ok(true),
                     (ApplyOutcome::Applied, Some((a, attempts))) => Err(what("assignment", &format!(
-                        "was rejected after {attempts} attempts ({:?}); the contract is in transit, and \
-                         Reassign can finish it", a.outcome))),
+                        "was rejected after {attempts} attempts ({:?}); the contract is in transit, \
+                         and no call on this node can finish its assignment yet (issue #245)", a.outcome))),
                     (outcome, _) => Err(what("unassignment", &format!("was rejected ({outcome:?})"))),
                 }
             }
         };
-        let results = futures_util::future::join_all(moves.iter().map(one)).await;
+        // Bounded, as Canton's `ContractsReassigner` bounds its with
+        // `parTraverseWithLimit`: each move holds an outcome receiver open.
+        use futures_util::StreamExt as _;
+        let results: Vec<Result<bool, String>> = futures_util::stream::iter(moves.iter().map(one))
+            .buffered(MOVE_PARALLELISM).collect().await;
         let moved = results.iter().filter(|r| matches!(r, Ok(true))).count();
         let failed: Vec<String> = results.into_iter().filter_map(Result::err).collect();
         tracing::info!(node = %self.id, domain = %target, moved, failed = failed.len(),
@@ -675,6 +680,35 @@ where
                 "the transaction was not ordered: {} of {} inputs could not move to domain {target}: {}. \
                  Inputs already moved stay there.", failed.len(), moves.len(), failed.join("; "))))
         }
+    }
+}
+
+impl<O> SubmissionService<O>
+where
+    O: Orderer + Send + Sync + 'static,
+{
+    /// Every input still active on `domain`, read just before ordering. The
+    /// router read the inputs when it routed, and another command, a
+    /// `Reassign`, or a wallet that took its time over `Execute` can move one
+    /// since (found by independent review). Each recipient would reject the
+    /// request as on the wrong domain; this refuses it before an order is
+    /// spent, with a reason the client can act on. It narrows the window and
+    /// does not close it: the recipients' check is the guarantee.
+    async fn inputs_still_on(&self, inputs: &[ContractId], domain: &DomainId) -> Result<(), Status> {
+        for id in inputs {
+            let info = self.store.contract_info_async(id).await
+                .map_err(|e| Status::internal(e.to_string()))?;
+            // Only where it sits: an archived input stays the protocol's to reject.
+            let moved = matches!(info.status, ContractStatus::ReassignedAway { .. });
+            let here = !moved && info.domain.as_ref() == Some(domain);
+            if !here {
+                return Err(Status::failed_precondition(format!(
+                    "the transaction was not ordered: input contract {} no longer sits on domain \
+                     {domain} ({:?} on {:?}) since the request was routed; submit or prepare it again",
+                    id.0, info.status, info.domain.as_ref().map(|d| d.as_str()))));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -693,6 +727,9 @@ struct Prepared {
     /// The inputs the transaction consumes. Their nullifiers are read when the
     /// request is ordered, after the moves (piece 4, N6).
     consumed: Vec<ContractId>,
+    /// Every input contract, consumed or not, each checked to sit on `domain`
+    /// just before the request is ordered.
+    inputs: Vec<ContractId>,
     /// The router's moves to `domain`, run before the request is ordered.
     moves: Vec<crate::router::Move>,
 }
@@ -702,7 +739,11 @@ struct Routed {
     txn: altcanton_model::transaction::Transaction,
     views: Vec<altcanton_validation::View>,
     rank: crate::router::Rank,
+    inputs: Vec<ContractId>,
 }
+
+/// How many of one transaction's moves run at once.
+const MOVE_PARALLELISM: usize = 16;
 
 /// How many prepared requests a node keeps for `Execute`. A full table refuses
 /// the next `Prepare` rather than evict a request a wallet is still signing.
@@ -751,6 +792,7 @@ where
             crate::router::Input { contract_id: id, domain, signatories: c.signatories.clone(),
                 observers: c.observers.clone() }
         }).collect();
+        let input_ids: Vec<ContractId> = inputs.iter().map(|i| i.contract_id.clone()).collect();
         let informees = crate::router::informees_of(&views);
         let maps: BTreeMap<DomainId, altcanton_model::Topology> = self.routes.keys()
             .map(|d| (d.clone(), self.topologies.snapshot(d))).collect();
@@ -765,7 +807,7 @@ where
         let rank = crate::router::route(&crate::router::Request { node: &self.id, submitters,
             informees: &informees, inputs: &inputs, prescribed: named,
             priorities: &self.priorities, unusable: &unusable }, &maps)?;
-        Ok(Routed { txn, views, rank })
+        Ok(Routed { txn, views, rank, inputs: input_ids })
     }
 
     /// §8's first four steps: interpret, index, route, decompose. Nothing is
@@ -838,7 +880,7 @@ where
                 }
             }
         };
-        let Routed { txn, views, rank } = routed;
+        let Routed { txn, views, rank, inputs } = routed;
         debug_assert_eq!(rank.target, domain);
         if !rank.moves.is_empty() {
             tracing::info!(node = %self.id, domain = %rank.target, moves = rank.moves.len(),
@@ -847,7 +889,7 @@ where
         let root_hash = altcanton_validation::informee_tree(&views, &txn.submitters).root_hash;
         let consumed = crate::request::consumed_inputs(&txn);
         Ok(Prepared { change, request: None, domain: rank.target, root_hash, views, submitters: txn.submitters,
-            consumed, moves: rank.moves })
+            consumed, inputs, moves: rank.moves })
     }
 
     /// The prepared request's external submitters and their keys, on its domain
@@ -889,6 +931,7 @@ where
         // Piece 4, N6: one nullifier per contract the transaction consumes, so
         // the ordering authority refuses a second request on the same contract.
         // Read now, after the router's moves, on the domain the request orders on.
+        self.inputs_still_on(&p.inputs, &p.domain).await?;
         let nullifiers = crate::request::nullifiers_of(&self.store, &p.consumed, &p.domain)
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
@@ -1004,10 +1047,12 @@ where
                 return Err(refused);
             }
         };
-        // G7: Prepare routed; Execute moves. A failed move does not keep the
-        // request prepared: what moved changes the route, so the client
-        // prepares again.
-        self.run_moves(&p.moves, &p.domain).await?;
+        // G7: Prepare routed; Execute moves. A failed move drops the prepared
+        // request, so the client prepares again: a contract stuck in transit
+        // would fail every retry of this one, and a fresh Prepare routes
+        // around what did move.
+        self.run_moves(&p.moves, &p.domain).await
+            .map_err(|e| Status::aborted(format!("{} Prepare the request again.", e.message())))?;
         if let Err(e) = pending.record(&p.domain, &p.root_hash).await {
             // Nothing was ordered, so the client may execute again.
             self.prepared.lock().expect("not poisoned").insert((domain, root_hash), p);

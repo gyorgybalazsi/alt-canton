@@ -113,15 +113,19 @@ const LATEST: u64 = crate::topology::LATEST;
 /// `AdmissibleSynchronizersComputation.forParties`: **every submitter is hosted
 /// on this node, and every informee somewhere.** Hosted here means this node may
 /// submit for it (piece 6, H5), the rule `hosted_on` applied before the router.
-/// A hosting failure is the client's error; then Canton's `UsableSynchronizers`
-/// filter, whose failure is the ledger's state.
+/// A submitter this node cannot submit for keeps `hosted_on`'s
+/// `INVALID_ARGUMENT`, as before the router. An informee no participant hosts
+/// is the ledger's state, `FAILED_PRECONDITION`, as Canton's
+/// `InvalidGivenCurrentSystemState` errors make it (`UnknownInformees`,
+/// `NotAllInformeeAreOnSynchronizer`) and as `confirmation_request_signed` did
+/// before the router. So is Canton's `UsableSynchronizers` filter.
 fn inadmissible(req: &Request, domain: &DomainId, map: &Topology) -> Option<Status> {
     if let Some(s) = req.submitters.iter().find(|s| !map.may_submit(s, req.node, LATEST)) {
         return Some(Status::invalid_argument(format!("this participant does not host party {} on domain \
             {domain} with permission to submit", s.0)));
     }
     if let Some(i) = req.informees.iter().find(|i| !places(map, i)) {
-        return Some(Status::invalid_argument(format!(
+        return Some(Status::failed_precondition(format!(
             "domain {domain}'s topology places no participant for informee {}", i.0)));
     }
     req.unusable.get(domain).map(|why| Status::failed_precondition(format!("domain {domain}: {why}")))
@@ -339,13 +343,35 @@ mod tests {
         assert_eq!(r.moves, vec![Move { contract_id: cid("c2"), reader: p("alice"), source: d("b") }]);
     }
 
-    /// **The fewer moves win when priorities tie.** Two inputs on `b`, one on `a`.
+    /// **The fewer batches win when priorities tie.** Two inputs on `b` with
+    /// different stakeholders, two batches to move; one on `a`, one batch.
     #[test]
-    fn the_fewest_moves_win_when_priorities_tie() {
+    fn the_fewest_batches_win_when_priorities_tie() {
         let c = Case::new(&["alice"], &["alice"], vec![input("c1", "a", &["alice"], &[]),
             input("c2", "b", &["alice"], &[]), input("c3", "b", &["alice"], &["bob"])]);
         let r = c.route(&maps(&BOTH)).unwrap();
         assert_eq!((r.target, r.moves.len()), (d("b"), 1));
+    }
+
+    /// **With priorities and batches tied, the fewer contracts win.** c2 and c3
+    /// on `b` share their stakeholders, so moving them to `a` is one batch, as
+    /// moving c1 to `b` is; `b` needs one contract moved, `a` two. Found by
+    /// independent review: the test above is decided by batches.
+    #[test]
+    fn with_batches_tied_the_fewest_contracts_win() {
+        let c = Case::new(&["alice"], &["alice"], vec![input("c1", "a", &["alice"], &[]),
+            input("c2", "b", &["alice"], &[]), input("c3", "b", &["alice"], &[])]);
+        let r = c.route(&maps(&BOTH)).unwrap();
+        assert_eq!((&r.target, r.batches, r.moves.len()), (&d("b"), 1, 1), "{r:?}");
+    }
+
+    /// An informee no domain's topology places is the ledger's state, so
+    /// `FAILED_PRECONDITION`, as Canton's `UnknownInformees` makes it.
+    #[test]
+    fn an_informee_no_domain_places_is_a_failed_precondition() {
+        let e = Case::new(&["alice"], &["alice", "carol"], vec![]).route(&maps(&BOTH)).unwrap_err();
+        assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{}", e.message());
+        assert!(e.message().contains("informee carol"), "{}", e.message());
     }
 
     /// **Priority ranks first** (`SynchronizerRank.synchronizerRanking`): `a`

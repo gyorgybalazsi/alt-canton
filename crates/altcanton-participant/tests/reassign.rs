@@ -461,3 +461,81 @@ async fn an_external_submitters_input_is_not_moved_by_the_router() {
     assert_eq!((state.status, state.domain), (ContractStatus::Active, Some(named("a"))));
 }
 
+
+/// A Fetch of `cid` by alice, submitted by alice and carol on `domain`: carol is
+/// external, so the request goes through Prepare and Execute, and alice, local,
+/// is the party that can move the input (G6).
+fn alice_and_carol_fetch(cid: &altcanton_model::ContractId, domain: &str, seed: u8) -> SubmitCommandsRequest {
+    SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
+        domain: Some(domain.into()), act_as: vec!["alice".into(), carol().0], seed: vec![seed; 32],
+        commands: vec![Command { kind: Some(Kind::Fetch(altcanton_proto::participant::FetchCommand {
+            target: cid.0.clone(), actors: vec!["alice".into()] })) }] }
+}
+
+/// **G7: Prepare routes, Execute moves.** The input sits on `a` and the request
+/// names `b`; the move runs only once the wallet has signed, and the request
+/// then applies on `b`. Found by independent review: no test reached Execute's
+/// moves.
+#[tokio::test(flavor = "multi_thread")]
+async fn execute_moves_the_inputs_after_the_wallet_signs() {
+    use altcanton_participant::wallet;
+    let (_c, uri) = surreal().await;
+    let (store, mut client) = start_node_with(&uri, with_carol(), with_carol()).await;
+    let x = counter_on(&store, &mut client, "a", 10).await;
+    let _ = counter_on(&store, &mut client, "b", 11).await;
+    let prepared = client.prepare(alice_and_carol_fetch(&x, "b", 1)).await.unwrap().into_inner();
+    let state = altcanton_view::reassignment_state(&store, &x).await.unwrap();
+    assert_eq!(state.domain, Some(named("a")), "Prepare moves nothing");
+    let reviewed = wallet::review(&prepared).unwrap();
+    let r = client.execute(wallet::execute_request(&reviewed, &carol(), &carol_key()).unwrap())
+        .await.unwrap().into_inner();
+    assert_eq!((Outcome::try_from(r.outcome).unwrap(), r.domain.as_str()), (Outcome::Applied, "b"),
+        "{}", r.reason);
+    let state = altcanton_view::reassignment_state(&store, &x).await.unwrap();
+    assert_eq!((state.status, state.domain, state.counter), (ContractStatus::Active, Some(named("b")), 1));
+}
+
+/// **A move already made is skipped.** Between Prepare and Execute, alice moves
+/// the input to `b` herself; Execute finds it there, moves nothing, and orders.
+#[tokio::test(flavor = "multi_thread")]
+async fn execute_skips_an_input_already_on_the_target() {
+    use altcanton_participant::wallet;
+    let (_c, uri) = surreal().await;
+    let (store, mut client) = start_node_with(&uri, with_carol(), with_carol()).await;
+    let x = counter_on(&store, &mut client, "a", 10).await;
+    let _ = counter_on(&store, &mut client, "b", 11).await;
+    let prepared = client.prepare(alice_and_carol_fetch(&x, "b", 1)).await.unwrap().into_inner();
+    let moved = client.reassign(ReassignRequest { submitter: "alice".into(), contract_id: x.0.clone(),
+        target: "b".into(), seed: vec![2; 32] }).await.unwrap().into_inner();
+    assert_eq!(Outcome::try_from(moved.assign.expect("assigned").outcome).unwrap(), Outcome::Applied);
+    let reviewed = wallet::review(&prepared).unwrap();
+    let r = client.execute(wallet::execute_request(&reviewed, &carol(), &carol_key()).unwrap())
+        .await.unwrap().into_inner();
+    assert_eq!((Outcome::try_from(r.outcome).unwrap(), r.domain.as_str()), (Outcome::Applied, "b"),
+        "{}", r.reason);
+    let state = altcanton_view::reassignment_state(&store, &x).await.unwrap();
+    assert_eq!((state.status, state.domain, state.counter), (ContractStatus::Active, Some(named("b")), 1),
+        "moved once");
+}
+
+/// **An input moved away since routing refuses the request before it is
+/// ordered.** Prepared on `a`, where the input sits, with no move; alice then
+/// moves it to `b`, and Execute refuses with `FAILED_PRECONDITION` rather than
+/// spend an order every recipient would reject. Found by independent review.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_input_moved_since_routing_is_refused_before_ordering() {
+    use altcanton_participant::wallet;
+    let (_c, uri) = surreal().await;
+    let (store, mut client) = start_node_with(&uri, with_carol(), with_carol()).await;
+    let x = counter_on(&store, &mut client, "a", 10).await;
+    let _ = counter_on(&store, &mut client, "b", 11).await;
+    let prepared = client.prepare(alice_and_carol_fetch(&x, "a", 1)).await.unwrap().into_inner();
+    let moved = client.reassign(ReassignRequest { submitter: "alice".into(), contract_id: x.0.clone(),
+        target: "b".into(), seed: vec![2; 32] }).await.unwrap().into_inner();
+    assert_eq!(Outcome::try_from(moved.assign.expect("assigned").outcome).unwrap(), Outcome::Applied);
+    let reviewed = wallet::review(&prepared).unwrap();
+    let err = client.execute(wallet::execute_request(&reviewed, &carol(), &carol_key()).unwrap())
+        .await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
+    assert!(err.message().contains("no longer sits on domain a"), "{}", err.message());
+}
