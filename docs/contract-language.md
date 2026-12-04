@@ -423,9 +423,11 @@ A guest is a root workspace member: the root `Cargo.toml` globs `example-contrac
 `adversarial-guests/*`. Its own `Cargo.toml` has no `[workspace]` table, and the guest has no
 lockfile. The manifest has `crate-type = ["cdylib"]` for a component, an `altcanton-contract` path
 dependency, `wit-bindgen`, and a `[package.metadata.altcanton]` table: `guest = true`, which
-`just test-contracts` and `just lint` read, and for a component `fixture = "<name>"`, which
-`just build-contracts` reads. A crate in either folder without `guest = true` fails `just lint`
-and `just build-contracts`, so a new guest needs no edit outside its own crate.
+`just test-contracts` reads, and for a component `fixture = "<name>"`, which
+`just build-contracts` reads. `just lint`, `just test-contracts` and `just build-contracts` fail on
+a crate in either folder without `guest = true`, a cdylib guest without `fixture`, or two
+components sharing a fixture name, so a new guest needs no edit outside its own crate. Put it
+directly in one of the two folders: the glob does not reach a crate nested deeper.
 
 Adversarial fixtures live in `adversarial-guests/` and hand-write their dispatch table on purpose.
 

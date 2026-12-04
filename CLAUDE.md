@@ -211,9 +211,10 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **The guest crates are root workspace members, by glob** (`example-contracts/*`,
   `adversarial-guests/*`), so rust-analyzer's references reach every guest. **A guest registers
   itself** in its own `Cargo.toml`: `[package.metadata.altcanton]` with `guest = true`, which
-  `lint` and `test-contracts` read through `cargo metadata`, and for a component
-  `fixture = "<name>"`, which `build-contracts` and CI's `fixtures` job read. A crate in either
-  folder without `guest = true` fails `just lint`, `just test-contracts` and `just build-contracts`.
+  `test-contracts` reads through `cargo metadata`, and for a component `fixture = "<name>"`, which
+  `build-contracts` and CI's `fixtures` job read. `lint`, `test-contracts` and `build-contracts`
+  all fail on a crate in either folder without `guest = true`, a cdylib guest without `fixture`,
+  or two components sharing a fixture name. The glob reaches one level down only.
 - **`findReferences` misses calls that `guest!` and `#[derive(Payload)]` make.** The global
   `CLAUDE.md` gives the rule. Here, the anchored patterns are
   `rg -n '^altcanton_contract::guest!' --glob '*.rs'` and `rg -n 'derive\(.*Payload' --glob '*.rs'`.

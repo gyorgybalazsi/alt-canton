@@ -100,6 +100,22 @@ def check-guests [] {
     if not ($missing | is-empty) {
         die $"no [package.metadata.altcanton] guest = true in: ($missing | str join ', ')"
     }
+    # A component that forgot `fixture` would never be built, and CI would never look for it.
+    let unnamed = (
+        guest-packages
+        | where {|p| ($p.targets | any {|t| "cdylib" in $t.kind }) and $p.metadata.altcanton.fixture? == null }
+        | get name
+    )
+    if not ($unnamed | is-empty) {
+        die $"a cdylib guest names no fixture: ($unnamed | str join ', ')"
+    }
+    # Two components with one fixture name would overwrite each other's `.wasm`; the unchecked
+    # counter's name is taken by `build-contracts` itself.
+    let names = (components | get fixture | append "counter_unchecked")
+    let dupes = ($names | uniq --repeated)
+    if not ($dupes | is-empty) {
+        die $"fixture names used twice: ($dupes | str join ', ')"
+    }
 }
 
 def die [message: string] {
