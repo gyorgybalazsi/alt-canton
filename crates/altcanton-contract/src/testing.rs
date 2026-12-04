@@ -8,10 +8,10 @@
 //!
 //! - a create needs a non-empty signatory set, every signatory among the authorizers, and the
 //!   precondition to hold;
-//! - an exercise needs an active contract of the choice's template, a non-empty controller set
+//! - an exercise needs a contract of the choice's template, a non-empty controller set
 //!   and every controller among the authorizers. A consuming choice archives the contract before
 //!   its body runs;
-//! - a fetch needs an active contract with an authorizer among its stakeholders, and then a
+//! - a fetch needs a contract with an authorizer among its stakeholders, and then a
 //!   contract of the named template, in the interpreter's order;
 //! - an archive is the implicit choice controlled by the signatories.
 //!
@@ -22,8 +22,9 @@
 //! **Which failures a body can catch follows the interpreter** (`altcanton-execution`'s `host.rs`).
 //! A failed create, an authorization failure anywhere (a controller, a fetch with no
 //! stakeholder, an archive), and nesting past the interpreter's depth of 100 reject the whole
-//! command even when a body catches the `Err` and carries on. So does a recorded use of a contract
-//! this command already consumed, which Layer 1's consistency check rejects. Any other failed
+//! command even when a body catches the `Err` and carries on. So does a recorded use of an archived
+//! contract, whether this command or an earlier one archived it, which Layer 1's consistency check
+//! rejects: the interpreter resolves an archived contract like any other. Any other failed
 //! `fetch` or `exercise` reaches the body as an `Err` it may handle, and a nested exercise that
 //! fails leaves nothing behind: its consumption, its consequences and any reuse inside it are
 //! undone, as the interpreter discards the failed sub-tree.
@@ -54,14 +55,14 @@ struct State {
     authorizers: Vec<BTreeSet<Party>>,
     time: Timestamp,
     log: Vec<String>,
-    /// The contracts the running command has consumed. The interpreter still resolves one, as
-    /// it tracks no consumption inside a transaction; a contract archived by an earlier command
-    /// is missing instead, an error a body may catch.
+    /// The contracts the running command has consumed, which only the message tells apart from
+    /// one archived by an earlier command.
     consumed_now: BTreeSet<usize>,
-    /// The first use of a consumed contract that the transaction records: a fetch, an archive, or
-    /// an exercise whose body succeeded. Layer 1's consistency check rejects the whole transaction
-    /// for it, so the command fails at its end. A use inside a sub-tree that failed is undone with
-    /// that sub-tree, so it leaves nothing here.
+    /// The first use of an inactive contract that the transaction records: a fetch, an archive,
+    /// or an exercise whose body succeeded. The interpreter resolves an archived contract like any
+    /// other and leaves it to Layer 1's consistency check, which rejects the whole transaction, so
+    /// the command fails at its end. A use inside a sub-tree that failed is undone with that
+    /// sub-tree, so it leaves nothing here.
     reused: Option<String>,
 }
 
@@ -182,16 +183,14 @@ impl MockLedger {
             .ok_or_else(|| "a MockLedger call ran outside a command; use create_as or exercise_as".to_string())
     }
 
-    /// The contract `cid`, of any template: active, or consumed by this command, which the third
-    /// value says.
+    /// The contract `cid`, of any template, active or not: the third value says it is inactive.
     fn stored(&self, cid: &ContractId) -> Update<(usize, Stored, bool)> {
         let st = self.state.borrow();
         let i = index(cid).filter(|i| *i < st.contracts.len())
             .ok_or_else(|| format!("contract {} does not exist", cid.0))?;
         let c = st.contracts[i].clone();
-        let consumed_now = st.consumed_now.contains(&i);
-        if !c.active && !consumed_now { return Err(format!("contract {} is archived", cid.0)); }
-        Ok((i, c, consumed_now))
+        let inactive = !c.active;
+        Ok((i, c, inactive))
     }
 
     /// The contract `cid`, as [`stored`](Self::stored) finds it, checked to be a `T`.
@@ -201,10 +200,15 @@ impl MockLedger {
         Ok(found)
     }
 
-    /// Records that the transaction now holds a use of `cid`, which this command consumed earlier.
+    /// Records that the transaction now holds a use of `cid`, which is inactive.
     fn note_reuse(&self, cid: &ContractId) {
-        self.state.borrow_mut().reused
-            .get_or_insert_with(|| format!("contract {} was consumed earlier in this command", cid.0));
+        let mut st = self.state.borrow_mut();
+        let now = index(cid).is_some_and(|i| st.consumed_now.contains(&i));
+        st.reused.get_or_insert_with(|| if now {
+            format!("contract {} was consumed earlier in this command", cid.0)
+        } else {
+            format!("contract {} is archived", cid.0)
+        });
     }
 
     fn of_template<T: Template>(cid: &ContractId, c: &Stored) -> Update<()> {
@@ -292,6 +296,10 @@ impl MockLedger {
 
     pub(crate) fn archive_typed<T: Template>(&self, cid: &ContractId) -> Update<()> {
         let auth = self.authorizers()?;
+        // The interpreter runs `Archive` as an exercise, so it meets the same depth limit.
+        if self.state.borrow().authorizers.len() > MAX_DEPTH {
+            return self.fatal(format!("max exercise depth {MAX_DEPTH} exceeded"));
+        }
         let (i, c, reused) = self.target::<T>(cid)?;
         if let Some(p) = c.signatories.iter().find(|p| !auth.contains(*p)) {
             return self.fatal(format!("archive {}: signatory {} not authorized", cid.0, p.0));

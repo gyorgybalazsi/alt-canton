@@ -262,6 +262,36 @@ mod tests {
         let _ = l.create_as(&[alice()], &Picky { owner: alice(), no: true });
     }
 
+    /// Uses `other` after optionally consuming it, by a fetch or by an archive, and carries on
+    /// whatever the use answers.
+    #[derive(Payload)]
+    struct UseAfter { other: ContractId, consume_first: bool, archive: bool }
+    #[choice(nonconsuming, controller(owner))]
+    impl Choice for UseAfter {
+        fn exercise(self, l: &dyn Ledger, _t: Counter) -> Update<()> {
+            if self.consume_first { l.exercise(&self.other, Increment)?; }
+            let _ = if self.archive { l.archive::<Counter>(&self.other) }
+                    else { l.fetch::<Counter>(&self.other).map(|_| ()) };
+            Ok(())
+        }
+    }
+
+    /// A fetch and an archive are recorded whether or not the body reads their answer, so a use of
+    /// an archived contract fails the command at Layer 1, whoever archived it.
+    #[test]
+    fn a_recorded_use_of_an_archived_contract_fails_the_command() {
+        let l = MockLedger::new();
+        let a = l.create_as(&[alice()], &Counter { owner: alice(), count: Int::new(0) }).unwrap();
+        for (consume_first, archive) in [(true, false), (true, true), (false, false), (false, true)] {
+            let other = l.create_as(&[alice()], &Counter { owner: alice(), count: Int::new(0) }).unwrap();
+            if !consume_first { l.exercise_as(&[alice()], &other, Increment).unwrap(); }
+            let err = l.exercise_as(&[alice()], &a, UseAfter { other: other.clone(), consume_first, archive })
+                .unwrap_err();
+            let want = if consume_first { "consumed earlier in this command" } else { "is archived" };
+            assert!(err.contains(want), "{consume_first} {archive}: {err}");
+        }
+    }
+
     /// Fetches `other` as a `Facility` and carries on whatever the fetch answers.
     #[derive(Payload)]
     struct TryFetchFacility { other: ContractId }
