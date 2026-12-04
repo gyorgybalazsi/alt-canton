@@ -617,6 +617,28 @@ impl<O> SubmissionService<O>
 where
     O: Orderer + Send + Sync + 'static,
 {
+    /// One interpretation of the commands, creating under `packages`, this node's vettings
+    /// on one domain, and the domain its inputs route it to.
+    async fn interpret(&self, submitters: &[PartyId], seed: Seed, commands: &[Command],
+        packages: BTreeMap<String, altcanton_model::PackageId>, named: Option<&DomainId>)
+        -> Result<(altcanton_model::transaction::Transaction, DomainId), Status>
+    {
+        // The interpreter awaits: a guest's `fetch` reads the store through
+        // `StoreReader`, and this worker serves other requests while it waits.
+        let reader = Arc::new(StoreReader::new(Arc::new(self.store.clone())));
+        let interp = Interpreter::new(self.components.clone())
+            .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
+            .with_reader(reader)
+            .with_packages(packages);
+        let txn = interp.run_commands(submitters.to_vec(), seed, commands).await.map_err(status_of)?;
+        // Piece 2a: the domain every input sits on is where this request orders.
+        let inputs = crate::request::input_domains(&self.store, &txn)
+            .await
+            .map_err(|e| Status::failed_precondition(format!("{e}")))?;
+        let domain = route_of(&inputs, named, &self.routes)?;
+        Ok((txn, domain))
+    }
+
     /// §8's first four steps: interpret, index, route, decompose. Nothing is
     /// ordered, and the root hash is the one the request will carry.
     async fn prepare(&self, change: crate::dedup::ChangeId,
@@ -624,12 +646,6 @@ where
         named: Option<DomainId>) -> Result<Prepared, Status>
     {
         let act_as = submitters.clone();
-        // The interpreter awaits: a guest's `fetch` reads the store through
-        // `StoreReader`, and this worker serves other requests while it waits.
-        let reader = Arc::new(StoreReader::new(Arc::new(self.store.clone())));
-        let interp = Interpreter::new(self.components.clone())
-            .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
-            .with_reader(reader);
         // The client's seed is mixed in, never trusted: this participant draws its
         // own entropy per request, so a reused or guessable seed still gives fresh,
         // blinded contract ids (`derive_transaction_seed` names Canton's source).
@@ -637,20 +653,78 @@ where
         getrandom::fill(&mut entropy)
             .map_err(|e| Status::unavailable(format!("no randomness for the transaction seed: {e}")))?;
         let seed = altcanton_model::ids::derive_transaction_seed(&seed, &self.id, &entropy);
-        let txn = interp.run_commands(submitters, seed, &commands).await.map_err(status_of)?;
 
+        // Code identity C4(b): a new create runs the build this node vetted last for its
+        // module, on the domain the request orders on, which every recipient reads at the
+        // request's sequence. **The domain follows the inputs, which only interpretation
+        // finds**, so the first pass guesses it (the named domain, or the only one) and a
+        // second runs if the inputs route elsewhere. Inputs run their recorded packages,
+        // so the second pass routes the same way unless a new contract's code chose them.
+        let vetted = |d: &DomainId| self.topologies.snapshot(d).vetted_modules(&self.id, LATEST);
+        let guess = named.clone()
+            .or_else(|| (self.routes.len() == 1).then(|| self.routes.keys().next().expect("one route").clone()));
+        let (txn, domain) = match guess {
+            Some(guess) => {
+                // One pass when the inputs route where the guess said, a second when they
+                // route elsewhere.
+                let mut packages = vetted(&guess);
+                let mut passes = 0;
+                loop {
+                    passes += 1;
+                    let (txn, domain) =
+                        self.interpret(&submitters, seed, &commands, packages.clone(), named.as_ref()).await?;
+                    let resolved = vetted(&domain);
+                    if resolved == packages { break (txn, domain); }
+                    if passes == 2 {
+                        return Err(Status::failed_precondition(format!(
+                            "the request's inputs route it to {domain} only under another domain's \
+                             vettings; name the domain")));
+                    }
+                    packages = resolved;
+                }
+            }
+            // **Several domains and none named: try each domain's vettings**, and keep the
+            // first interpretation whose inputs route to that same domain. A first pass under
+            // the configured components cannot serve, because a module with several builds
+            // loaded has no configured build (found by independent review).
+            None => {
+                let mut found = None;
+                let mut last = None;
+                for d in self.routes.keys() {
+                    match self.interpret(&submitters, seed, &commands, vetted(d), named.as_ref()).await {
+                        Ok((txn, domain)) if &domain == d => { found = Some((txn, domain)); break; }
+                        Ok(_) => {}
+                        Err(e) => last = Some(e),
+                    }
+                }
+                match (found, last) {
+                    (Some(found), _) => found,
+                    (None, Some(e)) => return Err(e),
+                    (None, None) => return Err(Status::failed_precondition(
+                        "the request's inputs route it under no domain's vettings to that domain; name the domain")),
+                }
+            }
+        };
+        hosted_on(&self.id, &domain, &self.topologies, &act_as)?;
         // §8's third step: build the index this decomposition needs.
         let index = crate::request::contract_index(&self.store, &txn)
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
-        // Piece 2a: the domain every input sits on is where this request orders.
-        let inputs = crate::request::input_domains(&self.store, &txn)
-            .await
-            .map_err(|e| Status::failed_precondition(format!("{e}")))?;
-        let domain = route_of(&inputs, named.as_ref(), &self.routes)?;
-        hosted_on(&self.id, &domain, &self.topologies, &act_as)?;
         let views = altcanton_validation::decompose(&txn, &index)
             .map_err(|e| Status::failed_precondition(format!("cannot decompose: {e}")))?;
+        // Code identity C5: the check every recipient runs, here before ordering, as
+        // Canton's submitter refuses with `PackageNotVettedByRecipients`. At this node's
+        // applied head, so a vetting ordered since can still change the recipients' answer.
+        let topology = self.topologies.snapshot(&domain);
+        for top in &views {
+            for v in crate::confirm::views_in_order(top) {
+                let sub = v.subtree()
+                    .map_err(|e| Status::internal(format!("a view this node decomposed does not reassemble: {e:?}")))?;
+                altcanton_validation::check_view_vetting(v, &sub, &topology, LATEST)
+                    .map_err(|r| Status::failed_precondition(format!("not every recipient will run this code: {}",
+                        r.detail)))?;
+            }
+        }
         // Piece 4, N6: one nullifier per contract the transaction consumes, so
         // the ordering authority refuses a second request on the same contract.
         let nullifiers = crate::request::consumed_nullifiers(&self.store, &txn, &domain)

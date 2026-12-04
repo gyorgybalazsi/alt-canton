@@ -58,6 +58,8 @@ tokio = { workspace = true, features = ["io-util"] }
 # receipt then fails before the program runs. The rest are the majors `litesvm` 0.16.0 itself uses.
 litesvm = { version = "=0.16.0", features = ["precompiles"] }
 solana-account = "4.3.0"
+# The ledger time design's L1 tests set the cluster's clock, the sysvar `litesvm` 0.16.0 reads.
+solana-clock = "3.1.1"
 # The validator harness lives behind the `testing` feature, so that a normal build of this
 # crate carries no test-only code. A package may dev-depend on itself, which is how the feature
 # reaches this crate's own integration tests without a flag on every command line. Measured
