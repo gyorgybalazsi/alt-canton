@@ -52,7 +52,7 @@ just topology <synchronizer-url> add hosting alice p1 --sign p1.json
 just topology <synchronizer-url> add vet p1 counter <bundle-dir> --sign p1.json
 ```
 
-Each `--sign` is a keypair file for one consenting key. A plain name like `alice` is completed to `name::fingerprint` from the key that creates the party. A hosting may list several hosts, `p1:confirm,p2:confirm,p3:observe --threshold 2`. `vet` rebuilds a source bundle (`altcanton-bundle pack` writes one) and orders the vetting only if the rebuild succeeds; it also takes a package's hex id or `.wasm` file and a source id. `add ledger-time-tolerance <seconds>` sets the domain parameters with the default reconciliation interval, and `add domain-parameters <tolerance-seconds> <interval-seconds>` sets both; an interval of 0 is refused. Every demo starts each domain with no participants and prints each topology transaction as it assembles the network.
+Each `--sign` is a keypair file for one consenting key. A plain name like `alice` is completed to `name::fingerprint` from the key that creates the party. A hosting may list several hosts, `p1:confirm,p2:confirm,p3:observe --threshold 2`. `vet` rebuilds a source bundle (`altcanton-bundle pack` writes one) and orders the vetting only if the rebuild succeeds; it also takes a package's hex id or `.wasm` file and a source id. `add domain-parameters <tolerance-seconds> <interval-seconds>` sets the domain parameters, both at once, since a replace sets every one of them; an interval of 0 is refused. Every demo starts each domain with no participants and prints each topology transaction as it assembles the network.
 
 ## Compared with Canton
 

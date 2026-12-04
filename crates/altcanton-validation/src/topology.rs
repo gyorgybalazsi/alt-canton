@@ -349,6 +349,9 @@ mod tests {
             mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: micros,
                 reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS }, ..base.clone() };
         assert_ne!(signing_hash(&d, &params(1)), signing_hash(&d, &params(2)));
+        let interval = |secs| TopologyTransaction { mapping: Mapping::DomainParameters {
+            ledger_time_tolerance_micros: 1, reconciliation_interval_secs: secs }, ..base.clone() };
+        assert_ne!(signing_hash(&d, &interval(1)), signing_hash(&d, &interval(2)));
         let pk = |key| TopologyTransaction { mapping: Mapping::PartyKey { party: p("bob"), key }, ..base.clone() };
         assert_ne!(signing_hash(&d, &pk([1; 32])), signing_hash(&d, &pk([2; 32])));
         let vet = |participant: &str, module: &str, b, s| TopologyTransaction { mapping: Mapping::VettedPackage {

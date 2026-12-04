@@ -52,7 +52,6 @@ const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove mem
     altcanton-topology <synchronizer-url> add|remove party-key <party> <base58-key> [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> [--sign <keypair>]...\n       \
-    altcanton-topology <synchronizer-url> add|remove ledger-time-tolerance <seconds>\n       \
     altcanton-topology <synchronizer-url> add|remove domain-parameters <tolerance-seconds> <reconciliation-interval-seconds>\n\n\
     A ledger time tolerance must cover how far a domain's record time trails the time its\n\
     participants read: on Solana a finalized block time trails the cluster by seconds, and\n\
@@ -149,11 +148,14 @@ fn parse(args: &[String]) -> Result<(String, Op, Target, Vec<PathBuf>), String> 
         ["vet", participant, module, p, s] => Mapping::VettedPackage { participant: participant.to_string(),
             module: module.to_string(), package: package(p)?,
             source: SourceId::from_hex(s).ok_or_else(|| format!("source: {s} is not 64 hex digits"))? },
-        ["ledger-time-tolerance", secs] => Mapping::DomainParameters { ledger_time_tolerance_micros: tolerance(secs)?,
-            reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS },
-        // The ACS commitments design, A1. One `DomainParameters` holds both, so this form sets both.
+        // One `DomainParameters` holds every parameter and a replace sets them all, so a form naming
+        // one would reset the others, and its `remove` would not match the active mapping. Only the
+        // form naming both remains (the ACS commitments design, A1).
+        ["ledger-time-tolerance", ..] =>
+            return Err(format!("ledger-time-tolerance: use domain-parameters <tolerance-seconds> <interval-seconds>, which sets both\n{USAGE}")),
         ["domain-parameters", tol, ivl] => Mapping::DomainParameters { ledger_time_tolerance_micros: tolerance(tol)?,
-            reconciliation_interval_secs: ivl.parse::<u64>().ok().filter(|s| *s > 0)
+            reconciliation_interval_secs: ivl.parse::<u64>().ok()
+                .filter(|s| (1..=altcanton_model::topology::MAX_RECONCILIATION_INTERVAL_SECS).contains(s))
                 .ok_or_else(|| format!("domain-parameters: the reconciliation interval is not a positive whole number of seconds: {ivl}"))? },
         _ => return Err(USAGE.into()),
     };
@@ -163,7 +165,7 @@ fn parse(args: &[String]) -> Result<(String, Op, Target, Vec<PathBuf>), String> 
 /// A ledger time tolerance in whole seconds, as microseconds.
 fn tolerance(secs: &str) -> Result<i64, String> {
     secs.parse::<i64>().ok().and_then(|s| s.checked_mul(1_000_000))
-        .ok_or_else(|| format!("ledger-time-tolerance: not a whole number of seconds: {secs}"))
+        .ok_or_else(|| format!("domain-parameters: the tolerance is not a whole number of seconds: {secs}"))
 }
 
 /// O2: rebuild a bundle under the pinned recipe, check it serves `module`, and refuse a package
@@ -369,12 +371,12 @@ mod tests {
 
     #[test]
     fn the_ledger_time_tolerance_is_given_in_seconds() {
-        let (_, op, mapping, _) = parse(&args("http://x add ledger-time-tolerance 45")).unwrap();
+        let (_, op, _, _) = parse(&args("http://x add domain-parameters 45 60")).unwrap();
         assert_eq!(op, Op::Replace);
-        assert_eq!(mapping, Target::Ready(Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000,
-            reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS }));
-        assert!(parse(&args("http://x add ledger-time-tolerance 1.5")).unwrap_err().contains("whole number"));
-        assert!(parse(&args(&format!("http://x add ledger-time-tolerance {}", i64::MAX))).is_err());
+        assert!(parse(&args("http://x add domain-parameters 1.5 60")).unwrap_err().contains("whole number"));
+        assert!(parse(&args(&format!("http://x add domain-parameters {} 60", i64::MAX))).is_err());
+        // The one-parameter form is gone: it reset the interval, and its remove never matched.
+        assert!(parse(&args("http://x add ledger-time-tolerance 45")).unwrap_err().contains("domain-parameters"));
     }
 
     #[test]
@@ -383,6 +385,8 @@ mod tests {
         assert_eq!(mapping, Target::Ready(Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000,
             reconciliation_interval_secs: 5 }));
         assert!(parse(&args("http://x add domain-parameters 45 0")).unwrap_err().contains("positive"));
+        let too_long = altcanton_model::topology::MAX_RECONCILIATION_INTERVAL_SECS + 1;
+        assert!(parse(&args(&format!("http://x add domain-parameters 45 {too_long}"))).unwrap_err().contains("positive"));
     }
 
     #[test]

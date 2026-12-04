@@ -16,16 +16,20 @@
 //! - [`party_deltas`], from `community/participant/src/main/scala/com/digitalasset/canton/participant/digest/DigestOps.scala`,
 //!   `partyDeltasForSingleContractChange`, `singleDigestByteArray` and
 //!   `orderedPartyPair`;
-//! - [`Digests`], from the same file's `computeDeltas`, and
-//!   `participant/commitment/SequentialDigestAccumulator.scala`,
-//!   `handleTopologyChange`; the local case of a hosting change is
+//! - [`Digests`], from the same file's `computeDeltas`, and the default
+//!   accumulator, `participant/commitment/InMemoryDigestAccumulator.scala`:
+//!   its `PartyHostingChange` case (lines 401-420), which skips an empty party
+//!   digest, and `snapshotForUpdate` (line 868), which turns an empty digest
+//!   into none, so an emptied digest is not sent; the local case of a hosting
+//!   change is
 //!   `participant/commitment/RunningDigestProcessor.scala`,
 //!   `determineClassificationForLocalTopologyChange`;
 //! - [`ContractEvent`], from `participant/event/AcsChangeListener.scala`, whose
 //!   comment says an unassignment with counter `c` cancels an activation at
 //!   `c - 1`;
 //! - [`Digests::checkpoint`], from `participant/commitment/AcsCommitmentSender.scala`,
-//!   `commitmentFromDigest` and `makeInternalDigests`;
+//!   `commitmentFromDigest`, and `makeInternalDigests`, which sends no
+//!   commitment for a digest the accumulator reported as none;
 //! - [`match_commitment`], from `participant/commitment/ReceivedAcsCommitmentMatcher.scala`,
 //!   `matchPeriod`;
 //! - [`check_received`], from `participant/commitment/ReceivedAcsCommitmentValidator.scala`,
@@ -372,8 +376,14 @@ impl Digests {
     }
 
     /// The commitments owed at checkpoint `e`, the previous checkpoint being
-    /// `e_prev` (A2): one per counter-participant whose digest is not empty,
-    /// as Canton's `makeInternalDigests` drops empty ones.
+    /// `e_prev` (A2): one per counter-participant whose digest is not empty.
+    /// Canton's default accumulator reports an empty digest as none, and
+    /// `makeInternalDigests` sends nothing for it.
+    ///
+    /// **Named accept, as in Canton's default path:** a fork that empties one
+    /// side's digest (Q missed an archive P applied) makes P send nothing, so
+    /// Q's commitment reaches P as unexpected and Q's periods stay outstanding,
+    /// with no mismatch alarm on either side.
     pub fn checkpoint(&self, e_prev: Option<i64>, e: i64) -> Vec<Owed> {
         self.participants.iter()
             .filter(|(_, t)| !t.digest.is_empty())
@@ -409,7 +419,8 @@ pub struct ActiveContract {
 }
 
 /// A1 and A2: the checkpoint to close before applying a message stamped
-/// `next`, if any. It is the largest grid point strictly below `next`, so a
+/// `next`, if any. `interval_secs` is the interval in force at the grid point,
+/// which the caller reads from the topology at the last applied sequence. It is the largest grid point strictly below `next`, so a
 /// message stamped exactly on a grid point belongs to that point's
 /// checkpoint, and it is closed only when it lies past the previous one,
 /// `prev`. The grid is spaced `interval_secs` from the Unix epoch.
@@ -418,7 +429,7 @@ pub fn checkpoint_before(prev: Option<i64>, next: i64, interval_secs: u64) -> Op
     if iv <= 0 {
         return None;
     }
-    let e = (next - 1).div_euclid(iv) * iv;
+    let e = next.saturating_sub(1).div_euclid(iv) * iv;
     match prev {
         Some(p) if e <= p => None,
         _ => Some(e),
@@ -473,7 +484,9 @@ pub struct MatchOutcome {
     /// The outstanding parts that became mismatched, each with this
     /// participant's digest, for the alarm.
     pub mismatched: Vec<Period>,
-    /// Whether the commitment overlapped no outstanding or mismatched period.
+    /// Whether the commitment overlapped no outstanding or mismatched period. A
+    /// commitment resent after a restart overlaps only matched periods, so it
+    /// reads as unexpected too, which is noise rather than an error.
     /// Canton leaves this case open (`ReceivedAcsCommitmentMatcher.scala:253`),
     /// so it is only reported.
     pub unexpected: bool,
@@ -730,9 +743,10 @@ mod tests {
         assert_eq!(d, Digests::new());
     }
 
-    /// Sabotage row "drop the counter, or deactivate an unassignment at `c`":
-    /// a create followed by an unassignment carrying counter 1 leaves the
-    /// source domain's digests empty.
+    /// Sabotage row "deactivate an unassignment at `c`": a create followed by
+    /// an unassignment carrying counter 1 leaves the source domain's digests
+    /// empty. Dropping the counter from the element leaves this green, since
+    /// both events then hash one element; the next test catches that.
     #[test]
     fn a_create_then_an_unassignment_empties_the_source_domain() {
         let net = Net::new(&[("a", &["P"]), ("b", &["Q"])]);
@@ -742,7 +756,8 @@ mod tests {
         assert_eq!(d, Digests::new());
     }
 
-    /// The counter is in the element: the contract assigned at 1 hashes
+    /// Sabotage row "drop the counter from H1". The counter is in the element:
+    /// the contract assigned at 1 hashes
     /// differently from the one created at 0, so a target domain that missed
     /// the assignment cannot match by holding the create.
     #[test]
@@ -817,6 +832,28 @@ mod tests {
         assert!(dp.same_digests(&Digests::rebuild(&[k], after.local("P"), after.peers("P"))));
     }
 
+    /// Sabotage row "run the local case before the remote one": `x` moves
+    /// from P to Q. P must move `x`'s digest out of its digest for Q only
+    /// after Q holds it, or P's digest for Q ends one `(x, x)` short.
+    #[test]
+    fn a_party_moving_between_participants_keeps_them_agreeing() {
+        let before = Net::new(&[("x", &["P"]), ("b", &["Q"])]);
+        let after = Net::new(&[("x", &["Q"]), ("b", &["Q"])]);
+        let (mut dp, mut dq) = (Digests::new(), Digests::new());
+        for (me, d) in [("P", &mut dp), ("Q", &mut dq)] {
+            before.apply(d, me, "k1", ContractEvent::Create, &["x", "b"], 10);
+            before.apply(d, me, "k2", ContractEvent::Create, &["x"], 10);
+        }
+        let all = [ActiveContract { contract: cid("k1"), counter: 0, stakeholders: ps(&["x", "b"]) },
+            ActiveContract { contract: cid("k2"), counter: 0, stakeholders: ps(&["x"]) }];
+        let (b, a) = (&before.hosts[&p("x")], &after.hosts[&p("x")]);
+        dp.hosting_change("P", &p("x"), b, a, &all, after.peers("P"), 20);
+        dq.hosting_change("Q", &p("x"), b, a, &all, after.peers("Q"), 20);
+        assert_eq!(digest_for(&dp, "Q"), digest_for(&dq, "P"));
+        assert!(dp.same_digests(&Digests::rebuild(&all, after.local("P"), after.peers("P"))));
+        assert!(dq.same_digests(&Digests::rebuild(&all, after.local("Q"), after.peers("Q"))));
+    }
+
     proptest! {
         /// Section 5's proptest: random contracts over four parties hosted on
         /// three participants, some archived; every pair of participants
@@ -859,15 +896,17 @@ mod tests {
     }
 
     proptest! {
-        /// H4 over multi-host parties: after random contracts, one random
-        /// hosting change (a host removed, or added), folded on every
-        /// participant, leaves every pair agreeing and every participant
-        /// equal to its fresh build under the new hosting.
+        /// H4 over multi-host parties: after random contracts, one party's
+        /// whole host set is replaced by another (a removal, an addition, or a
+        /// move such as `{P}` to `{Q}`, where one participant runs the remote
+        /// case and the local case in one call). Folded on every participant,
+        /// it leaves every pair agreeing and every participant equal to its
+        /// fresh build under the new hosting.
         #[test]
         fn a_hosting_change_keeps_every_pair_agreeing(
             hosting in prop::collection::vec(prop::collection::btree_set(0usize..3, 1..3), 4),
             contracts in prop::collection::vec(prop::collection::btree_set(0usize..4, 1..4), 0..6),
-            which in 0usize..4, host in 0usize..3,
+            which in 0usize..4, new_hosts in prop::collection::btree_set(0usize..3, 0..3),
         ) {
             let names = ["a", "b", "c", "d"];
             let parts = ["P", "Q", "R"];
@@ -875,7 +914,7 @@ mod tests {
                 .map(|(n, hs)| (p(n), hs.iter().map(|i| parts[*i].to_string()).collect())).collect() };
             let before = mk(&hosting);
             let mut changed = hosting.clone();
-            if !changed[which].remove(&host) { changed[which].insert(host); }
+            changed[which] = new_hosts;
             let after = mk(&changed);
             let mut ds: BTreeMap<&str, Digests> = parts.iter().map(|q| (*q, Digests::new())).collect();
             let mut alive = Vec::new();

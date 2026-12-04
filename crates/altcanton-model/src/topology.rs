@@ -120,6 +120,12 @@ pub const DEFAULT_LEDGER_TIME_TOLERANCE_MICROS: i64 = 60_000_000;
 /// .defaultReconciliationInterval`, read 2026-12-04 at `3694e3f`).
 pub const DEFAULT_RECONCILIATION_INTERVAL_SECS: u64 = 60;
 
+/// The longest reconciliation interval the fold accepts: the most whole seconds whose
+/// microseconds fit the `i64` a record time is. A longer one would overflow the grid's
+/// arithmetic and silently close no checkpoint at all. The bound is this repository's
+/// representation, not a Canton rule.
+pub const MAX_RECONCILIATION_INTERVAL_SECS: u64 = (i64::MAX / 1_000_000) as u64;
+
 /// The unique key of a mapping. At most one transaction per key is active.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum MappingKey {
@@ -326,7 +332,7 @@ impl fmt::Display for TopologyRejection {
             MissingSource { package } => write!(f, "package {package} is vetted with no source bundle"),
             BadTolerance { micros } =>
                 write!(f, "a ledger time tolerance of {micros} µs, and it must be positive"),
-            BadReconciliationInterval => write!(f, "a reconciliation interval of 0 s, and it must be positive"),
+            BadReconciliationInterval => write!(f, "a reconciliation interval outside 1 s to {MAX_RECONCILIATION_INTERVAL_SECS} s"),
         }
     }
 }
@@ -933,7 +939,8 @@ impl Topology {
                     if *ledger_time_tolerance_micros <= 0 {
                         return Err(BadTolerance { micros: *ledger_time_tolerance_micros });
                     }
-                    if *reconciliation_interval_secs == 0 {
+                    if *reconciliation_interval_secs == 0
+                        || *reconciliation_interval_secs > MAX_RECONCILIATION_INTERVAL_SECS {
                         return Err(BadReconciliationInterval);
                     }
                 }
@@ -1775,9 +1782,13 @@ mod tests {
         let mut t = ledger();
         assert_eq!(t.reconciliation_interval(0), 60);
         assert_eq!(t.fold(6, interval(1, 0)), Err(TopologyRejection::BadReconciliationInterval));
+        assert_eq!(t.fold(6, interval(1, MAX_RECONCILIATION_INTERVAL_SECS + 1)),
+            Err(TopologyRejection::BadReconciliationInterval));
         t.fold(6, interval(1, 1)).unwrap();
         assert_eq!(t.reconciliation_interval(6), 60);
         assert_eq!(t.reconciliation_interval(7), 1);
+        t.fold(8, interval(2, MAX_RECONCILIATION_INTERVAL_SECS)).unwrap();
+        assert_eq!(t.reconciliation_interval(9), MAX_RECONCILIATION_INTERVAL_SECS);
         assert_eq!(t.ledger_time_tolerance(7), DEFAULT_LEDGER_TIME_TOLERANCE_MICROS);
     }
 
