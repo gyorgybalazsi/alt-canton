@@ -517,7 +517,7 @@ async fn an_unrepresentable_timestamp_is_rejected_rather_than_stopping_the_node(
     }
 }
 
-/// The same timestamp as an item of a list. `scalar_to_value` converts a list's items, so
+/// The same timestamp as an item of a list. the projection converts a list's items, so
 /// before this was checked a peer could halt the node by wrapping the value in a list.
 #[tokio::test]
 async fn an_unrepresentable_timestamp_inside_a_list_is_rejected_rather_than_stopping_the_node() {
@@ -550,42 +550,58 @@ async fn a_representable_timestamp_still_applies() {
     assert_eq!(count_label(&store, "created").await, 1);
 }
 
-/// A peer can nest a list: its payload is canonical bytes, which hold any kind at any
-/// depth, and the store writes only flat ones until stage N3 of the nested payload values
-/// design. Nothing between the wire and the store flattens it.
+/// A peer's canonical bytes can carry any kind at any depth, and each applies: the store
+/// keeps the bytes and a projection. Before stage N3 every kind but the flat ones rejected
+/// here, because the store could not write one, and a store error stops the node.
 #[tokio::test]
-async fn a_nested_list_from_a_peer_does_not_stop_the_node() {
-    let (_c, store) = start().await;
-    let alice = [PartyId("alice".into())];
-    use altcanton_model::value::Value;
-    let nested = Value::List(vec![Value::List(vec![Value::Int64(1)])]);
-    let tx = create_with_payload("cx", "alice", fm!{"xs" => nested});
-    let outcome = apply_sequenced(&store, &dom(), 0, &tx, &alice).await;
-    assert!(matches!(outcome, Ok(ApplyOutcome::Rejected(_))), "got {outcome:?}");
-}
-
-/// Every kind the store cannot hold yet, from a peer, rejects the transaction rather than
-/// reaching the write path, where it would be a store error, and a store error stops the
-/// node. Each is a valid payload the strict decoder accepts.
-#[tokio::test]
-async fn a_kind_the_store_cannot_hold_yet_does_not_stop_the_node() {
+async fn every_kind_from_a_peer_applies_and_reads_back() {
     let (_c, store) = start().await;
     let alice = [PartyId("alice".into())];
     use altcanton_model::value::{Numeric, Value};
-    for (seq, v) in [
+    let kinds = [
         Value::Unit, Value::Numeric(Numeric::new(1, 0).unwrap()), Value::Date(0),
         Value::Party("alice".into()), Value::ContractId("c0".into()), Value::Optional(None),
         Value::TextMap(Default::default()), Value::GenMap(vec![]), Value::Record(Default::default()),
         Value::Variant("A".into(), Box::new(Value::Unit)), Value::Enum("A".into()),
-        Value::List(vec![Value::Unit]),
-    ].into_iter().enumerate() {
-        let tx = create_with_payload("cx", "alice", fm!{"v" => v.clone()});
-        match apply_sequenced(&store, &dom(), seq as u64, &tx, &alice).await {
-            Ok(ApplyOutcome::Rejected(r)) => assert_eq!(r.code, ReasonCode::Payload, "{v:?}"),
-            other => panic!("{v:?} should reject, not error: got {other:?}"),
-        }
-        assert_eq!(count_label(&store, "created").await, 0);
+        Value::List(vec![Value::List(vec![Value::Int64(1)])]),
+    ];
+    for (seq, v) in kinds.into_iter().enumerate() {
+        let cid = format!("cx{seq}");
+        let args = fm!{"v" => v.clone()};
+        let tx = create_with_payload(&cid, "alice", args.clone());
+        let outcome = apply_sequenced(&store, &dom(), seq as u64, &tx, &alice).await;
+        assert!(matches!(outcome, Ok(ApplyOutcome::Applied)), "{v:?}: got {outcome:?}");
+        let row = store.inner.resolve_contract(&ContractId(cid)).await.unwrap().unwrap();
+        assert_eq!(row.arguments, args, "{v:?}");
     }
+}
+
+/// An exercise's argument keeps its canonical bytes too, beside the projection.
+#[tokio::test]
+async fn a_choice_argument_keeps_its_canonical_bytes() {
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    use altcanton_model::value::Value;
+    let arg = fm!{"to" => Value::Party("bob".into()), "note" => Value::Optional(None)};
+    apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &alice).await.unwrap();
+    let tx = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("c0".into()),
+            choice: "Touch".into(),
+            actors: NonEmpty::one(PartyId("alice".into())),
+            choice_observers: vec![],
+            argument: arg.clone(),
+            consuming: false,
+            consequences: vec![],
+        })],
+    };
+    assert!(matches!(apply_sequenced(&store, &dom(), 1, &tx, &alice).await, Ok(ApplyOutcome::Applied)));
+    let mut r = store.inner.db.query("SELECT VALUE choice_argument_canon FROM exercised").await.unwrap();
+    let canon: Vec<surrealdb::types::Value> = r.take(0).unwrap();
+    let [surrealdb::types::Value::Bytes(b)] = canon.as_slice() else { panic!("{canon:?}") };
+    assert_eq!(altcanton_model::FieldMap::decode(b), Ok(arg));
 }
 
 /// The codec rejects an empty field name on the way in, so a peer's transaction cannot
