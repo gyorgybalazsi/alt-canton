@@ -17,7 +17,7 @@
 
 use crate::store::ParticipantStore;
 use altcanton_store::commit::RESERVED_CREATED;
-use altcanton_store::script::{bytes, fieldmap_to_value, int, opt, string, strings, Script};
+use altcanton_store::script::{bytes, fieldmap_canon, fieldmap_to_value, int, opt, string, strings, Script};
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{ContractId, DomainId, PartyId};
 use altcanton_validation::projection::projection_for;
@@ -78,65 +78,29 @@ fn witnessed_creates(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Vec<Contr
 }
 
 /// Payload faults the sender caused: a field that collides with a structural
-/// property, or a value the field map cannot carry. These must reject the
-/// transaction. Left to the write path they would surface as store errors, and
-/// a store error stops the node — so any peer could halt the network with one
-/// badly named field.
+/// property, or a value `value::validate` refuses.
+/// These must reject the transaction. Left to the write path they would surface as
+/// store errors, and a store error stops the node — so any peer could halt the network
+/// with one badly named field.
 fn check_payloads(tx: &Transaction, witnessed: &BTreeSet<usize>) -> Result<(), String> {
     for n in tx.preorder_nodes() {
         if !witnessed.contains(&n.index) { continue; }
-        let (args, prefix) = match n.action {
-            Action::Create(c) => (&c.arguments, ""),
-            Action::Exercise(e) => (&e.argument, "arg."),
+        let (args, what) = match n.action {
+            Action::Create(c) => (&c.arguments, "contract argument"),
+            Action::Exercise(e) => (&e.argument, "choice argument"),
             Action::Fetch(_) => continue,
         };
-        for (k, v) in args.0.iter() {
-            // No field has an empty name. The codec rejects this on the way in, so a
-            // peer's transaction cannot carry one; this keeps the rule with its two
-            // neighbours for a locally-built transaction.
-            if k.is_empty() {
-                return Err("a payload field has an empty name".to_string());
-            }
-            // The **raw** name, not the prefixed key. `altcanton-execution` checks the
-            // raw leaf name, so testing `arg.offset` here would leave the two paths
-            // disagreeing about the same action: rejected when a guest builds it,
-            // accepted when a peer sends it.
+        for k in args.0.keys() {
+            // `altcanton-execution` checks the same list for a guest's payload, so the
+            // two paths agree about the same action: rejected when a guest builds it,
+            // and when a peer sends it.
             if RESERVED_CREATED.contains(&k.as_str()) {
-                return Err(format!("payload field `{k}` collides with a structural property"));
-            }
-            let key = format!("{prefix}{k}");
-            // Same reason as the reserved names: left to the write path an unrepresentable
-            // timestamp is a store error, and a store error stops the node.
-            // A list's items are checked too: `scalar_to_value` converts them, so an
-            // unstorable timestamp inside a list is the same store error.
-            let top = std::slice::from_ref(v);
-            let items = match v {
-                altcanton_model::fieldmap::Scalar::List(items) => items.as_slice(),
-                _ => top,
-            };
-            for item in items {
-                if let altcanton_model::fieldmap::Scalar::Timestamp(t) = item
-                    && !altcanton_store::commit::timestamp_is_storable(*t)
-                {
-                    return Err(format!(
-                        "payload field `{key}` holds timestamp {t}, which is outside the \
-                         range a SurrealDB datetime can hold"
-                    ));
-                }
-            }
-            // A list inside a list is no payload value — the wire refuses one, and the
-            // store refuses to write one — but a peer can send one: `proto_to_scalar`
-            // recurses into `ValueList`. Same reasoning as above — a store error stops
-            // the node, so this rejects the transaction instead.
-            if let altcanton_model::fieldmap::Scalar::List(items) = v
-                && items.iter().any(|i| matches!(i, altcanton_model::fieldmap::Scalar::List(_)))
-            {
-                return Err(format!(
-                    "payload field `{key}` holds a nested list, which is not a payload \
-                     value"
-                ));
+                return Err(format!("{what} field `{k}` collides with a structural property"));
             }
         }
+        // The codec's strict decoder already ran these rules on a peer's bytes. This
+        // keeps them for a locally-built transaction.
+        args.validate().map_err(|e| format!("{what} refused: {e}"))?;
     }
     Ok(())
 }
@@ -545,22 +509,25 @@ async fn write_projection(
                 let package = sc.bind(string(c.package.to_hex()));
                 let module = sc.bind(string(c.code_ref.module.clone()));
                 let name = sc.bind(string(c.code_ref.name.clone()));
+                let canon = sc.bind(fieldmap_canon(&c.arguments)?);
                 let args = sc.bind(payload(&c.arguments)?);
                 let v = sc.let_var(format!("type::record('created', {cid})"));
                 sc.stmt(format!(
                     "CREATE {v} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
-                     template_name: {name}, domain: {d}, offset: {off}, arguments: {args} }} RETURN NONE"));
+                     template_name: {name}, domain: {d}, offset: {off}, create_arguments: {args}, \
+                     create_arguments_canon: {canon} }} RETURN NONE"));
                 wire_parties(&mut sc, &v, "signatory", &c.signatories);
                 wire_parties(&mut sc, &v, "observer", &c.observers);
                 v
             }
             Action::Exercise(e) => {
                 let ch = sc.bind(string(e.choice.clone()));
+                let canon = sc.bind(fieldmap_canon(&e.argument)?);
                 let arg = sc.bind(payload(&e.argument)?);
                 let v = sc.let_var(format!("type::record('exercised', [{d}, {off}, {i}])"));
                 sc.stmt(format!(
                     "CREATE {v} CONTENT {{ choice_name: {ch}, domain: {d}, offset: {off}, \
-                     argument: {arg} }} RETURN NONE"));
+                     choice_argument: {arg}, choice_argument_canon: {canon} }} RETURN NONE"));
                 wire_parties(&mut sc, &v, "acted", &e.actors);
                 wire_parties(&mut sc, &v, "choice_observer", &e.choice_observers);
                 link_target_if_held(&mut sc, &v, &e.target, e.consuming, snapshot, &created_here)?;

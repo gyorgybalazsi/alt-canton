@@ -31,12 +31,12 @@ pub struct InMemoryContracts {
 
 impl InMemoryContracts {
     pub fn new() -> Self { Self::default() }
-    /// Insert an active contract. `args` is the create arguments. The package is all
-    /// zeros: a contract inserted here names no build, and nothing reads it back yet.
-    pub fn insert(&mut self, id: &str, code_ref: CodeRef, args: FieldMap,
-        signatories: &[&str], observers: &[&str]) {
+    /// Insert an active contract, created by the build `package`. `args` is the create
+    /// arguments. An exercise of it runs that build, so it must be one the registry holds.
+    pub fn insert(&mut self, package: altcanton_model::PackageId, id: &str, code_ref: CodeRef,
+        args: FieldMap, signatories: &[&str], observers: &[&str]) {
         self.map.insert(id.to_string(), ResolvedContract {
-            package: altcanton_model::PackageId([0; 32]),
+            package,
             code_ref,
             arguments: args,
             signatories: signatories.iter().map(|s| PartyId(s.to_string())).collect(),
@@ -119,7 +119,7 @@ mod tests {
     fn resolve_and_contract_info_agree() { pollster::block_on(resolve_and_contract_info_agree_body()) }
     async fn resolve_and_contract_info_agree_body() {
         let mut c = InMemoryContracts::new();
-        c.insert("0#0", CodeRef::new("counter", "Counter"), fm!{"n" => 3i64}, &["alice"], &[]);
+        c.insert(altcanton_model::PackageId([0; 32]), "0#0", CodeRef::new("counter", "Counter"), fm!{"n" => 3i64}, &["alice"], &[]);
         let r = c.resolve(&ContractId("0#0".into())).await.unwrap();
         assert_eq!(r.code_ref, CodeRef::new("counter", "Counter"));
         assert!(r.active);
@@ -143,7 +143,7 @@ mod tests {
     fn layered_propagates_a_backend_error_without_falling_back() { pollster::block_on(layered_body()) }
     async fn layered_body() {
         let mut back = InMemoryContracts::new();
-        back.insert("0#0", CodeRef::new("counter", "Counter"), fm!{"n" => 1i64}, &["alice"], &[]);
+        back.insert(altcanton_model::PackageId([0; 32]), "0#0", CodeRef::new("counter", "Counter"), fm!{"n" => 1i64}, &["alice"], &[]);
         let layered = Layered {
             front: std::sync::Arc::new(FailingReader),
             back: std::sync::Arc::new(back),

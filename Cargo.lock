@@ -241,6 +241,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
+name = "altcanton-bundle"
+version = "0.1.0"
+dependencies = [
+ "altcanton-execution",
+ "altcanton-model",
+ "anyhow",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "altcanton-chain"
 version = "0.1.0"
 dependencies = [
@@ -258,6 +269,7 @@ dependencies = [
  "solana-account 4.3.2",
  "solana-address 2.6.1",
  "solana-client",
+ "solana-clock",
  "solana-commitment-config",
  "solana-ed25519-program",
  "solana-instruction",
@@ -300,6 +312,7 @@ name = "altcanton-execution"
 version = "0.0.0"
 dependencies = [
  "altcanton-contract",
+ "altcanton-execution",
  "altcanton-ledger",
  "altcanton-model",
  "altcanton-store",
@@ -336,6 +349,7 @@ name = "altcanton-model"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
+ "chrono",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -356,7 +370,9 @@ dependencies = [
  "altcanton-validation",
  "altcanton-view",
  "anyhow",
+ "async-trait",
  "disclosure-lib",
+ "futures-util",
  "getrandom 0.3.4",
  "serde_json",
  "solana-address 2.6.1",
@@ -392,6 +408,7 @@ dependencies = [
  "altcanton-store",
  "altcanton-validation",
  "chrono",
+ "serde_json",
  "surrealdb",
  "tokio",
 ]
@@ -400,6 +417,7 @@ dependencies = [
 name = "altcanton-sync"
 version = "0.1.0"
 dependencies = [
+ "altcanton-bundle",
  "altcanton-chain",
  "altcanton-model",
  "altcanton-participant",
@@ -408,6 +426,8 @@ dependencies = [
  "prost",
  "serde_json",
  "solana-address 2.6.1",
+ "solana-client",
+ "solana-commitment-config",
  "solana-keypair",
  "solana-signer",
  "thiserror 2.0.21",

@@ -62,7 +62,7 @@ fn views() -> Vec<View> {
     }]
 }
 
-fn tree() -> InformeeTree { informee_tree(&views(), &[p("alice")]) }
+fn tree() -> InformeeTree { informee_tree(&views(), &[p("alice")], LT) }
 
 fn topo() -> Topology {
     Topology::from_pairs([
@@ -144,7 +144,10 @@ fn a_batch_that_rejects_then_approves_counts_only_the_rejection() {
         (p("alice"), "participant-a".to_string()),
         (p("bob"), "participant-a".to_string()),
     ]);
-    let mut a = agg(&t);
+    // Started under the same map: piece 6 fixes each party's confirming hosts
+    // at the request's sequence, when the aggregation starts.
+    let mut a = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &t,
+        &one_host, 10, 5, 1_000, 500);
     let batch = ConfirmationResponse { signature: [6; 64],
         sender: "participant-a".into(), root_hash: root,
         views: vec![
@@ -293,7 +296,7 @@ fn a_party_the_sender_does_not_host_is_reported_even_when_the_entry_counts() {
     // Both parties confirm the root view, so one sender can name both on it.
     roots[0].informees.push(Informee { party: p("bob"), role: Role::Confirming });
     roots[0].threshold = 2;
-    let t = informee_tree(&roots, &[p("alice")]);
+    let t = informee_tree(&roots, &[p("alice")], LT);
     let (root, v0, v1) = (t.root_hash, t.views[0].view_hash, t.views[1].view_hash);
     let mut a = agg(&t);
 
@@ -390,7 +393,7 @@ fn the_aggregator_keeps_the_requests_own_sequence() {
 /// root hash, with zero confirmations behind it.
 #[test]
 fn an_aggregator_with_no_views_never_approves_and_times_out() {
-    let t = informee_tree(&[], &[p("alice")]);
+    let t = informee_tree(&[], &[p("alice")], LT);
     let mut a = agg(&t);
     let ignored = respond(&mut a, &ConfirmationResponse { signature: [6; 64],
         sender: "participant-a".into(), root_hash: t.root_hash, views: vec![],
@@ -494,7 +497,7 @@ fn three_party_topo() -> Topology {
 fn the_mediators_recipient_map_is_the_submitters_own_addressing() {
     let views = three_level_views();
     let submitters = [p("alice")];
-    let t = informee_tree(&views, &submitters);
+    let t = informee_tree(&views, &submitters, LT);
     let topo = three_party_topo();
     let a = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &t, &topo, 10, 5, 1_000, 500);
 
@@ -514,7 +517,7 @@ fn the_mediators_recipient_map_is_the_submitters_own_addressing() {
                 }
             }
         }
-        let env = envelope_for(&views, &submitters, &parties);
+        let env = envelope_for(&views, &submitters, LT, &parties);
         let mut expected = BTreeSet::new();
         for top in &env.tops {
             for v in views_in_order(&top.view) {
@@ -536,3 +539,7 @@ fn the_mediators_recipient_map_is_the_submitters_own_addressing() {
     assert_eq!(a.recipients().get("participant-b").map(|s| s.len()), Some(1),
         "participant-b is addressed the leaf alone");
 }
+
+/// A ledger time for a request built by hand (the ledger time design, L2). The mediator
+/// checks no time, and a test that runs the recipient tolerance check says so.
+const LT: i64 = 1_764_000_000_000_000;

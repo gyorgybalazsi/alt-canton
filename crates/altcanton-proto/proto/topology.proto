@@ -18,14 +18,31 @@ package altcanton.topology;
 // empty and the fold refuses the transaction for a missing consent.
 message TopologyTransaction { string kind = 1; uint32 op = 2; uint32 serial = 3;
                               oneof mapping { Member member = 4; Hosting hosting = 5;
-                                              PartyKey party_key = 8; }
+                                              PartyKey party_key = 8; VettedPackage vetted_package = 9;
+                                              DomainParameters domain_parameters = 10; }
                               bytes signature = 6; repeated CoSignature co_signatures = 7; }
 // key is 32 bytes. It stays optional on the wire so that a piece 3 transaction
 // without one still decodes, and the fold then refuses it (piece 5, K2).
 message Member  { string id = 1; optional bytes key = 2; }
-message Hosting { string party = 1; string participant = 2; }
+// Piece 6, H1: a party's every host and its confirmation threshold. Field 2,
+// the one-host shape, is retired. permission is 1 observe, 2 confirm, 3 submit,
+// and 0 is refused, so a dropped field fails to decode. A participant named
+// twice is refused rather than merged (H1). threshold 0 and an empty hosts
+// list decode, and the fold refuses them.
+message Hosting { string party = 1; reserved 2; uint32 threshold = 3; repeated HostEntry hosts = 4; }
+message HostEntry { string participant = 1; uint32 permission = 2; }
 // Piece 5, K4 and K6: an external party's own key, 32 bytes.
 message PartyKey { string party = 1; bytes key = 2; }
+// Code identity C5: participant will run package (32 bytes, the SHA-256 of a
+// component) as module, and creates package for module from the next sequence.
+// package and source are 32 bytes each. source is the SHA-256 of the source bundle the
+// package was rebuilt from (the overflow guarantee design, O2); an absent one decodes to no
+// bytes and fails the length check.
+message VettedPackage { string participant = 1; string module = 2; bytes package = 3; bytes source = 4; }
+// The ledger time design, L7: the domain's dynamic parameters, set by its
+// topology key alone. ledger_time_tolerance_micros must be positive, so a dropped
+// field decodes as 0 and the fold refuses it.
+message DomainParameters { int64 ledger_time_tolerance_micros = 1; }
 // key is 32 bytes and signature 64.
 message CoSignature { bytes key = 1; bytes signature = 2; }
 
@@ -50,8 +67,10 @@ service TopologyAdmin {
 }
 // op as in TopologyTransaction: 1 replace, 2 remove.
 message OrderTopologyRequest  { uint32 op = 1;
-                                oneof mapping { Member member = 2; Hosting hosting = 3; PartyKey party_key = 4; }
+                                oneof mapping { Member member = 2; Hosting hosting = 3; PartyKey party_key = 4;
+                                                VettedPackage vetted_package = 7; DomainParameters domain_parameters = 8; }
                                 repeated CoSignature co_signatures = 5; uint32 serial = 6; }
 message OrderTopologyResponse { uint64 sequence = 1; uint32 serial = 2; }
-message PrepareTopologyRequest  { oneof mapping { Member member = 1; Hosting hosting = 2; PartyKey party_key = 3; } }
+message PrepareTopologyRequest  { oneof mapping { Member member = 1; Hosting hosting = 2; PartyKey party_key = 3;
+                                                  VettedPackage vetted_package = 4; DomainParameters domain_parameters = 5; } }
 message PrepareTopologyResponse { uint32 serial = 1; string domain = 2; }

@@ -63,7 +63,7 @@ async fn start_sequencer_on(domain: altcanton_model::DomainId, mediator: Option<
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn_on(domain.clone(), mediator.unwrap_or("mediator"), 1024);
-    let parties = altcanton_validation::testing::keyed(Topology::parse("alice=p1").unwrap());
+    let parties = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=p1").unwrap()));
     if let Some(name) = mediator {
         // Subscribe, then spawn. Delivery is live-only, so a mediator that
         // subscribed inside its own spawned future could miss a tree submitted
@@ -595,6 +595,10 @@ async fn a_consume_of_a_contract_another_request_holds_is_refused_as_a_conflict(
 struct Undeclaring(altcanton_proto::SequencerClient<tonic::transport::Channel>);
 
 impl altcanton_chain::Orderer for Undeclaring {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     fn order(&self, mut item: altcanton_chain::OrderItem)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
@@ -630,6 +634,59 @@ async fn a_consume_ordered_without_its_nullifier_is_rejected_by_the_holder() {
     let resp = client.submit_commands(req(2, exercise_increment(&id))).await.unwrap().into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Rejected as i32);
     assert!(resp.reason.contains("undeclared_consumption"), "{}", resp.reason);
+}
+
+/// The synchronizer's client, rewriting the holder's record of every contract to name
+/// another package just before it orders a consume. The submitter has already declared
+/// its inputs by then, so the holder's own copy and the declared one now differ.
+#[derive(Clone)]
+struct Rerecording(altcanton_proto::SequencerClient<tonic::transport::Channel>, altcanton_store::SurrealStore);
+
+impl altcanton_chain::Orderer for Rerecording {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
+    fn order(&self, item: altcanton_chain::OrderItem)
+        -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
+    {
+        let (client, store) = (self.0.clone(), self.1.clone());
+        async move {
+            if !item.nullifiers.is_empty() {
+                altcanton_store::testing::query(&store, &format!("UPDATE created SET package = '{}'",
+                    "08".repeat(32))).await;
+            }
+            altcanton_chain::Orderer::order(&client, item).await
+        }
+    }
+}
+
+/// Issue #71, through the apply loop: the node compares each declared input with its
+/// own store's record, and refuses the view under `input_contract` when they differ.
+/// Without the loop handing the check a reader over its store, the check reads nothing
+/// and the exercise applies.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_input_unlike_the_holders_record_is_rejected_by_the_holder() {
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let responder = client::connect(addr.clone()).await.unwrap();
+    let submitter = Rerecording(client::connect(addr.clone()).await.unwrap(), store.inner.clone());
+    let (mut client, _apply) =
+        start_participant_with(&addr, store, components, responder, submitter, false).await;
+
+    let req = |seed: u8, command| altcanton_proto::participant::SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
+        domain: None, act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command] };
+    let resp = client.submit_commands(req(1, create_counter("alice", 0))).await.unwrap().into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32,
+        "a create consumes nothing, so its order leaves the store alone: {}", resp.reason);
+    let id = active_contract_id(&reader, "counter", "Counter").await;
+
+    let resp = client.submit_commands(req(2, exercise_increment(&id))).await.unwrap().into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Rejected as i32, "{}", resp.reason);
+    assert!(resp.reason.contains("input_contract"), "{}", resp.reason);
 }
 
 /// `Increment` is consuming, so the second command targets an archived contract.
@@ -903,6 +960,7 @@ async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
             v.parties.iter().map(move |p| CountedResponse {
                 view_hash: v.view_hash,
                 party: p.clone(),
+                participant: "p1".into(),
                 approve: true,
             })
         })
@@ -964,6 +1022,10 @@ struct NeverFinal {
 }
 
 impl altcanton_chain::Orderer for NeverFinal {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     fn order(&self, item: altcanton_chain::OrderItem)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
@@ -1094,7 +1156,8 @@ fn delivered(sequence: u64, envelopes: Vec<Envelope>, cursor: &str) -> Delivery 
 /// [`delivered`] stamped with a named domain, as that domain's sequencer stamps it.
 fn delivered_on(domain: &str, sequence: u64, envelopes: Vec<Envelope>, cursor: &str) -> Delivery {
     Delivery { message: SequencedMessage { sequence, sender: "p2".into(), envelopes,
-        domain: domain.into(), nullifiers: vec![], release: None },
+        domain: domain.into(), nullifiers: vec![], release: None,
+            record_time: 0 },
         cursor: Some(cursor.to_string()) }
 }
 
@@ -1169,7 +1232,8 @@ async fn an_error_from_the_stream_stops_the_loop_with_it() {
 fn backlog(cursor: bool) -> Vec<Result<Delivery, tonic::Status>> {
     (0..4 * run::QUEUE as u64).map(|sequence| Ok(Delivery {
         message: SequencedMessage { sequence, sender: "p2".into(), envelopes: vec![],
-            domain: "default".into(), nullifiers: vec![], release: None },
+            domain: "default".into(), nullifiers: vec![], release: None,
+            record_time: 0 },
         cursor: cursor.then(|| format!("sig-{sequence}")),
     })).collect()
 }
@@ -1462,7 +1526,8 @@ async fn a_verdict_under_another_domains_mediator_name_is_not_honoured() {
 
     // B's own mediator approves.
     let counted: Vec<CountedResponse> = response.views.iter().flat_map(|v| {
-        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(), approve: true })
+        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(),
+            participant: "p1".into(), approve: true })
     }).collect();
     let honest = Verdict { signature: [6; 64], root_hash: response.root_hash, approve: true, reason: None, counted,
         reject_view_hash: None };
@@ -1508,12 +1573,12 @@ async fn a_stream_delivering_another_domains_messages_stops_the_node() {
 }
 
 /// **Two domains end to end, through one worker and one submission service**
-/// (piece 2a, Tasks 3 and 6). Each domain is its own sequencer and mediator,
-/// with its own mediator name. A request routes to its inputs' domain, the
-/// answer names that domain, and a request contradicting it is refused before
-/// anything is ordered.
+/// (piece 2a, Tasks 3 and 6, and the router). Each domain is its own sequencer
+/// and mediator, with its own mediator name. The answer names the domain a
+/// request ordered on, and a request naming a domain its input is not on moves
+/// the input there first.
 #[tokio::test(flavor = "multi_thread")]
-async fn two_domains_route_each_request_to_its_inputs_domain() {
+async fn two_domains_route_each_request_and_move_its_inputs() {
     use altcanton_participant::submission::{SubmissionService, SubmitRoute};
     use altcanton_proto::participant::submission_server::SubmissionServer;
     use altcanton_proto::participant::{Outcome, SubmitCommandsRequest};
@@ -1543,8 +1608,8 @@ async fn two_domains_route_each_request_to_its_inputs_domain() {
     // bob sits on p1 on domain-b only, so a request acting for him on domain-a
     // passes the node-wide check and meets the per-domain one.
     let topologies = altcanton_participant::topology::Topologies::from_genesis([
-        (named("domain-a"), altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap())),
-        (named("domain-b"), altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1,bob=p1").unwrap())),
+        (named("domain-a"), altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap()))),
+        (named("domain-b"), altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1,bob=p1").unwrap()))),
     ]);
     let apply = tokio::spawn(run::apply_stream(streams, store, "p1".to_string(), routes, components.clone(), outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
@@ -1585,31 +1650,31 @@ async fn two_domains_route_each_request_to_its_inputs_domain() {
     let resp = client.submit_commands(req(Some("domain-a"), 1, create_counter("alice", 0)))
         .await.unwrap().into_inner();
     assert_eq!((resp.outcome, resp.domain.as_str()), (Outcome::Applied as i32, "domain-a"));
+    assert_eq!(resp.sequence, 0);
     let id = active_contract_id(&reader, "counter", "Counter").await;
 
-    // With two domains, a create that names none has nothing to route by.
-    let err = client.submit_commands(req(None, 2, create_counter("alice", 0))).await.unwrap_err();
-    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
+    // The router (G3): a request naming B while its input sits on A moves the
+    // input to B first, then orders on B, under B's mediator. 2a refused it.
+    let resp = client.submit_commands(req(Some("domain-b"), 3, exercise_increment(&id)))
+        .await.unwrap().into_inner();
+    assert_eq!((resp.outcome, resp.domain.as_str()), (Outcome::Applied as i32, "domain-b"), "{}", resp.reason);
+    assert!(resp.sequence > 0, "the assignment was ordered on B before the exercise");
+    let state = altcanton_view::reassignment_state(&reader, &altcanton_model::ContractId(id.clone()))
+        .await.unwrap();
+    assert_eq!((state.domain, state.counter), (Some(named("domain-b")), 1), "the input moved to B");
 
-    // A request naming B while its input sits on A is refused before ordering.
-    let err = client.submit_commands(req(Some("domain-b"), 3, exercise_increment(&id)))
-        .await.unwrap_err();
-    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-    assert!(err.message().contains("domain-a"), "{err}");
-
-    // With no name, the exercise routes to A, where its input sits, and settles
-    // under A's mediator.
-    let resp = client.submit_commands(req(None, 4, exercise_increment(&id))).await.unwrap().into_inner();
+    // With two domains and no name, a create goes to the best admissible
+    // domain (G4): priorities tie, so the domain id decides. 2a refused it.
+    let resp = client.submit_commands(req(None, 2, create_counter("alice", 0))).await.unwrap().into_inner();
     assert_eq!((resp.outcome, resp.domain.as_str()), (Outcome::Applied as i32, "domain-a"));
 
     // A create on B is recorded on B.
     let resp = client.submit_commands(req(Some("domain-b"), 5, create_counter("alice", 7)))
         .await.unwrap().into_inner();
     assert_eq!((resp.outcome, resp.domain.as_str()), (Outcome::Applied as i32, "domain-b"));
-    assert_eq!(resp.sequence, 0, "B numbers from 0, whatever A has ordered");
     let domains = strings(&reader.inner,
         "SELECT VALUE domain FROM created WHERE array::len(<-consumes) = 0 ORDER BY domain").await;
-    assert_eq!(domains, vec!["domain-a".to_string(), "domain-b".to_string()]);
+    assert_eq!(domains, vec!["domain-a".to_string(), "domain-b".to_string(), "domain-b".to_string()]);
     assert!(!apply.is_finished());
 }
 
@@ -1617,7 +1682,7 @@ async fn two_domains_route_each_request_to_its_inputs_domain() {
 /// the store's own topology history on top, and here there is none.
 fn alice_on_p1(domains: &[&str]) -> altcanton_participant::topology::Topologies {
     altcanton_participant::topology::Topologies::from_genesis(domains.iter().map(|d|
-        (named(d), altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap()))))
+        (named(d), altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap())))))
 }
 
 /// Piece 5-2, check 0 (K10), in the apply loop. Two requests fail it, each for
@@ -1635,7 +1700,7 @@ async fn a_request_failing_check_0_is_refused_before_it_is_interpreted() {
     let (addr, handle) = start_sequencer_without_mediator().await;
     let (_container, store) = start_store().await;
     let mut inbox = handle.subscribe("mediator".to_string()).await;
-    let topo = altcanton_validation::testing::keyed(Topology::parse("alice=p1,bob=p2").unwrap());
+    let topo = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=p1,bob=p2").unwrap()));
     let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), topo.clone())]);
     let mut c = client::connect(addr.clone()).await.unwrap();
     let stream = run::subscribe(&mut c, "p1").await.unwrap().map(|item| item.map(Delivery::from));
@@ -1651,7 +1716,7 @@ async fn a_request_failing_check_0_is_refused_before_it_is_interpreted() {
         let mut tx = a_create(&format!("c{n}"));
         tx.seed = Seed([n; 32]);
         let views = altcanton_validation::decompose(&tx, &altcanton_validation::ContractIndex::new()).unwrap();
-        let (root, envelopes) = altcanton_participant::request::confirmation_request(&views, &tx.submitters,
+        let (root, envelopes) = altcanton_participant::request::confirmation_request(&views, &tx.submitters, altcanton_chain::wall_clock_micros(),
             &topo, u64::MAX, "mediator", &dom(), &member_key(signer)).unwrap();
         handle.submit(sender.to_string(), envelopes).await.unwrap();
         roots.push(root);
@@ -1712,7 +1777,8 @@ async fn a_verdict_or_notice_whose_signature_fails_is_not_applied() {
         vec![Envelope::broadcast(encode_settlement_notice_bytes(&notice))]).await.unwrap();
 
     let counted: Vec<CountedResponse> = response.views.iter().flat_map(|v| {
-        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(), approve: true })
+        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(),
+            participant: "p1".into(), approve: true })
     }).collect();
     let mut honest = Verdict { signature: [0; 64], root_hash: response.root_hash, approve: true, reason: None,
         counted, reject_view_hash: None };
@@ -1725,4 +1791,169 @@ async fn a_verdict_or_notice_whose_signature_fails_is_not_applied() {
         .await.expect("the honest verdict settles it").unwrap().unwrap().into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32,
         "only the topology key's verdict settles the request: {}", resp.reason);
+}
+
+/// Code identity through p1's apply loop: p2 sends a request, as bob, creating a counter
+/// alice owns under `built_with`, and p1 answers it. p1 loads `p1_components`, and the
+/// topology hosts alice on p1 and bob on p2 with the vettings given. Returns p1's code
+/// for the request's one view, `None` for an approval.
+async fn p1_answers_a_create_vetted_as(built_with: &str, p1_components: &[&str], p1_vets: &[&str],
+    p2_vets: &[&str]) -> Option<altcanton_validation::ReasonCode>
+{
+    use altcanton_execution::interp::Interpreter;
+    use altcanton_validation::testing::member_key;
+    let fixture = |name: &str| format!("../altcanton-execution/tests/fixtures/{name}.wasm");
+    let package = |name: &str| altcanton_model::PackageId::of_bytes(&std::fs::read(fixture(name)).unwrap());
+    let (addr, handle) = start_sequencer_without_mediator().await;
+    let (_container, store) = start_store().await;
+    let mut inbox = handle.subscribe("mediator".to_string()).await;
+    let mut topo = altcanton_validation::testing::keyed(Topology::parse("alice=p1,bob=p2").unwrap());
+    for (node, builds) in [("p1", p1_vets), ("p2", p2_vets)] {
+        for b in builds { topo = topo.with_vetting(node, "counter", package(b), altcanton_execution::testing::fixture_source("counter")); }
+    }
+    let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), topo.clone())]);
+    let mut c = client::connect(addr.clone()).await.unwrap();
+    let stream = run::subscribe(&mut c, "p1").await.unwrap().map(|item| item.map(Delivery::from));
+    let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
+    let components = p1_components.iter().map(|b| ("counter".to_string(), fixture(b).into())).collect();
+    let _apply = tokio::spawn(run::apply_stream(vec![(dom(), Box::pin(stream) as Boxed)], store,
+        "p1".to_string(),
+        run::default_route("mediator".to_string(), c.clone(), altcanton_validation::testing::topology_public(),
+            altcanton_validation::testing::signer("p1")),
+        components, outcomes, altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT, topologies));
+
+    // p2's submitter, interpreting under its own vetting of `built_with`. The interpreter
+    // checks authorization as it goes (design 2026-12-04 A1), so it refuses bob's create of
+    // alice's counter. The test builds it under alice and then names bob as the submitter,
+    // which is the request a submitter that skips the check would send. No seed or contract
+    // id depends on the submitters, so the tree is the one bob's interpreter would build.
+    let p2 = Interpreter::new(vec![("counter".into(), fixture(built_with).into())]).unwrap()
+        .with_packages([("counter".to_string(), package(built_with))].into());
+    let mut tx = p2.run_create_command(vec![PartyId("alice".into())], Seed([21; 32]), &CodeRef::new("counter", "Counter"),
+        fm!{"owner" => "alice", "count" => 0i64}).await.unwrap();
+    tx.submitters = vec![PartyId("bob".into())];
+    let views = altcanton_validation::decompose(&tx, &altcanton_validation::ContractIndex::new()).unwrap();
+    let (root, envelopes) = altcanton_participant::request::confirmation_request(&views, &tx.submitters, altcanton_chain::wall_clock_micros(),
+        &topo, u64::MAX, "mediator", &dom(), &member_key("p2")).unwrap();
+    handle.submit("p2".to_string(), envelopes).await.unwrap();
+    let response = tokio::time::timeout(std::time::Duration::from_secs(60),
+        next_confirmation_response(&mut inbox)).await.expect("p1 answers the request");
+    assert_eq!(response.root_hash, root);
+    assert_eq!(response.views.len(), 1, "{:?}", response.views);
+    response.views[0].reason.as_ref().map(|r| r.code)
+}
+
+/// Code identity C5 in the apply loop: p1 hosts alice, an informee of p2's create, and has
+/// not vetted the counter, so it answers `unvetted_package`. With the vetting in place it
+/// judges the request on what it carries: bob cannot create alice's counter alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_apply_loop_rejects_a_package_its_own_parties_host_never_vetted() {
+    use altcanton_validation::ReasonCode::{RootAuthorization, UnvettedPackage};
+    assert_eq!(p1_answers_a_create_vetted_as("counter", &["counter"], &[], &["counter"]).await,
+        Some(UnvettedPackage));
+    assert_eq!(p1_answers_a_create_vetted_as("counter", &["counter"], &["counter"], &["counter"]).await,
+        Some(RootAuthorization));
+}
+
+/// Code identity C4(b) in the apply loop: p1 loads both builds of the counter and vets both,
+/// the checked one last; p2 vets only the unchecked one and creates under it. p1 re-derives
+/// the create under **p2's** vettings, so it conforms. Resolving through p1's own vettings
+/// would run the checked build, and resolving through none would leave two builds
+/// undecided; either answers `conformance`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_apply_loop_resolves_a_create_through_its_senders_vettings() {
+    use altcanton_validation::ReasonCode::RootAuthorization;
+    assert_eq!(p1_answers_a_create_vetted_as("counter_unchecked", &["counter", "counter_unchecked"],
+        &["counter_unchecked", "counter"], &["counter_unchecked"]).await, Some(RootAuthorization));
+}
+
+/// A gRPC domain whose clock reads the wall clock plus `offsets[n]` at its `n`th read, and
+/// plus the last entry after: a domain's time that jumps between two reads of one request.
+#[derive(Clone)]
+struct JumpingClock {
+    inner: altcanton_proto::SequencerClient<tonic::transport::Channel>,
+    offsets: std::sync::Arc<Vec<i64>>,
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl altcanton_chain::Orderer for JumpingClock {
+    fn order(&self, item: altcanton_chain::OrderItem)
+        -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send {
+        let inner = self.inner.clone();
+        async move { altcanton_chain::Orderer::order(&inner, item).await }
+    }
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        let n = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let offset = *self.offsets.get(n).unwrap_or_else(|| self.offsets.last().expect("an offset"));
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros() + offset))
+    }
+}
+
+/// `probes#Ticker.Stamp` submitted by p1, whose domain clock reads the wall clock plus
+/// `offsets[n]` at its `n`th read: the outcome, the `seq` the stored `Ticker` holds, and the
+/// wall clock before and after the `Stamp`.
+async fn stamp_through(offsets: Vec<i64>) -> (i32, i64, i64, i64) {
+    use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand, ExerciseCommand,
+        Outcome, SubmitCommandsRequest};
+    use altcanton_proto::transaction as tx;
+    let addr = start_sequencer().await;
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let components = vec![("probes".to_string(), "../altcanton-execution/tests/fixtures/probes.wasm".into())];
+    let clock = JumpingClock { inner: client::connect(addr.clone()).await.unwrap(),
+        offsets: std::sync::Arc::new(offsets), reads: Default::default() };
+    let responder = client::connect(addr.clone()).await.unwrap();
+    let (mut client, _apply) = start_participant_with(&addr, store, components, responder, clock, false).await;
+    let field = |k: &str, v: tx::value::V| tx::FieldEntry { key: k.into(), value: Some(tx::Value { v: Some(v) }) };
+    let submit = |seed: u8, command: Command| SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
+        act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command] };
+
+    let ticker = Command { kind: Some(Kind::Create(CreateCommand {
+        code_ref: Some(tx::CodeRef { module: "probes".into(), name: "Ticker".into() }),
+        arguments: Some(Arguments { fields: vec![field("owner", tx::value::V::Str("alice".into())),
+            field("seq", tx::value::V::Int(0))] }) })) };
+    let resp = client.submit_commands(submit(1, ticker)).await.unwrap().into_inner();
+    assert_eq!(resp.outcome, Outcome::Applied as i32, "{resp:?}");
+    let target = active_contract_id(&reader, "probes", "Ticker").await;
+
+    let before = altcanton_chain::wall_clock_micros();
+    // `Timestamp::MAX`: a deadline nothing reaches.
+    let stamp = Command { kind: Some(Kind::Exercise(ExerciseCommand { target, choice: "Stamp".into(),
+        argument: Some(Arguments { fields: vec![field("deadline", tx::value::V::Int(8_210_266_876_799_999_999))] }),
+        code_ref: None })) };
+    let resp = client.submit_commands(submit(2, stamp)).await.unwrap().into_inner();
+    let after = altcanton_chain::wall_clock_micros();
+    let seqs = strings(&reader.inner, "SELECT VALUE <string> create_arguments.seq FROM created \
+        WHERE template_module = 'probes' AND create_arguments.seq != 0").await;
+    let read = seqs.first().map_or(0, |s| s.parse().unwrap());
+    (resp.outcome, read, before, after)
+}
+
+/// The ledger time design, T2, through the whole loop. `probes#Ticker.Stamp` creates a
+/// `Ticker` whose `seq` is the ledger time its body reads. p1 prepares at its domain's time,
+/// and its own apply loop re-runs the body at the time the envelope carries, so the request
+/// is applied only if both runs read one time, and the stored `seq` is that time.
+///
+/// **This is what catches a confirmer that re-runs with no ledger time**: the probe traps
+/// there, check 3 rejects the view as `conformance`, and the request comes back rejected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contract_reads_the_ledger_time_its_submitter_chose() {
+    let (outcome, read, before, after) = stamp_through(vec![0]).await;
+    assert_eq!(outcome, altcanton_proto::participant::Outcome::Applied as i32);
+    assert!((before..=after).contains(&read), "the ledger time {read} is the domain's time, \
+        between {before} and {after}");
+}
+
+/// The domain's clock reads 40 s behind for the `Stamp`'s provisional read and on time for
+/// its settling read, so p1 interprets it twice. The request it orders must be the second
+/// interpretation, under the time it carries: a transaction kept from the first run would
+/// hold a `seq` 40 s behind its ledger time, which no confirmer reproduces.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_settled_at_the_domains_time_carries_the_run_at_that_time() {
+    // The `Ticker`'s create reads twice; the `Stamp`'s provisional read is the third.
+    let (outcome, read, before, after) = stamp_through(vec![0, 0, -40_000_000, 0]).await;
+    assert_eq!(outcome, altcanton_proto::participant::Outcome::Applied as i32);
+    assert!((before..=after).contains(&read), "the ledger time {read} is the settled one, \
+        between {before} and {after}");
 }

@@ -9,32 +9,32 @@
 //! `Payload` on real structs in this crate's own integration-test binary and asserts the round
 //! trip, so a break like that one shows up here.
 
-use altcanton_contract::{ContractId, Leaf, PartyId, Payload, Scalar, Timestamp, ToPayload};
+use altcanton_contract::{ContractId, Int, Leaf, PartyId, Payload, Scalar, Timestamp, ToPayload};
 
 #[derive(Payload, Debug, PartialEq)]
 struct Everything {
     owner: PartyId,
     counterparty: ContractId,
-    amount: i64,
+    amount: Int,
     label: String,
     settled: bool,
     when: Timestamp,
-    tags: Vec<i64>,
+    tags: Vec<Int>,
     memo: Option<String>,
-    history: Option<Vec<i64>>,
+    history: Option<Vec<Int>>,
 }
 
 fn sample() -> Everything {
     Everything {
         owner: PartyId("alice".to_string()),
         counterparty: ContractId("cid:1".to_string()),
-        amount: 42,
+        amount: Int::new(42),
         label: "hello".to_string(),
         settled: true,
-        when: Timestamp(1_700_000_000_000_000),
-        tags: vec![1, 2, 3],
+        when: Timestamp::from_micros(1_700_000_000_000_000),
+        tags: vec![Int::new(1), Int::new(2), Int::new(3)],
         memo: Some("note".to_string()),
-        history: Some(vec![9, 8]),
+        history: Some(vec![Int::new(9), Int::new(8)]),
     }
 }
 
@@ -96,7 +96,7 @@ fn a_unit_struct_emits_no_leaves_and_rebuilds() {
 
 #[derive(Payload, Debug, PartialEq)]
 struct RequiresAmount {
-    amount: i64,
+    amount: Int,
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn a_missing_leaf_for_a_required_field_names_the_field_in_the_error() {
 /// and ignored the rest, so a contract could carry data no template had seen.
 #[test]
 fn a_leaf_naming_no_field_is_rejected_and_named() {
-    let mut leaves = RequiresAmount { amount: 1 }.leaves();
+    let mut leaves = RequiresAmount { amount: Int::new(1) }.leaves();
     leaves.push(Leaf { path: "junk".to_string(), val: Scalar::Text("anything".to_string()) });
     let err = RequiresAmount::from_leaves(&wrap(leaves)).unwrap_err();
     assert!(err.contains("junk"), "the error should name the unknown leaf: {err}");

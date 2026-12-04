@@ -95,16 +95,21 @@ fn a_component_without_an_equals_sign_is_rejected() {
     assert!(err.contains("--component"), "{err}");
 }
 
-/// ComponentRegistry::new rejects a duplicate module id too, but only once the
-/// participant is already connecting. Rejecting here names the flag, not the module.
+/// Code identity C4(b): a node loads every build it vets, so one module may name two
+/// files. The same file twice is still a typo, refused at the flag.
 #[test]
-fn one_package_named_twice_is_rejected() {
+fn one_module_may_name_two_builds_but_not_one_file_twice() {
     let err = parse_err(&[
         "--id", "p1", "--synchronizer", "http://x",
-        "--component", "counter=/a.wasm", "--component", "counter=/b.wasm",
+        "--component", "counter=/a.wasm", "--component", "counter=/a.wasm",
     ]);
-    assert!(err.contains("counter"), "{err}");
+    assert!(err.contains("counter=/a.wasm"), "{err}");
     assert!(err.contains("--component"), "{err}");
+    let ok = ParticipantConfig::parse([
+        "--id", "p1", "--synchronizer", "http://x",
+        "--component", "counter=/a.wasm", "--component", "counter=/b.wasm",
+    ].iter().map(|s| s.to_string())).unwrap();
+    assert_eq!(ok.components.len(), 2);
 }
 
 #[test]
@@ -391,6 +396,23 @@ fn two_domain_blocks_parse_in_order() {
     assert!(cfg.domains[1].topology_key.is_some());
 }
 
+/// **The router's priority is per domain (G2)**, 0 where a block gives none,
+/// and a value that is not an integer is refused naming the flag.
+#[test]
+fn each_domain_block_carries_its_own_priority() {
+    let cfg = ParticipantConfig::parse(args(&[
+        "--id", "p1", "--store-uri", "ws://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm",
+        "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "med-a", "--topology-key", KEY,
+        "--priority", "-2",
+        "--domain", "domain-b", "--synchronizer", "http://b", "--mediator", "med-b", "--topology-key", KEY,
+    ])).unwrap();
+    let got: Vec<i32> = cfg.domains.iter().map(|d| d.priority).collect();
+    assert_eq!(got, vec![-2, 0]);
+    let e = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x", "--priority", "high"]))
+        .unwrap_err();
+    assert!(e.contains("--priority"), "{e}");
+}
+
 /// A node flag may follow a block: it is still the node's own.
 #[test]
 fn a_node_flag_after_a_block_stays_the_nodes() {
@@ -523,4 +545,20 @@ fn the_signing_keypair_takes_the_value_its_flag_carries() {
         "--store-uri", "ws://x", "--component", "c=/a.wasm", "--signing-keypair", "/keys/p1.json"]
         .map(String::from)).unwrap();
     assert_eq!(cfg.signing_keypair, Some(PathBuf::from("/keys/p1.json")));
+}
+
+/// Code identity, part 2. A component configured under another module's name stops the node
+/// at startup, before it connects to anything, rather than on the first delivered envelope.
+/// The synchronizer address is unreachable, so a node that skipped the check would fail
+/// there instead, with another message.
+#[test]
+fn a_component_under_another_modules_name_stops_the_node_at_startup() {
+    let counter = concat!(env!("CARGO_MANIFEST_DIR"), "/../altcanton-execution/tests/fixtures/counter.wasm");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_altcanton-participant"))
+        .args(["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--component", &format!("token={counter}")])
+        .output()
+        .expect("the participant binary runs");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("configured as module token, but the component serves module counter"), "{stderr}");
 }

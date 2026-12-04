@@ -32,16 +32,30 @@ pub trait Template: ToPayload {
     fn signatories(&self) -> Vec<Party>;       // must authorize creation & consumption
     fn observers(&self) -> Vec<Party> { vec![] }   // may see it (default: none)
     fn precond(&self) -> Result<(), String> { Ok(()) }  // must hold on create, else rejected
+    fn agreement(&self) -> Option<String> { None }      // the contract's agreement text (default: none)
 }
 ```
 
 A template is a `#[derive(Payload)]` struct (the contract's fields) plus **pure functions** over those
-fields. `signatories`/`observers`/`precond` receive no `Ledger` — they cannot cause effects, so "who is
+fields. `signatories`/`observers`/`precond`/`agreement` receive no `Ledger` — they cannot cause effects, so "who is
 a signatory" is a deterministic function of the data. This is the authorization metadata Layer 1 trusts.
 `Party` is an alias for `PartyId`, a newtype over `String`, so a party field and a contract-id field are
 different types.
 
-**A field's type is checked at compile time.** A payload field is `bool`, `i64`, `String`, `PartyId`,
+**`agreement` is optional**, after Daml's `agreement` clause: it states in words what the
+signatories agree to by creating the contract. A template that leaves it out answers `None`, which
+is not the same as an empty text. The host evaluates it on every create, after `precond`, so a body
+that panics aborts the create. Nothing records the text: it is a pure function of the contract's
+argument, so it moves no contract id, adds no node property, and any participant holding the
+contract recomputes it with `Interpreter::agreement(package, code_ref, args)`.
+
+```rust
+fn agreement(&self) -> Option<String> {
+    Some(format!("{} holds an IOU for {}", self.owner.0, self.amount))
+}
+```
+
+**A field's type is checked at compile time.** A payload field is `bool`, `Int`, `String`, `PartyId`,
 `ContractId`, `Timestamp`, a `Vec` of those, or an `Option` of those. Anything else — a float, a
 `u64`, a map, a nested record, a `Vec<Vec<T>>` — is a compile error, with a message naming the rule.
 Payloads are flat: a field name is one identifier and carries no dot.
@@ -76,6 +90,9 @@ pub trait Ledger {
     fn fetch(&self, cid: &str) -> Result<Payload, String>;                // read a contract
     fn exercise(&self, cid: &str, choice: &str, arg: &Payload) -> Result<Vec<Leaf>, String>;
     fn log(&self, msg: &str);
+    fn time(&self) -> Timestamp;                                          // the ledger time
+    fn time_before(&self, t: Timestamp) -> bool;                          // ledger time < t
+    // Provided: require_before(deadline) and require_not_before(t), each an Err when it fails.
 }
 ```
 
@@ -107,7 +124,7 @@ aimed at another package's contract.
 altcanton_contract::module!("counter");           // once, at the crate root
 
 #[derive(Payload)]
-pub struct Counter { pub owner: Party, pub count: i64 }
+pub struct Counter { pub owner: Party, pub count: Int }
 
 #[altcanton_contract::template]
 impl Template for Counter {
@@ -169,6 +186,13 @@ Daml's `Update` monad:
 - **All-or-nothing** — return `Err(String)` (or propagate one with `?`) and the *entire* transaction is
   discarded. No partial effects.
 - **Consuming vs. not** — `CONSUMING = true` archives the target when exercised; `false` leaves it active.
+- **Every template has `Archive`** — `guest!` gives each listed template an implicit choice named
+  `Archive`: consuming, controlled by the template's signatories, with no argument, no choice
+  observers and an empty body, as Daml's compiler gives every template one. A client archives with
+  `altcanton_contract::archive_args::<T, _>(…)`, and a body with `ac::archive::<T>(l, &cid)`.
+  Declaring a choice of your own named `Archive` is refused at compile time (`guest!`'s guard 5).
+  A guest that hand-writes its dispatch table, as `adversarial-guests/probes` does, gets no
+  `Archive`.
 - **Describe, don't mutate** — `create`/`exercise`/`fetch` *record* effects into a transaction the host is
   building; the body never writes to storage. The host hands the finished transaction to Layer 1 to
   validate and commit.
@@ -179,7 +203,11 @@ Party roles are computed by the (pure) template/choice functions and recorded on
 trusts them and checks authorization against them:
 
 - **Create** requires the new contract's `signatories`.
-- **Exercise**/**Fetch** requires the choice's `controllers` (the acting parties).
+- **Exercise** requires the choice's `controllers` (the acting parties).
+- **Fetch** requires one stakeholder's authority. Its actors are the parties of the current
+  authorization context who are signatories or observers of the fetched contract, and there must be
+  at least one. A body cannot read a contract none of whose stakeholders gave it authority. This is
+  Canton's `insertFetch` and `authorizeFetch`, adopted on 2026-12-04.
 - A submitted command carries its **submitters** (requesters). A root action is well-authorized iff
   its required authorizers are submitters. A consequence of an exercise is well-authorized iff its
   required authorizers are among **that exercise's** target signatories ∪ actors. Authority goes
@@ -191,13 +219,24 @@ trusts them and checks authorization against them:
 
 `observers`/`choice_observers` widen disclosure (who can see an action) without granting authority.
 
+**The interpreter checks as it goes**, as Canton's does. A create is checked once its signatories
+are known, an exercise once its controllers are known and **before its body runs**, and a fetch
+when it reads. A command without the authority fails there, so a party without it never sees what
+the body's asserts would say. Layer 1 and the confirmation checks still judge the finished
+transaction. `docs/superpowers/specs/2026-12-04-altcanton-daml-lf-authorization-gaps-design.md`
+has the reasons.
+
 ## The guest crate (fixed plumbing you do *not* hand-tune)
 
 A guest is a `no_std` `cdylib` crate built for `wasm32-unknown-unknown` with plain `cargo build`,
 with the toolchain's `wasm-component-ld` as the linker, which links a component directly. It opens
 with `#![cfg_attr(not(test), no_std)]` and `use altcanton_contract::prelude::*;`, which brings in
 `String`, `Vec`, `Box`, `BTreeMap`, `BTreeSet`, `ToString`, `ToOwned`, `format!` and `vec!` from
-`alloc`; `altcanton-contract` supplies the heap and the panic handler. `std` is out of reach, so
+`alloc`; `altcanton-contract` supplies the heap, and `guest!` defines the panic handler, which
+sends the panic's message to the host's `abort` import before it traps, so a rejection reads
+`contract aborted: attempt to add with overflow` or your `panic!` text. A guest that hand-writes its
+exports instead of calling `guest!` calls `altcanton_contract::panic_handler!();` itself, as
+`adversarial-guests/probes` does; without it the guest does not link. `std` is out of reach, so
 `std::time`, `std::thread`, `std::collections::HashMap` and every crate that needs `std` are compile
 errors, and `wit-bindgen` is a dependency with `default-features = false, features = ["macros",
 "realloc"]`. Its `src/bindings.rs` holds one `wit_bindgen::generate!` call, which generates the
@@ -222,9 +261,10 @@ If you already define any of them, you get a duplicate-definition error.
 
 ### Every export can report a fault
 
-All seven exports carry an error channel. The four party-list exports return
-`result<list<string>, string>`, `consuming` returns `result<bool, string>`, and `precond` and
-`exercise-choice` return `result<_, string>` as they always did.
+All eight exports carry an error channel. The four party-list exports return
+`result<list<string>, string>`, `consuming` returns `result<bool, string>`, `agreement` returns
+`result<option<string>, string>`, and `precond` and `exercise-choice` return `result<_, string>` as
+they always did.
 
 The generated table uses that channel on its fall-throughs. A per-template export answers
 `unknown template`, and a per-choice export answers `no choice <name>`. The dispatch helpers use it
@@ -239,6 +279,7 @@ would double it. Write a hand-written table the same way:
 Consuming on counter#Counter failed: no choice Ghost
 Controllers on counter#Counter failed: missing field `other` at line 1 column 17
 Precondition on counter#Nope failed: unknown template
+Agreement on probes#Disagrees failed: this guest will not state an agreement
 ```
 
 The host turns a guest error into a rejection, not a trap. A guest that cannot answer makes a
@@ -258,7 +299,7 @@ Exercise on counter#Counter failed: Consuming on disclosure#Shared failed: no ch
 
 The depth is bounded by `MAX_DEPTH`.
 
-Five guards reject a table that cannot dispatch.
+Six guards reject a table that cannot dispatch, or one that would override the implicit `Archive`.
 
 - **Listing a template from another package** is a compile error. Guard 1 compares every listed
   template's `MODULE` against this crate's `module!` declaration, so the rule holds wherever the
@@ -266,8 +307,12 @@ Five guards reject a table that cannot dispatch.
 - **A choice whose template has no row in `templates:`** is one too, by guard 1b.
 - **A second template with the same `MODULE` and `NAME`** as one already listed, by guard 2, and **a
   second choice with the same template and `NAME`**, by guard 3.
+- **A choice whose template type is not itself listed**, even when a twin with the same key is, by
+  guard 4.
+- **A listed choice named `Archive`** is refused by guard 5, because `guest!` generates that choice
+  for every template and a listed one would override it.
 
-Four of those are `const`-evaluated assertions, and the fifth is the `ListedIn` trait bound described
+Five of those are `const`-evaluated assertions, and guard 4 is the `ListedIn` trait bound described
 above. Each message names the offending type. A dispatch table written by hand gets none of that,
 which is why `adversarial-guests/` writes one on purpose.
 
@@ -276,7 +321,7 @@ because a package with no template exports nothing a host can reach. A missing `
 too: write `choices: []` to say this package declares none, so a forgotten list cannot pass as a
 deliberate one.
 
-**Every rejection `guest!` makes is a test** — the five guards, the two `compile_error!` arms, and
+**Every rejection `guest!` makes is a test** — the six guards, the two `compile_error!` arms, and
 the missing `module!` declaration. `crates/altcanton-contract/tests/ui/` holds one program per case,
 beside the exact error it must produce, and several rejections need more than one case to pin.
 `tests/compile_fail.rs` runs them through `trybuild`. Removing a rejection makes its program compile, and the suite goes red.
@@ -345,7 +390,7 @@ component crate lists them and defines nothing.
 altcanton_contract::module!("token");
 
 #[derive(Payload)]
-pub struct Token { pub issuer: Party, pub owner: Party, pub amount: i64 }
+pub struct Token { pub issuer: Party, pub owner: Party, pub amount: Int }
 #[altcanton_contract::template]
 impl Template for Token { /* … */ }
 ```
@@ -658,6 +703,28 @@ The demo (`crates/altcanton-execution/examples/demo.rs`) registers guests with t
 create/exercise commands, and commits to SurrealDB. See `docs/demo-surrealql.md` for queries to explore
 the resulting graph.
 
+### Time: `Ledger::time` and deadlines
+
+A transaction has one **ledger time**, Canton's: the submitting participant picks it before it
+interprets the commands, binds it into the root hash, and every confirmer re-runs the body at the
+same time, so every body reads the same value. `time()` is Daml's `getTime`; `time_before(t)` is
+Daml 3's `isLedgerTimeLT`, and `require_before` and `require_not_before` are `assertWithinDeadline`
+and `assertDeadlineExceeded`. Prefer `time_before` and the two `require_` forms for a deadline: they
+answer the same today, and a contract written with them keeps working if a later design lets the
+ledger time be chosen inside bounds.
+
+**A deadline is soft by the domain's tolerance.** The ledger time is not the time the transaction
+was ordered (its record time). A confirmer accepts it when it lies within the tolerance of the record
+time, either side, 60 s unless the domain's topology sets another. So a transaction whose body checks
+`require_before(deadline)` can commit up to the tolerance after the deadline by the domain's clock,
+and one checking `require_not_before(t)` up to the tolerance before. Canton behaves the same way.
+A contract that needs a harder edge leaves a margin of the tolerance.
+
+`time()` is an update, as `getTime` is: a signatories, observers, controllers or precondition
+function that calls it traps. `Timestamp` and `Duration` are checked microsecond types: `+` and `-`
+panic past the storable range (about 262,000 years either side of 1970), and the `checked_` forms
+return `None` instead.
+
 ## Testing
 
 Because a body depends only on `&dyn Ledger`, test it natively with a mock — no WASM, no database:
@@ -675,6 +742,8 @@ impl Ledger for MockLedger {
         Err("no exercise".into())
     }
     fn log(&self, _: &str) {}
+    fn time(&self) -> Timestamp { Timestamp::from_micros(1_700_000_000_000_000) }
+    fn time_before(&self, t: Timestamp) -> bool { self.time() < t }
 }
 
 #[test]
@@ -701,10 +770,11 @@ either a compile error or a host rejection.
 
 **Rejected at compile time, by the three sealed payload traits and `#[derive(Payload)]`:**
 
-- **A field must be one of** `bool`, `i64`, `String`, `PartyId`, `ContractId`, `Timestamp`, a `Vec`
-  of those, or an `Option` of those. Everything else names the rule it broke.
+- **A field must be one of** `bool`, `Int`, `String`, `PartyId`, `ContractId`, `Timestamp`, a `Vec`
+  of those, or an `Option` of those. Everything else names the rule it broke. An integer is
+  `Int`, never `i64`: the derive refuses an `i64` field and its note names `Int`.
 - **No floats and no `u64`.** `f64` is not a `PayloadField`, and neither is `u64`: the wire carries
-  `s64`. Amounts must be an `i64` (a scaled integer, cents say) or a decimal **string** (`"12.50"`).
+  `s64`. Amounts must be an `Int` (a scaled integer, cents say) or a decimal **string** (`"12.50"`).
 - **No nested records.** No struct implements the leaf trait, so a field whose type is another
   payload struct does not compile. Payloads are flat.
 - **No maps.** `HashMap<String, _>` is not a payload type, so the "field names are statically known
@@ -733,8 +803,8 @@ pinned by the exact message an author sees.
   both. `crates/altcanton-store/src/commit.rs` holds the one list, and both the boundary and the
   commit read it.
 
-  The rule covers **every** payload, not only a create. A choice argument is stored under an `arg.`
-  prefix and cannot collide today, but that prefix is one writer's detail rather than a guarantee,
+  The rule covers **every** payload, not only a create. A choice argument is stored as its own
+  `choice_argument` object and cannot collide today, but that layout is one writer's detail rather than a guarantee,
   and you should not have to know which payload makes a name legal.
 
   `_lock` is the one to remember. It is not a property any query returns, and before it joined the
@@ -798,10 +868,15 @@ participant holding one subtree re-derive every id inside it.
   model's async builtins, is refused by every participant, whoever compiled it. The host links no
   WASI, so a contract has no clock, randomness, stdio, filesystem or network. A contract has no
   time. A guest built with `std` imports WASI, so it is refused.
-- **Integer overflow traps.** `just build-contracts` builds with `overflow-checks`, so an `i64`
-  overflow fails the transaction, as Daml's `Int` overflow does, instead of wrapping. The setting is
-  the author's build, so it binds honest authors: a contract built without it only wraps its own
-  arithmetic, the same way on every participant.
+- **Integer overflow traps, whatever the build.** A payload integer is `altcanton_contract::Int`
+  (in the prelude), a 64-bit signed integer whose `+ - * / %`, negation and `abs` call `checked_*`
+  in the contract crate's own code and panic on overflow or division by zero. The panic traps and
+  the transaction fails, as Daml's `Int` overflow does. Because the check is in `Int`, not in a
+  build flag, a contract its author built without `overflow-checks` still traps:
+  `tests/overflow.rs` runs `counter_unchecked.wasm`, built exactly that way, to prove it. Write a
+  value as `Int::new(5)` or `5.into()`; `count + 1`, `count < 0` and `amount == 100` work as on
+  `i64`. `Int::get()` hands back an `i64`, and arithmetic on that follows the build's flags again,
+  so keep arithmetic on `Int`. `just build-contracts` still turns `overflow-checks` on for the rest.
 - **A payload carries exactly its type's fields.** The derived decode rejects a leaf the type has
   no field for, so a create or a choice argument with an extra field is rejected, naming it.
 - **Limits are per transaction as well as per call.** Each export call gets at most
@@ -820,7 +895,8 @@ Update this document when any of these change:
 - in `crates/altcanton-contract/src/lib.rs`: the `Template` / `Choice` / `Ledger` trait method sets or
   signatures; the typed helpers (`create` / `fetch` / `exercise`), the client helpers (`create_args`,
   `exercise_args`) or the dispatch helpers (`run_choice`, `tpl_signatories`, `choice_controllers`,
-  `choice_observers_of`, `choice_consuming`, `tpl_observers`, `tpl_precond`, `party_strings`); the
+  `choice_observers_of`, `choice_consuming`, `tpl_observers`, `tpl_precond`, `tpl_agreement`,
+  `party_strings`); the
   `guest!` macro's invocation form, its reserved item names, and its guards (`str_eq`, `count_pair`,
   `count_triple`, `ListedIn`); the `module!` macro; the `payload_bridge!` macro a hand-written guest
   expands; and in `crates/altcanton-contract/src/payload.rs` the value types, the three sealed
@@ -841,7 +917,7 @@ Update this document when any of these change:
 - the guest crate structure (bindings + one `guest!` invocation), the WIT world
   (`crates/altcanton-execution/wit/contract.wit`), or the build/run tasks in `justfile` and `scripts/tasks.nu`;
 - in `crates/altcanton-execution/src/interp.rs`: how the host words a guest rejection, in
-  `party_list_export`, `consuming_of`, `precond` or `run_choice_body`. The message convention is
+  `party_list_export`, `consuming_of`, `precond`, `agreement` or `run_choice_body`. The message convention is
   split between the host and the guest, so a change to either half belongs here;
 - in `crates/altcanton-model/src/fieldmap.rs`: the `Scalar` kinds, the `fm!` builder, the canonical
   encoding (`canonical_bytes` and its per-kind tags), or the `Vec<Leaf>` to `FieldMap` conversion a
@@ -849,8 +925,8 @@ Update this document when any of these change:
 - in `crates/altcanton-execution/src/wire.rs`: the three leaf-name rules, `check_agreement`, or which
   call sites apply them;
 - in `crates/altcanton-model/src/ids.rs`: the `derive_contract_id` inputs/algorithm;
-- in `crates/altcanton-store/src/commit.rs`: the reserved top-level create-field names or the `arg.`
-  choice-argument prefix;
+- in `crates/altcanton-store/src/commit.rs`: the reserved top-level create-field names, or the
+  `create_arguments` and `choice_argument` objects a payload is stored in;
 - either boundary decision in `docs/design/2026-07-11-wasm-boundary-vs-polyglot-canton.md`: the typed
   ABI, or the payload encoding, which
   `docs/superpowers/specs/2026-08-22-altcanton-payload-encoding-design.md` now settles;

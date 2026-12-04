@@ -13,7 +13,7 @@
 //! is not queued for this node. Issue #62 carries the fix, a non-blocking writer,
 //! and covers the sequencer and the submission service for the same reason.
 
-use crate::apply::{refusal, ApplyState};
+use crate::apply::{refusal, ApplyState, Hosted, VoteRule};
 use altcanton_chain::{Delivery, Orderer};
 use altcanton_execution::interp::Interpreter;
 use crate::topology::Topologies;
@@ -332,7 +332,10 @@ where
                 }
                 topologies.mark_seen(domain, msg.sequence);
                 // T7: the parties this node hosts here, as of this sequence.
+                // Piece 6: every one it hosts, and the ones it answers for.
                 let hosted: BTreeSet<PartyId> = topologies.parties_of(domain, &id, msg.sequence);
+                let confirming: BTreeSet<PartyId> =
+                    topologies.confirming_parties_of(domain, &id, msg.sequence);
                 // §7.1 delivers every sequence to every subscriber, carrying
                 // only that subscriber's envelopes. A subscriber addressed
                 // nothing receives an empty list, and the watermark still has
@@ -403,6 +406,15 @@ where
                                         root_hash = %settled.root_hash,
                                         gate = r.code.as_str(), reason = %r.detail,
                                         "discarded a view");
+                                }
+                                // Piece 6, H9: this node rejected these, the
+                                // verdict approved them, and it writes them so
+                                // that it holds what its co-hosts hold.
+                                for r in &settled.overruled {
+                                    tracing::warn!(node = %id, seq = msg.sequence,
+                                        root_hash = %settled.root_hash,
+                                        gate = r.code.as_str(), reason = %r.detail,
+                                        "outvoted; writing a view this node rejected");
                                 }
                                 // Design section 5. The verdict is addressed and
                                 // narrowed per recipient, so a view this node was
@@ -552,7 +564,7 @@ where
                             .await
                             .map_err(|e| format!("[{id}] store error at seq {}: {e:?}", msg.sequence))?;
                         let answered = state.on_reassignment(&id, domain, msg.sequence,
-                            &msg.sender, &topologies.read(), &r, &hosted, &rstate,
+                            &msg.sender, &topologies.read(), &r, &confirming, &rstate,
                             declared.as_deref());
                         tracing::info!(node = %id, seq = msg.sequence,
                             contract = %r.view.contract.contract_id.0,
@@ -585,7 +597,7 @@ where
                         tracing::warn!(node = %id, seq = msg.sequence, sender = %msg.sender,
                             root_hash = %decoded.root_hash, gate = r.code.as_str(), reason = %r.detail,
                             "refused a request");
-                        if let Some(response) = refusal(&id, &decoded, &hosted, &r) {
+                        if let Some(response) = refusal(&id, &decoded, &confirming, &r) {
                             respond(route, domain, &id, msg.sequence, &response);
                         }
                         // Piece 5-3: this node's own request, refused here, records
@@ -611,11 +623,38 @@ where
                     let snapshot = snapshot_for_subtrees(&store, &subtrees)
                         .await
                         .map_err(|e| format!("[{id}] store error at seq {}: {e:?}", msg.sequence))?;
+                    // Code identity C4(b): a create in this request runs the build its
+                    // sender vetted last for the module, as of the request's sequence, so
+                    // this node re-derives the same package the sender recorded.
+                    let topology = topologies.snapshot(domain);
                     let interp = Interpreter::new(components.clone())
-                        .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?;
+                        .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?
+                        .with_packages(topology.vetted_modules(&msg.sender, msg.sequence))
+                        // The ledger time design, L2: every view re-runs at the time the
+                        // submitter chose, which the root hash binds and check 1 verifies.
+                        .with_ledger_time(decoded.ledger_time);
+                    // This node's own copies, for the input check (issue #71). Not
+                    // the interpreter's reader, which reads the view's inputs alone.
+                    let own = altcanton_execution::store_reader::StoreReader::new(
+                        std::sync::Arc::new(store.inner.clone()));
+                    // Piece 6, H10: each confirming party's threshold and hosts at
+                    // this request's sequence, which the verdict audit reads.
+                    let rules = {
+                        let maps = topologies.read();
+                        let topo = maps.get(domain);
+                        decoded.tops.iter()
+                            .flat_map(|t| crate::confirm::views_in_order(&t.view))
+                            .flat_map(|v| v.informees.iter())
+                            .filter(|i| i.role == altcanton_validation::Role::Confirming)
+                            .map(|i| (i.party.clone(), topo.map(|t| VoteRule::of(t, &i.party, msg.sequence))
+                                .unwrap_or_else(|| VoteRule::of(&altcanton_model::Topology::genesis(), &i.party, 0))))
+                            .collect()
+                    };
+                    let hosted = Hosted { all: hosted.clone(), confirming: confirming.clone(), rules };
                     let answered = state
-                        .on_envelope(&id, domain, &decoded, &interp, &hosted, &snapshot,
-                            declared.as_deref())
+                        .on_envelope(&id, domain, &decoded, &interp, &own, &hosted, &snapshot,
+                            declared.as_deref(), Some(crate::confirm::Ordered { topology: &topology,
+                                sequence: msg.sequence, record_time: msg.record_time }))
                         .await
                         .map_err(|e| format!("[{id}] store error at seq {}: {e:?}",
                             msg.sequence))?;

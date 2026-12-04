@@ -49,7 +49,7 @@ mod tests {
     #[test]
     fn the_guest_answers_for_a_template_another_crate_defines() {
         let token = || wit(&payload_of(
-            &Token { issuer: party("acme"), owner: party("alice"), amount: 5 }));
+            &Token { issuer: party("acme"), owner: party("alice"), amount: altcanton_contract::Int::new(5) }));
         assert_eq!(Component::signatories(code("Token"), token()), Ok(vec!["acme".to_string()]));
         assert_eq!(Component::observers(code("Token"), token()), Ok(vec!["alice".to_string()]));
         assert_eq!(Component::consuming(code("Token"), "Transfer".into()), Ok(true));

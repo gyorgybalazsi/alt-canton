@@ -136,6 +136,11 @@ impl SequencerHandle {
 }
 
 impl Orderer for SequencerHandle {
+    /// An in-process gRPC domain: this machine's clock, which its sequencer stamps.
+    fn domain_time(&self) -> impl Future<Output = Result<i64, OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     fn order(&self, item: OrderItem) -> impl Future<Output = Result<u64, OrderError>> + Send {
         // The inherent method, which path resolution finds before this one.
         SequencerHandle::order(self, item)
@@ -153,8 +158,25 @@ fn addressed_to(envelopes: &[Envelope], subscriber: &str) -> Vec<Envelope> {
         .collect()
 }
 
+/// Microseconds since the Unix epoch on this machine's clock. A clock before 1970 reads as 0, and
+/// one past `i64::MAX` microseconds (the year 294,247) as `i64::MAX`.
+fn now_micros() -> i64 {
+    let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(since_epoch.as_micros()).unwrap_or(i64::MAX)
+}
+
+/// The ledger time design's L1: the machine's clock, or one microsecond past the last stamp if
+/// the clock has not moved past it, so every stamp is strictly greater than the one before.
+fn stamp(now: i64, last: i64) -> i64 {
+    now.max(last.saturating_add(1))
+}
+
 async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId, mut locks: OrderLocks) {
     let mut next: u64 = 0;
+    // The ledger time design's L1. The clamp lives as long as `next` does: this sequencer keeps
+    // no state across a restart, so a restart starts a new numbering and a new clamp together.
+    let mut last_record_time: i64 = i64::MIN;
     let mut subs: Vec<Subscriber> = Vec::new();
     while let Some(cmd) = rx.recv().await {
         match cmd {
@@ -178,9 +200,12 @@ async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId, mut locks: Order
                 let release = release.map(|r| r.holder);
                 let sequence = next;
                 next += 1;
+                let record_time = stamp(now_micros(), last_record_time);
+                last_record_time = record_time;
                 tracing::info!(
                     node = SYNCHRONIZER,
                     seq = sequence,
+                    record_time,
                     sender = %sender,
                     envelopes = envelopes.len(),
                     bytes = envelopes.iter().map(|e| e.payload.len()).sum::<usize>(),
@@ -212,6 +237,7 @@ async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId, mut locks: Order
                         domain: domain.as_str().to_string(),
                         nullifiers: nullifiers.clone(),
                         release,
+                        record_time,
                     };
                     match s.tx.try_send(msg) {
                         Ok(()) => true,
@@ -251,5 +277,30 @@ async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId, mut locks: Order
                 let _ = reply.send(Ok(sequence));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stamp;
+
+    #[test]
+    fn a_stamp_follows_the_clock_when_it_moves_forward() {
+        assert_eq!(stamp(1_000, 900), 1_000);
+    }
+
+    /// Two orders in one microsecond, and a clock stepped back, both still get a later stamp.
+    #[test]
+    fn a_stamp_never_repeats_or_goes_backwards() {
+        assert_eq!(stamp(1_000, 1_000), 1_001);
+        assert_eq!(stamp(500, 1_000), 1_001);
+    }
+
+    /// The first stamp starts from `i64::MIN`, and a stamp at `i64::MAX` stays there rather than
+    /// wrapping.
+    #[test]
+    fn a_stamp_saturates_at_both_ends() {
+        assert_eq!(stamp(0, i64::MIN), 0);
+        assert_eq!(stamp(0, i64::MAX), i64::MAX);
     }
 }

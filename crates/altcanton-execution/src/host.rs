@@ -1,7 +1,7 @@
 use crate::interp;
 use crate::interp::InterpCtx;
 use anyhow::anyhow;
-use altcanton_model::PartyId;
+use altcanton_model::{PackageId, PartyId};
 use std::collections::HashMap;
 use wasmtime::component::{bindgen, Component, HasSelf, Linker};
 use wasmtime::{Cache, CacheConfig, Config, Engine, Store, StoreLimitsBuilder};
@@ -29,7 +29,9 @@ pub enum Mode { Update, Pure }
 pub struct HostState {
     pub ctx: InterpCtx,
     pub mode: Mode,
-    pub current_actors: Vec<PartyId>,
+    /// The authorization context of the body this store runs: its target's signatories
+    /// and its exercise's actors. Empty in `Mode::Pure`, which reaches no ledger import.
+    pub authorizers: Vec<PartyId>,
     pub limits: crate::limits::TxLimiter,
     /// The fuel this store was given, so its spend can be charged to the transaction.
     pub fuel_given: u64,
@@ -49,7 +51,7 @@ fn host_trap(e: anyhow::Error) -> wasmtime::Error { wasmtime::Error::msg(format!
 // link time. Behavior is mode-aware: in `Mode::Pure` (the metadata calls signatories/observers/
 // controllers/choice-observers/consuming/precond) the ledger is off-limits, so any create/fetch/
 // exercise TRAPS. In `Mode::Update` the imports delegate to the interpreter core against
-// `ctx`/`current_actors`. `ExErr` mapping: `Reject` on create traps (create has no WIT error
+// `ctx`/`authorizers`. `ExErr` mapping: `Reject` on create traps (create has no WIT error
 // channel, so a rejected create aborts the tx); `Reject` on fetch/exercise surfaces as the guest's
 // `Result::Err`; `Trap` always traps.
 impl ledger::Host for HostState {
@@ -62,7 +64,7 @@ impl ledger::Host for HostState {
         }
         let (code_ref, _choice, args) = crate::wire::payload_from_wit(args)
             .map_err(wasmtime::Error::msg)?;
-        match interp::do_create(&self.ctx, &code_ref, args).await {
+        match interp::do_create(&self.ctx, &self.authorizers, &code_ref, args).await {
             Ok(id) => Ok(id.0),
             Err(interp::ExErr::Reject(m)) => Err(wasmtime::Error::msg(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
@@ -77,12 +79,14 @@ impl ledger::Host for HostState {
         if self.mode == Mode::Pure {
             return Err(wasmtime::Error::msg("fetch() forbidden in pure/metadata context"));
         }
-        let actors = self.current_actors.clone();
-        match interp::do_fetch(&self.ctx, &cid, actors).await {
+        match interp::do_fetch(&self.ctx, &self.authorizers, &cid).await {
             // The payload names the contract's own template, so the guest decodes a
             // value that says what it is.
             Ok((code_ref, fm)) => Ok(Ok(crate::wire::payload_to_wit(&code_ref, None, &fm)
                 .map_err(wasmtime::Error::msg)?)),
+            // An authorization failure traps, so the body cannot catch it and carry on:
+            // Speedy's `FailedAuthorization` aborts the whole transaction (design A1).
+            Err(interp::ExErr::Reject(m)) if self.ctx.is_unauthorized() => Err(wasmtime::Error::msg(m)),
             Err(interp::ExErr::Reject(m)) => Ok(Err(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
             Err(interp::ExErr::NotFound(m)) => Ok(Err(m)),
@@ -104,8 +108,11 @@ impl ledger::Host for HostState {
         let (code_ref, payload_choice, arg) = crate::wire::payload_from_wit(arg)
             .map_err(wasmtime::Error::msg)?;
         let claim = crate::wire::Claim { code_ref: Some(code_ref), choice: payload_choice };
-        match interp::run_exercise(&self.ctx, &cid, &claim, &choice, arg).await {
+        match interp::run_exercise(&self.ctx, &self.authorizers, &cid, &claim, &choice, arg).await {
             Ok(fm) => Ok(Ok(crate::wire::leaves_to_wit(&fm).map_err(wasmtime::Error::msg)?)),
+            // An authorization failure traps, so the body cannot catch it and carry on:
+            // Speedy's `FailedAuthorization` aborts the whole transaction (design A1).
+            Err(interp::ExErr::Reject(m)) if self.ctx.is_unauthorized() => Err(wasmtime::Error::msg(m)),
             Err(interp::ExErr::Reject(m)) => Ok(Err(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
             Err(interp::ExErr::NotFound(m)) => Ok(Err(m)),
@@ -121,14 +128,48 @@ impl ledger::Host for HostState {
     async fn log(&mut self, msg: String) -> wasmtime::Result<()> {
         // A count per transaction as well: a call costs the guest almost no fuel.
         if !self.ctx.budget.may_log() { return Ok(()); }
-        let mut text: String = msg.chars().take(MAX_LOG_CHARS).collect::<String>()
-            .escape_debug().to_string();
-        if msg.chars().nth(MAX_LOG_CHARS).is_some() { text.push_str("..."); }
+        let text = bounded(&msg);
         // `text`, not `message`: the trailing literal is the event's message, and the
         // guest's words must not take the key a node's own events use.
         tracing::info!(target: "altcanton_guest", text = %text, "guest log");
         Ok(())
     }
+    /// A trap that carries the guest's reason. Allowed in every mode, since a party-set or
+    /// precondition function can panic too. Bounded like `log`, so a guest cannot make the
+    /// rejection message arbitrarily long or forge a line break in it.
+    async fn abort(&mut self, msg: String) -> wasmtime::Result<()> {
+        Err(wasmtime::Error::msg(format!("contract aborted: {}", bounded(&msg))))
+    }
+    /// The ledger time design, L6: the transaction's ledger time. A trap in a party-set or
+    /// precondition function, as `create` is, because Daml's `getTime` is an `Update` and
+    /// those functions are pure; and a trap when the caller gave no time.
+    async fn ledger_time(&mut self) -> wasmtime::Result<i64> {
+        self.time("ledger_time")
+    }
+    /// The ledger time design, L6: whether the ledger time is before `t`. Under a time
+    /// fixed before the run this is `ledger_time < t`, and at `t = i64::MIN` it is
+    /// `false` without computing `t − 1µs`.
+    async fn ledger_time_before(&mut self, t: i64) -> wasmtime::Result<bool> {
+        Ok(self.time("ledger_time_before")? < t)
+    }
+}
+
+impl HostState {
+    fn time(&self, call: &str) -> wasmtime::Result<i64> {
+        if self.mode == Mode::Pure {
+            return Err(wasmtime::Error::msg(format!("{call}() forbidden in pure/metadata context")));
+        }
+        self.ctx.ledger_time.ok_or_else(|| wasmtime::Error::msg(format!(
+            "{call}(): this transaction runs with no ledger time")))
+    }
+}
+
+/// A guest's text, escaped and cut to [`MAX_LOG_CHARS`].
+fn bounded(msg: &str) -> String {
+    let mut text: String = msg.chars().take(MAX_LOG_CHARS).collect::<String>()
+        .escape_debug().to_string();
+    if msg.chars().nth(MAX_LOG_CHARS).is_some() { text.push_str("..."); }
+    text
 }
 
 /// A cache from `config`, or none with a warning. A cache that cannot be
@@ -154,9 +195,12 @@ fn cache_or_warn(config: CacheConfig) -> Option<Cache> {
 pub struct ComponentRegistry {
     engine: Engine,
     linker: Linker<HostState>,
-    components: HashMap<String, Component>,
-    /// Each module's package id: the SHA-256 of the component file it was loaded from.
-    packages: HashMap<String, altcanton_model::PackageId>,
+    /// Every loaded component, by its package id: the SHA-256 of its bytes (design C1, C3).
+    components: HashMap<PackageId, Component>,
+    /// The builds configured for each module, in configuration order. A participant
+    /// loads several when it vets several (design C4(b)): existing contracts keep running
+    /// the build that created them while new ones get the newer.
+    modules: HashMap<String, Vec<PackageId>>,
 }
 
 impl ComponentRegistry {
@@ -175,7 +219,7 @@ impl ComponentRegistry {
 
     /// `new`, with the cache chosen by the caller. Tests use it to point at a
     /// directory of their own; nothing else should.
-    pub fn new_with_cache(components: Vec<(String, std::path::PathBuf)>, cache: Option<Cache>)
+    pub fn new_with_cache(components_in: Vec<(String, std::path::PathBuf)>, cache: Option<Cache>)
         -> anyhow::Result<Self>
     {
         let mut config = Config::new();
@@ -198,21 +242,10 @@ impl ComponentRegistry {
         // The ledger is the only thing linked. No WASI: `admission` refuses a component that
         // imports any, so a guest has no clock, randomness or I/O to reach (#215, D1).
         Contract::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)?;
-        let mut map = HashMap::new();
-        let mut packages = HashMap::new();
-        for (id, path) in components {
-            // A duplicate module id used to overwrite silently, last one wins. Registering two
-            // components under one name is a deployment fault, and the symptom is a contract-logic
-            // rejection: every call to the shadowed package comes back "unknown template", as
-            // though the guest had no such row. Cross-package work makes multi-component registries
-            // the normal case, so this fails at startup where it can still be read.
-            //
-            // Its twin is still silent: nothing ties a registered id to the package the component
-            // behind it actually serves, so a swapped path produces the same misleading symptom.
-            // No WIT export names a component's package, so there is no cheap check here. Issue #37.
-            if map.contains_key(&id) {
-                return Err(anyhow!("module {id} is registered twice; each module needs one component"));
-            }
+        let mut components = HashMap::new();
+        let mut modules: HashMap<String, Vec<PackageId>> = HashMap::new();
+        let mut paths = Vec::new();
+        for (id, path) in components_in {
             // The bytes are read once: admission checks them, their hash names the
             // package, and the same bytes are compiled, so neither the check nor the id
             // can describe a file that changed in between.
@@ -220,20 +253,52 @@ impl ComponentRegistry {
                 .map_err(|e| anyhow!("module {id}: cannot read {}: {e}", path.display()))?;
             crate::admission::admit(&bytes)
                 .map_err(|r| anyhow!("module {id} ({}) is refused: it {r}", path.display()))?;
-            packages.insert(id.clone(), altcanton_model::PackageId::of_bytes(&bytes));
-            map.insert(id, Component::new(&engine, &bytes)?);
+            let package = PackageId::of_bytes(&bytes);
+            if let Some(other) = modules.iter().find(|(_, ps)| ps.contains(&package)).map(|(m, _)| m.clone()) {
+                return Err(anyhow!("module {id} ({}) is the same component as module {other}", path.display()));
+            }
+            components.insert(package, Component::new(&engine, &bytes)?);
+            modules.entry(id.clone()).or_default().push(package);
+            paths.push((id, path, package));
         }
-        Ok(Self { engine, linker, components: map, packages })
+        let registry = std::sync::Arc::new(Self { engine, linker, components, modules });
+        // Issue #37: a component's own `module()` export says which module it serves, so a
+        // swapped path or a copied `module!` declaration fails here, not as "unknown
+        // template" on every later call. The participant builds one registry at startup for
+        // exactly this, before its apply loop and submission service build their own.
+        for (id, path, package) in paths {
+            // A component built against an earlier `contract.wit` lacks an export this host
+            // calls, `agreement` the latest of them, and fails to instantiate here. The error
+            // says so, rather than leaving wasmtime's missing-export message to explain it.
+            let served = crate::interp::module_of(&registry, package).map_err(|e| anyhow!(
+                "{} could not be instantiated as a contract component: {e:#}; a component built \
+                 against an earlier contract.wit, such as one without the `agreement` export, must be \
+                 rebuilt", path.display()))?;
+            if served != id {
+                return Err(anyhow!("{} is configured as module {id}, but the component serves module {served}",
+                    path.display()));
+            }
+        }
+        Ok(std::sync::Arc::try_unwrap(registry).unwrap_or_else(|_| unreachable!("no clone outlives the check")))
     }
     pub fn engine(&self) -> &Engine { &self.engine }
     pub fn linker(&self) -> &Linker<HostState> { &self.linker }
-    pub fn get(&self, module: &str) -> anyhow::Result<&Component> {
-        self.components.get(module).ok_or_else(|| anyhow!("unknown module: {module}"))
+    /// The component a package names, if this registry loaded it.
+    pub fn component(&self, package: &PackageId) -> Option<&Component> { self.components.get(package) }
+
+    /// The package a module's new contracts are created under when no vetting decides:
+    /// its one configured build. `None` for a module with none, or with several, because
+    /// then only the topology's vettings say which one is new (design C4(b)).
+    pub fn package_of(&self, module: &str) -> Option<PackageId> {
+        match self.modules.get(module).map(Vec::as_slice) {
+            Some([one]) => Some(*one),
+            _ => None,
+        }
     }
 
-    /// The package a module's component was loaded from (design C1).
-    pub fn package_of(&self, module: &str) -> Option<altcanton_model::PackageId> {
-        self.packages.get(module).copied()
+    /// Every build configured for `module`, in configuration order.
+    pub fn packages_of(&self, module: &str) -> &[PackageId] {
+        self.modules.get(module).map(Vec::as_slice).unwrap_or(&[])
     }
 }
 
@@ -249,7 +314,7 @@ pub enum StoreStart {
 /// its fuel budget, before any guest code runs.
 ///
 /// A fresh store per call, so no state carries from one call to the next (§6).
-pub fn fresh_store(ctx: &InterpCtx, mode: Mode, current_actors: Vec<PartyId>)
+pub fn fresh_store(ctx: &InterpCtx, mode: Mode, authorizers: Vec<PartyId>)
     -> Result<Store<HostState>, StoreStart>
 {
     let ticks = ctx.budget.ticks_left().ok_or(StoreStart::Deadline)?;
@@ -262,7 +327,7 @@ pub fn fresh_store(ctx: &InterpCtx, mode: Mode, current_actors: Vec<PartyId>)
         .table_elements(MAX_TABLE_ELEMENTS)
         .build();
     let mut store = Store::new(ctx.registry.engine(), HostState {
-        ctx: ctx.clone(), mode, current_actors,
+        ctx: ctx.clone(), mode, authorizers,
         limits: crate::limits::TxLimiter::new(limits, ctx.budget.clone()),
         fuel_given: fuel,
     });

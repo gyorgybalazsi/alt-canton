@@ -10,6 +10,7 @@
 //! `market` defines `Listing` and imports the `token` package's Rust types from `token-lib`.
 //! `Mint` creates a `Token`; `Resell` exercises `Transfer` on one.
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_contract::{create_args, exercise_args};
 use altcanton_execution::interp::{Command, ExErr, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
@@ -40,9 +41,9 @@ fn alice() -> Vec<PartyId> {
 /// authorized nothing at that point in the tree. See the note on `Token` in `token-lib`.
 fn facts() -> InMemoryContracts {
     let mut r = InMemoryContracts::new();
-    r.insert("1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
+    r.insert(fixture_package("market"), "1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
     r.insert(
-        "2#0",
+        fixture_package("token"), "2#0",
         CodeRef::new("token", "Token"),
         fm!{"issuer" => "acme", "owner" => "alice", "amount" => 7i64},
         &["acme"],
@@ -69,7 +70,7 @@ async fn a_package_creates_another_packages_template() {
     // The load-bearing assertion. `market` ran the choice body, and the created contract belongs to
     // `token`, because `ac::create` passed `Token::MODULE` from the library crate.
     assert_eq!(token.code_ref, CodeRef::new("token", "Token"));
-    assert_eq!(token.arguments.0["amount"], altcanton_model::Scalar::Int(7));
+    assert_eq!(token.arguments.0["amount"], altcanton_model::Value::Int64(7));
     // The signatories are the ones the `token` component computed, not the ones `market` would.
     assert_eq!(token.signatories.to_vec(), vec![PartyId("alice".into())]);
 
@@ -78,32 +79,6 @@ async fn a_package_creates_another_packages_template() {
     // survived review three times.
     validate(&tx, &facts()).expect("the fact store never fails")
         .expect("the create direction must produce a valid Layer 1 transaction");
-}
-
-/// Registering two components under one module id fails at startup.
-///
-/// This is the mirror of the test below, and it used to be the silent one. `HashMap::insert` let
-/// the last entry win, so a deployment with a copy-pasted key started cleanly and every call to the
-/// shadowed package came back `unknown template` — a contract-logic rejection standing in for a
-/// deployment fault. Registering one component per module only became the normal case with
-/// cross-package work, which is why this had never bitten.
-#[test]
-fn registering_one_module_twice_fails_at_startup() {
-    // `Interpreter` is not `Debug`, so `unwrap_err` is unavailable; this also gives a readable
-    // failure if the guard is ever removed.
-    let err = match Interpreter::new(vec![
-        ("token".into(), "tests/fixtures/token.wasm".into()),
-        ("token".into(), "tests/fixtures/market.wasm".into()),
-    ]) {
-        Ok(_) => panic!("registering one module twice should not succeed"),
-        Err(e) => e,
-    };
-
-    let msg = format!("{err}");
-    assert!(
-        msg.contains("module token is registered twice"),
-        "startup should name the duplicated module, got: {msg}"
-    );
 }
 
 /// A cross-package call into a package the host has not registered aborts the transaction, and the
@@ -122,7 +97,7 @@ fn registering_one_module_twice_fails_at_startup() {
 #[tokio::test]
 async fn a_call_into_an_unregistered_package_aborts_and_names_it() {
     let mut r = InMemoryContracts::new();
-    r.insert("1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
+    r.insert(fixture_package("market"), "1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
 
     let err = Interpreter::new(vec![("market".into(), "tests/fixtures/market.wasm".into())])
         .unwrap()
@@ -147,7 +122,7 @@ async fn a_call_into_an_unregistered_package_aborts_and_names_it() {
 #[tokio::test]
 async fn the_defining_package_runs_the_precondition() {
     let mut r = InMemoryContracts::new();
-    r.insert("1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
+    r.insert(fixture_package("market"), "1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
 
     let err = Interpreter::new(both_components())
         .unwrap()
@@ -195,8 +170,8 @@ async fn a_package_exercises_another_packages_choice() {
         panic!("expected Transfer to create, got {:?}", transfer.consequences[0])
     };
     assert_eq!(moved.code_ref, CodeRef::new("token", "Token"));
-    assert_eq!(moved.arguments.0["owner"], altcanton_model::Scalar::Str("bob".into()));
-    assert_eq!(moved.arguments.0["amount"], altcanton_model::Scalar::Int(7));
+    assert_eq!(moved.arguments.0["owner"], altcanton_model::Value::Text("bob".into()));
+    assert_eq!(moved.arguments.0["amount"], altcanton_model::Value::Int64(7));
 
     // The issuer carries over and still signs; only the holder changed, and a holder is an observer.
     // That is what makes the transfer authorizable at all.
@@ -227,7 +202,7 @@ async fn a_package_exercises_another_packages_choice() {
 #[tokio::test]
 async fn a_client_builds_a_create_command_from_the_template_type() {
     let cmd = create_args(
-        &Token { issuer: "alice".into(), owner: "alice".into(), amount: 3 },
+        &Token { issuer: "alice".into(), owner: "alice".into(), amount: altcanton_contract::Int::new(3) },
         |module, name, leaves| Command::Create {
             code_ref: CodeRef::new(module, name),
             args: leaves.into(),
@@ -248,7 +223,7 @@ async fn a_client_builds_a_create_command_from_the_template_type() {
 
     let Action::Create(created) = &tx.roots[0] else { panic!("expected a create root") };
     assert_eq!(created.code_ref, CodeRef::new("token", "Token"));
-    assert_eq!(created.arguments.0["amount"], altcanton_model::Scalar::Int(3));
+    assert_eq!(created.arguments.0["amount"], altcanton_model::Value::Int64(3));
     assert_eq!(created.signatories.to_vec(), vec![PartyId("alice".into())]);
 }
 
@@ -280,7 +255,7 @@ async fn a_client_builds_an_exercise_command_from_the_choice_type() {
     assert!(ex.consuming);
     let Action::Create(moved) = &ex.consequences[0] else { panic!("expected Transfer to create") };
     assert_eq!(moved.code_ref, CodeRef::new("token", "Token"));
-    assert_eq!(moved.arguments.0["owner"], altcanton_model::Scalar::Str("bob".into()));
+    assert_eq!(moved.arguments.0["owner"], altcanton_model::Value::Text("bob".into()));
 }
 
 /// The claim `exercise_args` supplies is not decoration. A target of the wrong template

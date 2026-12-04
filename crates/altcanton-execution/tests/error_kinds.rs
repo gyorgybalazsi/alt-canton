@@ -1,4 +1,5 @@
 use altcanton_execution::interp::{Command, Interpreter, ExErr};
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{CodeRef, PartyId, Seed};
 use altcanton_model::fm;
@@ -47,7 +48,7 @@ async fn a_guest_omitting_its_controllers_arm_is_rejected() {
     // fault now, so this asserts the host still rejects a guest that declines
     // to, and answers an empty party set instead.
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
         .unwrap()
         .with_reader(Arc::new(r))
@@ -68,27 +69,29 @@ async fn a_guest_omitting_its_controllers_arm_is_rejected() {
     }
 }
 
+/// A fetch needs a stakeholder's authority: a submitter who is neither a
+/// signatory nor an observer of the target cannot fetch it (design 2026-12-04
+/// A2, after Canton's `authorizeFetch`).
 #[tokio::test]
-async fn a_fetch_command_with_no_actor_is_rejected() {
-    // `do_fetch` resolves the target before checking actors, so give it a
-    // target the reader can resolve — the rejection under test is the actor
-    // check, not an unresolvable target.
+async fn a_fetch_by_a_non_stakeholder_is_rejected() {
+    // A target the reader can resolve, so the rejection under test is the
+    // authorization check, not an unresolvable target.
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![])
         .unwrap()
         .with_reader(Arc::new(r))
         .run_commands(
-            vec![PartyId("alice".into())],
+            vec![PartyId("bob".into())],
             altcanton_model::Seed::ZERO,
-            &[Command::Fetch { target: "t0".into(), actors: vec![] }],
+            &[Command::Fetch { target: "t0".into() }],
         ).await
         .unwrap_err();
     match err {
         // The message names the fault and the target it happened on, so a
         // reader can tell which fetch failed without re-running anything.
         ExErr::Reject(msg) => {
-            assert!(msg.contains("actor"), "message should name the fault, got: {msg}");
+            assert!(msg.contains("not authorized"), "message should name the fault, got: {msg}");
             assert!(msg.contains("t0"), "message should name the target, got: {msg}");
         }
         other => panic!("expected Reject, got {other:?}"),
@@ -130,7 +133,7 @@ async fn an_author_precondition_failure_names_the_export_and_the_code_ref() {
 #[tokio::test]
 async fn an_unknown_choice_names_its_own_cause_rather_than_an_empty_party_set() {
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())])
         .unwrap()
         .with_reader(Arc::new(r))
@@ -150,7 +153,7 @@ async fn an_unknown_choice_names_its_own_cause_rather_than_an_empty_party_set() 
 #[tokio::test]
 async fn an_undecodable_choice_argument_names_the_decode_fault() {
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())])
         .unwrap()
         .with_reader(Arc::new(r))
@@ -189,8 +192,8 @@ async fn an_undecodable_choice_argument_names_the_decode_fault() {
 #[tokio::test]
 async fn a_nested_exercise_composes_one_prefix_per_level() {
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
-    r.insert("t1", CodeRef::new("disclosure", "Shared"),
+    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("disclosure"), "t1", CodeRef::new("disclosure", "Shared"),
         fm!{"amount" => 100i64, "owner" => "alice", "watcher" => "bob"}, &["alice"], &["bob"]);
     let err = Interpreter::new(vec![
             ("counter".into(), "tests/fixtures/counter.wasm".into()),
@@ -215,7 +218,7 @@ async fn a_nested_exercise_composes_one_prefix_per_level() {
 #[tokio::test]
 async fn an_unresolvable_nested_target_reads_as_a_sentence() {
     let mut r = InMemoryContracts::new();
-    r.insert("t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())])
         .unwrap()
         .with_reader(Arc::new(r))

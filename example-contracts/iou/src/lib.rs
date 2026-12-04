@@ -9,10 +9,13 @@ use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload,
 altcanton_contract::module!("iou");
 
 #[derive(Payload)]
-pub struct Iou { pub owner: Party, pub amount: i64 }
+pub struct Iou { pub owner: Party, pub amount: Int }
 #[altcanton_contract::template]
 impl Template for Iou {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
+    fn agreement(&self) -> Option<String> {
+        Some(format!("{} holds an IOU for {}", self.owner.0, self.amount))
+    }
 }
 #[derive(Payload)]
 pub struct FetchAndFlag { pub other: ContractId }
@@ -24,7 +27,7 @@ impl Choice for FetchAndFlag {
     fn controllers(&self, t: &Iou) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, me: Iou) -> Result<ContractId, String> {
         let other: Iou = ac::fetch(l, &self.other.0)?;            // fetch import + decode; ? propagates a Reject
-        let amount = if other.amount > me.amount { 999 } else { 0 };
+        let amount = Int::new(if other.amount > me.amount { 999 } else { 0 });
         Ok(ContractId(ac::create(l, &Iou { owner: me.owner, amount })))
     }
 }

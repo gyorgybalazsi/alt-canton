@@ -20,13 +20,13 @@ const root = path self ..
 
 # Every demo's store: one SurrealDB 4 server, holding one database per store. The Layer 1 and
 # Layer 2 demos write `ledger`, and Layer 3 gives every participant its own database, `alice` and
-# `bob`. Each database has a user of its own name, which is what a node signs in as, as the
+# `bob`, and piece 6's demo `p1`, `p2` and `p3`. Each database has a user of its own name, which is what a node signs in as, as the
 # canton-event-graph-syncer does: a node never signs in as root.
 const surreal_image = "surrealdb/surrealdb:v4"
 const surreal_name = "altcanton-surreal"
 const surreal_port = 8000
 const surreal_ns = "altcanton"
-const surreal_databases = [ledger alice bob]
+const surreal_databases = [ledger alice bob p1 p2 p3]
 const surreal_password = "password"
 
 # SurrealDB Explorer draws a store's event graph in its Canton view. The demos open one window per
@@ -340,7 +340,7 @@ def "main explorer-stop" [] {
 
 # --- Demos and admin clients ---
 
-# One-shot for a participant example (the network or the multi-domain demo): start SurrealDB
+# One-shot for a participant example (the network, the multi-domain or the multi-host demo): start SurrealDB
 # (and with `solana` the Solana validator), open SurrealDB Explorer on each participant's
 # database, build the guest fixtures, then run the example with that ordering. The explorer
 # windows open before the example runs, so each graph fills in as the participant applies
@@ -352,8 +352,12 @@ def "main demo-up" [example: string, ordering: string] {
     if $ordering not-in [grpc solana] {
         die $"the demo takes grpc or solana, not ($ordering)"
     }
-    # The network demo runs alice's and bob's participants; the multi-domain demo runs alice's.
-    let stores = (if $example == "demo_network" { [alice bob] } else { [alice] })
+    if $ordering == "solana" and $example == "demo_multihost" {
+        die "the multi-host demo runs on gRPC only"
+    }
+    # The network demo runs alice's and bob's participants, the multi-host demo three hosts, and
+    # the multi-domain demo alice's.
+    let stores = (if $example == "demo_network" { [alice bob] } else if $example == "demo_multihost" { [p1 p2 p3] } else { [alice] })
     main surreal
     if $ordering == "solana" { main solana-validator }
     # The explorer is a view, not part of the demo: a failed install (offline, or a machine
@@ -363,7 +367,7 @@ def "main demo-up" [example: string, ordering: string] {
         try {
             for db in $stores { main explorer $db }
         } catch {|err|
-            print -e $"warning: SurrealDB Explorer did not open \(($err.msg)\); the demo runs without it. `just explorer alice` retries."
+            print -e $"warning: SurrealDB Explorer did not open \(($err.msg)\); the demo runs without it. `just explorer ($stores | first)` retries."
         }
     }
     main build-contracts
@@ -376,7 +380,7 @@ def "main demo-up" [example: string, ordering: string] {
 # Nothing to stop is not an error here.
 @category demo
 def "main demo-stop" [] {
-    ^pkill -f "examples/demo_(network|multidomain)" | complete | ignore
+    ^pkill -f "examples/demo_(network|multidomain|multihost)" | complete | ignore
     main explorer-stop
     main surreal-stop
     main solana-validator-stop
@@ -478,6 +482,13 @@ def "main build-contracts" [] {
     # A panic location in a dependency, `dlmalloc`'s among them, names its source file under Cargo's
     # home, which differs from machine to machine. Remapped, every machine writes `/cargo`.
     let cargo_home = ($env.CARGO_HOME? | default ($env.HOME | path join .cargo) | path expand)
+    # With `rust-src` installed, std code inlined into a guest names its source under the local
+    # sysroot, `/root/.rustup/...` on one machine and `/home/runner/.rustup/...` on another. Since
+    # the panic handler formats its message (#226), every guest compiles such code. Remapped to the
+    # `/rustc/<commit>` prefix rustc itself writes without `rust-src`, every machine writes the same.
+    let rust_src = ([(^rustc --print sysroot | str trim) lib rustlib src rust] | path join)
+    let rustc_commit = (^rustc -vV | lines | where ($it | str starts-with "commit-hash: ") | first | str replace "commit-hash: " "")
+    let rustflags = $'target.wasm32-unknown-unknown.rustflags=["--remap-path-prefix=($cargo_home)=/cargo", "--remap-path-prefix=($rust_src)=/rustc/($rustc_commit)"]'
     # A `RUSTFLAGS` in the environment would make cargo ignore the target's `rustflags`, and the
     # remap with them, so the build runs without it.
     hide-env -i RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
@@ -485,11 +496,22 @@ def "main build-contracts" [] {
         let package = ($component.crate | str replace --all "_" "-")
         (^cargo build --release --target wasm32-unknown-unknown -p $package
             --config $'target.wasm32-unknown-unknown.linker="($linker)"'
-            --config $'target.wasm32-unknown-unknown.rustflags=["--remap-path-prefix=($cargo_home)=/cargo"]'
+            --config $rustflags
             --config 'profile.release.strip="symbols"'
             --config 'profile.release.overflow-checks=true')
         cp $"target/wasm32-unknown-unknown/release/($component.crate).wasm" $"($fixtures)/($component.fixture).wasm"
     }
+    # `counter` once more with `overflow-checks` off: the build an author who forgot the flag
+    # would ship. `Int` covers that author. A hostile one can still compute after `Int::get`,
+    # which only verified builds (O2) close.
+    # `tests/overflow.rs` runs it and expects `Int`'s own check to trap all the same, which is the
+    # point of `Int` (overflow guarantee design, O1).
+    (^cargo build --release --target wasm32-unknown-unknown -p counter-guest
+        --config $'target.wasm32-unknown-unknown.linker="($linker)"'
+        --config $rustflags
+        --config 'profile.release.strip="symbols"'
+        --config 'profile.release.overflow-checks=false')
+    cp "target/wasm32-unknown-unknown/release/counter_guest.wasm" $"($fixtures)/counter_unchecked.wasm"
 }
 
 # Builds the ordering program and its test probe with Anchor, and copies both `.so` files into the

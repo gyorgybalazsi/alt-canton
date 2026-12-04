@@ -4,6 +4,7 @@
 //! longer a runtime matter: a guest that could reach either is refused at load
 //! (`tests/admission.rs`).
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::interp::{Command, ExErr, Interpreter};
 use altcanton_execution::limits::{FUEL_PER_TRANSACTION, MAX_NODES};
 use altcanton_execution::reader::{ContractReader, InMemoryContracts, ReadError, ResolvedContract};
@@ -14,7 +15,7 @@ use std::sync::Arc;
 
 fn interp() -> Interpreter {
     let mut r = InMemoryContracts::new();
-    r.insert("c0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("probes"), "c0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
     Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap()
         .with_reader(Arc::new(r))
 }
@@ -118,7 +119,7 @@ async fn a_shallow_dive_runs() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_cores_of_one_envelope_share_one_budget() {
     use altcanton_validation::view::InputContract;
-    let inputs = [InputContract { package: altcanton_model::PackageId([7; 32]),
+    let inputs = [InputContract { package: fixture_package("probes"),
         contract_id: ContractId("c0".into()), code_ref: CodeRef::new("probes", "Ticker"),
         signatories: vec![PartyId("alice".into())], observers: vec![],
         arguments: fm!{"owner" => "alice", "seq" => 0i64},
@@ -126,11 +127,11 @@ async fn the_cores_of_one_envelope_share_one_budget() {
     let cmd = Command::Exercise { target: "c0".into(), code_ref: None, choice: "Burn".into(),
         arg: fm!{"n" => 10i64, "k" => 5_000_000i64} };
     let fresh = || Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap();
-    let alone = fresh().run_core(Seed::ZERO, &cmd, &inputs).await;
+    let alone = fresh().run_core(Seed::ZERO, &cmd, &[PartyId("alice".into())], &inputs).await;
     assert!(alone.is_ok(), "one core fits alone: {alone:?}");
     let shared = fresh();
-    assert!(shared.run_core(Seed::ZERO, &cmd, &inputs).await.is_ok());
-    let second = shared.run_core(Seed::ZERO, &cmd, &inputs).await;
+    assert!(shared.run_core(Seed::ZERO, &cmd, &[PartyId("alice".into())], &inputs).await.is_ok());
+    let second = shared.run_core(Seed::ZERO, &cmd, &[PartyId("alice".into())], &inputs).await;
     assert!(matches!(second, Err(ExErr::Trap(_))), "got {second:?}");
 }
 
@@ -146,6 +147,6 @@ async fn a_transaction_past_its_deadline_is_no_verdict() {
     let ctx = InterpCtx::with_budget(Arc::new(reg), Arc::new(InMemoryContracts::new()),
         Arc::new(std::sync::Mutex::new(PartialTx::new(vec![PartyId("alice".into())], Seed::ZERO))),
         Arc::new(Budget::starting_at(std::time::Instant::now() - std::time::Duration::from_secs(3600))));
-    let r = precond(&ctx, &CodeRef::new("probes", "Ticker"), &fm!{"owner" => "alice", "seq" => 0i64}).await;
+    let r = precond(&ctx, &ctx.registry.package_of("probes").unwrap(), &CodeRef::new("probes", "Ticker"), &fm!{"owner" => "alice", "seq" => 0i64}).await;
     assert!(matches!(&r, Err(ExErr::Store(m)) if m.contains("deadline")), "got {r:?}");
 }

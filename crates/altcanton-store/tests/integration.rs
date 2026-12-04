@@ -258,7 +258,7 @@ async fn resolve_contract_reconstructs_the_payload_including_a_timestamp() {
     // entirely and the round trip loses a field without erroring.
     let args = fm!{
         "amount" => 100i64, "owner" => "alice", "tags" => vec!["x", "y"],
-        "at" => altcanton_model::Scalar::Timestamp(1_700_000_000_000_000),
+        "at" => altcanton_model::Value::Timestamp(1_700_000_000_000_000),
     };
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
@@ -284,7 +284,7 @@ async fn a_timestamp_outside_the_representable_range_is_reported_not_substituted
         roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("cid-farfuture".into()), code_ref: CodeRef::new("m", "Iou"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
-            arguments: fm!{"at" => altcanton_model::Scalar::Timestamp(i64::MAX)},
+            arguments: fm!{"at" => altcanton_model::Value::Timestamp(i64::MAX)},
         })] };
     let err = store.commit(&tx).await.unwrap_err();
     assert!(format!("{err:?}").contains("outside the range"), "{err:?}");
@@ -293,22 +293,160 @@ async fn a_timestamp_outside_the_representable_range_is_reported_not_substituted
     assert!(store.resolve_contract(&ContractId("cid-farfuture".into())).await.unwrap().is_none());
 }
 
-/// A list inside a list is no payload value: the wire refuses one. A peer can still build
-/// one, because the codec recurses into `ValueList`, so the store names the fault itself
-/// rather than storing what no reader expects.
+/// One create whose payload is `args`.
+fn create_of(cid: &str, args: altcanton_model::FieldMap) -> Transaction {
+    Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+            contract_id: ContractId(cid.into()), code_ref: CodeRef::new("m", "Iou"),
+            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
+            arguments: args,
+        })] }
+}
+
+/// Every kind, nested, with the values a lossy projection would confuse: a party beside
+/// text of the same string, `Some(None)` beside `None`, a date beside a timestamp of the
+/// same instant, a 38-digit numeric `rust_decimal` cannot hold, an empty text-map key.
+fn every_kind() -> altcanton_model::FieldMap {
+    use altcanton_model::{Numeric, Value as V};
+    use std::collections::BTreeMap;
+    let text = |s: &str| V::Text(s.into());
+    fm!{
+        "unit" => V::Unit,
+        "flag" => true,
+        "n" => -7i64,
+        "price" => V::Numeric(Numeric::new(-12_345, 2).unwrap()),
+        "huge" => V::Numeric(Numeric::new(99_999_999_999_999_999_999_999_999_999_999_999_999, 10).unwrap()),
+        "who" => V::Party("alice".into()),
+        "who_text" => text("alice"),
+        "cid" => V::ContractId("00ab".into()),
+        "at" => V::Timestamp(86_400_000_000),
+        "day" => V::Date(1),
+        "none" => V::Optional(None),
+        "some_none" => V::Optional(Some(Box::new(V::Optional(None)))),
+        "tags" => V::TextMap(BTreeMap::from([("".to_string(), text("empty key")), ("a.b".to_string(), V::Unit)])),
+        "book" => V::gen_map(vec![(V::Int64(2), text("b")), (V::Party("p".into()), text("a"))]).unwrap(),
+        "order" => V::Record(BTreeMap::from([("side".to_string(), V::Enum("Buy".into())),
+            ("fill".to_string(), V::Variant("Partial".into(), Box::new(V::List(vec![V::Int64(1), V::Unit]))))])),
+    }
+}
+
+/// The store keeps a payload's canonical bytes and reads it back through the strict
+/// decoder, so every kind returns exactly, including what its projection loses.
 #[tokio::test]
-async fn a_nested_list_is_reported_rather_than_stored() {
-    use altcanton_model::Scalar;
+async fn every_kind_reads_back_exactly() {
     let (_c, store) = start().await;
     store.bootstrap().await.unwrap();
+    store.commit(&create_of("cid-every", every_kind())).await.unwrap();
+    let row = store.resolve_contract(&ContractId("cid-every".into())).await.unwrap().unwrap();
+    assert_eq!(row.arguments, every_kind());
+}
+
+/// The projection is canton-event-graph-syncer's `daml_to_value`, row for row, so one query
+/// reads both sources.
+#[tokio::test]
+async fn the_projection_has_the_syncers_shapes() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    store.commit(&create_of("cid-proj", every_kind())).await.unwrap();
+    let got = q(&store, "SELECT VALUE create_arguments FROM ONLY created:⟨cid-proj⟩").await.into_json_value();
+    let want = serde_json::json!({
+        "unit": {}, "flag": true, "n": -7,
+        "price": "-123.45",
+        // 38 digits: more than `rust_decimal` holds, so the text, never a rounded decimal.
+        "huge": "9999999999999999999999999999.9999999999",
+        "who": "alice", "who_text": "alice", "cid": "00ab",
+        "at": "1970-01-02T00:00:00Z", "day": "1970-01-02T00:00:00Z",
+        "none": null, "some_none": null,
+        "tags": { "": "empty key", "a.b": {} },
+        "book": [ { "key": 2, "value": "b" }, { "key": "p", "value": "a" } ],
+        "order": { "side": "Buy", "fill": { "constructor": "Partial", "value": [1, {}] } },
+    });
+    assert_eq!(got, want, "{}", serde_json::to_string_pretty(&got).unwrap());
+    // A numeric that fits is a decimal, not a string, so SurrealQL can compare and sum it.
+    let kind = q(&store, "SELECT VALUE type::of(create_arguments.price) FROM ONLY created:⟨cid-proj⟩").await;
+    assert_eq!(kind.into_json_value(), serde_json::json!("decimal"));
+}
+
+/// A payload at the depth limit, through each kind of container, a gen map's two levels
+/// (`[{ key, value }]`) included. SurrealDB 4.0.1 hangs on a write nested about 97 levels
+/// deep, and a hang is a store error, which stops the node, so the projection stops at
+/// `PROJECTION_LEVELS` and the bytes keep the rest.
+#[tokio::test]
+async fn a_payload_at_the_depth_limit_is_stored_and_read_back() {
+    use altcanton_model::Value as V;
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    for (i, wrap) in [
+        (|v| V::GenMap(vec![(V::Unit, v)])) as fn(V) -> V,
+        |v| V::Variant("C".into(), Box::new(v)),
+        |v| V::Optional(Some(Box::new(v))),
+        |v| V::List(vec![v]),
+        |v| V::Record(std::collections::BTreeMap::from([("a".to_string(), v)])),
+        |v| V::TextMap(std::collections::BTreeMap::from([("a".to_string(), v)])),
+    ].into_iter().enumerate() {
+        let mut v = V::Int64(1);
+        for _ in 1..altcanton_model::value::MAX_DEPTH { v = wrap(v); }
+        let args = fm!{"v" => v};
+        assert_eq!(args.validate(), Ok(()));
+        let cid = format!("cid-deep-{i}");
+        store.commit(&create_of(&cid, args.clone())).await.unwrap();
+        let row = store.resolve_contract(&ContractId(cid.clone())).await.unwrap().unwrap();
+        assert_eq!(row.arguments, args);
+        // Every kind but the optional, which projects as its inner value, reaches the cut.
+        let cut = q(&store, &format!(
+            "RETURN string::contains(<string> (SELECT VALUE create_arguments FROM ONLY created:⟨{cid}⟩), \
+             '{}')", altcanton_store::script::PROJECTED_TOO_DEEP)).await;
+        assert_eq!(cut, Value::Bool(i != 2), "wrapper {i}");
+    }
+}
+
+/// An exercise's argument keeps its canonical bytes beside the projection, so the bytes
+/// are there for whatever reads an exercise's payload exactly.
+#[tokio::test]
+async fn a_committed_choice_argument_keeps_its_canonical_bytes() {
+    use altcanton_model::transaction::Exercise;
+    use altcanton_model::Value as V;
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    store.commit(&create_of("cid-ex", fm!{"n" => 1i64})).await.unwrap();
+    let arg = fm!{"to" => V::Party("bob".into()), "memo" => V::Optional(None)};
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
-            contract_id: ContractId("cid-nested".into()), code_ref: CodeRef::new("m", "Iou"),
-            signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
-            arguments: fm!{"xs" => Scalar::List(vec![Scalar::List(vec![Scalar::Int(1)])])},
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("cid-ex".into()), choice: "Touch".into(),
+            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![],
+            argument: arg.clone(), consuming: false, consequences: vec![],
         })] };
-    let err = store.commit(&tx).await.unwrap_err();
-    assert!(format!("{err:?}").contains("nested list"), "{err:?}");
+    store.commit(&tx).await.unwrap();
+    let Value::Array(a) = q(&store, "SELECT VALUE choice_argument_canon FROM exercised").await else { panic!() };
+    let [Value::Bytes(b)] = a.as_slice() else { panic!("{a:?}") };
+    assert_eq!(altcanton_model::FieldMap::decode(b), Ok(arg));
+}
+
+/// A stored payload whose bytes no writer produced fails the read, naming the field, rather
+/// than rebuilding a payload that disagrees with the contract id hashed from it.
+#[tokio::test]
+async fn a_payload_whose_stored_bytes_are_damaged_fails_the_read() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    store.commit(&create_of("cid-bad", fm!{"n" => 1i64})).await.unwrap();
+    q(&store, "UPDATE created:⟨cid-bad⟩ SET create_arguments_canon = <bytes> 'junk'").await;
+    let err = store.resolve_contract(&ContractId("cid-bad".into())).await.unwrap_err();
+    assert!(format!("{err:?}").contains("create_arguments_canon"), "{err:?}");
+    q(&store, "UPDATE created:⟨cid-bad⟩ UNSET create_arguments_canon").await;
+    let err = store.resolve_contract(&ContractId("cid-bad".into())).await.unwrap_err();
+    assert!(format!("{err:?}").contains("create_arguments_canon: absent"), "{err:?}");
+}
+
+/// A payload `validate` refuses is refused at the write, so no contract is stored that the
+/// strict read could never resolve. Without the check in `fieldmap_canon`, the commit
+/// succeeds and every later read of the contract fails.
+#[tokio::test]
+async fn a_payload_validate_refuses_is_refused_at_the_write() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    let err = store.commit(&create_of("cid-unnamed", fm!{"a b" => 1i64})).await.unwrap_err();
+    assert!(format!("{err:?}").contains("is not a name"), "{err:?}");
+    assert!(store.resolve_contract(&ContractId("cid-unnamed".into())).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -324,9 +462,9 @@ async fn created_record_has_native_typed_arguments() {
     store.commit(&tx).await.unwrap();
 
     // amount comes back as a native integer and meta_ref as a native string, inside
-    // the `arguments` object, which a SurrealQL reader can query into.
+    // the `create_arguments` object, which a SurrealQL reader can query into.
     let row = q(&store,
-        "SELECT arguments.amount AS amount, arguments.meta_ref AS meta_ref, \
+        "SELECT create_arguments.amount AS amount, create_arguments.meta_ref AS meta_ref, \
                 template_module AS module, template_name AS name \
          FROM ONLY created:⟨cid-native⟩"
     ).await;
@@ -393,9 +531,9 @@ async fn exercised_record_has_native_typed_argument() {
             argument: fm!{"to" => "bob", "qty" => 3i64}, consuming: false, consequences: vec![] })] };
     store.commit(&exercise).await.unwrap();
 
-    // to/qty come back as native typed values inside the `argument` object.
+    // to/qty come back as native typed values inside the `choice_argument` object.
     let row = q(&store,
-        "SELECT argument.to AS to, argument.qty AS qty FROM ONLY exercised \
+        "SELECT choice_argument.to AS to, choice_argument.qty AS qty FROM ONLY exercised \
          WHERE choice_name = 'Transfer' LIMIT 1"
     ).await;
     let Value::Object(row) = row else { panic!("{row:?}") };

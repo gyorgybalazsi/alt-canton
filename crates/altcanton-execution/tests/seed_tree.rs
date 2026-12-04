@@ -1,4 +1,5 @@
 use altcanton_execution::interp::{Command, Interpreter};
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::fieldmap::canonical_bytes;
 use altcanton_model::transaction::Action;
@@ -12,8 +13,8 @@ fn counter(count: i64) -> altcanton_model::FieldMap { fm!{"owner" => "alice", "c
 /// one its body reaches.
 fn reader() -> InMemoryContracts {
     let mut r = InMemoryContracts::new();
-    r.insert("5#0", CodeRef::new("counter", "Counter"), counter(0), &["alice"], &[]);
-    r.insert("6#0", CodeRef::new("counter", "Counter"), counter(40), &["alice"], &[]);
+    r.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter(0), &["alice"], &[]);
+    r.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"), counter(40), &["alice"], &[]);
     r
 }
 
@@ -62,7 +63,7 @@ async fn a_nested_creates_id_walks_the_seed_tree() {
 #[tokio::test]
 async fn every_id_re_derives_from_the_transaction_alone() {
     let tx = interp().run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[
-        Command::Fetch { target: "6#0".into(), actors: vec![PartyId("alice".into())] },
+        Command::Fetch { target: "6#0".into() },
         Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: counter(0) },
         Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: counter(7) },
         Command::Exercise { target: "5#0".into(), code_ref: None,

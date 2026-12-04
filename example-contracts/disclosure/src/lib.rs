@@ -12,7 +12,7 @@ mod bindings;
 
 // No `altcanton_contract` trait imports: `guest!` resolves everything it needs through `$crate`,
 // and this crate defines nothing of its own.
-use disclosure_lib::{Archive, Private, Reveal, Revealed, Shared};
+use disclosure_lib::{Private, Reveal, Revealed, Shared};
 
 // Guard 1 reads this. A component crate declares the package it serves even when every template it
 // lists is defined elsewhere, so the dispatch table cannot silently belong to another package.
@@ -20,7 +20,7 @@ altcanton_contract::module!("disclosure");
 
 altcanton_contract::guest! {
     templates: [Shared, Private, Revealed],
-    choices:   [Archive, Reveal],
+    choices:   [Reveal],
 }
 
 #[cfg(test)]
@@ -47,17 +47,19 @@ mod tests {
     #[test]
     fn the_guest_answers_for_templates_another_crate_defines() {
         let shared = || wit(&payload_of(
-            &Shared { owner: party("alice"), watcher: party("bob"), amount: 100 }));
+            &Shared { owner: party("alice"), watcher: party("bob"), amount: altcanton_contract::Int::new(100) }));
         assert_eq!(Component::signatories(code("Shared"), shared()), Ok(vec!["alice".to_string()]));
         assert_eq!(Component::observers(code("Shared"), shared()), Ok(vec!["bob".to_string()]));
         assert_eq!(Component::consuming(code("Shared"), "Archive".into()), Ok(true));
         assert_eq!(
             Component::controllers(code("Shared"), shared(), "Archive".into(),
-                                   wit(&choice_payload(&Archive))),
+                                   wit(&altcanton_contract::archive_args::<Shared, _>(|module, name, choice, leaves|
+                                       altcanton_contract::Payload { module: module.into(), name: name.into(),
+                                           choice: Some(choice.into()), leaves }))),
             Ok(vec!["alice".to_string()])
         );
 
-        let private = || wit(&payload_of(&Private { owner: party("alice"), amount: 7 }));
+        let private = || wit(&payload_of(&Private { owner: party("alice"), amount: altcanton_contract::Int::new(7) }));
         assert_eq!(Component::signatories(code("Private"), private()), Ok(vec!["alice".to_string()]));
         assert_eq!(Component::observers(code("Private"), private()), Ok(vec![]));
         assert_eq!(
@@ -66,7 +68,7 @@ mod tests {
             Ok(vec!["bob".to_string()])
         );
 
-        let revealed = wit(&payload_of(&Revealed { owner: party("alice"), amount: 7 }));
+        let revealed = wit(&payload_of(&Revealed { owner: party("alice"), amount: altcanton_contract::Int::new(7) }));
         assert_eq!(Component::signatories(code("Revealed"), revealed), Ok(vec!["alice".to_string()]));
     }
 }

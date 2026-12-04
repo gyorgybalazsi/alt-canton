@@ -70,6 +70,12 @@ async fn main() -> Result<(), BoxError> {
             "domain configured"
         );
     }
+    // Every component is loaded once here, so a refused one stops the node at startup:
+    // admission, a module configured twice, one set of bytes under two names, or a component
+    // whose `module()` names another module. The apply loop and the submission service each
+    // build their own registry later, and would otherwise first fail on a delivered envelope.
+    altcanton_execution::host::ComponentRegistry::new(cfg.components.clone())
+        .map_err(|e| format!("node {}: {e:#}", cfg.id))?;
     if cfg.store_uri.is_some() {
         return serve(cfg).await;
     }
@@ -115,6 +121,18 @@ impl Orderer for AnyOrderer {
                 // The path form: see `altcanton_chain`'s own note on method syntax.
                 AnyOrderer::Grpc(c) => Orderer::order(&c, item).await,
                 AnyOrderer::Chain(o) => Orderer::order(&o, item).await,
+            }
+        }
+    }
+
+    fn domain_time(&self)
+        -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send
+    {
+        let this = self.clone();
+        async move {
+            match this {
+                AnyOrderer::Grpc(c) => Orderer::domain_time(&c).await,
+                AnyOrderer::Chain(o) => Orderer::domain_time(&o).await,
             }
         }
     }
@@ -187,6 +205,8 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     // room in the one queue, and a chain domain's backlog is what that bound was set for.
     let mut queue_wait = Duration::ZERO;
     let domains = std::mem::take(&mut cfg.domains);
+    // The router's ranking (G2), read before the blocks move into the loop below.
+    let priorities: BTreeMap<_, _> = domains.iter().map(|d| (d.id.clone(), d.priority)).collect();
     // Each domain's genesis. Every member needs a key (piece 5, K2); a chain reader also
     // attributes an order by it (the topology ledger design, section 4, check 6), and a chain genesis
     // admits the mediator under the topology key, which is what the synchronizer signs its
@@ -278,7 +298,8 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         cfg.components.clone(),
         submission_outcomes.expect("--listen was Some, so outcomes was subscribed above"),
         topologies,
-    );
+    )
+    .with_priorities(&priorities);
     // Worded as a start, not a success: the bind that could still fail happens
     // inside the spawned `serve` below, after this reports.
     tracing::info!(node = %cfg.id, listen = %listen, "submission service starting");

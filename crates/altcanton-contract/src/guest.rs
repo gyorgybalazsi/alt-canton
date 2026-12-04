@@ -1,11 +1,11 @@
 //! Generates a guest's WIT exports from its `Template` and `Choice` types.
 //!
-//! A guest must answer seven exported functions, each of which receives a code ref and has to
-//! recover the Rust type it names. Writing that by hand means writing the same name up to seven
+//! A guest must answer eight exported functions, each of which receives a code ref and has to
+//! recover the Rust type it names. Writing that by hand means writing the same name up to eight
 //! times, and an omission used to be silent in five of the seven. See
 //! `docs/superpowers/specs/2026-08-20-altcanton-guest-dispatch-codegen-design.md` §2.
 //!
-//! All seven now carry an error channel, so a derived table reports the key it does not know. A
+//! All eight carry an error channel, so a derived table reports the key it does not know. A
 //! hand-written table can still answer emptily, because its author chooses what each fall-through
 //! returns. `adversarial-guests/probes` does exactly that, on purpose.
 
@@ -70,6 +70,32 @@ pub const fn count_triple(
 /// can live in a plain library crate that a guest and another package both import, and guard 4
 /// keeps checking type identity rather than comparing two strings.
 pub trait ListedIn<G> {}
+
+/// Defines the guest's panic handler on `wasm32-unknown-unknown`. It formats the panic's message
+/// and passes it to the host's `abort`, which traps with it, so a rejection says why: an overflow
+/// reads `attempt to add with overflow`, and a `panic!` its own text. Only the message is sent,
+/// not the location, so no file path reaches the host. `guest!` calls this; a guest that
+/// hand-writes its exports calls it itself, and without it the guest does not link.
+///
+/// A panic inside the handler, such as an allocation failure while formatting, would re-enter
+/// it. The flag sends that second entry straight to `unreachable`.
+// `crate::bindings` is deliberate, for the reason `guest!` records below.
+#[allow(clippy::crate_in_macro_def)]
+#[macro_export]
+macro_rules! panic_handler {
+    () => {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown", not(test)))]
+        #[panic_handler]
+        fn __altcanton_panic(info: &::core::panic::PanicInfo<'_>) -> ! {
+            static ENTERED: ::core::sync::atomic::AtomicBool = ::core::sync::atomic::AtomicBool::new(false);
+            if !ENTERED.swap(true, ::core::sync::atomic::Ordering::Relaxed) {
+                let msg = $crate::__private::ToString::to_string(&info.message());
+                crate::bindings::alt::contract::ledger::abort(&msg);
+            }
+            ::core::arch::wasm32::unreachable()
+        }
+    };
+}
 
 /// Maps the payload value types between `altcanton_contract` and the `bindings` module
 /// `cargo component` generates in a guest crate.
@@ -168,7 +194,7 @@ macro_rules! payload_bridge {
 
 /// Generates a guest's `HostLedger`, its `impl Guest` dispatch, and its `export!` call.
 ///
-/// The four per-choice exports iterate `choices`; the three per-template exports iterate
+/// The four per-choice exports iterate `choices`; the four per-template exports iterate
 /// `templates`. Five guards keep the two lists honest: every listed template belongs to the package
 /// this crate's `module!` declares, every listed choice's template has a row in `templates:`, no two
 /// templates share a dispatch key, no two choices share one, and every listed choice's template is
@@ -287,8 +313,8 @@ macro_rules! guest {
             //     per-template exports as one type and the per-choice exports as the other.
             //     Separating them needs type identity, type identity needs a trait bound, and the
             //     trait must be implementable in the guest crate or the cross-package pattern stops
-            //     working. Issue #38 carries it. Do not add a sixth guard here expecting to close
-            //     it — measure first.
+            //     working. Issue #38 carries it. Do not add another guard here expecting to
+            //     close it — measure first.
             //
             //     The test is `>= 1`, not `== 1`, on purpose. Guard 2 owns uniqueness, and it runs
             //     after this one. With `== 1` a template listed *twice* failed here instead, and the
@@ -333,6 +359,20 @@ macro_rules! guest {
                         " shares its template and NAME with another listed choice")
             );)*
 
+            // 5. no listed choice is named `Archive`. Every listed template already has one:
+            //    the arms below generate it, consuming, with no argument, controlled by the
+            //    template's signatories, as Daml's compiler gives every template one
+            //    (`DA/Internal/Template.daml` in digital-asset/daml at 9d1d92a, read 2026-12-04).
+            //    A listed `Archive` would match first in every export, so without this guard an
+            //    author could override the generated choice's fixed meaning, with other
+            //    controllers or a body, and the generated arm would be the unreachable one.
+            $(assert!(
+                !$crate::str_eq(<$ch as $crate::Choice>::NAME, $crate::ARCHIVE),
+                concat!("guest!: ", stringify!($ch),
+                        " is named Archive, which every listed template already has: guest! \
+                         generates it, consuming and controlled by the template's signatories")
+            );)*
+
             // 4. every listed choice's template is itself listed, by type identity
             //    rather than by name. This is what makes the per-template list
             //    sufficient, so the exports need no union with Choice::Tpl.
@@ -346,6 +386,7 @@ macro_rules! guest {
         };
 
         $crate::payload_bridge!();
+        $crate::panic_handler!();
 
         struct HostLedger;
         impl $crate::Ledger for HostLedger {
@@ -368,6 +409,12 @@ macro_rules! guest {
             fn log(&self, msg: &str) {
                 crate::bindings::alt::contract::ledger::log(msg)
             }
+            fn time(&self) -> $crate::Timestamp {
+                $crate::Timestamp::from_micros(crate::bindings::alt::contract::ledger::ledger_time())
+            }
+            fn time_before(&self, t: $crate::Timestamp) -> bool {
+                crate::bindings::alt::contract::ledger::ledger_time_before(t.micros())
+            }
         }
 
         struct Component;
@@ -384,6 +431,11 @@ macro_rules! guest {
                        <$ch as $crate::Choice>::NAME)
                         => $crate::run_choice::<$ch>(&HostLedger, &ca, &a)
                                .map(__altcanton_bridge::leaves_out),)*
+                    // The implicit Archive choice every listed template has (guard 5).
+                    (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => $crate::run_archive::<$first>(&ca, &a).map(__altcanton_bridge::leaves_out),
+                    $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => $crate::run_archive::<$tpl>(&ca, &a).map(__altcanton_bridge::leaves_out),)*
                     _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
@@ -398,6 +450,11 @@ macro_rules! guest {
                        <$ch as $crate::Choice>::NAME)
                         => $crate::choice_controllers::<$ch>(&ca, &a)
                                .map($crate::party_strings),)*
+                    // The implicit Archive choice every listed template has (guard 5).
+                    (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => $crate::archive_controllers::<$first>(&ca, &a).map($crate::party_strings),
+                    $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => $crate::archive_controllers::<$tpl>(&ca, &a).map($crate::party_strings),)*
                     _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
@@ -412,8 +469,19 @@ macro_rules! guest {
                        <$ch as $crate::Choice>::NAME)
                         => $crate::choice_observers_of::<$ch>(&ca, &a)
                                .map($crate::party_strings),)*
+                    // The implicit Archive choice every listed template has (guard 5).
+                    (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => $crate::archive_choice_observers::<$first>(&ca, &a).map($crate::party_strings),
+                    $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => $crate::archive_choice_observers::<$tpl>(&ca, &a).map($crate::party_strings),)*
                     _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
+            }
+            // Step 1's asserts hold every listed template to this crate's `module!`, so the
+            // first one's module is the crate's. Naming `__ALTCANTON_MODULE` here instead would
+            // report a missing declaration twice.
+            fn module() -> $crate::__private::String {
+                $crate::__private::String::from(<$first as $crate::Template>::MODULE)
             }
             fn consuming(code: crate::bindings::CodeRef, c: $crate::__private::String) -> ::core::result::Result<bool, $crate::__private::String> {
                 match (code.module.as_str(), code.name.as_str(), c.as_str()) {
@@ -421,6 +489,11 @@ macro_rules! guest {
                        <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
                        <$ch as $crate::Choice>::NAME)
                         => ::core::result::Result::Ok($crate::choice_consuming::<$ch>()),)*
+                    // The implicit Archive choice every listed template has (guard 5).
+                    (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => ::core::result::Result::Ok(true),
+                    $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME, $crate::ARCHIVE)
+                        => ::core::result::Result::Ok(true),)*
                     _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
@@ -460,6 +533,18 @@ macro_rules! guest {
                     _ => ::core::result::Result::Err($crate::__private::ToString::to_string("unknown template")),
                 }
             }
+            fn agreement(code: crate::bindings::CodeRef, ca: crate::bindings::Payload)
+                -> ::core::result::Result<::core::option::Option<$crate::__private::String>, $crate::__private::String>
+            {
+                let ca = __altcanton_bridge::payload_in(ca);
+                match (code.module.as_str(), code.name.as_str()) {
+                    (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME)
+                        => $crate::tpl_agreement::<$first>(&ca),
+                    $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
+                        => $crate::tpl_agreement::<$tpl>(&ca),)*
+                    _ => ::core::result::Result::Err($crate::__private::ToString::to_string("unknown template")),
+                }
+            }
         }
 
         crate::bindings::export!(Component with_types_in crate::bindings);
@@ -475,13 +560,16 @@ mod tests {
     fn party(s: &str) -> PartyId { PartyId(s.to_string()) }
 
     #[derive(crate::Payload)]
-    pub struct Counter { pub owner: PartyId, pub count: i64 }
+    pub struct Counter { pub owner: PartyId, pub count: crate::Int }
     #[crate::template]
     impl Template for Counter {
         fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
         fn observers(&self) -> Vec<Party> { vec![party("watcher")] }
         fn precond(&self) -> Result<(), String> {
             if self.count < 0 { Err("count must be >= 0".into()) } else { Ok(()) }
+        }
+        fn agreement(&self) -> Option<String> {
+            Some(format!("{} keeps count {}", self.owner.0, self.count))
         }
     }
 
@@ -554,7 +642,7 @@ mod tests {
     fn wit(p: &Payload) -> crate::bindings::Payload { __altcanton_bridge::payload_out(p) }
 
     fn counter_args() -> crate::bindings::Payload {
-        wit(&crate::payload_of(&Counter { owner: party("alice"), count: 1 }))
+        wit(&crate::payload_of(&Counter { owner: party("alice"), count: crate::Int::new(1) }))
     }
     fn bump_arg() -> crate::bindings::Payload { wit(&crate::choice_payload(&Bump)) }
 
@@ -564,6 +652,76 @@ mod tests {
     /// A matching template name under a module this guest does not define.
     fn foreign(name: &str) -> crate::bindings::CodeRef {
         crate::bindings::CodeRef { module: "other".into(), name: name.into() }
+    }
+
+    fn archive_arg(leaves: Vec<Leaf>) -> crate::bindings::Payload { archive_arg_of::<Counter>(leaves) }
+    fn archive_arg_of<T: Template>(leaves: Vec<Leaf>) -> crate::bindings::Payload {
+        wit(&crate::archive_args::<T, _>(|module, name, choice, _| Payload {
+            module: module.into(), name: name.into(), choice: Some(choice.into()), leaves }))
+    }
+
+    /// Every listed template answers for `Archive` without declaring it: consuming, controlled
+    /// by its signatories, with no choice observers and an empty result, as Daml's compiler
+    /// gives every template the same choice.
+    #[test]
+    fn every_listed_template_has_the_implicit_archive_choice() {
+        assert_eq!(Component::consuming(demo("Counter"), crate::ARCHIVE.into()), Ok(true));
+        assert_eq!(Component::consuming(demo("Ping"), crate::ARCHIVE.into()), Ok(true));
+        assert_eq!(Component::controllers(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
+            archive_arg(vec![])), Ok(vec!["alice".to_string()]));
+        assert_eq!(Component::choice_observers(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
+            archive_arg(vec![])), Ok(vec![]));
+        assert_eq!(Component::exercise_choice(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
+            archive_arg(vec![])).map(|leaves| leaves.is_empty()), Ok(true));
+    }
+
+    /// The same through a template listed after the first, which the macro reaches through
+    /// another repetition. `Ping` has an observer, so the controllers being `[carol]` alone
+    /// says they are the signatories, not the stakeholders.
+    #[test]
+    fn a_template_listed_after_the_first_has_the_same_archive_choice() {
+        let ping = || wit(&crate::payload_of(&Ping { owner: party("carol") }));
+        let arg = || archive_arg_of::<Ping>(vec![]);
+        assert_eq!(Component::controllers(demo("Ping"), ping(), crate::ARCHIVE.into(), arg()),
+            Ok(vec!["carol".to_string()]));
+        assert_eq!(Component::choice_observers(demo("Ping"), ping(), crate::ARCHIVE.into(), arg()),
+            Ok(vec![]));
+        assert_eq!(Component::exercise_choice(demo("Ping"), ping(), crate::ARCHIVE.into(), arg())
+            .map(|leaves| leaves.is_empty()), Ok(true));
+        // A `Counter`'s arguments do not decode as a `Ping`, so each export decodes its own.
+        assert!(Component::controllers(demo("Ping"), counter_args(), crate::ARCHIVE.into(), arg()).is_err());
+    }
+
+    /// `Archive` takes no argument, so a leaf is refused as an unknown field would be.
+    #[test]
+    fn the_implicit_archive_choice_refuses_an_argument() {
+        let leaf = Leaf { path: "extra".into(), val: crate::Scalar::Num(1) };
+        let r = Component::exercise_choice(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
+            archive_arg(vec![leaf.clone()]));
+        assert!(matches!(r, Err(ref m) if m.contains("extra")), "{r:?}");
+        let r = Component::controllers(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
+            archive_arg(vec![leaf.clone()]));
+        assert!(matches!(r, Err(ref m) if m.contains("extra")), "{r:?}");
+        let r = Component::choice_observers(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
+            archive_arg(vec![leaf]));
+        assert!(matches!(r, Err(ref m) if m.contains("extra")), "{r:?}");
+    }
+
+    /// Each export decodes the contract argument before it answers, as `run_choice` and its
+    /// siblings do, so a contract argument of the wrong template is refused by every one.
+    #[test]
+    fn every_archive_export_decodes_the_contract_argument() {
+        let ping = || wit(&crate::payload_of(&Ping { owner: party("carol") }));
+        let r = Component::choice_observers(demo("Counter"), ping(), crate::ARCHIVE.into(), archive_arg(vec![]));
+        assert!(r.is_err(), "{r:?}");
+        let r = Component::exercise_choice(demo("Counter"), ping(), crate::ARCHIVE.into(), archive_arg(vec![]));
+        assert!(r.is_err(), "{r:?}");
+    }
+
+    /// A template this guest does not list has no `Archive` here either.
+    #[test]
+    fn a_foreign_template_has_no_archive_choice_here() {
+        assert!(Component::consuming(foreign("Counter"), crate::ARCHIVE.into()).is_err());
     }
 
     #[test]
@@ -625,10 +783,14 @@ mod tests {
         assert_eq!(Component::signatories(demo("Counter"), counter_args()), Ok(vec!["alice".to_string()]));
         assert_eq!(Component::observers(demo("Counter"), counter_args()), Ok(vec!["watcher".to_string()]));
         assert_eq!(Component::precond(demo("Counter"), counter_args()), Ok(()));
+        assert_eq!(
+            Component::agreement(demo("Counter"), counter_args()),
+            Ok(Some("alice keeps count 1".to_string()))
+        );
     }
 
     /// A template a choice reaches through `Choice::Tpl` is now also listed, and it
-    /// answers on all three per-template exports. Guard 4 is what forces the listing.
+    /// answers on the per-template exports. Guard 4 is what forces the listing.
     #[test]
     fn a_choices_template_is_listed_and_answers() {
         let pa = || wit(&crate::payload_of(&Ping { owner: party("carol") }));
@@ -643,11 +805,34 @@ mod tests {
         assert_eq!(Component::signatories(demo("Note"), ca()), Ok(vec!["bob".to_string()]));
         assert_eq!(Component::observers(demo("Note"), ca()), Ok(Vec::<String>::new()));
         assert_eq!(Component::precond(demo("Note"), ca()), Ok(()));
+        // `Note` declares no agreement, so the default answers `None` rather than an empty text.
+        assert_eq!(Component::agreement(demo("Note"), ca()), Ok(None));
+    }
+
+    /// The text is computed from the argument the host passes, not fixed per template.
+    #[test]
+    fn agreement_reads_the_contract_argument() {
+        let ca = wit(&crate::payload_of(&Counter { owner: party("bob"), count: crate::Int::new(7) }));
+        assert_eq!(Component::agreement(demo("Counter"), ca), Ok(Some("bob keeps count 7".to_string())));
+    }
+
+    #[test]
+    fn an_unknown_or_foreign_template_is_rejected_by_agreement() {
+        assert_eq!(Component::agreement(demo("Nope"), counter_args()), Err("unknown template".into()));
+        assert_eq!(Component::agreement(foreign("Counter"), counter_args()), Err("unknown template".into()));
+    }
+
+    /// A malformed argument is reported, not answered as "no agreement". `None` means the
+    /// template declares none, and a decode failure must not be mistaken for that.
+    #[test]
+    fn agreement_reports_an_undecodable_argument() {
+        let ca = wit(&crate::payload_of(&Note { owner: party("bob") }));
+        assert!(Component::agreement(demo("Counter"), ca).is_err());
     }
 
     #[test]
     fn precond_still_reports_an_author_failure() {
-        let ca = wit(&crate::payload_of(&Counter { owner: party("alice"), count: -1 }));
+        let ca = wit(&crate::payload_of(&Counter { owner: party("alice"), count: crate::Int::new(-1) }));
         assert_eq!(Component::precond(demo("Counter"), ca), Err("count must be >= 0".to_string()));
     }
 

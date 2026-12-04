@@ -16,7 +16,7 @@ use crate::pipeline::{advance_watermark, check_payloads_of_create, check_waterma
     ApplyOutcome, Position};
 use crate::store::ParticipantStore;
 use altcanton_model::{ContractId, DomainId, PartyId};
-use altcanton_store::script::{self, bytes, fieldmap_to_value, int, string, Row, Script};
+use altcanton_store::script::{self, bytes, fieldmap_canon, fieldmap_to_value, int, string, Row, Script};
 use altcanton_validation::reassignment::{reassignment_id, ReassignmentEnvelope,
     ReassignmentKind, ReassignmentState};
 use altcanton_validation::{ContractStatus, Hash, InputContract, ReasonCode, StoreError,
@@ -137,12 +137,13 @@ pub async fn apply_reassignment(
         let package = sc.bind(string(c.package.to_hex()));
         let module = sc.bind(string(c.code_ref.module.clone()));
         let name = sc.bind(string(c.code_ref.name.clone()));
+        let canon = sc.bind(fieldmap_canon(&c.arguments)?);
         let args = sc.bind(fieldmap_to_value(&c.arguments)?);
         let fresh = sc.let_var(format!("!record::exists({cv})"));
         sc.stmt(format!(
             "IF {fresh} {{ CREATE {cv} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
              template_name: {name}, domain: {d}, offset: {off}, reassignment_counter: {n}, \
-             arguments: {args} }} RETURN NONE; }}"));
+             create_arguments: {args}, create_arguments_canon: {canon} }} RETURN NONE; }}"));
         // Its parties are wired only when this write created it. A held contract
         // already has its own.
         for (rel, parties) in [("signatory", &c.signatories), ("observer", &c.observers)] {

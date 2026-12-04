@@ -1,25 +1,17 @@
 use altcanton_chain::config::{ChainConfig, Ordering};
-use altcanton_chain::reader::{self, Start};
-use altcanton_chain::solana;
-use altcanton_proto::relay_proto::relay_server::RelayServer;
-use altcanton_proto::{SequencedMessage, SequencerServer};
+use altcanton_proto::SequencerServer;
 use altcanton_model::Topology;
 use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
-use altcanton_chain::relay::MemberView;
-use altcanton_sync::{CatchUp, RelayService, SequencerHandle, SequencerService, SharedTopology, SyncConfig,
-    TopologyAdminService, TopologyKey, SYNCHRONIZER};
+use altcanton_sync::on_chain::{self, ChainDomainConfig, Running};
+use altcanton_sync::{SequencerHandle, SequencerService, SharedTopology, SyncConfig, TopologyAdminService,
+    INBOX, SYNCHRONIZER};
 use altcanton_validation::topology::SigningKey;
 use std::sync::Arc;
-use tokio::sync::mpsc;
 use tonic::transport::Server;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::EnvFilter;
 
-type BoxError = Box<dyn std::error::Error>;
-
-/// How many deliveries wait for the mediator before the chain reader waits for it. It matches the
-/// depth `SequencerHandle::spawn` gives the mediator's subscription on the gRPC path.
-const INBOX: usize = 1024;
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
@@ -120,8 +112,8 @@ async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
 
 /// `--ordering solana`: `--listen` serves the relay, the chain assigns every sequence, and the
 /// mediator reads the chain rather than an in-process subscription. **No sequencer runs here.**
+/// `altcanton_sync::on_chain::start` does the work once the keys are read.
 async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
-    let addr = cfg.listen.parse()?;
     let relay_keypair = cfg.relay_keypair.as_ref().expect("--ordering solana requires it");
     let relay_keypair = Arc::new(
         solana_keypair::read_keypair_file(relay_keypair)
@@ -140,56 +132,15 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
     // refusing to start over a missing directory helps nobody.
     std::fs::create_dir_all(&batch_dir)
         .map_err(|e| format!("--batch-dir {}: {e}", batch_dir.display()))?;
+    let listener = tokio::net::TcpListener::bind(&cfg.listen).await
+        .map_err(|e| format!("--listen {}: {e}", cfg.listen))?;
 
-    // Piece 4: the mediator orders with this process's `--keypair`, so that key alone may release
-    // locks, and `--lock-ttl` is N9's `D`. Both are fixed when the counter is created.
-    let mediator_key = solana_signer::Signer::pubkey(&chain.keypair);
-    let created = solana::initialize_if_absent(&chain.rpc(), &relay_keypair, &mediator_key, cfg.lock_ttl)
-        .await?;
-    tracing::info!(node = SYNCHRONIZER, counter = %solana::counter_address(&relay_key), created,
-        "the ordering counter is ready");
-
-    // T6: on the chain the synchronizer's own `--keypair` is the topology key, and
-    // the mediator's member entry is implied by genesis, so the reader can
-    // attribute the first topology transaction.
-    let topology_keypair = Arc::new(chain.keypair.insecure_clone());
-    let topology_key = solana_signer::Signer::pubkey(topology_keypair.as_ref()).to_bytes();
-    // K11: the same key signs the mediator's verdicts.
-    let verdict_key = SigningKey::from_bytes(topology_keypair.secret_bytes());
-    let topology = SharedTopology::new(Topology::genesis_with_members(
-        [(cfg.mediator.clone(), Some(topology_key))]));
-    // Piece 3: the relay, the mediator's submitter and its reader all read the member list off
-    // this one topology, which the pump and the mediator fold.
-    let members = MemberView::new(topology.clone());
-    // The mediator's own submitter and its own view of the chain. **It reads from genesis**
-    // (T9), because every member and hosting is in that history, and it settles only what the
-    // chain orders from the live head on: this piece persists no mediator state.
-    let orderer = chain.orderer(&cfg.mediator, &members)?;
-    let reading_config = chain.reader(&cfg.mediator, cfg.domain.as_str(), &members);
-    let below = reader::live_head(&reading_config).await?;
-    let stream = reader::read(reading_config, Start::Genesis).await?;
-    let (tx, inbox) = mpsc::channel::<SequencedMessage>(INBOX);
-    let admin = TopologyAdminService { orderer: chain.orderer(&cfg.mediator, &members)?,
-        sender: cfg.mediator.clone(), signer: topology_keypair, domain: cfg.domain.clone(),
-        state: topology.clone() };
-    let catch_up = CatchUp { below, topology: topology.clone(),
-        key: TopologyKey { domain: cfg.domain.clone(), key: topology_key }, node: SYNCHRONIZER.to_string() };
-    // The pump is `altcanton_sync::pump`, a function rather than a block, so that a test can
-    // drive it. Nothing in this repository runs a binary.
-    let mut reading = tokio::spawn(altcanton_sync::pump(stream, tx, Some(catch_up)));
-    tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, live_head = below,
-        "mediator reading the chain from genesis");
-    let mut mediator =
-        tokio::spawn(altcanton_sync::mediator::run(orderer, cfg.mediator_config(topology, verdict_key),
-            inbox));
-
-    let svc = RelayService::new(relay_keypair, members, batch_dir);
-    tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, domain = %cfg.domain,
-        "relay listening");
-    let serving = Server::builder().add_service(RelayServer::new(svc))
-        .add_service(TopologyAdminServer::new(admin)).serve(addr);
+    let domain = ChainDomainConfig { mediator: cfg.mediator.clone(), domain: cfg.domain.clone(),
+        relay_keypair, batch_dir, lock_ttl: cfg.lock_ttl, deadline_offset: cfg.deadline_offset,
+        deadline_backstop_ms: cfg.deadline_backstop_ms };
+    let Running { serving, mut reading, mut mediator } = on_chain::start(&chain, domain, listener).await?;
     tokio::select! {
-        served = serving => served?,
+        served = serving => served??,
         stopped = &mut mediator => {
             stopped??;
             return Err("the mediator's inbox closed".into());

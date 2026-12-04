@@ -14,9 +14,10 @@ altcanton_contract::module!("probes");
 // reach the payload conversion that macro generates. `payload_bridge!` is the same
 // conversion, exported for exactly this case.
 altcanton_contract::payload_bridge!();
+altcanton_contract::panic_handler!();
 
 #[derive(Payload)]
-pub struct Ticker { pub owner: Party, pub seq: i64 }
+pub struct Ticker { pub owner: Party, pub seq: Int }
 #[altcanton_contract::template]
 impl Template for Ticker {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
@@ -41,7 +42,7 @@ impl Choice for Tick {
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<ContractId, String> {
         let n = unsafe { SEQ += 1; SEQ };                        // mutable global; Task 10 asserts no leak across calls
-        Ok(ContractId(ac::create(l, &Ticker { owner: t.owner, seq: n })))
+        Ok(ContractId(ac::create(l, &Ticker { owner: t.owner, seq: Int::new(n) })))
     }
 }
 
@@ -71,7 +72,7 @@ impl Choice for Mute {
 /// cannot swallow the host's verdict. Each `which` selects one malformation, and
 /// `tests/hostile_payload.rs` asserts the message names the offending leaf.
 #[derive(Payload)]
-pub struct Malformed { pub which: i64 }
+pub struct Malformed { pub which: Int }
 #[altcanton_contract::choice]
 impl Choice for Malformed {
     type Tpl = Ticker;
@@ -85,7 +86,7 @@ impl Choice for Malformed {
         let num = |p: &str| ac::Leaf { path: p.into(), val: ac::Scalar::Num(1) };
         let owner = ac::Leaf { path: "owner".into(), val: ac::Scalar::Text("alice".into()) };
         let seq = ac::Leaf { path: "seq".into(), val: ac::Scalar::Num(0) };
-        let leaves = match self.which {
+        let leaves = match self.which.get() {
             // The same name twice. `seq` is present, so nothing else is missing.
             0 => vec![owner.clone(), owner, seq],
             1 => vec![owner, seq, num("")],             // no name at all
@@ -105,7 +106,7 @@ impl Choice for Malformed {
 
 
 #[derive(Payload)]
-pub struct Fanout { pub n: i64 }
+pub struct Fanout { pub n: Int }
 #[altcanton_contract::choice]
 impl Choice for Fanout {
     type Tpl = Ticker;
@@ -113,24 +114,24 @@ impl Choice for Fanout {
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<(), String> {
-        for i in 0..self.n { ac::create(l, &Ticker { owner: t.owner.clone(), seq: i }); }
+        for i in 0..self.n.get() { ac::create(l, &Ticker { owner: t.owner.clone(), seq: Int::new(i) }); }
         Ok(())
     }
 }
 /// Burns its whole fuel budget in precond, so every create of a `Burner` costs a full call budget.
 #[derive(Payload)]
-pub struct Burner { pub owner: Party, pub k: i64 }
+pub struct Burner { pub owner: Party, pub k: Int }
 #[altcanton_contract::template]
 impl Template for Burner {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
     fn precond(&self) -> Result<(), String> {
-        let mut x: u64 = self.k as u64;
-        for i in 0..(self.k as u64) { x = core::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i)); }
+        let mut x: u64 = self.k.get() as u64;
+        for i in 0..(self.k.get() as u64) { x = core::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i)); }
         if x == 42 { Err("unlikely".into()) } else { Ok(()) }
     }
 }
 #[derive(Payload)]
-pub struct Burn { pub n: i64, pub k: i64 }
+pub struct Burn { pub n: Int, pub k: Int }
 #[altcanton_contract::choice]
 impl Choice for Burn {
     type Tpl = Ticker;
@@ -138,7 +139,7 @@ impl Choice for Burn {
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<(), String> {
-        for _ in 0..self.n { ac::create(l, &Burner { owner: t.owner.clone(), k: self.k }); }
+        for _ in 0..self.n.get() { ac::create(l, &Burner { owner: t.owner.clone(), k: self.k }); }
         Ok(())
     }
 }
@@ -146,7 +147,7 @@ impl Choice for Burn {
 /// `Ticker`, `depth` times. Each level burns before the level below starts, so a
 /// budget charged only when a store finishes hands every level a fresh call's fuel.
 #[derive(Payload)]
-pub struct Dive { pub depth: i64, pub k: i64 }
+pub struct Dive { pub depth: Int, pub k: Int }
 #[altcanton_contract::choice]
 impl Choice for Dive {
     type Tpl = Ticker;
@@ -154,13 +155,54 @@ impl Choice for Dive {
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<(), String> {
-        let mut x: u64 = self.k as u64;
-        for i in 0..(self.k as u64) { x = core::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i)); }
+        let mut x: u64 = self.k.get() as u64;
+        for i in 0..(self.k.get() as u64) { x = core::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i)); }
         if x == 42 { return Err("unlikely".into()); }
         if self.depth > 0 {
             let next = ac::create(l, &Ticker { owner: t.owner.clone(), seq: self.depth });
             ac::exercise(l, &next, &Dive { depth: self.depth - 1, k: self.k })?;
         }
+        Ok(())
+    }
+}
+
+/// The ledger time design (T2). Refuses once the ledger time reaches `deadline`, through
+/// `require_before`, and otherwise creates a `Ticker` whose `seq` is the ledger time it
+/// read, so a test sees both the time a guest reads and a deadline it enforces.
+#[derive(Payload)]
+pub struct Stamp { pub deadline: Int }
+#[altcanton_contract::choice]
+impl Choice for Stamp {
+    type Tpl = Ticker;
+    type Result = ContractId;
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<ContractId, String> {
+        l.require_before(altcanton_contract::Timestamp::from_micros(self.deadline.get()))?;
+        Ok(ContractId(ac::create(l, &Ticker { owner: t.owner, seq: Int::new(l.time().micros()) })))
+    }
+}
+
+/// Calls `fetch` (`how` 0) or exercises `Increment` (`how` 1) on `other`, ignores the answer, and
+/// succeeds. An authorization failure in either call must abort the whole transaction, as
+/// Speedy's `FailedAuthorization` does, so the host traps rather than letting this body carry on.
+/// `tests/authorization_as_it_goes.rs` drives it.
+#[derive(Payload)]
+pub struct Swallow { pub other: ContractId, pub how: Int }
+#[altcanton_contract::choice]
+impl Choice for Swallow {
+    type Tpl = Ticker;
+    type Result = ();
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, _t: Ticker) -> Result<(), String> {
+        let _ignored = if self.how.get() == 0 {
+            l.fetch(&self.other.0).map(|_| ())
+        } else {
+            let arg = Payload { module: "counter".into(), name: "Counter".into(),
+                choice: Some("Increment".into()), leaves: Vec::new() };
+            l.exercise(&self.other.0, "Increment", &arg).map(|_| ())
+        };
         Ok(())
     }
 }
@@ -182,6 +224,10 @@ impl Ledger for HostLedger {
             .map(__altcanton_bridge::leaves_in)
     }
     fn log(&self, msg: &str) { imports::log(msg) }
+    fn time(&self) -> altcanton_contract::Timestamp {
+        altcanton_contract::Timestamp::from_micros(imports::ledger_time())
+    }
+    fn time_before(&self, t: altcanton_contract::Timestamp) -> bool { imports::ledger_time_before(t.micros()) }
 }
 
 struct Component;
@@ -201,8 +247,12 @@ impl Guest for Component {
                 ac::run_choice::<Burn>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             ("probes", "Ticker", "Dive") =>
                 ac::run_choice::<Dive>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+            ("probes", "Ticker", "Stamp") =>
+                ac::run_choice::<Stamp>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             ("probes", "Ticker", "Malformed") =>
                 ac::run_choice::<Malformed>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+            ("probes", "Ticker", "Swallow") =>
+                ac::run_choice::<Swallow>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             _ => Err(format!("no choice {c}")),
         }
     }
@@ -231,6 +281,9 @@ impl Guest for Component {
             // first. Only a hand-written table separates the two, which is what
             // gives the `Signatories on … failed:` wording its one live path.
             ("probes", "Refuses") => Err("this guest declines to answer".into()),
+            // Panics in a pure export. `tests/panic_message.rs` asserts the host's trap carries
+            // this text, which only `panic_handler!`'s call to `abort` can put there.
+            ("probes", "Panics") => panic!("probe panics on purpose"),
             // Still silent, deliberately. The error channel lets a guest name its
             // own fault, and this rig proves the host defends itself against one
             // that does not.
@@ -257,8 +310,12 @@ impl Guest for Component {
                 ac::choice_controllers::<Burn>(&ca, &a).map(ac::party_strings),
             ("probes", "Ticker", "Dive") =>
                 ac::choice_controllers::<Dive>(&ca, &a).map(ac::party_strings),
+            ("probes", "Ticker", "Stamp") =>
+                ac::choice_controllers::<Stamp>(&ca, &a).map(ac::party_strings),
             ("probes", "Ticker", "Malformed") =>
                 ac::choice_controllers::<Malformed>(&ca, &a).map(ac::party_strings),
+            ("probes", "Ticker", "Swallow") =>
+                ac::choice_controllers::<Swallow>(&ca, &a).map(ac::party_strings),
             // `Ok(vec![])`, never `Err`. `Mute` must keep reaching the host as an
             // empty party set, because that is the fault this rig measures. An
             // error here would measure the new channel instead.
@@ -266,6 +323,7 @@ impl Guest for Component {
         }
     }
     fn choice_observers(_code: bindings::CodeRef, _ca: bindings::Payload, _c: String, _a: bindings::Payload) -> Result<Vec<String>, String> { Ok(vec![]) }
+    fn module() -> String { crate::__ALTCANTON_MODULE.into() }
     fn consuming(code: bindings::CodeRef, c: String) -> Result<bool, String> {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") => Ok(ac::choice_consuming::<Tick>()),
@@ -273,7 +331,9 @@ impl Guest for Component {
             ("probes", "Ticker", "Fanout") => Ok(ac::choice_consuming::<Fanout>()),
             ("probes", "Ticker", "Burn") => Ok(ac::choice_consuming::<Burn>()),
             ("probes", "Ticker", "Dive") => Ok(ac::choice_consuming::<Dive>()),
+            ("probes", "Ticker", "Stamp") => Ok(ac::choice_consuming::<Stamp>()),
             ("probes", "Ticker", "Malformed") => Ok(ac::choice_consuming::<Malformed>()),
+            ("probes", "Ticker", "Swallow") => Ok(ac::choice_consuming::<Swallow>()),
             _ => Ok(false),
         }
     }
@@ -284,6 +344,32 @@ impl Guest for Component {
             ("probes", "Silent") => ac::tpl_precond::<Silent>(&ca),
             ("probes", "Burner") => ac::tpl_precond::<Burner>(&ca),
             _ => Ok(()),
+        }
+    }
+    fn agreement(code: bindings::CodeRef, ca: bindings::Payload) -> Result<Option<String>, String> {
+        let ca = __altcanton_bridge::payload_in(ca);
+        match (code.module.as_str(), code.name.as_str()) {
+            ("probes", "Ticker") => ac::tpl_agreement::<Ticker>(&ca),
+            ("probes", "Silent") => ac::tpl_agreement::<Silent>(&ca),
+            // Adversarial, like `signatories`' arm of the same name: a ledger effect from a
+            // pure export. `do_create` calls `precond` first, which accepts this key, so a
+            // create of `probes#Naughty` reaches this arm before `signatories`. The host must
+            // trap it here.
+            ("probes", "Naughty") => {
+                let mut naughty = ca.clone();
+                naughty.module = "probes".into();
+                naughty.name = "Naughty".into();
+                let _ = imports::create(&__altcanton_bridge::payload_out(&naughty));
+                Ok(Some("unreachable".into()))
+            }
+            // Declines to answer. A derived table cannot reach this with a listed template,
+            // because `Template::agreement` is infallible and `precond` has already decoded the
+            // same bytes. So this is the one live path for the `Agreement on … failed:` wording,
+            // and for a create that an agreement rejects.
+            ("probes", "Disagrees") => Err("this guest will not state an agreement".into()),
+            // `None`, never `Err`, so `probes#Refuses` still reaches `signatories`, the one
+            // live path for that export's wording.
+            _ => Ok(None),
         }
     }
 }

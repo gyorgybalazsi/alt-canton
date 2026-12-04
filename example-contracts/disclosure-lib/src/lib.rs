@@ -29,7 +29,7 @@ altcanton_contract::module!("disclosure");
 /// The owner signs it; the watcher only observes. A consuming exercise on it
 /// informs both, so both see it archived.
 #[derive(Payload)]
-pub struct Shared { pub owner: Party, pub watcher: Party, pub amount: i64 }
+pub struct Shared { pub owner: Party, pub watcher: Party, pub amount: Int }
 #[altcanton_contract::template]
 impl Template for Shared {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
@@ -41,7 +41,7 @@ impl Template for Shared {
 
 /// The owner alone. Nobody else learns it exists.
 #[derive(Payload)]
-pub struct Private { pub owner: Party, pub amount: i64 }
+pub struct Private { pub owner: Party, pub amount: Int }
 #[altcanton_contract::template]
 impl Template for Private {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
@@ -50,23 +50,10 @@ impl Template for Private {
 /// What `Reveal` leaves behind. Its signatory is the owner, so a choice observer
 /// of the `Reveal` holds it only by divulgence.
 #[derive(Payload)]
-pub struct Revealed { pub owner: Party, pub amount: i64 }
+pub struct Revealed { pub owner: Party, pub amount: Int }
 #[altcanton_contract::template]
 impl Template for Revealed {
     fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
-}
-
-/// Ends a `Shared` contract. Consuming, so it informs the watcher as well as the
-/// owner — that is what stops the two of them disagreeing about its state.
-#[derive(Payload)]
-pub struct Archive;
-#[altcanton_contract::choice]
-impl Choice for Archive {
-    type Tpl = Shared;
-    type Result = ();
-    const CONSUMING: bool = true;
-    fn controllers(&self, t: &Shared) -> Vec<Party> { vec![t.owner.clone()] }
-    fn exercise(self, _l: &dyn Ledger, _t: Shared) -> Result<(), String> { Ok(()) }
 }
 
 /// Consumes a `Private` contract and creates a `Revealed` one. `to` witnesses the
@@ -98,7 +85,6 @@ mod tests {
         assert_eq!((Shared::MODULE, Shared::NAME), ("disclosure", "Shared"));
         assert_eq!((Private::MODULE, Private::NAME), ("disclosure", "Private"));
         assert_eq!((Revealed::MODULE, Revealed::NAME), ("disclosure", "Revealed"));
-        assert_eq!(<Archive as Choice>::NAME, "Archive");
         assert_eq!(<Reveal as Choice>::NAME, "Reveal");
     }
 }

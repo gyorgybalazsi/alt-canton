@@ -9,8 +9,8 @@
 //! **The co-signatures are real** (piece 5): `rebuild_topology` checks each one
 //! again, so a fixture with made-up bytes would not rebuild.
 
-use altcanton_model::topology::{Mapping, Op, Topology, TopologyTransaction};
-use altcanton_model::{DomainId, PartyId};
+use altcanton_model::topology::{Mapping, Op, Permission, Topology, TopologyTransaction};
+use altcanton_model::{DomainId, PackageId, PartyId, SourceId};
 use altcanton_validation::topology::{co_sign, SignedTopologyTransaction, SigningKey};
 use altcanton_view::{apply_topology, rebuild_topology, stored_topology, ApplyOutcome,
     ParticipantStore};
@@ -56,18 +56,41 @@ fn party_key(name: &str, key: u8) -> Mapping {
 }
 
 fn hosting(name: &str, participant: &str) -> Mapping {
-    Mapping::Hosting { party: party(name), participant: participant.into() }
+    Mapping::single_host(party(name), participant)
 }
 
-/// Sequence 0 admits two members, 1 gives bob his own key, 2 hosts alice and
-/// bob, 3 removes bob, with his own consent alone.
+/// Carol on p1 and p2 to confirm and p3 to observe, two of them to agree.
+fn carol() -> Mapping {
+    Mapping::Hosting { party: party("carol"), threshold: 2, hosts: [
+        ("p1".to_string(), Permission::Confirmation), ("p2".to_string(), Permission::Confirmation),
+        ("p3".to_string(), Permission::Observation)].into() }
+}
+
+/// Code identity C5: `participant` vets the package `[b; 32]` as `module`.
+fn vetting(participant: &str, module: &str, b: u8) -> Mapping {
+    Mapping::VettedPackage { participant: participant.into(), module: module.into(), package: PackageId([b; 32]),
+        source: SourceId([b ^ 0x80; 32]) }
+}
+
+/// Sequence 0 admits three members, 1 gives bob his own key and p2 vets a
+/// package, 2 hosts alice and bob on one participant each and carol on all
+/// three and sets the ledger time tolerance, 3 removes bob, with his own
+/// consent alone.
+///
+/// **Carol's hosting carries every value piece 6 stores**: threshold 2, which
+/// a dropped column would not read back as, and two permissions, so a list
+/// read back in another order changes the map.
 fn history() -> Vec<(u64, Vec<SignedTopologyTransaction>)> {
     vec![
         (0, vec![signed(Op::Replace, 1, member("p1", 7), 11, &[7]),
-                 signed(Op::Replace, 1, member("p2", 8), 12, &[8])]),
-        (1, vec![signed(Op::Replace, 1, party_key("bob", 9), 18, &[9])]),
+                 signed(Op::Replace, 1, member("p2", 8), 12, &[8]),
+                 signed(Op::Replace, 1, member("p3", 10), 16, &[10])]),
+        (1, vec![signed(Op::Replace, 1, party_key("bob", 9), 18, &[9]),
+                 signed(Op::Replace, 1, vetting("p2", "token", 5), 19, &[8])]),
         (2, vec![signed(Op::Replace, 1, hosting("alice", "p1"), 13, &[7]),
-                 signed(Op::Replace, 1, hosting("bob", "p2"), 14, &[8, 9])]),
+                 signed(Op::Replace, 1, hosting("bob", "p2"), 14, &[8, 9]),
+                 signed(Op::Replace, 1, carol(), 17, &[7, 8, 10]),
+                 signed(Op::Replace, 1, Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000 }, 20, &[])]),
         (3, vec![signed(Op::Remove, 2, hosting("bob", "p2"), 15, &[9])]),
     ]
 }
@@ -105,13 +128,22 @@ async fn a_restarted_participant_rebuilds_the_same_topology_from_its_store() {
         for name in ["alice", "bob", "carol"] {
             let p = party(name);
             assert_eq!(rebuilt.hosts(&p, seq), live.hosts(&p, seq), "{name} at {seq}");
+            assert_eq!(rebuilt.hosts_of(&p, seq), live.hosts_of(&p, seq), "{name}'s hosts at {seq}");
+            assert_eq!(rebuilt.threshold_of(&p, seq), live.threshold_of(&p, seq), "{name}'s threshold at {seq}");
             assert_eq!(rebuilt.party_key(&p, seq), live.party_key(&p, seq), "{name}'s key at {seq}");
         }
         assert_eq!(rebuilt.members(seq), live.members(seq), "members at {seq}");
+        assert_eq!(rebuilt.ledger_time_tolerance(seq), live.ledger_time_tolerance(seq), "tolerance at {seq}");
+        for node in ["p1", "p2"] {
+            assert_eq!(rebuilt.vetted_modules(node, seq), live.vetted_modules(node, seq), "{node}'s vettings at {seq}");
+        }
     }
+    assert_eq!(rebuilt.vetted_modules("p2", 2).get("token"), Some(&PackageId([5; 32])));
     assert_eq!(rebuilt.hosts(&party("bob"), 3), Some("p2"));
     assert_eq!(rebuilt.hosts(&party("bob"), 4), None);
+    assert_eq!(rebuilt.threshold_of(&party("carol"), 3), Some(2));
     assert_eq!(rebuilt.party_key(&party("bob"), 2), Some(own(9).verifying_key().to_bytes()));
+    assert_eq!(rebuilt.ledger_time_tolerance(3), 45_000_000);
     assert_eq!(rebuilt.head(), Some(3));
 }
 
@@ -129,7 +161,8 @@ async fn topology_is_per_domain_and_a_hosting_links_its_party() {
         "SELECT VALUE s FROM (SELECT out.party_id + ' ' + in.op AS s, in.offset AS o, \
          in.position AS pos FROM hosts ORDER BY o, pos)").await;
     assert_eq!(got, vec![format!("{} replace", party("alice").0),
-        format!("{} replace", party("bob").0), format!("{} remove", party("bob").0)]);
+        format!("{} replace", party("bob").0), format!("{} replace", party("carol").0),
+        format!("{} remove", party("bob").0)]);
     let keyed = strings(&store.inner, "SELECT VALUE out.party_id FROM keys").await;
     assert_eq!(keyed, vec![party("bob").0]);
 }
@@ -143,7 +176,8 @@ async fn a_sequence_below_the_watermark_stores_nothing() {
     write(&store, &a).await;
     let again = signed(Op::Replace, 1, hosting("carol", "p1"), 16, &[7]);
     assert_eq!(apply_topology(&store, &a, 2, &[again], None).await.unwrap(), ApplyOutcome::Skipped);
-    assert_eq!(stored_topology(&store, &a).await.unwrap().len(), 6);
+    let written: usize = history().iter().map(|(_, txs)| txs.len()).sum();
+    assert_eq!(stored_topology(&store, &a).await.unwrap().len(), written);
 }
 
 /// A stored transaction that no longer folds is a store error, never a guess.

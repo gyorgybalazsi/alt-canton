@@ -41,9 +41,9 @@ fn carol() -> PartyId { PartyId::with_fingerprint("carol", &carol_key().verifyin
 /// p1 hosts alice, local, and carol, whose key is on the domain. Carol's mappings are folded at
 /// 0, so they take effect from 1 (T2): each test orders alice's request at 0 first.
 fn topology() -> Topology {
-    let mut t = keyed(Topology::parse("alice=p1").unwrap());
+    let mut t = altcanton_execution::testing::vet_fixtures(keyed(Topology::parse("alice=p1").unwrap()));
     for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
-        Mapping::Hosting { party: carol(), participant: NODE.into() }]
+        Mapping::single_host(carol(), NODE)]
     {
         t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
     }
@@ -233,8 +233,20 @@ async fn a_wallet_refuses_a_root_hash_its_views_do_not_produce() {
     assert!(matches!(wallet::review(&prepared), Err(wallet::WalletError::RootMismatch { .. })),
         "the submitters are under the root hash");
     prepared.submitters = honest;
+    let honest = prepared.root_hash.clone();
     prepared.root_hash[0] ^= 1;
     assert!(matches!(wallet::review(&prepared), Err(wallet::WalletError::RootMismatch { .. })));
+    prepared.root_hash = honest;
+
+    // The ledger time is under the root hash too (the ledger time design, L2), so a
+    // node cannot show its wallet one time and order another; and with none the
+    // wallet has nothing to recompute the root from.
+    let lt = prepared.ledger_time.expect("a transaction's prepare carries its ledger time");
+    prepared.ledger_time = Some(lt + 1);
+    assert!(matches!(wallet::review(&prepared), Err(wallet::WalletError::RootMismatch { .. })),
+        "the ledger time is under the root hash");
+    prepared.ledger_time = None;
+    assert!(matches!(wallet::review(&prepared), Err(wallet::WalletError::Malformed(_))));
 }
 
 /// **A request its own node refuses at check 0 is reported to its client, not left waiting.**
@@ -248,5 +260,5 @@ async fn a_request_its_own_node_refuses_is_reported_to_its_client() {
         wallet::submit(&mut client, create_counter(&carol(), 1), &carol(), &carol_key()))
         .await.expect("the client hears an outcome").unwrap();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Rejected);
-    assert!(r.reason.contains("is not hosted by the sender p1 at sequence 0"), "{}", r.reason);
+    assert!(r.reason.contains("is not hosted by the sender p1 with permission to submit at sequence 0"), "{}", r.reason);
 }
