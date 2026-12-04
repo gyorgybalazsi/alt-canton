@@ -378,6 +378,44 @@ pub fn check_ledger_time(ledger_time: i64, record_time: i64, tolerance: i64) -> 
     Ok(())
 }
 
+/// The ledger time design, L4 and L5, over every input copy the view and its subviews
+/// declare, duplicates included, so two copies of one id cannot each pass by being
+/// checked as the other.
+///
+/// **The id first.** A copy whose id does not derive from its own salt, creation time
+/// and fields is refused with `ReasonCode::ContractId`: nothing it says is believed,
+/// so its `created_at` is not read. Canton recomputes an input's id the same way
+/// (`ContractAuthenticator`, `UnicumGenerator.recomputeUnicum`, read 2026-12-03 at
+/// `3694e3f`).
+///
+/// **Then the time.** An authentic input created after `ledger_time` is refused with
+/// `ReasonCode::InputFromTheFuture`, Canton's
+/// `ContractConsistencyChecker.assertInputContractsInPast` (read 2026-12-04 at
+/// `3694e3f`). Equal passes: a contract created earlier in the same transaction carries
+/// the transaction's own time.
+pub fn check_input_contracts(v: &View, ledger_time: i64) -> Result<(), ViewRejection> {
+    let mut copies = Vec::new();
+    every_input_copy(v, &mut copies);
+    for c in &copies {
+        if c.derived_id() != c.contract_id {
+            return Err(ViewRejection::new(ReasonCode::ContractId, format!(
+                "input contract {} does not derive from its salt, creation time and fields",
+                c.contract_id.0)));
+        }
+    }
+    if let Some(c) = copies.iter().find(|c| c.created_at > ledger_time) {
+        return Err(ViewRejection::new(ReasonCode::InputFromTheFuture, format!(
+            "input contract {} was created at {} µs, after the ledger time {ledger_time} µs",
+            c.contract_id.0, c.created_at)));
+    }
+    Ok(())
+}
+
+fn every_input_copy<'a>(v: &'a View, out: &mut Vec<&'a crate::view::InputContract>) {
+    out.extend(v.inputs.iter());
+    for s in &v.subviews { every_input_copy(&s.view, out); }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{check_ledger_time, check_submitters};
@@ -554,5 +592,88 @@ mod tests {
         assert!(check_ledger_time(i64::MAX, i64::MAX, 60).is_ok());
         assert!(check_ledger_time(i64::MIN, i64::MAX, 60).is_err());
         assert!(check_ledger_time(i64::MAX, i64::MIN, i64::MAX).is_err());
+    }
+
+    // ---- the ledger time design, L4 and L5: the inputs ----
+
+    use super::check_input_contracts;
+    use crate::view::{Anchor, InputContract, Subview, View};
+
+    const LT: i64 = 1_764_000_123_456_789;
+
+    /// An authentic input created at `created_at`.
+    fn input(created_at: i64, n: i64) -> InputContract {
+        let mut c = InputContract { contract_id: altcanton_model::ContractId(String::new()),
+            salt: altcanton_model::Salt([n as u8; 32]), created_at,
+            package: altcanton_model::PackageId([7; 32]), code_ref: altcanton_model::CodeRef::new("m", "T"),
+            signatories: vec![PartyId("alice".into())], observers: vec![PartyId("bob".into())],
+            arguments: altcanton_model::fm!{"n" => n} };
+        c.contract_id = c.derived_id();
+        c
+    }
+
+    fn view_with(inputs: Vec<InputContract>, below: Vec<InputContract>) -> View {
+        let leaf = View { core: Vec::new(), inputs: below, informees: Vec::new(), threshold: 0, subviews: Vec::new() };
+        View { core: Vec::new(), inputs, informees: Vec::new(), threshold: 0,
+            subviews: vec![Subview { anchor: Anchor { core_index: 0, position: 0 }, view: leaf }] }
+    }
+
+    #[test]
+    fn authentic_inputs_created_before_the_ledger_time_pass() {
+        assert!(check_input_contracts(&view_with(vec![input(LT - 1, 1)], vec![input(0, 2)]), LT).is_ok());
+    }
+
+    /// Every field the id commits to, one at a time, on a copy in the view itself.
+    #[test]
+    fn an_input_changed_under_its_id_is_a_contract_id_fault() {
+        type Tamper = fn(&mut InputContract);
+        let tamperings: [(&str, Tamper); 8] = [
+            ("salt", |c| c.salt.0[0] ^= 1),
+            ("creation time", |c| c.created_at -= 1),
+            ("package", |c| c.package.0[0] ^= 1),
+            ("module", |c| c.code_ref.module.push('x')),
+            ("name", |c| c.code_ref.name.push('x')),
+            ("arguments", |c| c.arguments = altcanton_model::fm!{"n" => 9i64}),
+            ("signatories", |c| c.signatories.push(PartyId("carol".into()))),
+            ("observers", |c| c.observers.clear()),
+        ];
+        for (field, tamper) in tamperings {
+            let mut c = input(LT - 1, 1);
+            tamper(&mut c);
+            let r = check_input_contracts(&view_with(vec![c], Vec::new()), LT);
+            assert_eq!(code(r), ReasonCode::ContractId, "a changed {field}");
+        }
+    }
+
+    /// L5's boundary: created at the ledger time passes, a microsecond later fails.
+    /// A contract created earlier in the same transaction carries exactly its time.
+    #[test]
+    fn an_input_created_after_the_ledger_time_is_from_the_future() {
+        assert!(check_input_contracts(&view_with(vec![input(LT, 1)], Vec::new()), LT).is_ok());
+        let r = check_input_contracts(&view_with(vec![input(LT + 1, 1)], Vec::new()), LT);
+        assert_eq!(code(r), ReasonCode::InputFromTheFuture);
+    }
+
+    /// The id comes first: a forged copy claiming a future time is refused as a forgery,
+    /// because nothing an unauthenticated copy says is believed.
+    #[test]
+    fn a_forged_input_is_a_contract_id_fault_whatever_time_it_claims() {
+        let mut c = input(LT - 1, 1);
+        c.created_at = LT + 1;
+        assert_eq!(code(check_input_contracts(&view_with(vec![c], Vec::new()), LT)), ReasonCode::ContractId);
+    }
+
+    /// Every copy, in every subview, duplicates included: an honest copy of an id in the
+    /// view does not cover a forged copy of the same id below it, and a future input in a
+    /// subview is found from the view above.
+    #[test]
+    fn a_subviews_copies_are_checked_from_the_view_above() {
+        let honest = input(LT - 1, 1);
+        let mut forged = honest.clone();
+        forged.observers.clear();
+        let r = check_input_contracts(&view_with(vec![honest], vec![forged]), LT);
+        assert_eq!(code(r), ReasonCode::ContractId);
+        let r = check_input_contracts(&view_with(Vec::new(), vec![input(LT + 1, 2)]), LT);
+        assert_eq!(code(r), ReasonCode::InputFromTheFuture);
     }
 }

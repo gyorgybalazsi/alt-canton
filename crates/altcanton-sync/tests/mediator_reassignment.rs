@@ -21,7 +21,7 @@ fn respond(a: &mut Aggregator, r: &ConfirmationResponse, t: &Topology) -> Vec<al
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 
 fn env() -> ReassignmentEnvelope {
-    let contract = InputContract { package: altcanton_model::PackageId([7; 32]),
+    let contract = InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId("c1".into()), code_ref: CodeRef::new("iou", "Iou"),
         signatories: vec![p("alice")], observers: vec![p("bob")],
         arguments: fm!{"amount" => 7i64},

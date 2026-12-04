@@ -16,7 +16,7 @@ use altcanton_model::arena::{self, Node};
 use altcanton_model::fieldmap::{canonical_bytes, FieldMap};
 use altcanton_model::value::{Value, ValueError};
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
-use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, Seed};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, Salt, Seed};
 
 /// Why a wire `Transaction` could not become a model `Transaction`.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -218,6 +218,20 @@ pub(crate) fn package_of(b: &[u8], field: &'static str) -> Result<PackageId, Cod
     Ok(PackageId(a))
 }
 
+/// A salt is exactly 32 bytes, so a dropped field fails here, as a package id's does.
+pub(crate) fn salt_of(b: &[u8], field: &'static str) -> Result<Salt, CodecError> {
+    let a: [u8; 32] = b.try_into().map_err(|_| CodecError::BadLength { field, len: b.len() })?;
+    Ok(Salt(a))
+}
+
+/// A creation time a store can record (the ledger time design, L3), the range a
+/// ledger time keeps. **A dropped field decodes to 0, a valid time**, so only a
+/// fixture with another value shows that one survives the wire.
+pub(crate) fn created_at_of(micros: i64, field: &'static str) -> Result<i64, CodecError> {
+    if altcanton_model::value::timestamp_is_storable(micros) { Ok(micros) }
+    else { Err(CodecError::UnstorableLedgerTime { field, micros }) }
+}
+
 fn action_to_proto(a: &Action) -> tx::Action {
     let kind = match a {
         Action::Create(c) => tx::action::Kind::Create(tx::Create {
@@ -230,6 +244,8 @@ fn action_to_proto(a: &Action) -> tx::Action {
             observers: ps(&c.observers),
             package: c.package.0.to_vec(),
             arguments: args_to_bytes(&c.arguments),
+            salt: c.salt.0.to_vec(),
+            created_at: c.created_at,
         }),
         Action::Exercise(e) => tx::action::Kind::Exercise(tx::Exercise {
             target: e.target.0.clone(),
@@ -252,6 +268,8 @@ fn proto_to_action(a: &tx::Action) -> Result<Action, CodecError> {
     Ok(match a.kind.as_ref().ok_or(CodecError::MissingField("Action.kind"))? {
         tx::action::Kind::Create(c) => Action::Create(Create { package: package_of(&c.package, "Create.package")?,
             contract_id: ContractId(c.contract_id.clone()),
+            salt: salt_of(&c.salt, "Create.salt")?,
+            created_at: created_at_of(c.created_at, "Create.created_at")?,
             code_ref: {
                 let cr = c.code_ref.as_ref().ok_or(CodecError::MissingField("Create.code_ref"))?;
                 CodeRef::new(cr.module.clone(), cr.name.clone())

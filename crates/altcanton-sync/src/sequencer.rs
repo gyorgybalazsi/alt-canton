@@ -172,6 +172,13 @@ fn stamp(now: i64, last: i64) -> i64 {
     now.max(last.saturating_add(1))
 }
 
+/// The ledger time design's L8: the `max_record_time` an item stamped at `record_time` would
+/// pass, if any. A stamp at the maximum itself is in time, as the Solana program's
+/// `record_time <= max_record_time` is.
+fn passed(record_time: i64, max_record_time: Option<i64>) -> Option<i64> {
+    max_record_time.filter(|latest| record_time > *latest)
+}
+
 async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId, mut locks: OrderLocks) {
     let mut next: u64 = 0;
     // The ledger time design's L1. The clamp lives as long as `next` does: this sequencer keeps
@@ -187,6 +194,17 @@ async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId, mut locks: Order
                 let _ = ack.send(());
             }
             Command::Submit { item, reply } => {
+                // The ledger time design, L8: the record time this item would get, judged
+                // against its `max_record_time` before any lock is taken, as the Solana
+                // program does. A refusal takes no sequence and moves no clamp.
+                let record_time = stamp(now_micros(), last_record_time);
+                if let Some(latest) = passed(record_time, item.max_record_time) {
+                    let e = OrderError::OrderedTooLate { max_record_time: latest };
+                    tracing::info!(node = SYNCHRONIZER, sender = %item.sender, record_time, error = %e,
+                        "refused an order");
+                    let _ = reply.send(Err(e));
+                    continue;
+                }
                 // Piece 4: the lock set judges the item before it takes a sequence,
                 // so a refusal leaves `next` where it was (N4).
                 if let Err(e) = locks.admit(next, &item) {
@@ -195,12 +213,11 @@ async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId, mut locks: Order
                     let _ = reply.send(Err(e));
                     continue;
                 }
-                let OrderItem { sender, envelopes, nullifiers, release } = item;
+                let OrderItem { sender, envelopes, nullifiers, release, max_record_time: _ } = item;
                 let nullifiers = nullifiers_to_wire(&nullifiers);
                 let release = release.map(|r| r.holder);
                 let sequence = next;
                 next += 1;
-                let record_time = stamp(now_micros(), last_record_time);
                 last_record_time = record_time;
                 tracing::info!(
                     node = SYNCHRONIZER,
@@ -282,7 +299,17 @@ async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId, mut locks: Order
 
 #[cfg(test)]
 mod tests {
-    use super::stamp;
+    use super::{passed, stamp};
+
+    /// L8's boundary: a stamp at the maximum is ordered, one past it is refused, and an item
+    /// with no maximum, a mediator's, is never refused for its time.
+    #[test]
+    fn an_item_is_too_late_only_past_its_max_record_time() {
+        assert_eq!(passed(100, Some(100)), None);
+        assert_eq!(passed(99, Some(100)), None);
+        assert_eq!(passed(101, Some(100)), Some(100));
+        assert_eq!(passed(i64::MAX, None), None);
+    }
 
     #[test]
     fn a_stamp_follows_the_clock_when_it_moves_forward() {

@@ -23,7 +23,7 @@ fn topo() -> Topology {
 }
 
 fn create(id: &str) -> CoreKind {
-    CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
+    CoreKind::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(id.into()), code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: fm!{"n" => 1i64},
     })

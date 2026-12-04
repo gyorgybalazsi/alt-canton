@@ -126,7 +126,8 @@ pub async fn check_view_conformance(interp: &Interpreter, view: &View) -> Result
 
 /// A view's declared inputs, against this participant's own record (issue #71). For every
 /// copy of a contract the subtree's views declare that the store holds, active or archived, the declared
-/// package, code ref, arguments, signatories and observers must equal the stored ones.
+/// package, code ref, arguments, signatories, observers, salt and creation time must equal
+/// the stored ones.
 ///
 /// **Why it exists.** Checks 3, 6 and 7 answer from the declared inputs before the store,
 /// so a submitter that declares a false copy steers all three. A false package runs other
@@ -169,6 +170,8 @@ pub async fn check_view_inputs(own: &dyn ContractReader, view: &View) -> Result<
             else if declared.arguments != stored.arguments { Some("arguments") }
             else if !same_parties(&declared.signatories, &stored.signatories) { Some("signatories") }
             else if !same_parties(&declared.observers, &stored.observers) { Some("observers") }
+            else if declared.salt != stored.salt { Some("salt") }
+            else if declared.created_at != stored.created_at { Some("creation time") }
             else { None };
         if let Some(field) = differs {
             return Err(ConformanceError::InputMismatch(format!(

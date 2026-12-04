@@ -1,5 +1,5 @@
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
-use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, derive_contract_id, derive_node_seed};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, derive_contract_id, derive_node_seed, derive_salt};
 use altcanton_model::fieldmap::{canonical_bytes, FieldMap};
 use std::collections::HashMap;
 
@@ -52,17 +52,25 @@ pub struct PartialTx {
     root: FrameSeed,
     frames: Vec<Frame>,
     locals: HashMap<String, LocalContract>,
+    /// The creation time of every contract this run creates (the ledger time design,
+    /// L3): the transaction's ledger time. 0 until [`PartialTx::at`] sets it, which only
+    /// Layer 2's own tests leave unset. Both participant paths set it, and check 2
+    /// refuses a create stamped with any time but the envelope's.
+    created_at: i64,
 }
 
 impl PartialTx {
     pub fn new(submitters: Vec<PartyId>, seed: altcanton_model::Seed) -> Self {
-        Self { submitters, root: FrameSeed::Derived(seed), frames: Vec::new(), locals: HashMap::new() }
+        Self { submitters, root: FrameSeed::Derived(seed), frames: Vec::new(), locals: HashMap::new(),
+            created_at: 0 }
     }
+    /// Every create this run records is stamped `created_at`, and its id commits to it.
+    pub fn at(mut self, created_at: i64) -> Self { self.created_at = created_at; self }
     /// A view core's builder. Its topmost action's node seed is the given one,
     /// and submitters reach only `finish`, which a core run never calls.
     pub fn for_core(node_seed: altcanton_model::Seed) -> Self {
         Self { submitters: Vec::new(), root: FrameSeed::Given(node_seed),
-            frames: Vec::new(), locals: HashMap::new() }
+            frames: Vec::new(), locals: HashMap::new(), created_at: 0 }
     }
     pub fn push_frame(&mut self) {
         let (seed, position) = match self.frames.last() {
@@ -90,13 +98,16 @@ impl PartialTx {
         let position = self.top().actions.len() as u32;
         let node_seed = self.top().seed_for(position);
         let canon = canonical_bytes(&arguments);
-        let cid = derive_contract_id(&node_seed, &package, &code_ref, &canon, &signatories, &observers);
+        let salt = derive_salt(&node_seed);
+        let created_at = self.created_at;
+        let cid = derive_contract_id(&salt, created_at, &package, &code_ref, &canon, &signatories, &observers);
         self.locals.insert(cid.0.clone(), LocalContract { package,
             code_ref: code_ref.clone(), arguments: arguments.clone(),
             signatories: signatories.to_vec(), observers: observers.clone(),
         });
         self.top().actions.push(Action::Create(Create {
-            contract_id: cid.clone(), package, code_ref, signatories, observers, arguments }));
+            contract_id: cid.clone(), salt, created_at, package, code_ref,
+            signatories, observers, arguments }));
         cid
     }
     pub fn record_fetch(&mut self, target: ContractId, actors: NonEmpty<PartyId>) {
@@ -203,7 +214,7 @@ mod tests {
         b.push_frame();
         b.record_fetch(ContractId("other".into()), NonEmpty::one(p("alice")));
         let id = b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
-        let expected = derive_contract_id(&derive_node_seed(&tx, 1), &PackageId([7; 32]), &CodeRef::new("m", "T"),
+        let expected = derive_contract_id(&altcanton_model::derive_salt(&derive_node_seed(&tx, 1)), 0, &PackageId([7; 32]), &CodeRef::new("m", "T"),
             &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
         assert_eq!(id, expected);
     }
@@ -221,7 +232,7 @@ mod tests {
         b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
             vec![], fm!{}, true, consequences, at);
         let exercise_seed = derive_node_seed(&tx, 0);
-        let expected = derive_contract_id(&derive_node_seed(&exercise_seed, 0), &PackageId([7; 32]), &CodeRef::new("m", "T"),
+        let expected = derive_contract_id(&altcanton_model::derive_salt(&derive_node_seed(&exercise_seed, 0)), 0, &PackageId([7; 32]), &CodeRef::new("m", "T"),
             &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
         assert_eq!(id, expected);
     }
@@ -300,7 +311,7 @@ mod tests {
         b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
             vec![], fm!{}, true, consequences, at);
         // The create took root position 0, which the abandoned body left free.
-        let expected = derive_contract_id(&derive_node_seed(&tx, 0), &PackageId([7; 32]), &CodeRef::new("m", "T"),
+        let expected = derive_contract_id(&altcanton_model::derive_salt(&derive_node_seed(&tx, 0)), 0, &PackageId([7; 32]), &CodeRef::new("m", "T"),
             &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
         assert_eq!(id, expected);
         assert_eq!(at, Some(1), "the recorded exercise sits behind the create");
@@ -324,7 +335,7 @@ mod tests {
         // The exercise sits at root position 0; the create sits at position 1 of
         // its body, behind the fetch.
         let exercise_seed = derive_node_seed(&tx, 0);
-        let expected = derive_contract_id(&derive_node_seed(&exercise_seed, 1), &PackageId([7; 32]), &CodeRef::new("m", "T"),
+        let expected = derive_contract_id(&altcanton_model::derive_salt(&derive_node_seed(&exercise_seed, 1)), 0, &PackageId([7; 32]), &CodeRef::new("m", "T"),
             &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
         assert_eq!(id, expected);
     }
@@ -339,7 +350,7 @@ mod tests {
         let mut b = PartialTx::for_core(given);
         b.push_frame();
         let id = b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
-        let expected = derive_contract_id(&given, &PackageId([7; 32]), &CodeRef::new("m", "T"),
+        let expected = derive_contract_id(&altcanton_model::derive_salt(&given), 0, &PackageId([7; 32]), &CodeRef::new("m", "T"),
             &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
         assert_eq!(id, expected);
     }
@@ -356,7 +367,7 @@ mod tests {
         let (consequences, at) = b.pop_frame();
         b.record_exercise(ContractId("t".into()), "C".into(), NonEmpty::one(p("alice")),
             vec![], fm!{}, true, consequences, at);
-        let expected = derive_contract_id(&derive_node_seed(&given, 0), &PackageId([7; 32]), &CodeRef::new("m", "T"),
+        let expected = derive_contract_id(&altcanton_model::derive_salt(&derive_node_seed(&given, 0)), 0, &PackageId([7; 32]), &CodeRef::new("m", "T"),
             &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
         assert_eq!(id, expected);
     }

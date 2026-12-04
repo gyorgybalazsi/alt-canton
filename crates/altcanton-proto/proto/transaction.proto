@@ -22,6 +22,8 @@ message Create {
   reserved 5;                          // the flat field map, before nested payload values
   bytes package = 6;                   // the package id: SHA-256 of the component, 32 bytes
   bytes arguments = 7;                 // the payload's canonical bytes (altcanton-model::value)
+  bytes salt = 8;                      // the salt the id commits to: 32 bytes (ledger time design, L4)
+  int64 created_at = 9;                // the creating transaction's ledger time, µs since the epoch (L3)
 }
 message Exercise {
   string target = 1;

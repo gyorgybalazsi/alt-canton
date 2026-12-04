@@ -57,3 +57,11 @@ pub fn topology_public() -> [u8; 32] { topology_key().verifying_key().to_bytes()
 
 /// `id`'s [`member_key`], shared, as a participant's route holds it.
 pub fn signer(id: &str) -> std::sync::Arc<SigningKey> { std::sync::Arc::new(member_key(id)) }
+
+/// `c` under the id its own salt, creation time and fields derive (the ledger time
+/// design, L4), so a recipient's input check accepts it. A test that names a contract
+/// by hand starts from this rather than from a made-up id.
+pub fn authentic(mut c: crate::InputContract) -> crate::InputContract {
+    c.contract_id = c.derived_id();
+    c
+}

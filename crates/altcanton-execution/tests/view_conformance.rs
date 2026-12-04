@@ -21,7 +21,7 @@ fn interp() -> Interpreter {
 }
 
 fn input(id: &str, owner: &str, count: i64) -> InputContract {
-    InputContract { package: fixture_package("counter"),
+    InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: fixture_package("counter"),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("counter", "Counter"),
         signatories: vec![p(owner)], observers: vec![],
@@ -250,7 +250,7 @@ async fn a_view_whose_create_is_refused_reports_nonconformant_reject() {
         core: vec![CoreAction {
             node_seed: Seed::ZERO,
             parent: None,
-            kind: CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
+            kind: CoreKind::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("probes#0".into()),
                 code_ref: CodeRef::new("probes", "Refuses"),
                 signatories: NonEmpty::one(p("alice")),

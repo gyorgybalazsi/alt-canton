@@ -13,8 +13,12 @@ use altcanton_validation::view::{Anchor, ContractIndex, CoreKind, InputContract,
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 
+/// The envelope's ledger time every create here was made at: not 0, so a check that
+/// ignored it, or a create stamped with a default, does not pass by accident.
+const LT: i64 = 1_764_000_123_456_789;
+
 fn target() -> InputContract {
-    InputContract { package: altcanton_model::PackageId([7; 32]),
+    InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId("t".into()), code_ref: CodeRef::new("m", "T"),
         signatories: vec![p("alice")], observers: vec![], arguments: fm!{"n" => 0i64},
     }
@@ -36,7 +40,7 @@ fn views() -> Vec<View> {
             target: ContractId("t".into()), choice: "Do".into(),
             actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
             consuming: false,
-            consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+            consequences: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("placeholder".into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::new(vec![p("alice"), p("bob")]).unwrap(),
@@ -52,7 +56,9 @@ fn views() -> Vec<View> {
     let sub = &mut views[0].subviews[0].view;
     let seed = sub.core[0].node_seed;
     if let CoreKind::Create(c) = &mut sub.core[0].kind {
-        c.contract_id = derive_contract_id(&seed, &c.package, &c.code_ref,
+        c.salt = altcanton_model::derive_salt(&seed);
+        c.created_at = LT;
+        c.contract_id = derive_contract_id(&c.salt, LT, &c.package, &c.code_ref,
             &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
     }
     views
@@ -83,7 +89,7 @@ fn folded_view() -> View {
             target: ContractId("t".into()), choice: "Do".into(),
             actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
             consuming: false,
-            consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+            consequences: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("placeholder".into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("alice")),
@@ -94,7 +100,9 @@ fn folded_view() -> View {
     let mut v = decompose(&tx, &index()).unwrap().remove(0);
     let seed = v.core[1].node_seed;
     if let CoreKind::Create(c) = &mut v.core[1].kind {
-        c.contract_id = derive_contract_id(&seed, &c.package, &c.code_ref,
+        c.salt = altcanton_model::derive_salt(&seed);
+        c.created_at = LT;
+        c.contract_id = derive_contract_id(&c.salt, LT, &c.package, &c.code_ref,
             &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
     }
     v
@@ -102,7 +110,7 @@ fn folded_view() -> View {
 
 #[test]
 fn a_well_formed_view_passes() {
-    assert_eq!(check_seeds_and_ids(&views()[0]), Ok(()));
+    assert_eq!(check_seeds_and_ids(&views()[0], LT), Ok(()));
 }
 
 /// §16: the topmost seed of a received subtree, asserted *not* to be rejected.
@@ -119,7 +127,7 @@ fn the_topmost_seed_of_a_view_is_taken_as_given() {
     assert_eq!(v.core.len(), 1);
     assert!(v.subviews.is_empty());
     v.core[0].node_seed = Seed([99u8; 32]);
-    assert_eq!(check_seeds_and_ids(&v), Ok(()));
+    assert_eq!(check_seeds_and_ids(&v, LT), Ok(()));
 }
 
 /// §16: a node seed that does not derive from its parent's seed and position,
@@ -129,7 +137,7 @@ fn the_topmost_seed_of_a_view_is_taken_as_given() {
 fn a_subviews_topmost_seed_must_derive_from_the_action_it_hangs_from() {
     let mut v = views().remove(0);
     v.subviews[0].view.core[0].node_seed = Seed([99u8; 32]);
-    assert!(matches!(check_seeds_and_ids(&v), Err(SeedError::SubviewSeed { subview: 0, .. })));
+    assert!(matches!(check_seeds_and_ids(&v, LT), Err(SeedError::SubviewSeed { subview: 0, .. })));
 }
 
 /// §16: a contract id re-derived inside a view matches the submitter's, and one
@@ -140,7 +148,7 @@ fn a_create_whose_id_does_not_derive_from_its_seed_is_rejected() {
     if let CoreKind::Create(c) = &mut v.subviews[0].view.core[0].kind {
         c.contract_id = ContractId("deadbeef".into());
     }
-    assert!(matches!(check_seeds_and_ids(&v.subviews[0].view),
+    assert!(matches!(check_seeds_and_ids(&v.subviews[0].view, LT),
         Err(SeedError::ContractId { core_index: 0, .. })));
 }
 
@@ -153,20 +161,62 @@ fn a_create_whose_package_was_swapped_under_its_id_is_rejected() {
     if let CoreKind::Create(c) = &mut v.subviews[0].view.core[0].kind {
         c.package = altcanton_model::PackageId([8; 32]);
     }
-    assert!(matches!(check_seeds_and_ids(&v.subviews[0].view),
+    assert!(matches!(check_seeds_and_ids(&v.subviews[0].view, LT),
         Err(SeedError::ContractId { core_index: 0, .. })));
 }
 
-/// §16: a create moved to a different position derives a different id. The
-/// seed is what carries the position, so moving the create means moving its
-/// seed, and the id no longer matches.
+/// §16: a create moved to a different position derives a different salt, and so a
+/// different id. The seed is what carries the position, so moving the create means
+/// moving its seed, and the salt it declares no longer derives from it (L4).
 #[test]
 fn a_create_moved_to_a_different_position_no_longer_matches_its_id() {
     let mut v = views().remove(0);
     let parent_seed = v.core[0].node_seed;
     let sub = &mut v.subviews[0].view;
     sub.core[0].node_seed = derive_node_seed(&parent_seed, 1);
-    assert!(matches!(check_seeds_and_ids(sub), Err(SeedError::ContractId { .. })));
+    assert!(matches!(check_seeds_and_ids(sub, LT), Err(SeedError::Salt { core_index: 0, .. })));
+}
+
+/// L4: a create that declares a salt other than its seed's is refused, even when
+/// its id derives from the salt it declares. Without the salt check a submitter
+/// could mint an id under any salt it liked and still pass.
+#[test]
+fn a_create_whose_salt_does_not_derive_from_its_seed_is_rejected() {
+    let mut v = views().remove(0);
+    if let CoreKind::Create(c) = &mut v.subviews[0].view.core[0].kind {
+        c.salt = altcanton_model::Salt([9; 32]);
+        c.contract_id = derive_contract_id(&c.salt, LT, &c.package, &c.code_ref,
+            &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
+    }
+    assert!(matches!(check_seeds_and_ids(&v, LT), Err(SeedError::Salt { core_index: 0, .. })));
+}
+
+/// L3: every create was made at the envelope's ledger time. A create stamped with
+/// another, its id derived from that other time, is refused; and the same view
+/// checked at the time it was stamped with passes, so the time is what decides.
+#[test]
+fn a_create_stamped_with_another_time_than_the_ledger_time_is_rejected() {
+    let mut v = views().remove(0);
+    if let CoreKind::Create(c) = &mut v.subviews[0].view.core[0].kind {
+        c.created_at = LT + 1;
+        c.contract_id = derive_contract_id(&c.salt, LT + 1, &c.package, &c.code_ref,
+            &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
+    }
+    assert_eq!(check_seeds_and_ids(&v, LT),
+        Err(SeedError::CreatedAt { core_index: 0, declared: LT + 1, ledger_time: LT }));
+    assert_eq!(check_seeds_and_ids(&v, LT + 1), Ok(()));
+}
+
+/// The id commits to the ledger time: a create stamped correctly whose id was
+/// derived at another time is refused as a contract id fault.
+#[test]
+fn a_create_whose_id_derives_from_another_time_is_rejected() {
+    let mut v = views().remove(0);
+    if let CoreKind::Create(c) = &mut v.subviews[0].view.core[0].kind {
+        c.contract_id = derive_contract_id(&c.salt, LT - 1, &c.package, &c.code_ref,
+            &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
+    }
+    assert!(matches!(check_seeds_and_ids(&v, LT), Err(SeedError::ContractId { core_index: 0, .. })));
 }
 
 /// An anchor naming a core action that does not exist would index out of
@@ -175,7 +225,7 @@ fn a_create_moved_to_a_different_position_no_longer_matches_its_id() {
 fn an_anchor_out_of_range_is_reported() {
     let mut v = views().remove(0);
     v.subviews[0].anchor.core_index = 9;
-    assert_eq!(check_seeds_and_ids(&v), Err(SeedError::SubviewAnchorOutOfRange { subview: 0, names: 9 }));
+    assert_eq!(check_seeds_and_ids(&v, LT), Err(SeedError::SubviewAnchorOutOfRange { subview: 0, names: 9 }));
 }
 
 #[test]
@@ -184,7 +234,7 @@ fn a_folded_core_holds_two_actions_and_passes() {
     assert_eq!(v.core.len(), 2, "the create folded into the exercise's core");
     assert_eq!(v.core[1].parent, Some(Anchor { core_index: 0, position: 0 }));
     assert!(v.subviews.is_empty());
-    assert_eq!(check_seeds_and_ids(&v), Ok(()));
+    assert_eq!(check_seeds_and_ids(&v, LT), Ok(()));
 }
 
 /// §9 check 2's parent-inside-a-core case. A core action's seed must derive
@@ -193,7 +243,7 @@ fn a_folded_core_holds_two_actions_and_passes() {
 fn a_core_actions_seed_must_derive_from_its_parent_in_the_same_core() {
     let mut v = folded_view();
     v.core[1].node_seed = Seed([99u8; 32]);
-    assert!(matches!(check_seeds_and_ids(&v), Err(SeedError::NodeSeed { core_index: 1, .. })));
+    assert!(matches!(check_seeds_and_ids(&v, LT), Err(SeedError::NodeSeed { core_index: 1, .. })));
 }
 
 /// The interior anchor's out-of-range guard. Its twin on the subview path is
@@ -202,7 +252,7 @@ fn a_core_actions_seed_must_derive_from_its_parent_in_the_same_core() {
 fn a_core_parent_anchor_out_of_range_is_reported() {
     let mut v = folded_view();
     v.core[1].parent = Some(Anchor { core_index: 9, position: 0 });
-    assert_eq!(check_seeds_and_ids(&v), Err(SeedError::ParentAnchorOutOfRange { core_index: 1, names: 9 }));
+    assert_eq!(check_seeds_and_ids(&v, LT), Err(SeedError::ParentAnchorOutOfRange { core_index: 1, names: 9 }));
 }
 
 /// A fault inside a subview, caught by checking the view *above* it. The two
@@ -215,7 +265,7 @@ fn a_fault_inside_a_subview_is_caught_from_the_view_above() {
     if let CoreKind::Create(c) = &mut v.subviews[0].view.core[0].kind {
         c.contract_id = ContractId("deadbeef".into());
     }
-    assert!(matches!(check_seeds_and_ids(&v), Err(SeedError::ContractId { core_index: 0, .. })));
+    assert!(matches!(check_seeds_and_ids(&v, LT), Err(SeedError::ContractId { core_index: 0, .. })));
 }
 
 /// The same fault, one level further down: a view holding a subview that
@@ -230,11 +280,11 @@ fn a_fault_two_subviews_deep_is_caught_from_the_outermost_view() {
     let bob = p("bob");
     let carol = p("carol");
     let mut ix = ContractIndex::new();
-    ix.insert(InputContract { package: altcanton_model::PackageId([7; 32]),
+    ix.insert(InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId("t1".into()), code_ref: CodeRef::new("m", "T"),
         signatories: vec![alice.clone()], observers: vec![], arguments: fm!{},
     });
-    ix.insert(InputContract { package: altcanton_model::PackageId([7; 32]),
+    ix.insert(InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId("t2".into()), code_ref: CodeRef::new("m", "T"),
         signatories: vec![bob.clone()], observers: vec![], arguments: fm!{},
     });
@@ -248,7 +298,7 @@ fn a_fault_two_subviews_deep_is_caught_from_the_outermost_view() {
                 target: ContractId("t2".into()), choice: "Do".into(),
                 actors: NonEmpty::one(bob.clone()), choice_observers: vec![], argument: fm!{},
                 consuming: false,
-                consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+                consequences: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
                     contract_id: ContractId("placeholder".into()),
                     code_ref: CodeRef::new("m", "T"),
                     signatories: NonEmpty::one(carol.clone()),
@@ -273,11 +323,13 @@ fn a_fault_two_subviews_deep_is_caught_from_the_outermost_view() {
         // Mint the create's real id, so the view is valid before it is perturbed.
         let seed = inner.core[0].node_seed;
         if let CoreKind::Create(c) = &mut inner.core[0].kind {
-            c.contract_id = derive_contract_id(&seed, &c.package, &c.code_ref,
+            c.salt = altcanton_model::derive_salt(&seed);
+            c.created_at = LT;
+            c.contract_id = derive_contract_id(&c.salt, LT, &c.package, &c.code_ref,
                 &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
         }
     }
-    assert_eq!(check_seeds_and_ids(&views[0]), Ok(()));
+    assert_eq!(check_seeds_and_ids(&views[0], LT), Ok(()));
 
     // Plant the fault two levels down, and catch it from the outermost view.
     if let CoreKind::Create(c) =
@@ -285,7 +337,7 @@ fn a_fault_two_subviews_deep_is_caught_from_the_outermost_view() {
     {
         c.contract_id = ContractId("deadbeef".into());
     }
-    assert!(matches!(check_seeds_and_ids(&views[0]),
+    assert!(matches!(check_seeds_and_ids(&views[0], LT),
         Err(SeedError::ContractId { core_index: 0, .. })));
 }
 
@@ -295,7 +347,7 @@ fn a_fault_two_subviews_deep_is_caught_from_the_outermost_view() {
 fn a_view_with_no_topmost_core_action_is_reported_as_structural() {
     let mut v = folded_view();
     v.core[0].parent = Some(Anchor { core_index: 1, position: 0 });
-    assert_eq!(check_seeds_and_ids(&v),
+    assert_eq!(check_seeds_and_ids(&v, LT),
         Err(SeedError::Structure(ReassemblyError::NoTopmost)));
 }
 
@@ -307,6 +359,6 @@ fn a_view_with_no_topmost_core_action_is_reported_as_structural() {
 fn a_view_with_two_topmost_core_actions_is_reported_as_structural() {
     let mut v = folded_view();
     v.core[1].parent = None;
-    assert_eq!(check_seeds_and_ids(&v),
+    assert_eq!(check_seeds_and_ids(&v, LT),
         Err(SeedError::Structure(ReassemblyError::TwoTopmost { first: 0, second: 1 })));
 }

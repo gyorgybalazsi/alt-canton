@@ -39,7 +39,7 @@ async fn a_create_records_its_components_package_and_its_id_derives_under_it() {
     let tx = create_counter().await;
     let Action::Create(c) = &tx.roots[0] else { panic!("expected a create") };
     assert_eq!(c.package, counter_package());
-    let expected = derive_contract_id(&derive_node_seed(&Seed([3u8; 32]), 0), &counter_package(),
+    let expected = derive_contract_id(&altcanton_model::derive_salt(&derive_node_seed(&Seed([3u8; 32]), 0)), 0, &counter_package(),
         &c.code_ref, &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
     assert_eq!(c.contract_id, expected);
 }

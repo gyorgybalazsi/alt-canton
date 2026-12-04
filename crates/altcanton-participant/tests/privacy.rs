@@ -43,7 +43,7 @@ fn interp() -> Interpreter {
 }
 
 fn input(id: &str, owner: &str, amount: i64) -> InputContract {
-    InputContract { package: fixture_package("disclosure"),
+    InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: fixture_package("disclosure"),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("disclosure", "Private"),
         signatories: vec![p(owner)],

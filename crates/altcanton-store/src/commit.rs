@@ -158,12 +158,14 @@ fn write_action(
             // walk a value `validate` refuses, such as an optional nested past its depth limit.
             let canon = s.bind(fieldmap_canon(&c.arguments)?);
             let args = s.bind(fieldmap_to_value(&c.arguments)?);
+            let [salt, micros, at] = script::creation_values(&c.salt, c.created_at)?.map(|v| s.bind(v));
             let n = s.let_var(format!("type::record('created', {cid})"));
             // A second `CREATE` of a contract id fails: the id is the record's key.
             s.stmt(format!(
                 "CREATE {n} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
                  template_name: {name}, domain: {dom}, offset: {off}, create_arguments: {args}, \
-                 create_arguments_canon: {canon} }} RETURN NONE"));
+                 create_arguments_canon: {canon}, salt: {salt}, created_at_micros: {micros}, \
+                 created_at: {at} }} RETURN NONE"));
             wire_parties(s, &n, "signatory", &c.signatories);
             wire_parties(s, &n, "observer", &c.observers);
             Ok(n)

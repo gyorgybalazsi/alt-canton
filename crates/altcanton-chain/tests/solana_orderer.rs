@@ -460,7 +460,7 @@ async fn a_held_nullifier_is_refused_until_the_mediator_releases_it() {
     let p1 = orderer(&net, "p1", &net.p1, &net.relay_url, &url, TIMING).await;
     let p2 = orderer(&net, "p2", &net.p2, &net.relay_url, &url, TIMING).await;
     let n = Hash([0x4e; 32]);
-    let take = |sender: &str| OrderItem { sender: sender.into(), envelopes: batch(), nullifiers: vec![n], release: None };
+    let take = |sender: &str| OrderItem { sender: sender.into(), envelopes: batch(), nullifiers: vec![n], release: None, max_record_time: None };
     assert_eq!(p1.order(take("p1")).await.unwrap(), 0);
     let lock = solana::lock_address(&solana::counter_address(&net.relay.pubkey()), &n);
     let rent = rpc(validator().await).get_balance(&lock).await.unwrap();
@@ -470,12 +470,34 @@ async fn a_held_nullifier_is_refused_until_the_mediator_releases_it() {
 
     let before = rpc(validator().await).get_balance(&net.p1.pubkey()).await.unwrap();
     let release = || OrderItem { sender: "p2".into(), envelopes: vec![], nullifiers: vec![],
-        release: Some(Release { holder: 0, nullifiers: vec![n] }) };
+        release: Some(Release { holder: 0, nullifiers: vec![n] }), max_record_time: None };
     assert_eq!(p2.order(release()).await.unwrap(), 1, "the refused order took no sequence");
     assert_eq!(rpc(validator().await).get_balance(&net.p1.pubkey()).await.unwrap(), before + rent);
     assert_eq!(p2.order(take("p2")).await.unwrap(), 2, "a released nullifier is free");
     let err = p2.order(release()).await.unwrap_err();
     assert!(matches!(err, OrderError::StaleRelease { release: 0 }), "{err}");
+}
+
+/// **The ledger time design, L8, on the chain through the submitter.** An order whose
+/// `max_record_time` the cluster's clock has passed is refused as `OrderedTooLate`, naming its
+/// maximum, and takes no sequence and no lock; one whose maximum is an hour ahead is ordered.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn an_order_past_its_max_record_time_is_refused_as_too_late() {
+    use altcanton_chain::OrderItem;
+    let net = net().await;
+    let url = validator().await.rpc_url.clone();
+    let p1 = orderer(&net, "p1", &net.p1, &net.relay_url, &url, TIMING).await;
+    let n = Hash([0x50; 32]);
+    let now = p1.domain_time().await.unwrap();
+    let take = |max: i64| OrderItem { sender: "p1".into(), envelopes: batch(), nullifiers: vec![n],
+        release: None, max_record_time: Some(max) };
+    let past = now - 60_000_000;
+    let err = p1.order(take(past)).await.unwrap_err();
+    assert!(matches!(err, OrderError::OrderedTooLate { max_record_time } if max_record_time == past), "{err}");
+    let lock = solana::lock_address(&solana::counter_address(&net.relay.pubkey()), &n);
+    assert_eq!(rpc(validator().await).get_balance(&lock).await.unwrap(), 0, "the refused order took no lock");
+    assert_eq!(p1.order(take(now + 3_600_000_000)).await.unwrap(), 0, "and no sequence");
 }
 
 /// Only the counter's mediator may release. The submitter has no way to know that ahead, so this
@@ -488,10 +510,10 @@ async fn a_release_by_a_member_that_is_not_the_mediator_is_refused() {
     let url = validator().await.rpc_url.clone();
     let p1 = orderer(&net, "p1", &net.p1, &net.relay_url, &url, TIMING).await;
     let n = Hash([0x4f; 32]);
-    p1.order(OrderItem { sender: "p1".into(), envelopes: batch(), nullifiers: vec![n], release: None })
+    p1.order(OrderItem { sender: "p1".into(), envelopes: batch(), nullifiers: vec![n], release: None, max_record_time: None })
         .await.unwrap();
     let err = p1.order(OrderItem { sender: "p1".into(), envelopes: vec![], nullifiers: vec![],
-        release: Some(Release { holder: 0, nullifiers: vec![n] }) }).await.unwrap_err();
+        release: Some(Release { holder: 0, nullifiers: vec![n] }), max_record_time: None }).await.unwrap_err();
     assert!(matches!(&err, OrderError::NotTheMediator { sender } if sender == "p1"), "{err}");
 }
 

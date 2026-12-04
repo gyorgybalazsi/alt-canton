@@ -37,6 +37,7 @@ use altcanton_validation::informee::informee_tree;
 use altcanton_model::Topology;
 use altcanton_testkit::FakeStore;
 use altcanton_validation::view::{ContractIndex, CoreKind, Informee, InputContract, View};
+use altcanton_validation::testing::authentic;
 use altcanton_validation::{decompose, envelope_for, CountedResponse, Hash, ReasonCode,
     Role, SettlementNotice,
     Verdict, ViewEnvelope, ViewRejection};
@@ -58,18 +59,23 @@ fn hosted(names: &[&str]) -> BTreeSet<PartyId> { names.iter().map(|n| p(n)).coll
 fn private_args(owner: &str, amount: i64) -> FieldMap { fm! {"owner" => altcanton_model::Value::Party(owner.into()), "amount" => amount} }
 
 fn interp() -> Interpreter {
-    Interpreter::new(vec![("disclosure".into(), DISCLOSURE_WASM.into())]).unwrap()
+    Interpreter::new(vec![("disclosure".into(), DISCLOSURE_WASM.into())]).unwrap().with_ledger_time(LT)
 }
 
-fn input(id: &str, owner: &str, amount: i64) -> InputContract {
-    InputContract { package: fixture_package("disclosure"),
-        contract_id: ContractId(id.into()),
+/// An authentic `Private`: its id derives from its salt, creation time and fields.
+fn input(owner: &str, amount: i64) -> InputContract {
+    authentic(InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: fixture_package("disclosure"),
+        contract_id: ContractId(String::new()),
         code_ref: CodeRef::new("disclosure", "Private"),
         signatories: vec![p(owner)],
         observers: vec![],
         arguments: private_args(owner, amount),
-    }
+    })
 }
+
+/// alice's `Private` and bob's, the two contracts every fixture below starts from.
+fn a0() -> String { input("alice", 10).contract_id.0 }
+fn b0() -> String { input("bob", 20).contract_id.0 }
 
 fn reveal(target: &str, to: &str) -> Command {
     Command::Exercise {
@@ -84,17 +90,17 @@ fn reveal(target: &str, to: &str) -> Command {
 /// reader sees them.
 fn own_contracts() -> InMemoryContracts {
     let mut own = InMemoryContracts::new();
-    own.insert(fixture_package("disclosure"), "a#0", CodeRef::new("disclosure", "Private"), private_args("alice", 10),
+    own.insert(fixture_package("disclosure"), &a0(), CodeRef::new("disclosure", "Private"), private_args("alice", 10),
         &["alice"], &[]);
-    own.insert(fixture_package("disclosure"), "b#0", CodeRef::new("disclosure", "Private"), private_args("bob", 20),
+    own.insert(fixture_package("disclosure"), &b0(), CodeRef::new("disclosure", "Private"), private_args("bob", 20),
         &["bob"], &[]);
     own
 }
 
 fn index() -> ContractIndex {
     let mut ix = ContractIndex::new();
-    ix.insert(input("a#0", "alice", 10));
-    ix.insert(input("b#0", "bob", 20));
+    ix.insert(input("alice", 10));
+    ix.insert(input("bob", 20));
     ix
 }
 
@@ -112,7 +118,7 @@ async fn two_top_views() -> Vec<View> {
     let tx = interp()
         .with_reader(Arc::new(own_contracts()))
         .run_commands(vec![p("alice"), p("bob")], Seed([9u8; 32]),
-            &[reveal("a#0", "bob"), reveal("b#0", "alice")]).await
+            &[reveal(&a0(), "bob"), reveal(&b0(), "alice")]).await
         .unwrap();
     decompose(&tx, &index()).unwrap()
 }
@@ -134,8 +140,8 @@ fn submitters() -> Vec<PartyId> { vec![p("alice"), p("bob")] }
 /// locks nothing and check 8 becomes vacuous.
 fn sound_store() -> FakeStore {
     let mut s = FakeStore::new();
-    s.insert_active("a#0", &["alice"], &[]);
-    s.insert_active("b#0", &["bob"], &[]);
+    s.insert_active(&a0(), &["alice"], &[]);
+    s.insert_active(&b0(), &["bob"], &[]);
     s
 }
 
@@ -163,7 +169,7 @@ const TOKEN_WASM: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/../altcanton-execution/tests/fixtures/token.wasm");
 
 fn token_interp() -> Interpreter {
-    Interpreter::new(vec![("token".into(), TOKEN_WASM.into())]).unwrap()
+    Interpreter::new(vec![("token".into(), TOKEN_WASM.into())]).unwrap().with_ledger_time(LT)
 }
 
 fn token_submitters() -> Vec<PartyId> { vec![p("acme"), p("alice")] }
@@ -331,7 +337,7 @@ async fn a_confirming_participant_holding_no_valid_view_rejects() {
 async fn a_participant_that_confirms_nothing_and_holds_no_valid_view_sends_nothing() {
     // One root: alice reveals to bob. Bob is the choice observer, so he is a
     // plain informee of the core view and not an informee of the subview.
-    let mut views = one_top_views("a#0", "bob", 11).await;
+    let mut views = one_top_views(&a0(), "bob", 11).await;
     corrupt(&mut views, 0);
     let env = envelope(&views, &["bob"]);
     let mut state = ApplyState::new();
@@ -357,7 +363,7 @@ async fn a_second_request_touching_a_locked_contract_is_rejected_under_conflict(
 
     // A different transaction, so a different root hash, consuming a contract
     // the first request holds.
-    let second = envelope(&one_top_views("a#0", "bob", 12).await, &["alice", "bob"]);
+    let second = envelope(&one_top_views(&a0(), "bob", 12).await, &["alice", "bob"]);
     assert_ne!(second.root_hash, first.root_hash, "otherwise this is the duplicate path");
     let answer = state
         .on_envelope("both-node", &dom(), &second, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]), &store, None, None).await
@@ -395,7 +401,7 @@ async fn a_contract_locked_only_by_a_rejected_view_is_free_for_a_second_request(
         .unwrap()
         .expect("the first request is answered");
 
-    let second = envelope(&one_top_views("b#0", "alice", 13).await, &["alice", "bob"]);
+    let second = envelope(&one_top_views(&b0(), "alice", 13).await, &["alice", "bob"]);
     assert_ne!(second.root_hash, first.root_hash);
     let answer = state
         .on_envelope("both-node", &dom(), &second, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]), &store, None, None).await
@@ -716,8 +722,8 @@ async fn a_conflicting_pair_commits_once_and_both_participants_agree_which() {
 
     // Two requests, each consuming `a#0`. Different seeds, so different root
     // hashes: this is a conflict, not the duplicate path.
-    let winner = envelope(&one_top_views("a#0", "bob", 21).await, &["alice", "bob"]);
-    let loser = envelope(&one_top_views("a#0", "carol", 22).await, &["alice", "bob"]);
+    let winner = envelope(&one_top_views(&a0(), "bob", 21).await, &["alice", "bob"]);
+    let loser = envelope(&one_top_views(&a0(), "carol", 22).await, &["alice", "bob"]);
     assert_ne!(winner.root_hash, loser.root_hash);
 
     // Phase one, in the same order at both nodes. The first takes the lock on
@@ -936,7 +942,7 @@ async fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for(
     // **The lock, read through its effect.** `ApplyState` keeps its registry
     // private, so a later transaction consuming the same contract is how the
     // lock is observable at all — and it is also the harm.
-    let second = envelope(&one_top_views("a#0", "bob", 12).await, &["alice", "bob"]);
+    let second = envelope(&one_top_views(&a0(), "bob", 12).await, &["alice", "bob"]);
     assert_ne!(second.root_hash, env.root_hash, "otherwise this is the duplicate path");
 
     // **The control, and without it the assertion below pins nothing.** The
@@ -987,7 +993,7 @@ async fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for(
     // own root as pending — `locks.take` runs with an empty contract list when
     // every view failed — so resubmitting `second` draws `DuplicateRequest` and
     // would prove nothing about the lock.
-    let third = envelope(&one_top_views("a#0", "bob", 13).await, &["alice", "bob"]);
+    let third = envelope(&one_top_views(&a0(), "bob", 13).await, &["alice", "bob"]);
     assert_ne!(third.root_hash, second.root_hash);
     let freed = state
         .on_envelope("skewed-node", &dom(), &third, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]), &store, None, None).await
@@ -1208,7 +1214,7 @@ async fn a_settlement_notice_from_another_domain_releases_nothing_here() {
     assert!(!state.on_settlement_notice(&named("domain-b"), &notice));
     assert!(state.pending(&dom(), &env.root_hash).is_some());
 
-    let second = envelope(&one_top_views("a#0", "bob", 12).await, &["alice", "bob"]);
+    let second = envelope(&one_top_views(&a0(), "bob", 12).await, &["alice", "bob"]);
     let blocked = state
         .on_envelope("node", &dom(), &second, &interp(), &InMemoryContracts::new(), &hosted(&["alice", "bob"]), &sound_store(), None, None).await
         .unwrap()
@@ -1364,7 +1370,7 @@ fn co_hosted() -> Hosted {
 }
 
 /// **H9 needs every blocking check to run after check 5 fails.** The second
-/// request fails check 5, and its consume of a#0, which the first request
+/// request fails check 5, and its consume of alice's contract, which the first request
 /// holds, also fails check 8. An approving verdict must not write it. The
 /// sabotage row that skips the later checks after check 5 reddens this.
 #[tokio::test]
@@ -1374,7 +1380,7 @@ async fn a_top_failing_check_five_and_a_blocking_check_is_not_written() {
     let first = envelope(&two_top_views().await, &["alice", "bob"]);
     state.on_envelope("node", &dom(), &first, &interp(), &InMemoryContracts::new(), &co_hosted(), &store, None, None)
         .await.unwrap().expect("the first request is answered");
-    let second = envelope_for(&one_top_views("a#0", "bob", 12).await, &[p("bob")], LT, &hosted(&["alice", "bob"]));
+    let second = envelope_for(&one_top_views(&a0(), "bob", 12).await, &[p("bob")], LT, &hosted(&["alice", "bob"]));
     let answer = state.on_envelope("node", &dom(), &second, &interp(), &InMemoryContracts::new(), &co_hosted(),
         &store, None, None).await.unwrap().expect("an answer");
     assert!(answer.views.iter().any(|v| v.reason.as_ref().map(|r| r.code) == Some(ReasonCode::RootAuthorization)),
