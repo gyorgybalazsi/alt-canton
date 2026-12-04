@@ -313,8 +313,8 @@ macro_rules! guest {
             //     per-template exports as one type and the per-choice exports as the other.
             //     Separating them needs type identity, type identity needs a trait bound, and the
             //     trait must be implementable in the guest crate or the cross-package pattern stops
-            //     working. Issue #38 carries it. Do not add a sixth guard here expecting to close
-            //     it — measure first.
+            //     working. Issue #38 carries it. Do not add another guard here expecting to
+            //     close it — measure first.
             //
             //     The test is `>= 1`, not `== 1`, on purpose. Guard 2 owns uniqueness, and it runs
             //     after this one. With `== 1` a template listed *twice* failed here instead, and the
@@ -362,7 +362,10 @@ macro_rules! guest {
             // 5. no listed choice is named `Archive`. Every listed template already has one:
             //    the arms below generate it, consuming, with no argument, controlled by the
             //    template's signatories, as Daml's compiler gives every template one
-            //    (`DA.Internal.Template.Archive`). A second would never be dispatched to.
+            //    (`DA/Internal/Template.daml` in digital-asset/daml at 9d1d92a, read 2026-12-04).
+            //    A listed `Archive` would match first in every export, so without this guard an
+            //    author could override the generated choice's fixed meaning, with other
+            //    controllers or a body, and the generated arm would be the unreachable one.
             $(assert!(
                 !$crate::str_eq(<$ch as $crate::Choice>::NAME, $crate::ARCHIVE),
                 concat!("guest!: ", stringify!($ch),
@@ -630,8 +633,9 @@ mod tests {
         crate::bindings::CodeRef { module: "other".into(), name: name.into() }
     }
 
-    fn archive_arg(leaves: Vec<Leaf>) -> crate::bindings::Payload {
-        wit(&crate::archive_args::<Counter, _>(|module, name, choice, _| Payload {
+    fn archive_arg(leaves: Vec<Leaf>) -> crate::bindings::Payload { archive_arg_of::<Counter>(leaves) }
+    fn archive_arg_of<T: Template>(leaves: Vec<Leaf>) -> crate::bindings::Payload {
+        wit(&crate::archive_args::<T, _>(|module, name, choice, _| Payload {
             module: module.into(), name: name.into(), choice: Some(choice.into()), leaves }))
     }
 
@@ -650,6 +654,23 @@ mod tests {
             archive_arg(vec![])).map(|leaves| leaves.is_empty()), Ok(true));
     }
 
+    /// The same through a template listed after the first, which the macro reaches through
+    /// another repetition. `Ping` has an observer, so the controllers being `[carol]` alone
+    /// says they are the signatories, not the stakeholders.
+    #[test]
+    fn a_template_listed_after_the_first_has_the_same_archive_choice() {
+        let ping = || wit(&crate::payload_of(&Ping { owner: party("carol") }));
+        let arg = || archive_arg_of::<Ping>(vec![]);
+        assert_eq!(Component::controllers(demo("Ping"), ping(), crate::ARCHIVE.into(), arg()),
+            Ok(vec!["carol".to_string()]));
+        assert_eq!(Component::choice_observers(demo("Ping"), ping(), crate::ARCHIVE.into(), arg()),
+            Ok(vec![]));
+        assert_eq!(Component::exercise_choice(demo("Ping"), ping(), crate::ARCHIVE.into(), arg())
+            .map(|leaves| leaves.is_empty()), Ok(true));
+        // A `Counter`'s arguments do not decode as a `Ping`, so each export decodes its own.
+        assert!(Component::controllers(demo("Ping"), counter_args(), crate::ARCHIVE.into(), arg()).is_err());
+    }
+
     /// `Archive` takes no argument, so a leaf is refused as an unknown field would be.
     #[test]
     fn the_implicit_archive_choice_refuses_an_argument() {
@@ -658,8 +679,22 @@ mod tests {
             archive_arg(vec![leaf.clone()]));
         assert!(matches!(r, Err(ref m) if m.contains("extra")), "{r:?}");
         let r = Component::controllers(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
+            archive_arg(vec![leaf.clone()]));
+        assert!(matches!(r, Err(ref m) if m.contains("extra")), "{r:?}");
+        let r = Component::choice_observers(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
             archive_arg(vec![leaf]));
         assert!(matches!(r, Err(ref m) if m.contains("extra")), "{r:?}");
+    }
+
+    /// Each export decodes the contract argument before it answers, as `run_choice` and its
+    /// siblings do, so a contract argument of the wrong template is refused by every one.
+    #[test]
+    fn every_archive_export_decodes_the_contract_argument() {
+        let ping = || wit(&crate::payload_of(&Ping { owner: party("carol") }));
+        let r = Component::choice_observers(demo("Counter"), ping(), crate::ARCHIVE.into(), archive_arg(vec![]));
+        assert!(r.is_err(), "{r:?}");
+        let r = Component::exercise_choice(demo("Counter"), ping(), crate::ARCHIVE.into(), archive_arg(vec![]));
+        assert!(r.is_err(), "{r:?}");
     }
 
     /// A template this guest does not list has no `Archive` here either.

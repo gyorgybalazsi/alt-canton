@@ -211,7 +211,8 @@ pub fn exercise_args<C: Choice, R>(
 
 /// The name of the choice every template a `guest!` lists has without declaring it: consuming,
 /// with no argument, controlled by the template's signatories, and doing nothing but archive.
-/// Daml's compiler gives every template the same choice (`DA.Internal.Template.Archive`), so no
+/// Daml's compiler gives every template the same choice (`DA/Internal/Template.daml`, `Archive`,
+/// in digital-asset/daml at 9d1d92a, read 2026-12-04), so no
 /// contract is ever stuck: its signatories can always end it together. A listed choice of this
 /// name is a compile error.
 pub const ARCHIVE: &str = "Archive";
@@ -345,7 +346,7 @@ mod tests {
         fn exercise(self, _l: &dyn Ledger, _t: Sample) -> Result<(), String> { Ok(()) }
     }
 
-    #[derive(Default)] struct MockLedger { created: RefCell<Vec<Payload>> }
+    #[derive(Default)] struct MockLedger { created: RefCell<Vec<Payload>>, exercised: RefCell<Vec<(String, String, Payload)>> }
     impl Ledger for MockLedger {
         fn create(&self, args: &Payload) -> String {
             let mut c = self.created.borrow_mut();
@@ -353,14 +354,29 @@ mod tests {
             format!("local:{}", c.len() - 1)
         }
         fn fetch(&self, _cid: &str) -> Result<Payload, String> { Err("no fetch".into()) }
-        fn exercise(&self, _cid: &str, _ch: &str, _a: &Payload) -> Result<Vec<Leaf>, String> {
-            Err("no exercise".into())
+        fn exercise(&self, cid: &str, ch: &str, a: &Payload) -> Result<Vec<Leaf>, String> {
+            self.exercised.borrow_mut().push((cid.into(), ch.into(), a.clone()));
+            Ok(Vec::new())
         }
         fn log(&self, _msg: &str) {}
     }
 
     fn sample(owner: &str, count: i64) -> Payload {
         payload_of(&Sample { owner: party(owner), count: Int::new(count) })
+    }
+
+    /// A body archives through the ledger's `exercise`, naming the template, the `Archive`
+    /// choice and no argument, which is the payload the host's claim check compares.
+    #[test]
+    fn archive_exercises_the_implicit_choice_with_an_empty_argument() {
+        let l = MockLedger::default();
+        archive::<Sample>(&l, "c7").unwrap();
+        let ex = l.exercised.borrow();
+        assert_eq!(ex.len(), 1);
+        let (cid, ch, a) = &ex[0];
+        assert_eq!((cid.as_str(), ch.as_str()), ("c7", ARCHIVE));
+        assert_eq!((&a.module[..], &a.name[..], a.choice.as_deref()), ("sample", "Sample", Some(ARCHIVE)));
+        assert!(a.leaves.is_empty());
     }
 
     #[test]
