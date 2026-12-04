@@ -209,8 +209,10 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   A changed message, or a case with a second error, means a case no longer isolates its guard.
 - **`#[derive(Payload)]` implements `ToPayload` *and* `ChoiceResult`**, and both declare
   `from_leaves`. A bare `T::from_leaves` is an E0034 ambiguity on every derived type. Qualify it.
-- **One `scalar_to_value` serves both writers.** `altcanton-store::script` holds it, and
-  `altcanton-view` calls it, so a new scalar arm goes in one place. Spec §19.1 decision 1 asked for
+- **One projection serves both writers.** `altcanton-store::script` holds `fieldmap_to_value`,
+  and `altcanton-view` calls it, so a new kind's
+  projection goes in one place. `fieldmap_canon` validates before it encodes, so no writer stores
+  bytes the strict read refuses. Spec §19.1 decision 1 asked for
   that dedup, and the SurrealDB port made it.
 - **A write is one SurrealQL script, run as `BEGIN … COMMIT`.** The server discards the whole
   script on the first failing statement, a `THROW` included, so no rollback-on-error path exists to
@@ -416,9 +418,16 @@ named scalar leaves. A guest builds its own leaves, so the host validates what a
 `crates/altcanton-execution/src/wire.rs` rejects a duplicate and a reserved name, runs
 `altcanton_model::value::validate` (every name an identifier, depth 100, 1 MiB, 100,000 nodes,
 storable timestamps and dates), and compares the code ref a caller claims against the one it
-resolved. The host's `Value` nests (the nested payload values design), but a guest's WIT leaves,
-a client's `FieldEntry` and the store are still flat until that design's stages N3 to N5. A peer's
+resolved. The host's `Value` nests (the nested payload values design), but a guest's WIT leaves
+and a client's `FieldEntry` are still flat until that design's stages N4 and N5. A peer's
 payload is canonical bytes, run through the strict decoder (`value::decode_fields`).
+
+**A stored payload is its canonical bytes, with a projection beside them.** `created` holds
+`create_arguments_canon` and `exercised` holds `choice_argument_canon`, and every read decodes
+those strictly. `create_arguments` and `choice_argument` are the projection, in
+canton-event-graph-syncer's shapes, for queries and the explorer; nothing reads them back. The
+projection stops at `PROJECTION_LEVELS` (64) of nesting, because SurrealDB 4.0.1 never answers
+a write nested about 97 levels deep, and that hang would stop the node.
 
 **Where identity is checked, and where it deliberately is not.** A payload names the type it
 came from. Compare that against an independently resolved name wherever both exist — a client

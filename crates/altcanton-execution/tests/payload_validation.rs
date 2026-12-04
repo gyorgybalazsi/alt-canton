@@ -110,7 +110,7 @@ fn an_unrepresentable_timestamp_leaf_is_rejected() {
     }
 }
 
-/// The same timestamp as an item of a list. `scalar_to_value` converts a list's
+/// The same timestamp as an item of a list. the projection converts a list's
 /// items, so it is the same store error, and the boundary rejects it on both paths:
 /// a guest's leaves and a client's field map.
 #[test]
