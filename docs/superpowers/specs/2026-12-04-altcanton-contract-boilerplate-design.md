@@ -11,7 +11,7 @@ every cut is on the author's side of `altcanton-contract`, plus the task scripts
 |---|---|---|
 | N4 (WIT arena), N5 (derive rewrite) | nested-values design | `contract.wit`, `#[derive(Payload)]`, `guest!`'s conversion, every guest |
 | N6, typed `ContractId<T>` | nested-values design, V6b | the derive, `fetch`, every guest |
-| #207, agreement text | open PR | `Template`, `guest!`, the WIT |
+| #207, agreement text | merged (282d446) | `Template`, `guest!`, the WIT |
 | Guest SDK fold | its assessment, 2026-12-04 | `wit_bindgen::generate!` moves into `altcanton-contract` |
 | **B1-B5 here** | this note | `#[template]`, `#[choice]`, `guest!`, `Ledger`, every guest |
 | **B6 here** | this note | `scripts/tasks.nu`, `.github/workflows/ci.yml`, each guest's `Cargo.toml` |
@@ -109,7 +109,8 @@ lands before N6, the same signatures use the untyped `ContractId`, and N6 adds t
   `let Counter { owner, count } = self;`, so rustc checks it and a non-`bool` fails to compile.
   `ensure(Self::valid)` names a method `fn valid(&self) -> Update<()>` instead, for a rule long
   enough to want rust-analyzer's help, which is weaker inside an attribute.
-- `agreement("..")` if #207 has merged by then, with `{field}` substitution as #207 defines it.
+- `agreement(expr)`, for #207's agreement text: `expr` is anything with `to_string()`, such as a
+  `format!` over the fields.
 
 `signatory(..)` must name at least one field, and a template with none is a compile error. A
 `Vec<Party>` field can still be empty at run time, where the existing non-empty check rejects it.
@@ -139,11 +140,14 @@ guest = true
 fixture = "counter"   # components only
 ```
 
-`scripts/tasks.nu` builds its `guests` and `components` tables from `cargo metadata --no-deps
+`scripts/tasks.nu`'s `guests` and `components` read `cargo metadata --no-deps
 --format-version 1` instead of two hand-kept lists, and CI's `fixtures` job reads the same metadata
 with `jq` instead of `sed` over `tasks.nu`. The root `members` globs `example-contracts/*` and
 `adversarial-guests/*`, so adding a guest means the crate itself and nothing else. A workspace member under `example-contracts/` or `adversarial-guests/` without the
-`guest` key fails `just lint` and `just build-contracts`, so a forgotten line is loud.
+`guest` key fails `just lint`, `just test-contracts` and `just build-contracts`, and so does a
+cdylib guest without `fixture` and two components sharing one fixture name, so a forgotten or
+copied line is loud. The glob reaches one level down: a crate at `example-contracts/group/foo` is
+not a member, and no task sees it.
 
 ## B7. No `unsafe` in a guest's own code
 
@@ -177,8 +181,8 @@ drift from the interpreter unnoticed.
 
 ## Staging
 
-1. **S1 = B6.** Now, on a local branch. No guest's source or bytes change.
-2. **N4, N5**, in their own thread.
+1. **S1 = B6**, PR #262. No guest's source or bytes change.
+2. **N4, N5**, in their own thread; both merged (#259, c37cee4) before S1 opened.
 3. **S2 = B1, B3, B4, B5, B8**, one PR on top of N5, migrating every guest to the new forms and
    giving each its own tests. The fixtures move once. `docs/contract-language.md` follows.
 4. **N6**, typed ids, in the nested-values thread, using B3's call shapes.
@@ -186,7 +190,7 @@ drift from the interpreter unnoticed.
    `mod bindings;` and its wit-bindgen dependency. B7 lands here at the latest, sooner if the
    measurement allows it in S2.
 
-No PR opens until the coordinator reports the open queue merged.
+S1 opened once the coordinator reported the open queue merged, and S2 follows S1.
 
 ## Sabotage rows to write and run
 
