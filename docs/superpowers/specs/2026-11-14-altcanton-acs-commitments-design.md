@@ -215,10 +215,22 @@ same here after every apply in the integration tests, which catches a delta that
    **Recommended: alarm only.** A stop lets any counter-participant halt this one by sending a
    wrong digest.
 
-**Known consequence, not a choice.** Adding a host to a party that already has live contracts
-makes the new host's commitments mismatch for as long as those contracts live, because the new
-host never received them. That is a true divergence, and Canton handles it with party replication,
-which this repository does not have. The design reports it and does nothing else.
+**Known consequence, not a choice: a host added to a party with live contracts.** Alice is hosted
+on P1 and shares a live contract with bob on P2. If the topology then adds P3 as a host of alice,
+P2's digest for P3 includes the group {alice, bob} from that sequence on. P3 never received the
+contract, so its digest leaves it out, and both report a mismatch. The mismatch is true, and it
+lasts until the contract is archived, because nothing here delivers the contract to P3.
+
+- **Canton has the same gap in its commitments.** It closes the gap with party replication: the
+  new host is authorized with an onboarding flag, the party's ACS is exported from an existing
+  host and imported into the new one, and only then is the flag cleared. Canton's docs expect
+  mismatches during that window ("During onboarding, you may notice ACS commitment mismatches on
+  the target participant. This is expected and resolves over time",
+  `docs-open/src/sphinx/participant/howtos/operate/parties/party_replication.rst:296-298`).
+- **Piece 6's H6 rules the case out here.** A party's host set is fixed at its first `Hosting`,
+  apart from removals (the multi-host design, H6). A live party cannot gain a host. A removal
+  drops the removed host's groups on both sides at the same sequence, so the digests still agree.
+- Party replication is a follow-up only if H6 is ever lifted.
 
 ---
 
