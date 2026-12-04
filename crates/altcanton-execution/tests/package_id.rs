@@ -102,3 +102,89 @@ async fn an_existing_contract_runs_its_recorded_package_and_no_other() {
         .run_exercise_command(vec![PartyId("alice".into())], Seed([3u8; 32]), "c0", "Increment", fm!{})
         .await.expect("the recorded build is registered");
 }
+
+const COUNTER_UNCHECKED: &str = "tests/fixtures/counter_unchecked.wasm";
+
+fn unchecked_package() -> PackageId {
+    PackageId::of_bytes(&std::fs::read(COUNTER_UNCHECKED).unwrap())
+}
+
+/// Both builds of `counter` loaded at once, as a node holds them while it vets both.
+fn two_builds() -> Interpreter {
+    Interpreter::new(vec![("counter".into(), COUNTER.into()), ("counter".into(), COUNTER_UNCHECKED.into())]).unwrap()
+}
+
+async fn create_under(interp: &Interpreter) -> Result<PackageId, altcanton_execution::interp::ExErr> {
+    let tx = interp.run_commands(vec![PartyId("alice".into())], Seed([3u8; 32]), &[Command::Create {
+        code_ref: CodeRef::new("counter", "Counter"), args: fm!{"owner" => "alice", "count" => 0i64},
+    }]).await?;
+    let Action::Create(c) = &tx.roots[0] else { panic!("expected a create") };
+    Ok(c.package)
+}
+
+/// C4(b). A node loads several builds of one module, and its vettings pick the one a new
+/// create runs. Each choice is visible in the create's recorded package.
+#[tokio::test]
+async fn a_vetting_picks_which_loaded_build_a_create_runs() {
+    assert_ne!(counter_package(), unchecked_package(), "the fixtures are two builds");
+    for package in [counter_package(), unchecked_package()] {
+        let interp = two_builds().with_packages([("counter".to_string(), package)].into());
+        assert_eq!(create_under(&interp).await.unwrap(), package);
+    }
+}
+
+/// Without a vetting, two loaded builds leave the create's build undecided, so it is
+/// refused rather than guessed. One build alone needs no vetting, as Layer 2's tests have it.
+#[tokio::test]
+async fn two_builds_and_no_vetting_refuse_a_create() {
+    use altcanton_execution::interp::ExErr;
+    let err = create_under(&two_builds()).await.unwrap_err();
+    assert!(matches!(&err, ExErr::MissingModule(m) if m.contains("2 builds")), "got {err:?}");
+    assert_eq!(create_under(&interp()).await.unwrap(), counter_package());
+    assert_eq!(two_builds_registry().package_of("counter"), None);
+    assert_eq!(two_builds_registry().packages_of("counter"), [counter_package(), unchecked_package()]);
+}
+
+fn two_builds_registry() -> ComponentRegistry {
+    ComponentRegistry::new(vec![("counter".into(), COUNTER.into()), ("counter".into(), COUNTER_UNCHECKED.into())]).unwrap()
+}
+
+/// Under vettings a create is refused, naming the reason, when the submitter vets no
+/// build of the module, when the vetted build is not loaded here, and when the vetted
+/// package serves another module. None of these falls back to the configured build.
+#[tokio::test]
+async fn a_create_the_vettings_cannot_place_is_refused() {
+    use altcanton_execution::interp::ExErr;
+    async fn refused(vetted: Option<PackageId>) -> String {
+        let interp = interp().with_packages(vetted.into_iter().map(|p| ("counter".to_string(), p)).collect());
+        match create_under(&interp).await {
+            Err(ExErr::MissingModule(m)) => m,
+            other => panic!("expected missing code, got {other:?}"),
+        }
+    }
+    assert!(refused(None).await.contains("vets no build"));
+    assert!(refused(Some(PackageId([8; 32]))).await.contains(&format!("package {}", PackageId([8; 32]))));
+    let token = Interpreter::new(vec![("counter".into(), COUNTER.into()), ("token".into(), "tests/fixtures/token.wasm".into())])
+        .unwrap().with_packages([("counter".to_string(), PackageId::of_bytes(&std::fs::read("tests/fixtures/token.wasm").unwrap()))].into());
+    let err = create_under(&token).await.unwrap_err();
+    assert!(matches!(&err, ExErr::MissingModule(m) if m.contains("serves module token")), "got {err:?}");
+}
+
+/// An existing contract runs its recorded build whatever the vettings say: a contract
+/// created under the unchecked build keeps it after the checked one is vetted.
+#[tokio::test]
+async fn an_existing_contract_keeps_its_build_under_any_vetting() {
+    use altcanton_execution::reader::InMemoryContracts;
+    use std::sync::Arc;
+    let mut reader = InMemoryContracts::new();
+    reader.insert(unchecked_package(), "c0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    let tx = two_builds().with_packages([("counter".to_string(), counter_package())].into())
+        .with_reader(Arc::new(reader))
+        .run_commands(vec![PartyId("alice".into())], Seed([3u8; 32]), &[
+            Command::Exercise { target: "c0".into(), code_ref: None, choice: "Increment".into(), arg: fm!{} }])
+        .await.unwrap();
+    let Action::Exercise(ex) = &tx.roots[0] else { panic!("expected an exercise") };
+    let created: Vec<PackageId> = ex.consequences.iter().filter_map(|a| match a {
+        Action::Create(c) => Some(c.package), _ => None }).collect();
+    assert_eq!(created, vec![counter_package()], "the successor is a new create, under the vetted build");
+}

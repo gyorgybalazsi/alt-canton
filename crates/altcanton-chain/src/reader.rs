@@ -127,6 +127,8 @@ pub struct Ordered {
     /// Piece 4: the nullifiers the order took locks for, and the request it released.
     pub nullifiers: Vec<Hash>,
     pub release: Option<u64>,
+    /// The ledger time design's L1: the record time the program stamped, from its return data.
+    pub record_time: i64,
 }
 
 /// Parse one of the counter's transactions. `None` unless it is a successful `order` against
@@ -135,19 +137,20 @@ pub struct Ordered {
 /// **Five checks, and each has a test.** The transaction succeeded; a top-level instruction runs
 /// the ordering program; its data is `order`'s discriminator and its arguments, exactly; its second
 /// account is this counter and its first signed the transaction; and the return data is the
-/// ordering program's eight bytes. The program's rule 3 bans CPI, so a successful order is always
+/// ordering program's sixteen bytes, a sequence and a record time. The program's rule 3 bans CPI, so a successful order is always
 /// top level, and its rule 4 keeps its return data last.
 ///
-/// **The arguments are a 32-byte root, a nullifier vector and an optional release** (piece 4), in
-/// Borsh: a `u32` count and 32 bytes per nullifier, then a tag byte and, for `Some`, eight bytes.
-/// Data with any byte past them is not an order this reader reads.
+/// **The arguments are a 32-byte root, a nullifier vector, an optional release** (piece 4) **and an
+/// optional `max_record_time`** (the ledger time design's L8), in Borsh: a `u32` count and 32 bytes
+/// per nullifier, then for each option a tag byte and, for `Some`, eight bytes. Data with any byte
+/// past them is not an order this reader reads.
 pub fn parse_order(tx: &VersionedTransaction, failed: bool, return_data: Option<&UiTransactionReturnData>,
     counter: &Address) -> Option<Ordered>
 {
     if failed { return None; }
     let keys = tx.message.static_account_keys();
     let program = program_id();
-    let (order, (root, nullifiers, release)) = tx.message.instructions().iter().find_map(|ix| {
+    let (order, (root, nullifiers, release, _max_record_time)) = tx.message.instructions().iter().find_map(|ix| {
         if keys.get(ix.program_id_index as usize) != Some(&program)
             || ix.data.get(..8) != Some(&discriminator("order")[..])
         {
@@ -160,23 +163,36 @@ pub fn parse_order(tx: &VersionedTransaction, failed: bool, return_data: Option<
     if keys.get(counter_index) != Some(counter) || !tx.message.is_signer(submitter_index) {
         return None;
     }
-    let sequence = sequence_from_return_data(return_data?)?;
-    Some(Ordered { sequence, root, submitter: *keys.get(submitter_index)?, nullifiers, release })
+    let (sequence, record_time) = sequence_from_return_data(return_data?)?;
+    Some(Ordered { sequence, root, submitter: *keys.get(submitter_index)?, nullifiers, release,
+        record_time })
 }
 
+/// `order`'s arguments: the batch root, the nullifiers, the release and the `max_record_time`.
+type OrderArguments = (Hash, Vec<Hash>, Option<u64>, Option<i64>);
+
 /// `order`'s Borsh arguments, all of them and nothing after.
-fn order_arguments(data: &[u8]) -> Option<(Hash, Vec<Hash>, Option<u64>)> {
+fn order_arguments(data: &[u8]) -> Option<OrderArguments> {
     let root = Hash(data.get(..32)?.try_into().ok()?);
     let count = u32::from_le_bytes(data.get(32..36)?.try_into().ok()?) as usize;
     let end = 36usize.checked_add(count.checked_mul(32)?)?;
     let nullifiers = data.get(36..end)?.chunks(32)
         .map(|c| Hash(c.try_into().expect("chunks of 32"))).collect();
-    let release = match (data.get(end), data.len() - end.min(data.len())) {
-        (Some(0), 1) => None,
-        (Some(1), 9) => Some(u64::from_le_bytes(data[end + 1..].try_into().ok()?)),
-        _ => return None,
-    };
-    Some((root, nullifiers, release))
+    let (release, end) = borsh_option_8(data, end)?;
+    let release = release.map(u64::from_le_bytes);
+    let (max_record_time, end) = borsh_option_8(data, end)?;
+    let max_record_time = max_record_time.map(i64::from_le_bytes);
+    (end == data.len()).then_some((root, nullifiers, release, max_record_time))
+}
+
+/// A Borsh `Option` of an eight-byte value at `at`: a tag byte, then the bytes for `Some`. Returns
+/// the value and the offset after it, or `None` for a bad tag or short data.
+fn borsh_option_8(data: &[u8], at: usize) -> Option<(Option<[u8; 8]>, usize)> {
+    match data.get(at)? {
+        0 => Some((None, at + 1)),
+        1 => Some((Some(data.get(at + 1..at + 9)?.try_into().ok()?), at + 9)),
+        _ => None,
+    }
 }
 
 /// What a reader needs, all of it the node's own configuration.
@@ -503,7 +519,8 @@ impl Reader {
                 domain: self.config.domain.clone(),
                 // Every order's, an unattributed one's too: its locks are held on the chain
                 // whatever its sender, and the mediator releases what no verdict will (N15).
-                nullifiers: nullifiers_to_wire(&order.nullifiers), release: order.release },
+                nullifiers: nullifiers_to_wire(&order.nullifiers), release: order.release,
+                record_time: order.record_time },
             cursor: Some(signature.to_string()),
         })
     }

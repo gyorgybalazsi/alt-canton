@@ -697,13 +697,15 @@ async fn start_submission<O: Orderer + Clone + Send + Sync + 'static>(
 ///
 /// Piece 5-3: `carol` is external. Her own key, which only her wallet holds, names her and
 /// consents to her key and to her hosting on alice's participant.
-async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], carol: &Keypair)
+async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], carol: &Keypair,
+    components: &[(String, PathBuf)])
     -> Result<std::collections::BTreeMap<String, PartyId>, BoxError>
 {
     let url = &admin.url;
     let domain = DomainId::default_domain();
     let members: Vec<String> = map.members(0).into_keys().collect();
-    println!("topology: the domain starts empty, so order its members and hostings. Each is signed");
+    println!("topology: the domain starts empty, so order its members, the code each runs, and its");
+    println!("hostings. Each is signed");
     println!("by the topology key and co-signed by the participant it names, its consent.");
     // Piece 5: every member has a key (K2), and it signs that member's requests and responses.
     // On the chain it is the participant's Solana key.
@@ -714,6 +716,16 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         .map(|id| (Mapping::Member { id: id.clone(), key: Some(keys[id].pubkey().to_bytes()) },
             keys[id].as_ref()))
         .collect();
+    // Code identity C5: each participant vets the component it runs, named by the hash of the
+    // file it loads. A participant creates only under a build it vetted, and every recipient
+    // checks that each informee's host vetted every package a view runs.
+    for id in &members {
+        for (module, path) in components {
+            let package = altcanton_model::PackageId::of_bytes(&std::fs::read(path)?);
+            mappings.push((Mapping::VettedPackage { participant: id.clone(), module: module.clone(), package },
+                keys[id].as_ref()));
+        }
+    }
     let mut parties = std::collections::BTreeMap::new();
     for id in &members {
         for named in map.parties_of(id, 0) {
@@ -1031,7 +1043,8 @@ where
 
     // Carol's wallet key. The demo plays her wallet too, and no participant is given it.
     let carol_key = Keypair::new();
-    let parties = order_topology(&admin, &map, &[&alice_topologies, &bob_topologies], &carol_key).await?;
+    let parties = order_topology(&admin, &map, &[&alice_topologies, &bob_topologies], &carol_key,
+        &components).await?;
 
     let alice_submission_addr = start_submission(
         "alice-node".to_string(),

@@ -51,7 +51,7 @@ fn unsigned(counter: u64) -> ReassignmentEnvelope {
 
 /// bob-node's view of domains `a` and `b`: alice on alice-node, bob on bob-node, on both.
 fn maps() -> BTreeMap<DomainId, Topology> {
-    let t = altcanton_validation::testing::keyed(Topology::parse("alice=alice-node,bob=bob-node").unwrap());
+    let t = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=alice-node,bob=bob-node").unwrap()));
     BTreeMap::from([(dom("a"), t.clone()), (dom("b"), t)])
 }
 
