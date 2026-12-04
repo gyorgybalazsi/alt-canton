@@ -475,6 +475,14 @@ T4 is built in two parts. **T4a** is the orderers' refusal and what the submitte
   which is `ABORTED` (`TransactionProcessor.scala`, `TimeoutError`, at 3694e3f, read 2026-12-04).
   A guard dropped after a refusal used to free the change on a spawned task, so a retry straight
   after the refusal was refused as in flight; `Pending::refused` now frees it first.
+- **Every answer marks the guard done only after its write** (found by independent review). A
+  client that hung up while an answer awaited the store dropped a guard already marked done, so
+  nothing released the change until the process restarted. The four answers had the pattern, and
+  `refused` repeated it. No test drops a guard mid-answer; it is a named accept, since it needs a
+  store slow enough to hold the await.
+- **A gRPC `DEADLINE_EXCEEDED` is a refusal only with the server's 8 bytes.** A transport
+  timeout carries none and stays `Rpc`, which keeps the change refused, because its request may
+  have landed. A test pins that direction.
 - **T4b needs the record time a participant has applied up to, which no store records yet.** An
   unknown outcome may be settled only when this node has applied a message stamped after the
   request's `max_record_time` and never saw the request sequenced: a request that was sequenced

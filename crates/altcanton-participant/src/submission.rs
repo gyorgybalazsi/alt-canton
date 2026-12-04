@@ -1523,7 +1523,8 @@ fn may_have_landed(e: &OrderError) -> bool {
 fn order_status(e: OrderError) -> Status {
     match e {
         OrderError::Conflict { .. } => Status::aborted(format!("{}: {e}", ReasonCode::Conflict)),
-        OrderError::OrderedTooLate { .. } => Status::aborted(format!("not sequenced in time: {e}")),
+        OrderError::OrderedTooLate { .. } => Status::aborted(format!(
+            "not sequenced in time: {e}; submit the change again, or Prepare it again for an Execute")),
         e => Status::unavailable(e.to_string()),
     }
 }
@@ -1607,6 +1608,7 @@ mod tests {
         assert!(!may_have_landed(&OrderError::Conflict { nullifier: Hash([0; 32]) }));
         assert!(!may_have_landed(&OrderError::Expired { signature: "s".into() }));
         assert!(!may_have_landed(&OrderError::NotAMember("p1".into())));
+        assert!(!may_have_landed(&OrderError::OrderedTooLate { max_record_time: 0 }));
     }
     use altcanton_validation::{ReasonCode, ViewRejection};
     use tokio::sync::broadcast;

@@ -268,5 +268,8 @@ async fn a_request_ordered_after_its_max_record_time_is_aborted_and_frees_its_ch
         let refused = client.submit_commands(request.clone()).await.unwrap_err();
         assert_eq!(refused.code(), Code::Aborted, "{attempt}: {refused:?}");
         assert!(refused.message().contains("not sequenced in time"), "{attempt}: {}", refused.message());
+        // The maximum is the ledger time, the domain's, plus the default 60 s tolerance.
+        assert!(refused.message().contains(&format!("max_record_time of {} µs", BASE + 60_000_000)),
+            "{attempt}: {}", refused.message());
     }
 }

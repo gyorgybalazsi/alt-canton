@@ -277,3 +277,20 @@ fn refusal_of(status: tonic::Status, sender: &str) -> OrderError {
         _ => OrderError::Rpc(status),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// L8's refusal crosses gRPC and comes back as itself, and a `DEADLINE_EXCEEDED` without
+    /// the server's 8 bytes, such as a transport timeout, stays `Rpc`: read as a refusal it
+    /// would free a command whose request may have landed (found by independent review).
+    #[test]
+    fn only_the_servers_late_refusal_reads_back_as_ordered_too_late() {
+        let late = OrderError::OrderedTooLate { max_record_time: 1_764_000_123_456_789 };
+        let status = status_of_refusal(&late).expect("a refusal");
+        assert!(matches!(refusal_of(status, "p1"),
+            OrderError::OrderedTooLate { max_record_time: 1_764_000_123_456_789 }));
+        assert!(matches!(refusal_of(tonic::Status::deadline_exceeded("timed out"), "p1"), OrderError::Rpc(_)));
+    }
+}
