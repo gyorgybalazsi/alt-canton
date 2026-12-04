@@ -76,7 +76,7 @@ fn every_mapping_and_op_round_trips() {
     };
     let params = SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 3,
-            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000 } },
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000, reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS } },
         signature: [35; 64],
         co_signatures: vec![],
     };

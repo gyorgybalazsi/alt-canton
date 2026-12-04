@@ -90,7 +90,7 @@ fn history() -> Vec<(u64, Vec<SignedTopologyTransaction>)> {
         (2, vec![signed(Op::Replace, 1, hosting("alice", "p1"), 13, &[7]),
                  signed(Op::Replace, 1, hosting("bob", "p2"), 14, &[8, 9]),
                  signed(Op::Replace, 1, carol(), 17, &[7, 8, 10]),
-                 signed(Op::Replace, 1, Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000 }, 20, &[])]),
+                 signed(Op::Replace, 1, Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000, reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS }, 20, &[])]),
         (3, vec![signed(Op::Remove, 2, hosting("bob", "p2"), 15, &[9])]),
     ]
 }
