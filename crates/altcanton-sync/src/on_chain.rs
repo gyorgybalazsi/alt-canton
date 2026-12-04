@@ -25,6 +25,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tonic::transport::server::TcpIncoming;
 use tonic::transport::Server;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -61,6 +62,8 @@ pub fn genesis(mediator: &str, topology_key: [u8; 32]) -> Topology {
 /// Create the counter if it is absent, then start the mediator and serve `listener`.
 pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpListener) -> Result<Running, BoxError> {
     let relay_key = cfg.relay_keypair.pubkey();
+    // Read before any task is spawned, so a failure here leaves nothing running.
+    let listen = listener.local_addr()?;
     // Piece 4: the mediator orders with this process's `--keypair`, so that key alone may release
     // locks, and `--lock-ttl` is N9's `D`. Both are fixed when the counter is created.
     let mediator_key = chain.keypair.pubkey();
@@ -111,11 +114,13 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     });
 
     let svc = RelayService::new(cfg.relay_keypair, members, cfg.batch_dir);
-    tracing::info!(node = SYNCHRONIZER, listen = %listener.local_addr()?, domain = %cfg.domain,
-        "relay listening");
+    tracing::info!(node = SYNCHRONIZER, %listen, domain = %cfg.domain, "relay listening");
+    // `serve_with_incoming` ignores the builder's TCP options, so the incoming stream sets
+    // TCP_NODELAY itself, as `serve(addr)` did by default before the listener was bound here.
+    let incoming = TcpIncoming::from(listener).with_nodelay(Some(true));
     let serving = Server::builder().add_service(RelayServer::new(svc))
         .add_service(TopologyAdminServer::new(admin))
-        .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener));
+        .serve_with_incoming(incoming);
     let serving = tokio::spawn(async move { serving.await.map_err(BoxError::from) });
     Ok(Running { serving, reading, mediator })
 }
