@@ -430,6 +430,19 @@ impl Topology {
         self
     }
 
+    /// This topology with a genesis `DomainParameters` that sets the
+    /// reconciliation interval to `secs` and keeps the default ledger time
+    /// tolerance. Tests and demos use it to tick the ACS commitment check
+    /// faster than the 60 s default. A genesis skips the fold, so this asserts
+    /// the fold's bounds itself.
+    pub fn with_reconciliation_interval(mut self, secs: u64) -> Topology {
+        assert!((1..=MAX_RECONCILIATION_INTERVAL_SECS).contains(&secs), "a reconciliation interval of {secs} s");
+        self.insert_genesis(Mapping::DomainParameters {
+            ledger_time_tolerance_micros: DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
+            reconciliation_interval_secs: secs });
+        self
+    }
+
     /// `mapping` as a genesis entry, from sequence 0 at serial 1, replacing any
     /// genesis entry for its key.
     fn insert_genesis(&mut self, mapping: Mapping) {

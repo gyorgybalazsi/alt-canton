@@ -282,12 +282,20 @@ where
                     topologies.mark_seen(domain, applied);
                 }
             }
+            // The ACS commitments design, S2: each domain's digests, checked
+            // against its active contracts, and the sends owed before a restart.
+            let mut commitments = crate::commitment::Commitments::load(&store, &id, &seen, &topologies).await?;
+            commitments.resend(&store, &routes).await?;
             while let Some((domain, Delivery { message: msg, cursor })) = rx.recv().await {
                 // Every write of the watermark below writes the cursor beside it.
                 let cursor = cursor.as_deref();
                 let domain = &domain;
                 let route = &routes[domain];
                 let Route { mediator, topology_key, .. } = route;
+                // A2: every delivery is a tick, so the checkpoint its record
+                // time closes comes before anything in it is applied.
+                commitments.before_delivery(&store, domain, msg.sequence, msg.record_time, &topologies, route)
+                    .await?;
                 // Piece 3. A delivery carrying topology transactions is folded and
                 // stored in one step, and carries nothing else this node reads:
                 // the synchronizer orders each one in a batch of its own.
@@ -302,6 +310,7 @@ where
                             "a delivery mixed topology with other envelopes; only the topology is read");
                     }
                     let mut accepted = Vec::new();
+                    let mut hosting_changed = BTreeSet::new();
                     {
                         let mut all = topologies.write();
                         let t = all.entry(domain.clone()).or_default();
@@ -311,6 +320,9 @@ where
                                     tracing::info!(node = %id, %domain, seq = msg.sequence,
                                         op = signed.tx.op.as_str(), serial = signed.tx.serial,
                                         mapping = ?signed.tx.mapping, "folded a topology transaction");
+                                    if let altcanton_model::topology::Mapping::Hosting { party, .. } = &signed.tx.mapping {
+                                        hosting_changed.insert(party.clone());
+                                    }
                                     accepted.push(signed);
                                 }
                                 // T11: logged, stored nowhere.
@@ -328,6 +340,9 @@ where
                             tracing::error!(node = %id, %domain, seq = msg.sequence, error = ?e, "store error");
                             format!("[{id}] store error on domain {domain} at seq {}: {e:?}", msg.sequence)
                         })?;
+                    // H4: the digests follow every hosting change it folded.
+                    commitments.hosting_changes(&store, domain, msg.sequence, msg.record_time,
+                        &hosting_changed, &topologies).await?;
                     continue;
                 }
                 topologies.mark_seen(domain, msg.sequence);
@@ -475,6 +490,7 @@ where
                                     None if settled.reassignment.is_some() => {
                                         let (env, request_seq) = settled.reassignment
                                             .as_ref().expect("guarded");
+                                        let change = crate::commitment::reassignment_change(env, &hosted);
                                         let outcome = altcanton_view::apply_reassignment(
                                             &store, domain, msg.sequence, *request_seq,
                                             settled.root_hash, env, cursor, Some(msg.record_time),
@@ -492,9 +508,22 @@ where
                                             kind = if env.view.is_unassign() { "unassign" } else { "assign" },
                                             source = %env.view.source, target = %env.view.target,
                                             "applied a reassignment");
+                                        if matches!(outcome, ApplyOutcome::Applied) {
+                                            commitments.contract_changes(&store, domain, msg.sequence,
+                                                msg.record_time, std::slice::from_ref(&change), &topologies).await?;
+                                        }
                                         outcome
                                     }
                                     None => {
+                                        // Read before the write: a consumed
+                                        // contract's counter and stakeholders
+                                        // are the store's until it lands.
+                                        let changes = crate::commitment::view_changes(&store, domain,
+                                            &settled.subtrees, &hosted).await.map_err(|e| {
+                                                tracing::error!(node = %id, seq = msg.sequence,
+                                                    error = ?e, "store error");
+                                                format!("[{}] store error at seq {}: {:?}", id, msg.sequence, e)
+                                            })?;
                                         let outcome = altcanton_view::apply_views(
                                             &store,
                                             domain,
@@ -535,6 +564,10 @@ where
                                             root_hash = %settled.root_hash,
                                             discarded = settled.discarded.len(),
                                             "applied");
+                                        if matches!(outcome, ApplyOutcome::Applied | ApplyOutcome::PartiallyApplied { .. }) {
+                                            commitments.contract_changes(&store, domain, msg.sequence,
+                                                msg.record_time, &changes, &topologies).await?;
+                                        }
                                         outcome
                                     }
                                 };
@@ -563,6 +596,15 @@ where
                     // is what keeps either from decoding as the other, and
                     // `a_reassignment_and_a_view_envelope_never_decode_as_each_other`
                     // measures both directions.
+                    // The ACS commitments design, section 4: a commitment's
+                    // `kind` keeps it apart from every other payload, as
+                    // `a_commitment_and_every_other_payload_never_decode_as_each_other`
+                    // measures.
+                    if let Ok(c) = altcanton_proto::commitment::decode_acs_commitment_bytes(&env.payload) {
+                        commitments.receive(&store, domain, msg.sequence, msg.record_time, &msg.sender,
+                            &c, &topologies).await?;
+                        continue;
+                    }
                     if let Ok(r) = decode_reassignment_envelope_bytes(&env.payload) {
                         let rstate = reassignment_state(&store, &r.view.contract.contract_id)
                             .await
