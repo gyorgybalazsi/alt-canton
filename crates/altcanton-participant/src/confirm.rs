@@ -158,19 +158,20 @@ pub async fn validate_envelope(
         //
         // **The gate is no longer a precondition.** Before 2026-11-30 check 6
         // read held ancestors' declared informees, and check 7 was what made
-        // reading them safe. Under Canton's one-level rule it judges each edge
-        // from the parent's content and input contracts, and reads no declared
-        // list. The gate stays because it fires only on a top that is already
+        // reading them safe. Since 2026-12-04 it holds only Canton's gap rule,
+        // which reads the top's own action and the hosted parties, and no
+        // declared list; conformance (check 3) judges every edge inside the
+        // subtree. The gate stays because it fires only on a top that is already
         // rejected, so it loses diagnosis and never safety. Issue #90 carries
         // the cost.
         //
-        // **Per top, not per envelope.** `check_top_grounding` reads one top's
-        // subtree, so no top's answer depends on another's. Folding into
+        // **Per top, not per envelope.** `check_top_grounding` reads one top,
+        // so no top's answer depends on another's. Folding into
         // `out[first..]` is what check 8 above already does, and it is what §19
         // point 11 asks for: a failure applies to every view below it, not to
         // every view in the envelope.
         let passing = out[first..].iter().all(|v| v.outcome.is_ok());
-        if passing && let Err(r) = check_top_grounding(top, hosted, store)? {
+        if passing && let Err(r) = check_top_grounding(top, hosted) {
             // The same `is_ok` guard check 8 uses above. It is a no-op while
             // `passing` holds, and it is here for the day #90 narrows the gate:
             // a per-view gate lets check 6 run beside a check-7 rejection, and
@@ -276,8 +277,8 @@ async fn whole_subtree_checks(
     // answer, and this check's own case — a replay holding only fetches and
     // non-consuming exercises, which check 4 passes — gets `wrong_domain`.
     if let Err(r) = check_view_domain(&subtree, store, domain)? { return Ok(Err(r)); }
-    // 5. Authorization, at a root view only. §9 makes this the base case and
-    //    check 6 the inductive one, so a non-root view skips it.
+    // 5. Authorization, at a root view only. A nested action's authority is
+    //    judged by conformance (check 3), so a non-root view skips it.
     if is_root && let Err(r) = check_view_root_authorization(&subtree, &env.submitters) {
         return Ok(Err(r));
     }

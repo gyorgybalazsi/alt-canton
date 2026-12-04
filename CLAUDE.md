@@ -312,10 +312,11 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   hash is what makes reading them safe.
 - **Authorization is Canton's one-level rule, since 2026-11-30.** The submitters authorize the root
   actions. An exercise's consequences are authorized by its target's signatories and its actors,
-  and by nothing inherited from above. `authorization.rs` (Layer 1) and check 6 (`grounding.rs`)
-  both follow it. Check 6 judges every parent-child edge of a top's subtree for every party, and
-  for a top below the root applies Canton's gap rule: no required authorizer of the top's action
-  may be hosted here. It reads no spine step and no declared informee list.
+  and by nothing inherited from above. `authorization.rs` (Layer 1) and the interpreter both
+  follow it, and the interpreter checks as it goes, so conformance (check 3) rejects an internally
+  unauthorized subtree. Check 6 (`grounding.rs`) holds only Canton's gap rule, as Canton's
+  `AuthorizationValidator` does: for a top below the root, no required authorizer of the top's
+  action may be hosted here. It reads no store, no spine step and no declared informee list.
 - **`altcanton-sync` depends on `altcanton-validation` and `altcanton-model`.** §10 has the
   mediator recompute every view hash it is given, so the dependency is what that check needs.
 - **The workspace carries no clippy warnings**, and `just lint` and CI both hold it there at

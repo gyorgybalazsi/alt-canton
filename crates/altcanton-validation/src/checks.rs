@@ -48,16 +48,15 @@ impl LedgerStore for LayeredStore<'_> {
     }
 }
 
-/// A transaction shell around one subtree, for the two Layer 1 checks that take
-/// a `Transaction`. `pub(crate)` because `grounding.rs`'s check 6 needs the
-/// same shell and must not keep its own diverging copy.
+/// A transaction shell around one subtree, for the Layer 1 checks that take a
+/// `Transaction`. One shell, so no check keeps its own diverging copy.
 ///
 /// **The seed is `ZERO` and the submitters are what the caller passes.** Neither
 /// `check_consistency_tolerant` nor `check_root_authorization` reads `tx.seed`
 /// today, and `tests/view_checks.rs` pins that with a test each. The transaction
 /// seed must never travel to a recipient — §6.4 makes it the master key to the
 /// whole seed tree — so there is nothing truthful to put here.
-pub(crate) fn shell(subtree: &Action, submitters: &[PartyId]) -> Transaction {
+fn shell(subtree: &Action, submitters: &[PartyId]) -> Transaction {
     Transaction { seed: Seed::ZERO, submitters: submitters.to_vec(), roots: vec![subtree.clone()] }
 }
 
@@ -193,8 +192,8 @@ pub fn check_envelope_consistency(subtrees: &[Action], store: &dyn LedgerStore)
 }
 
 /// §9's check 5, for a root view. A caller runs it only where the view's spine
-/// is empty, because a nested action's authority comes from its ancestors and
-/// check 6 is what judges that.
+/// is empty, because a nested action's authority comes from its parent exercise,
+/// and conformance (check 3) judges that as the interpreter re-runs the subtree.
 pub fn check_view_root_authorization(subtree: &Action, submitters: &[PartyId])
     -> Result<(), ViewRejection>
 {
