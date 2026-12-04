@@ -20,7 +20,7 @@ This repository has not been benchmarked against Canton, so it makes no claims a
 
 ### A graph store that matches the event graph
 
-The [Canton ledger model](https://docs.daml.com/concepts/ledger-model/index.html) describes a ledger as a graph:
+The [Canton ledger model](https://docs.canton.network/overview/reference/ledger-model) describes a ledger as a graph:
 - transactions are trees of actions;
 - an exercise has consequences;
 - a contract is created by one action and archived by at most one other;
