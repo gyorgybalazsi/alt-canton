@@ -687,6 +687,38 @@ impl<O> SubmissionService<O>
 where
     O: Orderer + Send + Sync + 'static,
 {
+    /// A request that moves inputs, checked against its domain's time before the
+    /// moves (the ledger time design, L2, with the router): a moved contract
+    /// stays moved, so a request every confirmer would reject as `ledger_time`
+    /// must not move anything first (found by independent review). A request
+    /// with no moves keeps main's behaviour, an order the confirmers judge.
+    async fn time_stands_for_moves(&self, p: &Prepared) -> Result<(), Status> {
+        if p.moves.is_empty() {
+            return Ok(());
+        }
+        let now = self.domain_time(&p.domain).await?;
+        let tolerance = self.topologies.snapshot(&p.domain).ledger_time_tolerance(LATEST);
+        if provisional_time_stands(p.ledger_time, now, tolerance) {
+            Ok(())
+        } else {
+            Err(Status::aborted(format!(
+                "the request was not ordered and nothing moved: its ledger time is more than half the \
+                 tolerance from domain {}'s time", p.domain)))
+        }
+    }
+
+    /// After the moves, before the change is recorded: every input still on the
+    /// domain, and, for a request that moved inputs, its ledger time still
+    /// standing, since the moves take seconds on a chain. Either refusal frees
+    /// the change, and a resend finds the moved inputs where they went.
+    async fn ready_to_order(&self, p: &Prepared) -> Result<(), Status> {
+        self.inputs_still_on(&p.inputs, &p.domain).await?;
+        self.time_stands_for_moves(p).await.map_err(|e| if p.moves.is_empty() { e } else {
+            Status::aborted(format!("the request was not ordered: its inputs moved to domain {}, and \
+                its ledger time went stale while they moved; submit it again", p.domain))
+        })
+    }
+
     /// Every input still active on `domain`, read just before ordering. The
     /// router read the inputs when it routed, and another command, a
     /// `Reassign`, or a wallet that took its time over `Execute` can move one
@@ -770,10 +802,11 @@ where
     O: Orderer + Send + Sync + 'static,
 {
     /// One interpretation of the commands, creating under `packages`, this node's vettings
-    /// on one domain, and where the router sends it.
+    /// on one domain, and where the router sends it: to `named` if the client named one,
+    /// and never to a domain in `dead`, whose time cannot be read.
     async fn interpret(&self, submitters: &[PartyId], seed: Seed, commands: &[Command],
-        packages: BTreeMap<String, altcanton_model::PackageId>, named: Option<&DomainId>, ledger_time: i64)
-        -> Result<(Routed, DomainId), Status>
+        packages: BTreeMap<String, altcanton_model::PackageId>, ledger_time: i64,
+        (named, dead): (Option<&DomainId>, &BTreeMap<DomainId, String>)) -> Result<(Routed, DomainId), Status>
     {
         // The interpreter awaits: a guest's `fetch` reads the store through
         // `StoreReader`, and this worker serves other requests while it waits.
@@ -784,7 +817,7 @@ where
             .with_packages(packages)
             .with_ledger_time(ledger_time);
         let txn = interp.run_commands(submitters.to_vec(), seed, commands).await.map_err(status_of)?;
-        let routed = self.route(txn, submitters, named).await?;
+        let routed = self.route(txn, submitters, named, dead).await?;
         let target = routed.rank.target.clone();
         Ok((routed, target))
     }
@@ -793,7 +826,7 @@ where
     /// rank the domains. The index and the views name no domain and no counter
     /// (2a, D3), so the views decomposed here are the ones ordered after any move.
     async fn route(&self, txn: altcanton_model::transaction::Transaction, submitters: &[PartyId],
-        named: Option<&DomainId>) -> Result<Routed, Status>
+        named: Option<&DomainId>, dead: &BTreeMap<DomainId, String>) -> Result<Routed, Status>
     {
         let index = crate::request::contract_index(&self.store, &txn)
             .await
@@ -818,9 +851,16 @@ where
         // because the router drops a domain where it fails, as Canton's
         // `UsableSynchronizers` does. At this node's applied head, so a vetting ordered
         // since can still change the recipients' answer.
-        let unusable: BTreeMap<DomainId, String> = maps.iter()
+        let mut unusable: BTreeMap<DomainId, String> = maps.iter()
             .filter_map(|(d, topology)| runs_everywhere(&views, topology).err().map(|why| (d.clone(), why)))
             .collect();
+        // A domain whose time cannot be read cannot settle a ledger time, so the
+        // router drops it, as Canton ranks only the synchronizers it is connected
+        // to. Without this, an unreachable domain that ranked first refused every
+        // request another domain would carry (found by independent review).
+        for (d, why) in dead {
+            unusable.entry(d.clone()).or_insert_with(|| why.clone());
+        }
         let rank = crate::router::route(&crate::router::Request { node: &self.id, submitters,
             informees: &informees, inputs: &inputs, prescribed: named,
             priorities: &self.priorities, unusable: &unusable }, &maps)?;
@@ -857,15 +897,16 @@ where
         // guessed domain's current time, or, with no guess, each candidate domain's.
         let (mut routed, domain, mut ledger_time) = match guess {
             Some(guess) => {
-                // One pass when the inputs route where the guess said, a second when they
-                // route elsewhere.
+                // The router always answers the guess here (a named domain is the target,
+                // and a single route is the only one), so one pass serves; the second is a
+                // guard should that change.
                 let mut packages = vetted(&guess);
                 let ledger_time = self.domain_time(&guess).await?;
                 let mut passes = 0;
                 loop {
                     passes += 1;
                     let (routed, domain) = self.interpret(&submitters, seed, &commands, packages.clone(),
-                        named.as_ref(), ledger_time).await?;
+                        ledger_time, (named.as_ref(), &BTreeMap::new())).await?;
                     let resolved = vetted(&domain);
                     if resolved == packages { break (routed, domain, ledger_time); }
                     if passes == 2 {
@@ -886,15 +927,22 @@ where
                 // In the router's order with no moves (G4): priority, then id.
                 let mut order: Vec<&DomainId> = self.routes.keys().collect();
                 order.sort_by_key(|d| (std::cmp::Reverse(self.priorities.get(*d).copied().unwrap_or(0)), *d));
+                // Every domain's time, read once. A domain whose time cannot be read is
+                // skipped like one whose interpretation fails, and the router drops it,
+                // so one unreachable domain does not refuse a request another would
+                // carry (found by independent review, twice).
+                let mut times = BTreeMap::new();
+                let mut dead = BTreeMap::new();
+                for d in &order {
+                    match self.domain_time(d).await {
+                        Ok(t) => { times.insert((*d).clone(), t); }
+                        Err(e) => { dead.insert((*d).clone(), e.message().to_string()); last = Some(e); }
+                    }
+                }
                 for d in order {
-                    // A domain whose time cannot be read is skipped like one whose
-                    // interpretation fails, so one unreachable domain does not refuse a
-                    // request another would carry (found by independent review).
-                    let ledger_time = match self.domain_time(d).await {
-                        Ok(t) => t,
-                        Err(e) => { last = Some(e); continue; }
-                    };
-                    match self.interpret(&submitters, seed, &commands, vetted(d), named.as_ref(), ledger_time).await {
+                    let Some(&ledger_time) = times.get(d) else { continue };
+                    match self.interpret(&submitters, seed, &commands, vetted(d), ledger_time,
+                        (named.as_ref(), &dead)).await {
                         Ok((routed, domain)) if &domain == d => { found = Some((routed, domain, ledger_time)); break; }
                         Ok(_) => {}
                         Err(e) => last = Some(e),
@@ -927,7 +975,7 @@ where
                 "the routed domain's time is far from the provisional ledger time; interpreting again");
             ledger_time = now;
             let (again, to) = self.interpret(&submitters, seed, &commands, vetted(&domain),
-                named.as_ref(), ledger_time).await?;
+                ledger_time, (named.as_ref(), &BTreeMap::new())).await?;
             if to != domain {
                 return Err(Status::failed_precondition(format!(
                     "at the ledger time of domain {domain} the request's inputs route it to {to}; \
@@ -999,7 +1047,6 @@ where
         // Piece 4, N6: one nullifier per contract the transaction consumes, so
         // the ordering authority refuses a second request on the same contract.
         // Read now, after the router's moves, on the domain the request orders on.
-        self.inputs_still_on(&p.inputs, &p.domain).await?;
         let nullifiers = crate::request::nullifiers_of(&self.store, &p.consumed, &p.domain)
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
@@ -1145,8 +1192,10 @@ where
         // request, so the client prepares again: a contract stuck in transit
         // would fail every retry of this one, and a fresh Prepare routes
         // around what did move.
-        self.run_moves(&p.moves, &p.domain).await
-            .map_err(|e| Status::aborted(format!("{} Prepare the request again.", e.message())))?;
+        let again = |e: Status| Status::new(e.code(), format!("{} Prepare the request again.", e.message()));
+        self.time_stands_for_moves(&p).await.map_err(again)?;
+        self.run_moves(&p.moves, &p.domain).await.map_err(again)?;
+        self.ready_to_order(&p).await.map_err(again)?;
         if let Err(e) = pending.record(&p.domain, &p.root_hash).await {
             // Nothing was ordered, so the client may execute again.
             self.prepared.lock().expect("not poisoned").insert((domain, root_hash), p);
@@ -1309,6 +1358,7 @@ where
             // G8: the moves before anything is recorded, so one that fails
             // frees the change for a resend.
             self.run_moves(&prepared.moves, &prepared.domain).await?;
+            self.ready_to_order(&prepared).await?;
             pending.record(&prepared.domain, &prepared.root_hash).await?;
             let response = self.order_prepared(prepared, &[], &sequenced_at, &mut pending).await?;
             settle(pending, &response).await;

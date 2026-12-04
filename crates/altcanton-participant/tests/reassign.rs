@@ -539,3 +539,34 @@ async fn an_input_moved_since_routing_is_refused_before_ordering() {
     assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
     assert!(err.message().contains("no longer sits on domain a"), "{}", err.message());
 }
+
+/// **A request whose ledger time went stale moves nothing.** The tolerance is 2 s, so a
+/// wallet that signs 1.5 s after Prepare holds a ledger time more than half the tolerance
+/// from the domain's: Execute refuses with `ABORTED` before the move, and the input stays
+/// on `a`. Without the check the move commits, and the request, still within the whole
+/// tolerance, applies. Found by independent review: a moved contract stays moved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_ledger_time_moves_nothing() {
+    use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
+    use altcanton_participant::wallet;
+    let tight = || {
+        let mut t = with_carol();
+        t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1,
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 2_000_000 } }).unwrap();
+        t
+    };
+    let (_c, uri) = surreal().await;
+    let (store, mut client) = start_node_with(&uri, tight(), tight()).await;
+    let x = counter_on(&store, &mut client, "a", 10).await;
+    let _ = counter_on(&store, &mut client, "b", 11).await;
+    let prepared = client.prepare(alice_and_carol_fetch(&x, "b", 1)).await.unwrap().into_inner();
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let reviewed = wallet::review(&prepared).unwrap();
+    let err = client.execute(wallet::execute_request(&reviewed, &carol(), &carol_key()).unwrap())
+        .await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::Aborted, "{err:?}");
+    assert!(err.message().contains("nothing moved") && err.message().contains("Prepare the request again"),
+        "{}", err.message());
+    let state = altcanton_view::reassignment_state(&store, &x).await.unwrap();
+    assert_eq!((state.status, state.domain), (ContractStatus::Active, Some(named("a"))));
+}
