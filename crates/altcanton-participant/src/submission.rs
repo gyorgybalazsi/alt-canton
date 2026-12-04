@@ -922,6 +922,9 @@ where
         //
         // The ledger time design, L2: each pass runs at a provisional ledger time, the
         // guessed domain's current time, or, with no guess, each candidate domain's.
+        // The domains whose time could not be read, which every later interpretation of this
+        // request routes around too.
+        let mut unreachable: BTreeMap<DomainId, String> = BTreeMap::new();
         let (mut routed, domain, mut ledger_time) = match guess {
             Some(guess) => {
                 // The router always answers the guess here (a named domain is the target,
@@ -966,6 +969,7 @@ where
                         Err(e) => { dead.insert((*d).clone(), e.message().to_string()); last = Some(e); }
                     }
                 }
+                unreachable = dead.clone();
                 for d in order {
                     let Some(&ledger_time) = times.get(d) else { continue };
                     match self.interpret(&submitters, seed, &commands, vetted(d), ledger_time,
@@ -1005,7 +1009,7 @@ where
                 "the provisional ledger time does not stand; interpreting again");
             ledger_time = next;
             let (again, to) = self.interpret(&submitters, seed, &commands, vetted(&domain),
-                ledger_time, (named.as_ref(), &BTreeMap::new())).await?;
+                ledger_time, (named.as_ref(), &unreachable)).await?;
             if to != domain {
                 return Err(Status::failed_precondition(format!(
                     "at the ledger time of domain {domain} the request's inputs route it to {to}; \
