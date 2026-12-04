@@ -195,6 +195,65 @@ mod tests {
         assert_eq!(all[0].0, a);
     }
 
+    /// Increments `other`, then tries again and carries on whatever the second try answers.
+    #[derive(Payload)]
+    struct IncrementTwice { other: ContractId }
+    #[choice(nonconsuming, controller(owner))]
+    impl Choice for IncrementTwice {
+        fn exercise(self, l: &dyn Ledger, _t: Counter) -> Update<bool> {
+            l.exercise(&self.other, Increment)?;
+            Ok(l.exercise(&self.other, Increment).is_err())
+        }
+    }
+
+    /// Using a contract this command already consumed is a consistency failure, which Layer 1
+    /// rejects for the whole transaction, so a body cannot catch it and carry on.
+    #[test]
+    fn a_caught_reuse_of_a_consumed_contract_still_fails_the_command() {
+        let l = MockLedger::new();
+        let a = l.create_as(&[alice()], &Counter { owner: alice(), count: Int::new(0) }).unwrap();
+        let a2 = l.create_as(&[alice()], &Counter { owner: alice(), count: Int::new(0) }).unwrap();
+        let err = l.exercise_as(&[alice()], &a, IncrementTwice { other: a2.clone() }).unwrap_err();
+        assert!(err.contains("consumed earlier in this command"), "{err}");
+        assert!(l.is_active(&a2));
+        assert_eq!(l.active::<Counter>().len(), 2);
+    }
+
+    /// Fetches `other` as a `Facility` and carries on whatever the fetch answers.
+    #[derive(Payload)]
+    struct TryFetchFacility { other: ContractId }
+    #[choice(nonconsuming, controller(owner))]
+    impl Choice for TryFetchFacility {
+        fn exercise(self, l: &dyn Ledger, _t: Counter) -> Update<bool> {
+            Ok(l.fetch::<Facility>(&self.other).is_err())
+        }
+    }
+
+    /// The interpreter checks a fetch's stakeholders before its template, so a fetch by a
+    /// non-stakeholder fails the command even when the contract is of another template, which
+    /// alone a body could catch.
+    #[test]
+    fn a_fetch_by_a_non_stakeholder_is_fatal_before_the_template_check() {
+        let l = MockLedger::new();
+        let a = l.create_as(&[alice()], &Counter { owner: alice(), count: Int::new(0) }).unwrap();
+        let mine = l.create_as(&[alice()], &Counter { owner: alice(), count: Int::new(1) }).unwrap();
+        let bobs = l.create_as(&[bob()], &Counter { owner: bob(), count: Int::new(0) }).unwrap();
+        assert!(l.exercise_as(&[alice()], &a, TryFetchFacility { other: mine }).unwrap());
+        let err = l.exercise_as(&[alice()], &a, TryFetchFacility { other: bobs }).unwrap_err();
+        assert!(err.contains("no authorizer is a stakeholder"), "{err}");
+    }
+
+    /// `Recur` nests without end; the mock stops it at the interpreter's depth, not with a stack
+    /// overflow, and the stop fails the command.
+    #[test]
+    fn unbounded_recursion_stops_at_the_interpreters_depth() {
+        let l = MockLedger::new();
+        let a = l.create_as(&[alice()], &Counter { owner: alice(), count: Int::new(0) }).unwrap();
+        let err = l.exercise_as(&[alice()], &a, Recur).unwrap_err();
+        assert!(err.contains("max exercise depth 100 exceeded"), "{err}");
+        assert_eq!(l.active::<Counter>().len(), 1);
+    }
+
     #[test]
     fn increment_other_runs_the_nested_exercise_with_the_owners_authority() {
         let l = MockLedger::new();

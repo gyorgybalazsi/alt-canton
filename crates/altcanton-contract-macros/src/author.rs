@@ -102,7 +102,7 @@ fn party_list(body: &TokenStream, base: &TokenStream, allow_self: bool, what: &s
                 quote!(#base.#e)
             }
             _ => return Err(Error::new(e.span(), format!(
-                "a {what} is a field name or a path into one, such as `terms.issuer`{}",
+                "each {what} is a field name or a path into one, such as `terms.issuer`{}",
                 if allow_self { ", of the template, or `self.field` of the choice argument" } else { "" },
             ))),
         };
@@ -216,6 +216,9 @@ pub fn choice_items(attr: TokenStream, item: &ItemImpl) -> syn::Result<Vec<ImplI
     if let Some((body, span)) = controller {
         if has_fn(item, "controllers") {
             return Err(Error::new(span, "this choice writes `fn controllers` too; keep one of the two"));
+        }
+        if items(&body)?.is_empty() {
+            return Err(Error::new(span, "`controller(..)` names at least one party: a choice nobody controls cannot be exercised"));
         }
         let list = party_list(&body, &tpl, true, "controller")?;
         out.push(parse_quote! {

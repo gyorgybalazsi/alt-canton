@@ -1,0 +1,17 @@
+error: `controller(..)` names at least one party: a choice nobody controls cannot be exercised
+  --> tests/ui/author_empty_controller.rs:13:10
+   |
+13 | #[choice(controller())]
+   |          ^^^^^^^^^^
+
+error[E0046]: not all trait items implemented, missing: `Tpl`, `Result`, `NAME`, `CONSUMING`, `controllers`
+  --> tests/ui/author_empty_controller.rs:14:1
+   |
+14 | impl Choice for Poke {
+   | ^^^^^^^^^^^^^^^^^^^^ missing `Tpl`, `Result`, `NAME`, `CONSUMING`, `controllers` in implementation
+   |
+   = help: implement the missing item: `type Tpl = /* Type */;`
+   = help: implement the missing item: `type Result = /* Type */;`
+   = help: implement the missing item: `const NAME: &'static str = "";`
+   = help: implement the missing item: `const CONSUMING: bool = false;`
+   = help: implement the missing item: `fn controllers(&self, _: &<Self as altcanton_contract::Choice>::Tpl) -> Vec<PartyId> { todo!() }`

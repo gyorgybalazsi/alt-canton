@@ -52,7 +52,14 @@ struct State {
     authorizers: Vec<BTreeSet<Party>>,
     time: Timestamp,
     log: Vec<String>,
+    /// The contracts the running command has consumed. Using one again is fatal, as Layer 1's
+    /// consistency check rejects it, where a contract archived by an earlier command is only
+    /// missing, an error a body may catch.
+    consumed_now: BTreeSet<usize>,
 }
+
+/// The interpreter's limit on nested exercises (`altcanton-execution`'s `MAX_DEPTH`).
+const MAX_DEPTH: usize = 100;
 
 /// A ledger in memory for testing a contract's Rust code. See the module documentation.
 ///
@@ -83,6 +90,7 @@ impl MockLedger {
                 authorizers: Vec::new(),
                 time: Timestamp::from_micros(0),
                 log: Vec::new(),
+                consumed_now: BTreeSet::new(),
             }),
             fatal: RefCell::new(None),
         }
@@ -139,7 +147,11 @@ impl MockLedger {
     /// command found when it fails.
     fn command<R>(&self, submitters: &[Party], run: impl FnOnce(&dyn Ledger) -> Update<R>) -> Update<R> {
         let before = self.state.borrow().clone();
-        self.state.borrow_mut().authorizers = vec![submitters.iter().cloned().collect()];
+        {
+            let mut st = self.state.borrow_mut();
+            st.authorizers = vec![submitters.iter().cloned().collect()];
+            st.consumed_now.clear();
+        }
         *self.fatal.borrow_mut() = None;
         let mut out = run(self);
         if let Some(e) = self.fatal.borrow_mut().take() { out = Err(e); }
@@ -160,18 +172,34 @@ impl MockLedger {
             .ok_or_else(|| "a MockLedger call ran outside a command; use create_as or exercise_as".to_string())
     }
 
+    /// The active contract `cid`, of any template.
+    fn stored(&self, cid: &ContractId) -> Update<(usize, Stored)> {
+        let (i, c, consumed_now) = {
+            let st = self.state.borrow();
+            let i = index(cid).filter(|i| *i < st.contracts.len())
+                .ok_or_else(|| format!("contract {} does not exist", cid.0))?;
+            (i, st.contracts[i].clone(), st.consumed_now.contains(&i))
+        };
+        if consumed_now {
+            return self.fatal(format!("contract {} was consumed earlier in this command", cid.0));
+        }
+        if !c.active { return Err(format!("contract {} is archived", cid.0)); }
+        Ok((i, c))
+    }
+
     /// The active contract `cid`, checked to be a `T`.
     fn target<T: Template>(&self, cid: &ContractId) -> Update<(usize, Stored)> {
-        let st = self.state.borrow();
-        let i = index(cid).filter(|i| *i < st.contracts.len())
-            .ok_or_else(|| format!("contract {} does not exist", cid.0))?;
-        let c = st.contracts[i].clone();
-        if !c.active { return Err(format!("contract {} is archived", cid.0)); }
+        let (i, c) = self.stored(cid)?;
+        Self::of_template::<T>(cid, &c)?;
+        Ok((i, c))
+    }
+
+    fn of_template<T: Template>(cid: &ContractId, c: &Stored) -> Update<()> {
         if c.module != T::MODULE || c.name != T::NAME {
             return Err(format!("contract {} is a {}#{}, but it was used as a {}#{}",
                 cid.0, c.module, c.name, T::MODULE, T::NAME));
         }
-        Ok((i, c))
+        Ok(())
     }
 
     /// Every failure here is fatal: the interpreter traps on a rejected create.
@@ -182,6 +210,8 @@ impl MockLedger {
     fn create_checked<T: Template>(&self, tpl: &T) -> Update<ContractId> {
         let auth = self.authorizers()?;
         tpl.precond()?;
+        // The interpreter evaluates the agreement on every create, so one that panics fails here too.
+        let _ = tpl.agreement();
         let signatories = tpl.signatories();
         if signatories.is_empty() {
             return Err(format!("create {}#{}: no signatories", T::MODULE, T::NAME));
@@ -199,16 +229,23 @@ impl MockLedger {
 
     pub(crate) fn fetch_typed<T: Template>(&self, cid: &ContractId) -> Update<T> {
         let auth = self.authorizers()?;
-        let (_, c) = self.target::<T>(cid)?;
+        // The stakeholder rule before the template check, as the interpreter's `do_fetch` runs them:
+        // a non-stakeholder's fetch of the wrong template is an authorization failure, not a
+        // type error a body could catch.
+        let (_, c) = self.stored(cid)?;
         let stakeholder = c.signatories.iter().chain(&c.observers).any(|p| auth.contains(p));
         if !stakeholder {
             return self.fatal(format!("fetch {}: no authorizer is a stakeholder of it", cid.0));
         }
+        Self::of_template::<T>(cid, &c)?;
         T::from_fields(c.fields)
     }
 
     pub(crate) fn exercise_typed<C: Choice>(&self, cid: &ContractId, arg: C) -> Update<C::Result> {
         let auth = self.authorizers()?;
+        if self.state.borrow().authorizers.len() > MAX_DEPTH {
+            return self.fatal(format!("max exercise depth {MAX_DEPTH} exceeded"));
+        }
         let (i, c) = self.target::<C::Tpl>(cid)?;
         let tpl = <C::Tpl as PayloadRecord>::from_fields(c.fields.clone())?;
         let controllers = arg.controllers(&tpl);
@@ -226,7 +263,7 @@ impl MockLedger {
         let before = self.state.borrow().clone();
         {
             let mut st = self.state.borrow_mut();
-            if C::CONSUMING { st.contracts[i].active = false; }
+            if C::CONSUMING { st.contracts[i].active = false; st.consumed_now.insert(i); }
             st.authorizers.push(body);
         }
         let out = arg.exercise(self, tpl);
@@ -241,7 +278,9 @@ impl MockLedger {
         if let Some(p) = c.signatories.iter().find(|p| !auth.contains(*p)) {
             return self.fatal(format!("archive {}: signatory {} not authorized", cid.0, p.0));
         }
-        self.state.borrow_mut().contracts[i].active = false;
+        let mut st = self.state.borrow_mut();
+        st.contracts[i].active = false;
+        st.consumed_now.insert(i);
         Ok(())
     }
 }
