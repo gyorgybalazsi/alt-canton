@@ -10,12 +10,13 @@
 //! verdict list matches what the mediator awaits, and cannot reach check 7's
 //! per-view recomputation.
 
-use altcanton_execution::testing::fixture_package;
+use altcanton_execution::testing::{fixture_package, fixture_source};
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{fm, CodeRef, ContractId, FieldMap, PartyId, Seed};
 use altcanton_participant::confirm::{validate_envelope, Ordered};
 use altcanton_testkit::FakeStore;
+use altcanton_validation::testing::authentic;
 use altcanton_validation::store::{ContractInfo, LedgerStore, StoreError};
 use altcanton_validation::view::{Anchor, ContractIndex, CoreKind, Informee, InputContract, Role,
     View};
@@ -37,24 +38,32 @@ const COUNTER_WASM: &str =
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn hosted(names: &[&str]) -> BTreeSet<PartyId> { names.iter().map(|n| p(n)).collect() }
-fn counter_args(owner: &str, count: i64) -> FieldMap { fm!{"owner" => owner, "count" => count} }
+fn counter_args(owner: &str, count: i64) -> FieldMap { fm!{"owner" => altcanton_model::Value::Party(owner.into()), "count" => count} }
 
 fn interp() -> Interpreter {
-    Interpreter::new(vec![("counter".into(), COUNTER_WASM.into())]).unwrap()
+    Interpreter::new(vec![("counter".into(), COUNTER_WASM.into())]).unwrap().with_ledger_time(LT)
 }
 
-fn input(id: &str, owner: &str, count: i64) -> InputContract {
-    input_signed(id, owner, count, &[owner])
+fn input(owner: &str, count: i64) -> InputContract {
+    input_signed(owner, count, &[owner])
 }
 
-fn input_signed(id: &str, owner: &str, count: i64, sigs: &[&str]) -> InputContract {
-    InputContract { package: fixture_package("counter"),
-        contract_id: ContractId(id.into()),
+/// A counter, under the id its own salt, creation time and fields derive (the ledger
+/// time design, L4), so a recipient's input check accepts it.
+fn input_signed(owner: &str, count: i64, sigs: &[&str]) -> InputContract {
+    authentic(InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: fixture_package("counter"),
+        contract_id: ContractId(String::new()),
         code_ref: CodeRef::new("counter", "Counter"),
         signatories: sigs.iter().map(|s| p(s)).collect(), observers: vec![],
         arguments: counter_args(owner, count),
-    }
+    })
 }
+
+/// alice's counter 5#0, signed by `sigs`. Its id follows its signatories, so the
+/// authorized fixture's 5#0 and the unauthorized one's are two contracts.
+fn c5(sigs: &[&str]) -> String { input_signed("alice", 0, sigs).contract_id.0 }
+/// bob's counter 6#0, which the inner exercise consumes.
+fn c6() -> String { input("bob", 40).contract_id.0 }
 
 /// Who signs alice's counter 5#0 in the authorized fixture: alice, and bob.
 ///
@@ -88,7 +97,10 @@ async fn two_views() -> Vec<View> { two_views_signed(SIGNS_5).await }
 /// is **not** authorized. Check 6 is what rejects it.
 async fn two_views_unauthorized() -> Vec<View> { two_views_signed(&["alice"]).await }
 
-async fn two_views_signed(sigs_5: &[&str]) -> Vec<View> {
+async fn two_views_signed(sigs_5: &[&str]) -> Vec<View> { two_views_signed_at(sigs_5, LT).await }
+
+/// [`two_views_signed`], interpreted at `ledger_time`, so its creates are stamped with it.
+async fn two_views_signed_at(sigs_5: &[&str], ledger_time: i64) -> Vec<View> {
     // The submitter's interpreter checks authorization as it goes (design 2026-12-04 A1),
     // so it would refuse to build the unauthorized fixture. It reads 5#0 signed by
     // SIGNS_5, and only the views declare `sigs_5`: an exercise node records no target
@@ -96,14 +108,17 @@ async fn two_views_signed(sigs_5: &[&str]) -> Vec<View> {
     // No real create makes 5#0 signed by SIGNS_5: a counter's signatories export answers
     // its owner alone. A check that recomputes them would refuse this fixture.
     let mut own = InMemoryContracts::new();
-    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), SIGNS_5, &[]);
-    own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"), counter_args("bob", 40), &["bob"], &[]);
-    let tx = interp().with_reader(Arc::new(own))
-        .run_exercise_command(vec![p("alice")], Seed([7u8; 32]), "5#0", "IncrementOther",
-            fm!{"other" => "6#0"}).await.unwrap();
+    // Under the id the declared copy derives, so the views are authentic whichever
+    // signatories they declare.
+    let five = c5(sigs_5);
+    own.insert(fixture_package("counter"), &five, CodeRef::new("counter", "Counter"), counter_args("alice", 0), SIGNS_5, &[]);
+    own.insert(fixture_package("counter"), &c6(), CodeRef::new("counter", "Counter"), counter_args("bob", 40), &["bob"], &[]);
+    let tx = interp().with_ledger_time(ledger_time).with_reader(Arc::new(own))
+        .run_exercise_command(vec![p("alice")], Seed([7u8; 32]), &five, "IncrementOther",
+            fm!{"other" => altcanton_model::Value::ContractId(c6())}).await.unwrap();
     let mut ix = ContractIndex::new();
-    ix.insert(input_signed("5#0", "alice", 0, sigs_5));
-    ix.insert(input("6#0", "bob", 40));
+    ix.insert(input_signed("alice", 0, sigs_5));
+    ix.insert(input("bob", 40));
     decompose(&tx, &ix).unwrap()
 }
 
@@ -112,8 +127,8 @@ async fn two_views_signed(sigs_5: &[&str]) -> Vec<View> {
 /// locks nothing and check 8 becomes vacuous.
 fn sound_store() -> FakeStore {
     let mut s = FakeStore::new();
-    s.insert_active("5#0", SIGNS_5, &[]);
-    s.insert_active("6#0", &["bob"], &[]);
+    s.insert_active(&c5(SIGNS_5), SIGNS_5, &[]);
+    s.insert_active(&c6(), &["bob"], &[]);
     s
 }
 
@@ -126,7 +141,7 @@ async fn a_two_view_envelope() -> (ViewEnvelope, Interpreter, FakeStore) {
 }
 
 /// The contract the inner view's exercise consumes.
-fn the_consumed_contract() -> ContractId { ContractId("6#0".into()) }
+fn the_consumed_contract() -> ContractId { ContractId(c6()) }
 
 /// The only create in the fixture sits in the inner view's core, folded under
 /// the exercise that produced it. A `panic` rather than a silent no-op, so a
@@ -279,9 +294,9 @@ async fn a_core_that_does_not_reinterpret_reports_conformance() {
 /// Issue #71's input check compares each declared input against these.
 fn held_copies() -> InMemoryContracts {
     let mut own = InMemoryContracts::new();
-    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"),
+    own.insert(fixture_package("counter"), &c5(SIGNS_5), CodeRef::new("counter", "Counter"),
         counter_args("alice", 0), SIGNS_5, &[]);
-    own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"),
+    own.insert(fixture_package("counter"), &c6(), CodeRef::new("counter", "Counter"),
         counter_args("bob", 40), &["bob"], &[]);
     own
 }
@@ -290,40 +305,74 @@ fn held_copies() -> InMemoryContracts {
 /// the real one. The change happens before `envelope_for`, so check 1 passes.
 async fn verdict_on_a_tampered_input(tamper: impl Fn(&mut InputContract)) -> ReasonCode {
     let mut views = two_views().await;
-    let declared = views[0].inputs.iter_mut().find(|c| c.contract_id.0 == "5#0")
+    let declared = views[0].inputs.iter_mut().find(|c| c.contract_id.0 == c5(SIGNS_5))
         .expect("the outer view declares 5#0, the contract it exercises");
     tamper(declared);
-    let env = envelope_for(&views, &[p("alice")], LT, &hosted(&["alice"]));
-    let out = validate_envelope(&env, &dom(), &interp(), &held_copies(),
+    verdict_with_held(&views, &held_copies()).await
+}
+
+/// The outer view's verdict at a participant whose own copies are `held`.
+async fn verdict_with_held(views: &[View], held: &InMemoryContracts) -> ReasonCode {
+    let env = envelope_for(views, &[p("alice")], LT, &hosted(&["alice"]));
+    let out = validate_envelope(&env, &dom(), &interp(), held,
         &hosted(&["alice"]), &LockRegistry::new(), &sound_store(), None, None).await
         .expect("the store is sound");
     code_of(&out[0])
 }
 
-/// Issue #71. A participant holding the real 5#0 refuses a view that declares it under
-/// another build. Without the check, conformance runs the declared package and answers
-/// `conformance` here, or runs other code under a held id where that package is loaded.
+/// Issue #71's attack, since T3: a view declaring 5#0 under another build, or with any
+/// other field changed, declares a copy whose id no longer derives from its fields (the
+/// ledger time design, L4). Every recipient refuses it as `contract_id`, whether or not
+/// it holds 5#0, before #71's comparison runs. False signatories are the attack #71
+/// names: every recipient recomputing informees from the declared copy would agree.
 #[tokio::test]
-async fn an_input_declared_under_another_package_reports_input_contract() {
-    let code = verdict_on_a_tampered_input(|c| c.package = altcanton_model::PackageId([8; 32])).await;
-    assert_eq!(code, ReasonCode::InputContract);
-}
-
-/// Each of the other four declared fields, one at a time, so each comparison is shown
-/// to be load-bearing on its own. False signatories are the attack #71 names: every
-/// recipient recomputing informees from the declared copy would agree with them.
-#[tokio::test]
-async fn an_input_declaring_any_field_other_than_the_held_copy_reports_input_contract() {
+async fn an_input_declaring_any_field_other_than_its_id_derives_reports_contract_id() {
     type Tamper = fn(&mut InputContract);
-    let tamperings: [(&str, Tamper); 4] = [
+    let tamperings: [(&str, Tamper); 7] = [
+        ("package", |c| c.package = altcanton_model::PackageId([8; 32])),
         ("code ref", |c| c.code_ref = CodeRef::new("counter", "Other")),
         ("arguments", |c| c.arguments = counter_args("alice", 1)),
         ("signatories", |c| c.signatories = vec![p("alice")]),
         ("observers", |c| c.observers = vec![p("carol")]),
+        ("salt", |c| c.salt = altcanton_model::Salt([1; 32])),
+        ("creation time", |c| c.created_at -= 1),
     ];
     for (field, tamper) in tamperings {
         let code = verdict_on_a_tampered_input(tamper).await;
-        assert_eq!(code, ReasonCode::InputContract, "a false {field} was not refused");
+        assert_eq!(code, ReasonCode::ContractId, "a false {field} was not refused");
+        let mut views = two_views().await;
+        tamper(views[0].inputs.iter_mut().find(|c| c.contract_id.0 == c5(SIGNS_5)).unwrap());
+        assert_eq!(verdict_with_held(&views, &InMemoryContracts::new()).await, ReasonCode::ContractId,
+            "a false {field} was not refused by a participant that does not hold 5#0");
+    }
+}
+
+/// Issue #71's comparison still runs, after the id check: a participant whose own record
+/// of 5#0 disagrees with an authentic declared copy refuses the view as `input_contract`
+/// rather than trust the copy over its record. An honest store never reaches this, because
+/// both copies derive the same id; a record written wrong, or a hash collision, would.
+#[tokio::test]
+async fn a_held_copy_that_disagrees_with_an_authentic_declared_one_reports_input_contract() {
+    type Held = fn(&mut InMemoryContracts, &str);
+    let disagreements: [(&str, Held); 7] = [
+        ("package", |own, id| own.insert(altcanton_model::PackageId([8; 32]), id,
+            CodeRef::new("counter", "Counter"), counter_args("alice", 0), SIGNS_5, &[])),
+        ("code ref", |own, id| own.insert(fixture_package("counter"), id,
+            CodeRef::new("counter", "Other"), counter_args("alice", 0), SIGNS_5, &[])),
+        ("arguments", |own, id| own.insert(fixture_package("counter"), id,
+            CodeRef::new("counter", "Counter"), counter_args("alice", 1), SIGNS_5, &[])),
+        ("signatories", |own, id| own.insert(fixture_package("counter"), id,
+            CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[])),
+        ("observers", |own, id| own.insert(fixture_package("counter"), id,
+            CodeRef::new("counter", "Counter"), counter_args("alice", 0), SIGNS_5, &["carol"])),
+        ("salt", |own, id| own.set_creation(id, altcanton_model::Salt([1; 32]), 0)),
+        ("creation time", |own, id| own.set_creation(id, altcanton_model::Salt([0; 32]), 1)),
+    ];
+    for (field, disagree) in disagreements {
+        let mut own = held_copies();
+        disagree(&mut own, &c5(SIGNS_5));
+        assert_eq!(verdict_with_held(&two_views().await, &own).await, ReasonCode::InputContract,
+            "a held record with another {field} was not noticed");
     }
 }
 
@@ -339,27 +388,40 @@ async fn inputs_matching_the_held_copies_pass() {
     assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
 }
 
-/// An honest copy in the parent does not shadow a false one in a subview. The node's
-/// record of 6#0 has observer dave; the subview declares 6#0 without him, so its declared
-/// informees leave dave out, and the outer view carries an honest copy. Checks 6 and 7 read
-/// the subview's own copy, so the input check must too. Found by review of #229.
+/// An honest copy in the parent does not shadow a false one in a subview. The outer view
+/// carries an honest copy of 6#0; the subview's own copy of 6#0 drops bob's signature for
+/// carol's under the same id, so its declared informees leave bob out. Checks 6 and 7 read
+/// the subview's own copy, so the input checks must too: the id check reads every copy,
+/// duplicates included. Found by review of #229, for #71's comparison.
 #[tokio::test]
-async fn a_false_subview_copy_behind_an_honest_parent_copy_reports_input_contract() {
-    let mut own = held_copies();
-    own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"),
-        counter_args("bob", 40), &["bob"], &["dave"]);
-    let mut store = FakeStore::new();
-    store.insert_active("5#0", SIGNS_5, &[]);
-    store.insert_active("6#0", &["bob"], &["dave"]);
+async fn a_false_subview_copy_behind_an_honest_parent_copy_reports_contract_id() {
     let mut views = two_views().await;
-    let mut honest = input("6#0", "bob", 40);
-    honest.observers = vec![p("dave")];
-    views[0].inputs.push(honest);
+    views[0].inputs.push(input("bob", 40));
+    let sub = &mut views[0].subviews[0].view;
+    let false_copy = sub.inputs.iter_mut().find(|c| c.contract_id.0 == c6())
+        .expect("the subview declares 6#0, the contract it consumes");
+    false_copy.signatories = vec![p("carol")];
     let env = envelope_for(&views, &[p("alice")], LT, &hosted(&["alice"]));
-    let out = validate_envelope(&env, &dom(), &interp(), &own, &hosted(&["alice"]),
-        &LockRegistry::new(), &store, None, None).await.expect("the store is sound");
-    assert_eq!(code_of(&out[0]), ReasonCode::InputContract);
-    assert_eq!(code_of(&out[1]), ReasonCode::InputContract);
+    let out = validate_envelope(&env, &dom(), &interp(), &held_copies(), &hosted(&["alice"]),
+        &LockRegistry::new(), &sound_store(), None, None).await.expect("the store is sound");
+    assert_eq!(code_of(&out[0]), ReasonCode::ContractId);
+    assert_eq!(code_of(&out[1]), ReasonCode::ContractId);
+}
+
+/// L5's input check, end to end: both inputs were created at 0, so a request at ledger
+/// time -1 reads contracts from its future, and every view of it is refused as
+/// `input_from_the_future`. The control, at ledger time 0, passes: the time is what
+/// decides, and a contract created at the request's own time is not from its future.
+#[tokio::test]
+async fn a_view_whose_inputs_were_created_after_its_ledger_time_is_refused() {
+    for (lt, expected) in [(-1, Some(ReasonCode::InputFromTheFuture)), (0, None)] {
+        let env = envelope_for(&two_views_signed_at(SIGNS_5, lt).await, &[p("alice")], lt, &hosted(&["alice"]));
+        let out = validate_envelope(&env, &dom(), &interp().with_ledger_time(lt), &held_copies(),
+            &hosted(&["alice"]), &LockRegistry::new(), &sound_store(), None, None).await
+            .expect("the store is sound");
+        let codes: Vec<_> = out.iter().map(|v| v.outcome.as_ref().err().map(|r| r.code)).collect();
+        assert_eq!(codes, vec![expected; 2], "ledger time {lt}");
+    }
 }
 
 /// A reader over this participant's store that fails every lookup.
@@ -390,7 +452,7 @@ async fn a_store_failure_under_the_input_check_stops_the_node() {
 #[tokio::test]
 async fn an_input_whose_parties_the_store_lists_in_another_order_passes() {
     let mut own = held_copies();
-    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"),
+    own.insert(fixture_package("counter"), &c5(SIGNS_5), CodeRef::new("counter", "Counter"),
         counter_args("alice", 0), &["bob", "alice"], &[]);
     let env = envelope_for(&two_views().await, &[p("alice")], LT, &hosted(&["alice"]));
     let out = validate_envelope(&env, &dom(), &interp(), &own,
@@ -405,7 +467,7 @@ async fn an_input_whose_parties_the_store_lists_in_another_order_passes() {
 #[tokio::test]
 async fn a_view_consuming_an_archived_contract_reports_consistency() {
     let (env, interp, mut store) = a_two_view_envelope().await;
-    store.archive("6#0");
+    store.archive(&c6());
     let out = validate_envelope(&env, &dom(), &interp, &InMemoryContracts::new(), &hosted(&["alice"]), &LockRegistry::new(), &store, None, None).await
         .expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Consistency);
@@ -484,8 +546,8 @@ async fn an_internally_unauthorized_subtree_fails_conformance() {
 /// fixture's input contract.
 fn unauthorized_store() -> FakeStore {
     let mut s = FakeStore::new();
-    s.insert_active("5#0", &["alice"], &[]);
-    s.insert_active("6#0", &["bob"], &[]);
+    s.insert_active(&c5(&["alice"]), &["alice"], &[]);
+    s.insert_active(&c6(), &["bob"], &[]);
     s
 }
 
@@ -644,22 +706,25 @@ async fn two_tops_consuming_one_contract_report_consistency() {
 /// contract. Both are alice's, so both root views inform her and both arrive as
 /// tops.
 async fn two_tops_consuming(targets: &[&str]) -> (ViewEnvelope, FakeStore) {
+    // alice's two counters, 5#0 at 0 and 6#0 at 7, named by their fixture names.
+    let (five, six) = (input("alice", 0).contract_id.0, input("alice", 7).contract_id.0);
+    let id_of = |t: &str| match t { "5#0" => five.clone(), "6#0" => six.clone(), other => panic!("no counter {other}") };
     let mut own = InMemoryContracts::new();
-    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
-    own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"), counter_args("alice", 7), &["alice"], &[]);
+    own.insert(fixture_package("counter"), &five, CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
+    own.insert(fixture_package("counter"), &six, CodeRef::new("counter", "Counter"), counter_args("alice", 7), &["alice"], &[]);
     let commands: Vec<Command> = targets.iter().map(|t| Command::Exercise {
-        target: (*t).to_string(), code_ref: None, choice: "Increment".into(), arg: fm!{},
+        target: id_of(t), code_ref: None, choice: "Increment".into(), arg: fm!{},
     }).collect();
     let tx = interp().with_reader(Arc::new(own))
         .run_commands(vec![p("alice")], Seed([11u8; 32]), &commands).await.unwrap();
     let mut ix = ContractIndex::new();
-    ix.insert(input("5#0", "alice", 0));
-    ix.insert(input("6#0", "alice", 7));
+    ix.insert(input("alice", 0));
+    ix.insert(input("alice", 7));
     let views = decompose(&tx, &ix).unwrap();
     let env = envelope_for(&views, &[p("alice")], LT, &hosted(&["alice"]));
     let mut store = FakeStore::new();
-    store.insert_active("5#0", &["alice"], &[]);
-    store.insert_active("6#0", &["alice"], &[]);
+    store.insert_active(&five, &["alice"], &[]);
+    store.insert_active(&six, &["alice"], &[]);
     (env, store)
 }
 
@@ -726,7 +791,7 @@ async fn a_store_that_fails_from_the_first_lookup_stops_the_node() {
 fn vetting_topology(p1: &[&str], p2: &[&str]) -> altcanton_model::Topology {
     let mut t = altcanton_model::Topology::from_pairs([(p("alice"), "p1".to_string()), (p("bob"), "p2".to_string())]);
     for (node, modules) in [("p1", p1), ("p2", p2)] {
-        for m in modules { t = t.with_vetting(node, m, fixture_package(m)); }
+        for m in modules { t = t.with_vetting(node, m, fixture_package(m), fixture_source(m)); }
     }
     t
 }
@@ -777,9 +842,9 @@ async fn every_host_of_a_multi_host_informee_must_vet_the_package() {
         let mut t = altcanton_model::Topology::from_hostings([
             Mapping::single_host(p("alice"), "p1"),
             bob_on(&[("p2", Permission::Confirmation), ("p3", Permission::Observation)])]);
-        t = t.with_vetting("p1", "counter", fixture_package("counter"))
-            .with_vetting("p2", "counter", fixture_package("counter"));
-        if p3_vets { t = t.with_vetting("p3", "counter", fixture_package("counter")); }
+        t = t.with_vetting("p1", "counter", fixture_package("counter"), fixture_source("counter"))
+            .with_vetting("p2", "counter", fixture_package("counter"), fixture_source("counter"));
+        if p3_vets { t = t.with_vetting("p3", "counter", fixture_package("counter"), fixture_source("counter")); }
         t
     };
     let t = topology(false);
@@ -799,7 +864,8 @@ async fn a_vetting_counts_only_from_the_sequence_after_its_own() {
     use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
     let mut t = altcanton_validation::testing::keyed(vetting_topology(&["counter"], &[]));
     t.fold(3, TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::VettedPackage {
-        participant: "p2".into(), module: "counter".into(), package: fixture_package("counter") } }).unwrap();
+        participant: "p2".into(), module: "counter".into(), package: fixture_package("counter"),
+        source: fixture_source("counter") } }).unwrap();
     let env = envelope_for(&two_views().await, &[p("alice")], LT, &hosted(&["alice"]));
     for (seq, approved) in [(3, false), (4, true)] {
         let out = validate_envelope(&env, &dom(), &interp(), &InMemoryContracts::new(), &hosted(&["alice"]),
@@ -820,12 +886,17 @@ async fn an_unvetted_package_is_reported_before_missing_code() {
 }
 
 /// An input contract's recorded package counts as a package the view runs, as a create's
-/// does: a view declaring 5#0 under a build nobody vetted is `unvetted_package`, before the
-/// input check would call it `input_contract`.
+/// does: a view declaring an authentic contract under a build nobody vetted is
+/// `unvetted_package`. The control, with no vetting check, passes the same view, so the
+/// vetting check is what refuses it. (Before T3 the copy was 5#0 with its package swapped;
+/// that is now a `contract_id` fault, found before the vetting check as Canton
+/// authenticates inputs while it re-interprets, before `checkTxPackageVetting`.)
 #[tokio::test]
 async fn an_input_under_an_unvetted_package_reports_unvetted_package() {
     let mut views = two_views().await;
-    views[0].inputs.iter_mut().find(|c| c.contract_id.0 == "5#0").unwrap().package = altcanton_model::PackageId([8; 32]);
+    let mut other = input("alice", 3);
+    other.package = altcanton_model::PackageId([8; 32]);
+    views[0].inputs.push(authentic(other));
     let env = envelope_for(&views, &[p("alice")], LT, &hosted(&["alice"]));
     let t = vetting_topology(&["counter"], &["counter"]);
     let out = validate_envelope(&env, &dom(), &interp(), &held_copies(), &hosted(&["alice"]),
@@ -833,7 +904,7 @@ async fn an_input_under_an_unvetted_package_reports_unvetted_package() {
     assert_eq!(code_of(&out[0]), ReasonCode::UnvettedPackage);
     let out = validate_envelope(&env, &dom(), &interp(), &held_copies(), &hosted(&["alice"]),
         &LockRegistry::new(), &sound_store(), None, None).await.unwrap();
-    assert_eq!(code_of(&out[0]), ReasonCode::InputContract, "the control, with no vetting check");
+    assert!(out[0].outcome.is_ok(), "the control, with no vetting check: {out:?}");
 }
 
 /// A ledger time for a request built by hand (the ledger time design, L2). The mediator
@@ -892,7 +963,7 @@ async fn the_tolerance_is_the_domains_at_the_requests_sequence() {
     use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
     let mut t = altcanton_validation::testing::keyed(vetting_topology(&["counter"], &["counter"]));
     t.fold(3, TopologyTransaction { op: Op::Replace, serial: 1,
-        mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 10_000_000 } }).unwrap();
+        mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 10_000_000, reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS } }).unwrap();
     let env = envelope_for(&two_views().await, &[p("alice")], LT, &hosted(&["alice"]));
     for (seq, approved) in [(3, true), (4, false)] {
         let out = validate_envelope(&env, &dom(), &interp(), &InMemoryContracts::new(), &hosted(&["alice"]),

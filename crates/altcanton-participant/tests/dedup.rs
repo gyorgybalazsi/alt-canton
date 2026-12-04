@@ -38,7 +38,7 @@ async fn an_accepted_change_is_refused() {
     let c = change("c1", &["alice"]);
     let seq = Mutex::new(None);
     let mut p = d.begin(&c, &seq).await.unwrap();
-    p.record(&dom(), &Hash([1; 32])).await.unwrap();
+    p.record(&dom(), &Hash([1; 32]), None).await.unwrap();
     p.accepted(4).await;
     let e = d.begin(&c, &seq).await.err().unwrap();
     assert_eq!(e.code(), Code::AlreadyExists);
@@ -61,7 +61,7 @@ async fn a_rejected_change_may_be_retried() {
     let c = change("c1", &["alice"]);
     let seq = Mutex::new(Some(3));
     let mut p = d.begin(&c, &seq).await.unwrap();
-    p.record(&dom(), &Hash([1; 32])).await.unwrap();
+    p.record(&dom(), &Hash([1; 32]), None).await.unwrap();
     p.rejected().await;
     d.begin(&c, &seq).await.unwrap().rejected().await;
 }
@@ -74,7 +74,7 @@ async fn a_skipped_change_stays_refused() {
     let c = change("c1", &["alice"]);
     let seq = Mutex::new(Some(5));
     let mut p = d.begin(&c, &seq).await.unwrap();
-    p.record(&dom(), &Hash([1; 32])).await.unwrap();
+    p.record(&dom(), &Hash([1; 32]), None).await.unwrap();
     p.unknown(5).await;
     let e = d.check(&c).await.unwrap_err();
     assert_eq!(e.code(), Code::AlreadyExists);
@@ -89,14 +89,14 @@ async fn an_order_that_may_have_landed_keeps_the_change_refused() {
     let c = change("c1", &["alice"]);
     let unsequenced = Mutex::new(None);
     let mut p = d.begin(&c, &unsequenced).await.unwrap();
-    p.record(&dom(), &Hash([1; 32])).await.unwrap();
+    p.record(&dom(), &Hash([1; 32]), None).await.unwrap();
     p.ordering();
     p.not_ordered();
     drop(p);
     settled(&d, &c).await.unwrap();
 
     let mut p = d.begin(&c, &unsequenced).await.unwrap();
-    p.record(&dom(), &Hash([2; 32])).await.unwrap();
+    p.record(&dom(), &Hash([2; 32]), None).await.unwrap();
     p.ordering();
     drop(p);
     let e = settled(&d, &c).await.unwrap_err();
@@ -110,13 +110,13 @@ async fn a_dropped_submission_frees_the_change_only_if_nothing_was_sequenced() {
     let c = change("c1", &["alice"]);
     let unsequenced = Mutex::new(None);
     let mut p = d.begin(&c, &unsequenced).await.unwrap();
-    p.record(&dom(), &Hash([1; 32])).await.unwrap();
+    p.record(&dom(), &Hash([1; 32]), None).await.unwrap();
     drop(p);
     settled(&d, &c).await.unwrap();
 
     let sequenced = Mutex::new(Some(7));
     let mut p = d.begin(&c, &sequenced).await.unwrap();
-    p.record(&dom(), &Hash([2; 32])).await.unwrap();
+    p.record(&dom(), &Hash([2; 32]), None).await.unwrap();
     drop(p);
     let e = settled(&d, &c).await.unwrap_err();
     assert_eq!(e.code(), Code::AlreadyExists);
@@ -134,7 +134,7 @@ async fn a_pending_record_no_submission_holds_reads_as_unknown() {
     {
         let before = Dedup::new(DEFAULT_WINDOW, store.clone());
         let mut p = before.begin(&c, &seq).await.unwrap();
-        p.record(&dom(), &Hash([1; 32])).await.unwrap();
+        p.record(&dom(), &Hash([1; 32]), None).await.unwrap();
         // The node stops here: no answer, and no drop runs.
         std::mem::forget(p);
     }
@@ -154,7 +154,7 @@ async fn an_accepted_change_is_forgotten_once_the_window_passes() {
     let c = change("c1", &["alice"]);
     let seq = Mutex::new(None);
     let mut p = d.begin(&c, &seq).await.unwrap();
-    p.record(&dom(), &Hash([1; 32])).await.unwrap();
+    p.record(&dom(), &Hash([1; 32]), None).await.unwrap();
     p.accepted(1).await;
     assert_eq!(d.check(&c).await.unwrap_err().code(), Code::AlreadyExists);
     tokio::time::sleep(Duration::from_millis(300)).await;

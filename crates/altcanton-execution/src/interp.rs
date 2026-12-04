@@ -5,7 +5,7 @@ use crate::reader::{ContractReader, InMemoryContracts, Layered, ReadError};
 use crate::wire::{check_agreement, parse_ref, payload_to_wit, to_wit, Claim};
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::fieldmap::FieldMap;
-use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, Value};
 use altcanton_validation::view::InputContract;
 use anyhow::anyhow;
 use std::collections::BTreeMap;
@@ -196,12 +196,11 @@ impl InterpCtx {
 #[derive(Clone, Copy, Debug)]
 pub enum PartyExport { Signatories, Observers, Controllers, ChoiceObservers }
 
-/// A host payload for an export call. Fallible only on a host bug: a nested list has
-/// no WIT shape, so `ExErr::Trap` is right and `Reject` would blame the author.
+/// A host payload for an export call. Every value has a WIT form, so this cannot fail.
 fn out(code_ref: &CodeRef, choice: Option<&str>, fm: &FieldMap)
     -> Result<crate::host::ledger::Payload, ExErr>
 {
-    payload_to_wit(code_ref, choice, fm).map_err(|e| ExErr::Trap(anyhow!(e)))
+    Ok(payload_to_wit(code_ref, choice, fm))
 }
 
 pub async fn party_list_export(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, which: PartyExport,
@@ -279,6 +278,22 @@ pub async fn precond(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, c
     }
 }
 
+/// The template's agreement text for `contract_arg`, or `None` when it declares none.
+///
+/// Pure, like `precond`: the store is `Mode::Pure`, so a ledger effect traps. A body that fails
+/// is the author's deterministic fault and rejects, worded like a failed precondition.
+pub async fn agreement(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, contract_arg: &FieldMap)
+    -> Result<Option<String>, ExErr>
+{
+    let comp = component(ctx, package, code_ref)?;
+    let ca = out(code_ref, None, contract_arg)?;
+    let mut store = store_for(ctx, Mode::Pure, vec![])?;
+    let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
+    let r = b.call_agreement(&mut store, &to_wit(code_ref), &ca).await;
+    metered(&store, r)?
+        .map_err(|msg| ExErr::Reject(format!("Agreement on {code_ref} failed: {msg}")))
+}
+
 struct Resolved { target: ContractId, package: PackageId, code_ref: CodeRef, arguments: FieldMap,
     signatories: Vec<PartyId>, observers: Vec<PartyId> }
 
@@ -328,6 +343,12 @@ pub async fn do_create(ctx: &InterpCtx, authorizers: &[PartyId], code_ref: &Code
     let empty = FieldMap::default();
     let package = package_for_create(ctx, code_ref)?;
     precond(ctx, &package, code_ref, &args).await?;
+    // Evaluated and dropped. The text is a pure function of the argument, so nothing records
+    // it, and a reader recomputes it with `Interpreter::agreement`. Running it here is what
+    // makes a failing agreement reject the create, as Daml's create does, rather than surface
+    // later on a contract already committed. It follows `precond` in Daml's order, so an
+    // unknown template still reports itself as a failed precondition.
+    agreement(ctx, &package, code_ref, &args).await?;
     let sigs = required_parties(ctx, &package, code_ref, PartyExport::Signatories, &args, "", &empty).await?;
     let obs = party_list_export(ctx, &package, code_ref, PartyExport::Observers, &args, "", &empty).await?;
     if let Some(m) = missing(&sigs, authorizers) {
@@ -369,7 +390,7 @@ pub fn fetch_actors(authorizers: &[PartyId], signatories: &[PartyId], observers:
 /// payload naming both the template and the choice. The host resolves the target
 /// independently, so the comparison has two real sources. That is what closes #40.
 pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, claim: &Claim, choice: &str, arg: FieldMap)
-    -> Result<FieldMap, ExErr>
+    -> Result<Value, ExErr>
 {
     let d = ctx.depth.load(Ordering::Relaxed);
     if d >= MAX_DEPTH { return Err(ExErr::Trap(anyhow!("max exercise depth {MAX_DEPTH} exceeded"))); }
@@ -377,7 +398,7 @@ pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, c
     ctx.depth.store(d + 1, Ordering::Relaxed);
     // Boxed: a nested exercise reaches this function again through the guest's `exercise` import,
     // so its future would otherwise contain itself.
-    let out: Result<FieldMap, ExErr> = Box::pin(async {
+    let out: Result<Value, ExErr> = Box::pin(async {
         let r = resolve(ctx, cid).await?;
         let code_ref = r.code_ref.clone();
         // Before any wasm call, so a wrong-target command never reaches contract code.
@@ -416,7 +437,7 @@ pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, c
 }
 
 async fn run_choice_body(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, contract_arg: &FieldMap,
-    choice: &str, choice_arg: &FieldMap, authorizers: Vec<PartyId>) -> Result<FieldMap, ExErr> {
+    choice: &str, choice_arg: &FieldMap, authorizers: Vec<PartyId>) -> Result<Value, ExErr> {
     let comp = component(ctx, package, code_ref)?;
     let ca = out(code_ref, None, contract_arg)?;
     let a = out(code_ref, Some(choice), choice_arg)?;
@@ -425,9 +446,8 @@ async fn run_choice_body(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRe
     let r = b.call_exercise_choice(&mut store, &to_wit(code_ref), &ca, choice, &a).await;
     match metered(&store, r)? {
         // A result comes from the same untrusted guest a payload does, so it gets the
-        // same checks: no duplicate or reserved name, and `value::validate`. The reserved-name rule reaches a result that
-        // never becomes a node property, which the uniform rule accepts on purpose.
-        Ok(leaves) => crate::wire::fieldmap_from_leaves(leaves)
+        // same checks: the arena's shape, and `value::validate`'s rules for one value.
+        Ok(v) => crate::wire::value_from_wit(v)
             .map_err(|e| ExErr::Reject(format!("Exercise on {code_ref} returned a bad result: {e}"))),
         Err(msg) => Err(ExErr::Reject(format!("Exercise on {code_ref} failed: {msg}"))),
     }
@@ -441,7 +461,7 @@ async fn run_choice_body(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRe
 /// `authorizers` is the root context: the submitters for a transaction, and a view
 /// core's recorded required authorizers for a core (design A1).
 async fn run_one(ctx: &InterpCtx, authorizers: &[PartyId], cmd: &Command) -> Result<(), ExErr> {
-    // A command's arguments never become leaves, so they miss the leaf path's
+    // A command's arguments never cross as a guest's arena, so they miss that path's
     // rules entirely. Without this a client submitting a field named `offset`
     // or `_lock` builds a transaction that only fails at commit, which is the
     // store error those rules exist to prevent.
@@ -514,7 +534,8 @@ impl Interpreter {
     }
 
     fn start(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed) -> (InterpCtx, Arc<Mutex<PartialTx>>) {
-        let builder = Arc::new(Mutex::new(PartialTx::new(submitters, seed)));
+        let builder = Arc::new(Mutex::new(PartialTx::new(submitters, seed)
+            .at(self.ledger_time.unwrap_or(0))));
         let mut ctx = InterpCtx::new(self.registry.clone(), self.reader.clone(), builder.clone());
         ctx.packages = self.packages.clone();
         ctx.ledger_time = self.ledger_time;
@@ -528,6 +549,16 @@ impl Interpreter {
     }
     fn finish(ctx: InterpCtx, builder: Arc<Mutex<PartialTx>>) -> Result<Transaction, ExErr> {
         Self::unwrap_builder(ctx, builder).map(|b| b.finish())
+    }
+
+    /// A contract's agreement text, recomputed from its package, template and argument. `None`
+    /// means the template declares no agreement. No ledger is reachable from it, so it needs no
+    /// reader and builds no transaction.
+    pub async fn agreement(&self, package: &PackageId, code_ref: &CodeRef, args: &FieldMap)
+        -> Result<Option<String>, ExErr>
+    {
+        let (ctx, _builder) = self.start(vec![], altcanton_model::Seed::ZERO);
+        agreement(&ctx, package, code_ref, args).await
     }
 
     pub async fn run_commands(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, commands: &[Command]) -> Result<Transaction, ExErr> {
@@ -591,7 +622,8 @@ impl Interpreter {
     pub async fn run_core(&self, node_seed: altcanton_model::Seed, command: &Command,
         authorizers: &[PartyId], inputs: &[InputContract]) -> Result<Action, ExErr>
     {
-        let builder = Arc::new(Mutex::new(PartialTx::for_core(node_seed)));
+        let builder = Arc::new(Mutex::new(PartialTx::for_core(node_seed)
+            .at(self.ledger_time.unwrap_or(0))));
         let reader: Arc<dyn ContractReader> = Arc::new(Layered {
             front: Arc::new(InMemoryContracts::from_inputs(inputs)),
             back: self.reader.clone(),

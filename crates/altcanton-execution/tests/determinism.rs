@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 async fn tick() -> altcanton_model::transaction::Transaction {
     let mut r = InMemoryContracts::new();
-    r.insert(fixture_package("probes"), "1#0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("probes"), "1#0", CodeRef::new("probes", "Ticker"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "seq" => 0i64}, &["alice"], &[]);
     Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap()
         .with_reader(Arc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "1#0", "Tick", fm!{}).await.unwrap()

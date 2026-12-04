@@ -50,12 +50,24 @@ from the repository root.
   `just demo-stop`: Ctrl-C reaches neither SurrealDB's container nor the Solana validator.
 - Piece 2a demo: `just demo-multidomain-up`, one participant against two gRPC synchronizers
   on alice's database, or `just demo-multidomain-up solana` against two counters on one
-  validator. Its steps 6 and 7 are piece 2c's: a contract reassigned from one domain to the other,
-  then exercised where it arrived. It opens an explorer on alice's database. Stop it with
-  `just demo-stop`.
+  validator. Its steps 4 and 5 are piece 2c's: a contract reassigned from one domain to the other
+  by hand, then exercised where it arrived. Its step 7 is the router's: one command whose inputs
+  sit on both domains, which moves one input before ordering on the other domain. It opens an
+  explorer on alice's database. Stop it with `just demo-stop`.
+- Piece 6 demo: `just demo-multihost-up`, gRPC only. One external party on three participants
+  (`p1`, `p2`, `p3`, each with its own database) at 2 of 3. `p3` loads no guest component, so it
+  rejects dave's view and is outvoted: the contract commits on `p1` and `p2`, and `p3` logs a
+  `discarded a view` warning. It opens an explorer on each of the three databases.
 - Explorer: `just explorer <database>` opens SurrealDB Explorer's Canton view on one demo
   database. It installs the release `explorer_tag` in `scripts/tasks.nu` pins into `.demo/`
   (gitignored), and writes each window's `config.toml` under `.demo/explorer/<database>/`.
+- Docs: `just docs` builds the mdBook under `docs/book/` into `docs/book/book/`, and
+  `just docs serve` previews it at http://localhost:3000. Both need `mdbook` 0.4 on PATH.
+  `.github/workflows/docs.yml` builds it on a pull request and publishes it to GitHub Pages from
+  `main`. A chapter describes the system as it behaves; change it in the PR that changes the behaviour.
+  Link between chapters with plain relative Markdown links (`[Topology](../pieces/topology.md)`),
+  never `[[wikilinks]]`: the same folder opens as an Obsidian vault, and only plain links work in
+  mdBook, on GitHub and in Obsidian at once. Link to source with absolute GitHub URLs.
 - Source bundles: `cargo run -p altcanton-bundle -- pack <guest-crate> <out-dir>` writes a guest's
   bundle and prints its source id, and `verify <bundle> <component.wasm>` rebuilds it and fails
   unless the bytes match. `verify` fetches the vendored crates again, from cargo's cache or the
@@ -145,12 +157,17 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   if a committed fixture comes back different or not at all, if a new one appears, if anything
   else in the tree changed, or if a component guest never compiled. `hostile/` is never
   rebuilt, so the job does not check it. The two Solana groups stay
-  manual. **Copilot review is unavailable** on this repo. A claim about the Solana groups still
+  manual. `.github/workflows/docs.yml` builds the book on a pull request and publishes it from
+  `main`. **Copilot review is unavailable** on this repo. A claim about the Solana groups still
   rests on a local run whose output you paste.
-- **The global Branch Protection rules cannot hold here.** GitHub refuses branch protection and
-  rulesets on this free private repo, with a 403 for both. The only gate is a local `pre-push`
-  hook in `~/.config/git/hooks-personal/`. It refuses a direct push to `main`, and
-  `ALLOW_MAIN_PUSH=1` overrides it. No approvals or signed commits exist, and CI cannot be made a required check.
+- **`main` is protected by a ruleset, since the repository went public on 2026-12-04.** A change
+  lands through a pull request, squash-merged, with no approvals required. The ruleset requires two
+  checks, `build / clippy / five local test groups` and `guest fixtures reproduce`, and blocks
+  force pushes and deleting `main`. A PR of only Markdown and `docs/` files, except
+  `docs/demo-surrealql.md`, skips both jobs, and GitHub counts a skipped job
+  as passed. Signed commits are not required. The local `pre-push` hook in
+  `~/.config/git/hooks-personal/` still refuses a direct push to `main`, and `ALLOW_MAIN_PUSH=1`
+  overrides the hook only; the ruleset refuses that push anyway.
 - **A public interface is not gated here.** The global rule to ask before changing one does not
   apply, because nothing outside this repo consumes the code. Change the signature and fix every
   in-repo caller. Ask the pilot about scope, such as whether a sub-project is in or out. Revisit
@@ -204,8 +221,13 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   rejection, all sharing one `#[test]`. Regenerate with `TRYBUILD=overwrite cargo test -p
   altcanton-contract --test compile_fail`, and **read the diff**. Expect line-number shifts only.
   A changed message, or a case with a second error, means a case no longer isolates its guard.
-- **`#[derive(Payload)]` implements `ToPayload` *and* `ChoiceResult`**, and both declare
-  `from_leaves`. A bare `T::from_leaves` is an E0034 ambiguity on every derived type. Qualify it.
+- **`#[derive(Payload)]` implements `ToValue`, `FromValue` and `MapKey`, and for a struct
+  `PayloadRecord` too**, which `Template` and `Choice` require. A template or a choice is
+  therefore a named struct, never an enum. Its generated code names `::altcanton_contract`
+  absolutely, so a guest cannot shadow it. `tests/derive_roundtrip.rs` runs the generated code.
+- **A guest's kinds are strict, so a host test's fixture must match them.** A `Party` field
+  reads only `Value::Party` and a `ContractId` field only `Value::ContractId`, never
+  `Value::Text`. An `fm!` literal such as `"owner" => "alice"` is text, and a guest refuses it.
 - **One projection serves both writers.** `altcanton-store::script` holds `fieldmap_to_value`,
   and `altcanton-view` calls it, so a new kind's
   projection goes in one place. `fieldmap_canon` validates before it encodes, so no writer stores
@@ -260,6 +282,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   uses floats, SIMD, threads, GC or the component model's async builtins. `wasm32-wasip3` cannot link a
   `no_std` guest, because its startup object needs wasi-libc. `tests/fixtures/hostile/std_counter.wasm`
   is `counter` built with std at e74638b, kept as the real-world refusal; never rebuild it.
+  `hostile/counter_without_agreement.wasm` is `counter` as main built it at e064c5d, before the
+  `agreement` export, kept as the component an older WIT produced; never rebuild it either.
 - **A guest's limits are per transaction.** `altcanton-execution::limits` holds the transaction's
   shared fuel, node, memory and deadline budget; a store charges its fuel after every call.
   `tests/guest_limits.rs` drives each through a probe choice, so a regression fails a test.
@@ -275,8 +299,15 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   the package. At load the registry calls each component's `module()` export and refuses one
   configured under another module's name. A test that seeds a contract by hand names its build
   with `altcanton_execution::testing::fixture_package(module)`.
+- **A contract id is authenticated, so a test cannot make one up** (the ledger time design, L3
+  and L4, stage T3). An id commits to the contract's salt, creation time, package, code ref,
+  arguments and parties, and every recipient recomputes each input's id and refuses a mismatch as
+  `contract_id`. A test that declares an input by hand builds it with
+  `altcanton_validation::testing::authentic`, and names it by the id that returns, not by a string
+  like `5#0`. A test that interprets a view a confirmer checks runs the interpreter
+  `with_ledger_time` the envelope's, or check 2 refuses every create as stamped at the wrong time.
 - **A domain's topology says which build a new create runs** (code identity part 3). A
-  `VettedPackage { participant, module, package }` topology mapping, co-signed by the participant,
+  `VettedPackage { participant, module, package, source }` topology mapping, co-signed by the participant,
   says it runs that build; it may vet several builds of one module, and loads each with its own
   `--component module=path`. A new create runs the build its submitting participant vetted most
   recently for the module, and a recipient resolves the same way through the **sender's**
@@ -285,7 +316,16 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   must run only packages each informee's host vetted, or it is rejected as `unvetted_package`,
   and the submitter checks the same before ordering. A test that submits through a participant
   starts from `altcanton_execution::testing::vet_fixtures(topology)`, which vets every fixture for
-  every member; `just topology <url> add vet <participant> <module> <hex|file.wasm>` orders one.
+  every member; `just topology <url> add vet <participant> <module> <bundle-dir>` orders one.
+- **A vetting names the source bundle its package was rebuilt from** (the overflow guarantee
+  design, O2). `VettedPackage` carries `source`, a `SourceId`, which the topology key and the
+  participant sign, the wire requires at 32 bytes, and the store keeps. The fold refuses an
+  all-zero source (`MissingSource`, O-Q5), and a removal must name the active vetting's source.
+  `vet <participant> <module> <bundle-dir> [<package>]` rebuilds the bundle through
+  `altcanton_bundle::vetting`, loads the result as the module, so admission and `module()` are
+  checked, refuses a rebuild to any package but the one named, and orders nothing on a failure. `vet <participant> <module> <hex|file.wasm> <source-hex>` is the bypass the design
+  accepts. Tests and demos vet the fixtures with `altcanton_execution::testing::fixture_source`, a
+  stand-in that names no real bundle.
 - **`altcanton-validation` carries the view tree.** A `View`'s `inputs` are the core's own.
   Its `inputs_deep` are the subtree's — its own `inputs` plus every subview's, deduplicated by
   contract id. Re-interpreting a core runs the whole subtree below it, so conformance uses
@@ -299,7 +339,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   hashes, and every participant then rejects every view.
 - **A domain separator carries no length prefix**, so `DS ‖ body` names one domain only while no
   separator is a prefix of another. The bodies are attacker-influenced and the separators are not,
-  so the nineteen constants in `hash.rs`, with `ids.rs`'s `FINGERPRINT_DS`, `TX_SEED_DS`, `CID_DS`, `SEED_DS` and `SOURCE_DS`, are the whole guarantee.
+  so the twenty-two constants in `hash.rs`, with `ids.rs`'s `FINGERPRINT_DS`, `TX_SEED_DS`, `CID_DS`, `SEED_DS`, `SALT_DS` and `SOURCE_DS`, are the whole guarantee.
   `no_domain_separator_is_a_prefix_of_another` checks them, and a new separator has to pass it.
 - **A party a topology hosts is `name::fingerprint`, and only the fold checks it** (K12).
   `Topology::from_pairs` and `Topology::parse` build a genesis without the fold, so Layer 1 tests
@@ -394,8 +434,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 | Crate | Owns |
 |---|---|
-| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, party ids (`name::fingerprint`, piece 5's K12: `fingerprint`, `PartyId::split`), `canon` (the canonical byte convention every hash goes through), `value` (a payload `Value`, its canonical encoding, the strict decoder and `validate`) and `topology` (a domain's topology ledger: `Member`, `Hosting`, `PartyKey`, `VettedPackage` and `DomainParameters` transactions folded into a history that `hosts`, `parties_of`, `members`, `party_key`, `vets`, `vetted_modules` and `ledger_time_tolerance` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), and `domain` (`DomainId`, the configured name of one ordering authority). No I/O. |
-| `altcanton-validation` | Layer 1: consistency, authorization, projection. Also 3d's view tree (`view`, `decompose`, `seeds`) and its wire-facing half: `hash` (the four field hashes and the view hash), `spine` (the inclusion spine and §9's check 1), `checks` (§9's checks 4, 5 and 7, piece 5-2's check 0: the request signature and the sender hosting every submitter, and the ledger time design's L5, `check_ledger_time`), `signature` (piece 5-2: the hashes a request, a response, a verdict and a settlement notice are signed over, each binding its domain), `grounding` (§9's check 6), `locks` (the in-flight lock registry and §9's check 8), `informee` (the mediator's tree and its shape checks), `reason` (§7.2's closed reason-code set), `topology` (piece 3: the hash a domain's topology key signs, the ed25519 check, and the broadcast rule before the fold; piece 5: the co-signature check against `consent`), `testing` (behind the `testing` feature: deterministic member keys and signed fixtures for tests), and `batch` (the Solana ordering design's per-member Merkle commitment, with a salted leaf for every configured member, and its delivery proofs). It carries payloads and reads one in a single place, where `seeds` hashes a create's arguments to re-derive its id. |
+| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, party ids (`name::fingerprint`, piece 5's K12: `fingerprint`, `PartyId::split`), `canon` (the canonical byte convention every hash goes through), `value` (a payload `Value`, its canonical encoding, the strict decoder and `validate`) and `topology` (a domain's topology ledger: `Member`, `Hosting`, `PartyKey`, `VettedPackage` and `DomainParameters` transactions folded into a history that `hosts`, `parties_of`, `members`, `party_key`, `vets`, `vetted_modules`, `ledger_time_tolerance` and `reconciliation_interval` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), and `domain` (`DomainId`, the configured name of one ordering authority). No I/O. |
+| `altcanton-validation` | Layer 1: consistency, authorization, projection. Also 3d's view tree (`view`, `decompose`, `seeds`) and its wire-facing half: `hash` (the four field hashes and the view hash), `spine` (the inclusion spine and §9's check 1), `checks` (§9's checks 4, 5 and 7, piece 5-2's check 0: the request signature and the sender hosting every submitter, and the ledger time design's L5, `check_ledger_time`), `signature` (piece 5-2: the hashes a request, a response, a verdict and a settlement notice are signed over, each binding its domain), `grounding` (§9's check 6), `locks` (the in-flight lock registry and §9's check 8), `informee` (the mediator's tree and its shape checks), `reason` (§7.2's closed reason-code set), `topology` (piece 3: the hash a domain's topology key signs, the ed25519 check, and the broadcast rule before the fold; piece 5: the co-signature check against `consent`), `testing` (behind the `testing` feature: deterministic member keys and signed fixtures for tests), `commitment` (the ACS commitments design's pure half: `LtHash16Blake3`, the per-party and per-participant digests, the record-time grid, period matching and the check a received commitment passes), and `batch` (the Solana ordering design's per-member Merkle commitment, with a salted leaf for every configured member, and its delivery proofs). It carries payloads and reads one in a single place, where `seeds` hashes a create's arguments to re-derive its id. |
 | `altcanton-contract` | The contract-author surface: `Template`, `Choice`, `Ledger`, the payload traits, `guest!`. Compiled into every guest, so it stays small and must **never** depend on `altcanton-model`. |
 | `altcanton-contract-macros` | `#[template]`, `#[choice]`, `#[derive(Payload)]`. |
 | `altcanton-execution` | Layer 2: the Wasmtime host, the interpreter, and `wire.rs`, the trust boundary. Owns `wit/contract.wit`. |
@@ -403,7 +443,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 | `altcanton-view` | Layer 3: a participant's project → validate → apply pipeline, and piece 3's topology store: a `TopologyTransaction` node per accepted transaction, written with the watermark, and `rebuild_topology`. |
 | `altcanton-proto` | The protobuf wire and its codec. Decoding is the untrusted path. This crate depends on `altcanton-validation`, because its confirmation codec maps that crate's types. |
 | `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It holds the ordering program's address and the program's LiteSVM tests, which load the committed `.so`. `altcanton_chain::relay` holds what the Solana ordering design's relay and its members agree on: the bytes each one signs, the member-key map, and the wire's conversions to the batch commitment. `altcanton_chain::solana` holds the Solana submitter, `SolanaOrderer`, and `initialize`. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
-| `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-participant::wallet` and the `altcanton-wallet` binary are an external party's wallet: it recomputes the root hash `Prepare` answers with and signs it for `Execute`. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, and serves a member its own leaf and the broadcast leaf. |
+| `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-participant::wallet` and the `altcanton-wallet` binary are an external party's wallet: it recomputes the root hash `Prepare` answers with and signs it for `Execute`. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, and serves a member its own leaf and the broadcast leaf. `altcanton-sync::on_chain::start` starts a chain domain: the counter, the mediator reading the chain, and the relay. The binary's `--ordering solana` and `altcanton_sync::testing::ChainDomain` both call it. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
 | `altcanton-bundle` | The overflow guarantee design's O2: a guest's source bundle (its path crates, the WIT, a pruned lockfile, vendored registry sources, the toolchain pin), its `SourceId`, and the offline rebuild that must reproduce the published component byte for byte. The `altcanton-bundle` binary packs, builds and verifies one. |
 
@@ -413,14 +453,18 @@ the wire types. The codec imports the model's names bare and reaches the wire's 
 `use crate::confirmation_proto as conf;`. A bare-imported wire type is the mistake this convention
 prevents.
 
-**The payload boundary.** A payload is a code ref, an optional choice name, and a flat list of
-named scalar leaves. A guest builds its own leaves, so the host validates what arrives:
-`crates/altcanton-execution/src/wire.rs` rejects a duplicate and a reserved name, runs
+**The payload boundary.** A payload is a code ref, an optional choice name, and its fields as
+one value, whose root is a record. A choice's result is one value too. WIT has no recursive
+types, so a value crosses as an arena: a list of nodes, root first, each child after its parent.
+`altcanton_model::arena` holds the one shape check (a child after its parent, every node named
+exactly once, depth 100, keys once) and builds the value without recursion, and both `wire.rs`
+and the client codec map their node types onto it. `altcanton-contract` keeps a copy for the
+guest side, because it must never depend on the model. After the shape, `wire.rs` runs
 `altcanton_model::value::validate` (every name an identifier, depth 100, 1 MiB, 100,000 nodes,
-storable timestamps and dates), and compares the code ref a caller claims against the one it
-resolved. The host's `Value` nests (the nested payload values design), but a guest's WIT leaves
-and a client's `FieldEntry` are still flat until that design's stages N4 and N5. A peer's
-payload is canonical bytes, run through the strict decoder (`value::decode_fields`).
+storable timestamps and dates), rejects a reserved top-level name, and compares the code ref a
+caller claims against the one it resolved. The client's protobuf `Value` is the same arena, not
+a recursive message, because prost's decoder stops at a recursion limit of 100. A peer's payload
+is canonical bytes, run through the strict decoder (`value::decode_fields`).
 
 **A stored payload is its canonical bytes, with a projection beside them.** `created` holds
 `create_arguments_canon` and `exercised` holds `choice_argument_canon`, and every read decodes
@@ -444,8 +488,15 @@ mind.
 
 **A participant reads one stream per domain, configured by `--domain` blocks.** A command line
 with no `--domain` is the one domain `default`. Every `SequencedMessage` carries the domain that
-ordered it, and a stream delivering another domain's stamp stops the node. A request routes to the
-domain its inputs sit on.
+ordered it, and a stream delivering another domain's stamp stops the node.
+
+**The router picks a request's domain, as Canton's does** (`altcanton-participant::router`, the
+router design of 2026-12-03). After interpretation it ranks the domains that host every
+submitter on this node and every informee somewhere, by `--priority` first, then by the
+reassignments each needs, then by id, and reassigns the inputs that sit elsewhere before ordering.
+**Those reassignments are separate, earlier commits**, not part of the transaction, and nothing
+rolls them back. A named domain pulls every input to it. An external submitter is never the party
+that moves a contract (G6).
 
 **A participant's store is per domain inside.** Each ordering authority numbers
 from 0, so the watermark is `counter:['applied_seq', domain]`, a transaction's

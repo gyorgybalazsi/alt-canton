@@ -212,3 +212,7 @@ jobs:
             "$tool" verify "$RUNNER_TEMP/bundles/$pkg" "crates/altcanton-execution/tests/fixtures/$fixture.wasm"
             rm -rf "$RUNNER_TEMP/bundles/$pkg"
           done < "$RUNNER_TEMP/components"
+
+      # O2's vetting from a bundle: the counter's bundle vets as module counter and no other.
+      - name: Vet from a source bundle
+        run: cargo test --locked -p altcanton-bundle --lib -- --ignored

@@ -244,6 +244,7 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 name = "altcanton-bundle"
 version = "0.1.0"
 dependencies = [
+ "altcanton-execution",
  "altcanton-model",
  "anyhow",
  "serde_json",
@@ -371,6 +372,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "disclosure-lib",
+ "futures-util",
  "getrandom 0.3.4",
  "serde_json",
  "solana-address 2.6.1",
@@ -415,6 +417,7 @@ dependencies = [
 name = "altcanton-sync"
 version = "0.1.0"
 dependencies = [
+ "altcanton-bundle",
  "altcanton-chain",
  "altcanton-model",
  "altcanton-participant",
@@ -423,6 +426,8 @@ dependencies = [
  "prost",
  "serde_json",
  "solana-address 2.6.1",
+ "solana-client",
+ "solana-commitment-config",
  "solana-keypair",
  "solana-signer",
  "thiserror 2.0.21",
@@ -449,7 +454,9 @@ version = "0.1.0"
 dependencies = [
  "altcanton-model",
  "altcanton-testkit",
+ "blake3",
  "ed25519-dalek 2.2.0",
+ "proptest",
  "serde",
  "serde_json",
  "sha2 0.10.9",

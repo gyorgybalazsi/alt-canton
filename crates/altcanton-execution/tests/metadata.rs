@@ -23,7 +23,7 @@ fn pkg(ctx: &InterpCtx) -> altcanton_model::PackageId { ctx.registry.package_of(
 #[tokio::test]
 async fn computes_signatories_and_consuming() {
     let ctx = ctx();
-    let args = altcanton_model::fm!{"owner" => "alice", "count" => 0i64};
+    let args = altcanton_model::fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64};
     let sigs = party_list_export(&ctx, &pkg(&ctx), &CodeRef::new("counter", "Counter"), PartyExport::Signatories, &args, "", &Default::default()).await.unwrap();
     assert_eq!(sigs, vec![PartyId("alice".into())]);
     assert!(consuming_of(&ctx, &pkg(&ctx), &CodeRef::new("counter", "Counter"), "Increment").await.unwrap());
@@ -33,6 +33,6 @@ async fn computes_signatories_and_consuming() {
 #[tokio::test]
 async fn precond_rejects_negative_count() {
     let ctx = ctx();
-    let args = altcanton_model::fm!{"owner" => "alice", "count" => -1i64};
+    let args = altcanton_model::fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => -1i64};
     assert!(matches!(precond(&ctx, &pkg(&ctx), &CodeRef::new("counter", "Counter"), &args).await, Err(altcanton_execution::interp::ExErr::Reject(_))));
 }

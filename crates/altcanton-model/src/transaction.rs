@@ -1,9 +1,16 @@
 use crate::fieldmap::FieldMap;
-use crate::{CodeRef, ContractId, NonEmpty, PackageId, PartyId};
+use crate::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, Salt};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Create {
     pub contract_id: ContractId,
+    /// The salt the id commits to (the ledger time design, L4): `derive_salt` of the
+    /// create's node seed. A later input of this contract carries it, so a recipient
+    /// can recompute the id.
+    pub salt: Salt,
+    /// The ledger time of the transaction that created it, in microseconds since the
+    /// epoch (L3). The id commits to it.
+    pub created_at: i64,
     /// The build of the code `code_ref` names, which this contract runs for life.
     pub package: PackageId,
     pub code_ref: CodeRef,
@@ -106,7 +113,7 @@ mod tests {
     use crate::fm;
 
     fn create(local: u32) -> Action {
-        Action::Create(Create { package: crate::PackageId([7; 32]),
+        Action::Create(Create { salt: crate::Salt([0; 32]), created_at: 0, package: crate::PackageId([7; 32]),
             contract_id: ContractId(format!("c{local}")),
             code_ref: CodeRef::new("mod", "Iou"),
             signatories: crate::NonEmpty::one(PartyId("alice".into())),

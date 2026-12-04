@@ -16,7 +16,7 @@ fn three() -> Vec<Hash> { vec![Hash([1; 32]), Hash([2; 32]), Hash([3; 32])] }
 #[test]
 fn a_submit_request_keeps_its_nullifiers_and_its_release() {
     let req = SubmitRequest { sender: "mediator".into(), envelopes: vec![Envelope::broadcast(vec![9])],
-        nullifiers: nullifiers_to_wire(&three()), release: Some(7) };
+        nullifiers: nullifiers_to_wire(&three()), release: Some(7), max_record_time: None };
     let back = SubmitRequest::decode(req.encode_to_vec().as_slice()).unwrap();
     assert_eq!(nullifiers_from_wire(&back.nullifiers).unwrap(), three());
     assert_eq!(back.release, Some(7));

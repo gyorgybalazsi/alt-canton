@@ -10,7 +10,7 @@
 //! again, so a fixture with made-up bytes would not rebuild.
 
 use altcanton_model::topology::{Mapping, Op, Permission, Topology, TopologyTransaction};
-use altcanton_model::{DomainId, PackageId, PartyId};
+use altcanton_model::{DomainId, PackageId, PartyId, SourceId};
 use altcanton_validation::topology::{co_sign, SignedTopologyTransaction, SigningKey};
 use altcanton_view::{apply_topology, rebuild_topology, stored_topology, ApplyOutcome,
     ParticipantStore};
@@ -68,7 +68,8 @@ fn carol() -> Mapping {
 
 /// Code identity C5: `participant` vets the package `[b; 32]` as `module`.
 fn vetting(participant: &str, module: &str, b: u8) -> Mapping {
-    Mapping::VettedPackage { participant: participant.into(), module: module.into(), package: PackageId([b; 32]) }
+    Mapping::VettedPackage { participant: participant.into(), module: module.into(), package: PackageId([b; 32]),
+        source: SourceId([b ^ 0x80; 32]) }
 }
 
 /// Sequence 0 admits three members, 1 gives bob his own key and p2 vets a
@@ -89,7 +90,7 @@ fn history() -> Vec<(u64, Vec<SignedTopologyTransaction>)> {
         (2, vec![signed(Op::Replace, 1, hosting("alice", "p1"), 13, &[7]),
                  signed(Op::Replace, 1, hosting("bob", "p2"), 14, &[8, 9]),
                  signed(Op::Replace, 1, carol(), 17, &[7, 8, 10]),
-                 signed(Op::Replace, 1, Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000 }, 20, &[])]),
+                 signed(Op::Replace, 1, Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000, reconciliation_interval_secs: 7 }, 20, &[])]), // not the default 60, which a dropped column reads as
         (3, vec![signed(Op::Remove, 2, hosting("bob", "p2"), 15, &[9])]),
     ]
 }
@@ -99,7 +100,7 @@ async fn write(store: &ParticipantStore, domain: &DomainId) -> Topology {
     for (seq, txs) in history() {
         for t in &txs { live.fold(seq, t.tx.clone()).unwrap(); }
         let cursor = format!("sig-{seq}");
-        assert_eq!(apply_topology(store, domain, seq, &txs, Some(&cursor)).await.unwrap(),
+        assert_eq!(apply_topology(store, domain, seq, &txs, Some(&cursor), None).await.unwrap(),
             ApplyOutcome::Applied);
     }
     live
@@ -174,7 +175,7 @@ async fn a_sequence_below_the_watermark_stores_nothing() {
     let a = d("domain-a");
     write(&store, &a).await;
     let again = signed(Op::Replace, 1, hosting("carol", "p1"), 16, &[7]);
-    assert_eq!(apply_topology(&store, &a, 2, &[again], None).await.unwrap(), ApplyOutcome::Skipped);
+    assert_eq!(apply_topology(&store, &a, 2, &[again], None, None).await.unwrap(), ApplyOutcome::Skipped);
     let written: usize = history().iter().map(|(_, txs)| txs.len()).sum();
     assert_eq!(stored_topology(&store, &a).await.unwrap().len(), written);
 }
@@ -185,7 +186,7 @@ async fn a_stored_history_that_does_not_fold_is_a_store_error() {
     let (_c, _uri, store) = start().await;
     let a = d("domain-a");
     // A hosting on a participant no stored transaction admitted.
-    apply_topology(&store, &a, 0, &[signed(Op::Replace, 1, hosting("alice", "p9"), 17, &[7])], None)
+    apply_topology(&store, &a, 0, &[signed(Op::Replace, 1, hosting("alice", "p9"), 17, &[7])], None, None)
         .await.unwrap();
     let err = rebuild_topology(&store, &a, Topology::genesis()).await.unwrap_err();
     assert!(format!("{err:?}").contains("sequence 0"), "{err:?}");
@@ -199,7 +200,7 @@ async fn a_stored_co_signature_that_does_not_verify_is_a_store_error() {
     let a = a();
     let mut forged = signed(Op::Replace, 1, member("p1", 7), 11, &[7]);
     forged.co_signatures[0].1[0] ^= 1;
-    apply_topology(&store, &a, 0, &[forged], None).await.unwrap();
+    apply_topology(&store, &a, 0, &[forged], None, None).await.unwrap();
     let err = rebuild_topology(&store, &a, Topology::genesis()).await.unwrap_err();
     assert!(format!("{err:?}").contains("does not verify"), "{err:?}");
 }
@@ -210,7 +211,7 @@ async fn a_stored_co_signature_that_does_not_verify_is_a_store_error() {
 async fn a_node_written_before_piece_5_is_refused() {
     let (_c, _uri, store) = start().await;
     let a = a();
-    apply_topology(&store, &a, 0, &[signed(Op::Replace, 1, member("p1", 7), 11, &[7])], None)
+    apply_topology(&store, &a, 0, &[signed(Op::Replace, 1, member("p1", 7), 11, &[7])], None, None)
         .await.unwrap();
     query(&store.inner, "UPDATE topology_transaction UNSET co_signatures").await;
     let err = rebuild_topology(&store, &a, Topology::genesis()).await.unwrap_err();

@@ -102,7 +102,7 @@ fn a_create(cid: &str) -> Transaction {
     Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+        roots: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(cid.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
@@ -153,7 +153,7 @@ async fn a_store_failure_stops_the_loop() {
         sender: "s".into(),
         envelopes: vec![Envelope::broadcast(codec::encode_bytes(&a_create("c0")))],
         nullifiers: vec![],
-        release: None,
+        release: None, max_record_time: None
     }).await.unwrap();
 
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), loop_handle)
@@ -365,11 +365,11 @@ fn create_counter(owner: &str, count: i64) -> altcanton_proto::participant::Comm
                 fields: vec![
                     tx::FieldEntry {
                         key: "owner".into(),
-                        value: Some(tx::Value { v: Some(tx::value::V::Str(owner.into())) }),
+                        value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Party(owner.into()))),
                     },
                     tx::FieldEntry {
                         key: "count".into(),
-                        value: Some(tx::Value { v: Some(tx::value::V::Int(count)) }),
+                        value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Int64(count))),
                     },
                 ],
             }),
@@ -573,7 +573,7 @@ async fn a_consume_of_a_contract_another_request_holds_is_refused_as_a_conflict(
 
     let held = altcanton_validation::nullifier(&dom(), &altcanton_model::ContractId(id.clone()), 0);
     handle.order(altcanton_chain::OrderItem { sender: "rival".into(), envelopes: vec![],
-        nullifiers: vec![held], release: None }).await.unwrap();
+        nullifiers: vec![held], release: None, max_record_time: None }).await.unwrap();
 
     let err = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
@@ -771,11 +771,11 @@ fn create_with_a_reserved_field(owner: &str) -> altcanton_proto::participant::Co
                 fields: vec![
                     tx::FieldEntry {
                         key: "owner".into(),
-                        value: Some(tx::Value { v: Some(tx::value::V::Str(owner.into())) }),
+                        value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Party(owner.into()))),
                     },
                     tx::FieldEntry {
                         key: "_lock".into(),
-                        value: Some(tx::Value { v: Some(tx::value::V::Int(1)) }),
+                        value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Int64(1))),
                     },
                 ],
             }),
@@ -1573,12 +1573,12 @@ async fn a_stream_delivering_another_domains_messages_stops_the_node() {
 }
 
 /// **Two domains end to end, through one worker and one submission service**
-/// (piece 2a, Tasks 3 and 6). Each domain is its own sequencer and mediator,
-/// with its own mediator name. A request routes to its inputs' domain, the
-/// answer names that domain, and a request contradicting it is refused before
-/// anything is ordered.
+/// (piece 2a, Tasks 3 and 6, and the router). Each domain is its own sequencer
+/// and mediator, with its own mediator name. The answer names the domain a
+/// request ordered on, and a request naming a domain its input is not on moves
+/// the input there first.
 #[tokio::test(flavor = "multi_thread")]
-async fn two_domains_route_each_request_to_its_inputs_domain() {
+async fn two_domains_route_each_request_and_move_its_inputs() {
     use altcanton_participant::submission::{SubmissionService, SubmitRoute};
     use altcanton_proto::participant::submission_server::SubmissionServer;
     use altcanton_proto::participant::{Outcome, SubmitCommandsRequest};
@@ -1650,31 +1650,31 @@ async fn two_domains_route_each_request_to_its_inputs_domain() {
     let resp = client.submit_commands(req(Some("domain-a"), 1, create_counter("alice", 0)))
         .await.unwrap().into_inner();
     assert_eq!((resp.outcome, resp.domain.as_str()), (Outcome::Applied as i32, "domain-a"));
+    assert_eq!(resp.sequence, 0);
     let id = active_contract_id(&reader, "counter", "Counter").await;
 
-    // With two domains, a create that names none has nothing to route by.
-    let err = client.submit_commands(req(None, 2, create_counter("alice", 0))).await.unwrap_err();
-    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
+    // The router (G3): a request naming B while its input sits on A moves the
+    // input to B first, then orders on B, under B's mediator. 2a refused it.
+    let resp = client.submit_commands(req(Some("domain-b"), 3, exercise_increment(&id)))
+        .await.unwrap().into_inner();
+    assert_eq!((resp.outcome, resp.domain.as_str()), (Outcome::Applied as i32, "domain-b"), "{}", resp.reason);
+    assert!(resp.sequence > 0, "the assignment was ordered on B before the exercise");
+    let state = altcanton_view::reassignment_state(&reader, &altcanton_model::ContractId(id.clone()))
+        .await.unwrap();
+    assert_eq!((state.domain, state.counter), (Some(named("domain-b")), 1), "the input moved to B");
 
-    // A request naming B while its input sits on A is refused before ordering.
-    let err = client.submit_commands(req(Some("domain-b"), 3, exercise_increment(&id)))
-        .await.unwrap_err();
-    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
-    assert!(err.message().contains("domain-a"), "{err}");
-
-    // With no name, the exercise routes to A, where its input sits, and settles
-    // under A's mediator.
-    let resp = client.submit_commands(req(None, 4, exercise_increment(&id))).await.unwrap().into_inner();
+    // With two domains and no name, a create goes to the best admissible
+    // domain (G4): priorities tie, so the domain id decides. 2a refused it.
+    let resp = client.submit_commands(req(None, 2, create_counter("alice", 0))).await.unwrap().into_inner();
     assert_eq!((resp.outcome, resp.domain.as_str()), (Outcome::Applied as i32, "domain-a"));
 
     // A create on B is recorded on B.
     let resp = client.submit_commands(req(Some("domain-b"), 5, create_counter("alice", 7)))
         .await.unwrap().into_inner();
     assert_eq!((resp.outcome, resp.domain.as_str()), (Outcome::Applied as i32, "domain-b"));
-    assert_eq!(resp.sequence, 0, "B numbers from 0, whatever A has ordered");
     let domains = strings(&reader.inner,
         "SELECT VALUE domain FROM created WHERE array::len(<-consumes) = 0 ORDER BY domain").await;
-    assert_eq!(domains, vec!["domain-a".to_string(), "domain-b".to_string()]);
+    assert_eq!(domains, vec!["domain-a".to_string(), "domain-b".to_string(), "domain-b".to_string()]);
     assert!(!apply.is_finished());
 }
 
@@ -1809,7 +1809,7 @@ async fn p1_answers_a_create_vetted_as(built_with: &str, p1_components: &[&str],
     let mut inbox = handle.subscribe("mediator".to_string()).await;
     let mut topo = altcanton_validation::testing::keyed(Topology::parse("alice=p1,bob=p2").unwrap());
     for (node, builds) in [("p1", p1_vets), ("p2", p2_vets)] {
-        for b in builds { topo = topo.with_vetting(node, "counter", package(b)); }
+        for b in builds { topo = topo.with_vetting(node, "counter", package(b), altcanton_execution::testing::fixture_source("counter")); }
     }
     let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), topo.clone())]);
     let mut c = client::connect(addr.clone()).await.unwrap();
@@ -1827,13 +1827,15 @@ async fn p1_answers_a_create_vetted_as(built_with: &str, p1_components: &[&str],
     // alice's counter. The test builds it under alice and then names bob as the submitter,
     // which is the request a submitter that skips the check would send. No seed or contract
     // id depends on the submitters, so the tree is the one bob's interpreter would build.
+    let ledger_time = altcanton_chain::wall_clock_micros();
     let p2 = Interpreter::new(vec![("counter".into(), fixture(built_with).into())]).unwrap()
-        .with_packages([("counter".to_string(), package(built_with))].into());
+        .with_packages([("counter".to_string(), package(built_with))].into())
+        .with_ledger_time(ledger_time);
     let mut tx = p2.run_create_command(vec![PartyId("alice".into())], Seed([21; 32]), &CodeRef::new("counter", "Counter"),
-        fm!{"owner" => "alice", "count" => 0i64}).await.unwrap();
+        fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}).await.unwrap();
     tx.submitters = vec![PartyId("bob".into())];
     let views = altcanton_validation::decompose(&tx, &altcanton_validation::ContractIndex::new()).unwrap();
-    let (root, envelopes) = altcanton_participant::request::confirmation_request(&views, &tx.submitters, altcanton_chain::wall_clock_micros(),
+    let (root, envelopes) = altcanton_participant::request::confirmation_request(&views, &tx.submitters, ledger_time,
         &topo, u64::MAX, "mediator", &dom(), &member_key("p2")).unwrap();
     handle.submit("p2".to_string(), envelopes).await.unwrap();
     let response = tokio::time::timeout(std::time::Duration::from_secs(60),
@@ -1904,15 +1906,15 @@ async fn stamp_through(offsets: Vec<i64>) -> (i32, i64, i64, i64) {
         offsets: std::sync::Arc::new(offsets), reads: Default::default() };
     let responder = client::connect(addr.clone()).await.unwrap();
     let (mut client, _apply) = start_participant_with(&addr, store, components, responder, clock, false).await;
-    let field = |k: &str, v: tx::value::V| tx::FieldEntry { key: k.into(), value: Some(tx::Value { v: Some(v) }) };
+    let field = |k: &str, v: altcanton_model::Value| tx::FieldEntry { key: k.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) };
     let submit = |seed: u8, command: Command| SubmitCommandsRequest {
         command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
         act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command] };
 
     let ticker = Command { kind: Some(Kind::Create(CreateCommand {
         code_ref: Some(tx::CodeRef { module: "probes".into(), name: "Ticker".into() }),
-        arguments: Some(Arguments { fields: vec![field("owner", tx::value::V::Str("alice".into())),
-            field("seq", tx::value::V::Int(0))] }) })) };
+        arguments: Some(Arguments { fields: vec![field("owner", altcanton_model::Value::Party("alice".into())),
+            field("seq", altcanton_model::Value::Int64(0))] }) })) };
     let resp = client.submit_commands(submit(1, ticker)).await.unwrap().into_inner();
     assert_eq!(resp.outcome, Outcome::Applied as i32, "{resp:?}");
     let target = active_contract_id(&reader, "probes", "Ticker").await;
@@ -1920,7 +1922,7 @@ async fn stamp_through(offsets: Vec<i64>) -> (i32, i64, i64, i64) {
     let before = altcanton_chain::wall_clock_micros();
     // `Timestamp::MAX`: a deadline nothing reaches.
     let stamp = Command { kind: Some(Kind::Exercise(ExerciseCommand { target, choice: "Stamp".into(),
-        argument: Some(Arguments { fields: vec![field("deadline", tx::value::V::Int(8_210_266_876_799_999_999))] }),
+        argument: Some(Arguments { fields: vec![field("deadline", altcanton_model::Value::Int64(8_210_266_876_799_999_999))] }),
         code_ref: None })) };
     let resp = client.submit_commands(submit(2, stamp)).await.unwrap().into_inner();
     let after = altcanton_chain::wall_clock_micros();
@@ -1956,4 +1958,141 @@ async fn a_request_settled_at_the_domains_time_carries_the_run_at_that_time() {
     assert_eq!(outcome, altcanton_proto::participant::Outcome::Applied as i32);
     assert!((before..=after).contains(&read), "the ledger time {read} is the settled one, \
         between {before} and {after}");
+}
+
+/// The synchronizer's client for this node's client requests, as the ledger time design's
+/// T4b tests need it. Its domain time reads `behind` µs behind the wall clock, so a
+/// request's `max_record_time` lies `60 s - behind` from now. Its first `order` fails as a
+/// timed-out call does, with nothing to say whether the item landed: after handing the
+/// item on when `lands`, without it when not. Every later `order` goes through.
+#[derive(Clone)]
+struct LostAnswer {
+    inner: altcanton_proto::SequencerClient<tonic::transport::Channel>,
+    behind: i64,
+    lands: bool,
+    failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl altcanton_chain::Orderer for LostAnswer {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros() - self.behind))
+    }
+
+    fn order(&self, item: altcanton_chain::OrderItem)
+        -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
+    {
+        let this = self.clone();
+        async move {
+            if this.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return altcanton_chain::Orderer::order(&this.inner, item).await;
+            }
+            if this.lands {
+                altcanton_chain::Orderer::order(&this.inner, item).await?;
+            }
+            Err(altcanton_chain::OrderError::Rpc(tonic::Status::deadline_exceeded("the order call timed out")))
+        }
+    }
+}
+
+/// p1 against a sequencer with no mediator, its client requests ordered through
+/// [`LostAnswer`]. Returns the client, a reader of p1's store, and the sequencer's handle.
+async fn start_losing_answers(behind: i64, lands: bool) -> (
+    altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel>,
+    ParticipantStore, SequencerHandle, TestServer,
+    tokio::task::JoinHandle<Result<(), Box<dyn std::error::Error + Send + Sync>>>,
+) {
+    let (addr, handle) = start_sequencer_without_mediator().await;
+    let (server, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let submitter = LostAnswer { inner: client::connect(addr.clone()).await.unwrap(), behind, lands,
+        failed: Default::default() };
+    let responder = client::connect(addr.clone()).await.unwrap();
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let (client, apply) = start_participant_with(&addr, store, components, responder, submitter, false).await;
+    (client, reader, handle, server, apply)
+}
+
+/// Waits until p1 has applied through `seq`.
+async fn applied_through(reader: &ParticipantStore, seq: i64) {
+    for _ in 0..500 {
+        if reader.applied_seq(&dom()).await.unwrap() >= seq { return; }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("p1 never applied through {seq}");
+}
+
+/// Orders an empty item from another member, which moves p1's watermark, and its
+/// record time, to the sequencer's clock now.
+async fn advance_the_domain(handle: &SequencerHandle) -> u64 {
+    handle.order(altcanton_chain::OrderItem { sender: "rival".into(), envelopes: vec![],
+        nullifiers: vec![], release: None, max_record_time: None }).await.unwrap()
+}
+
+/// Resends `command_id` until the dropped guard of the last submission has written its
+/// record, which it does on a spawned task, and returns the first other answer.
+async fn resend_once_settled(
+    client: &mut altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel>,
+    command_id: &str,
+) -> tonic::Status {
+    for _ in 0..200 {
+        let e = client.submit_commands(create_request(command_id)).await.unwrap_err();
+        if !e.message().contains("already in flight") { return e; }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("command {command_id} stayed in flight");
+}
+
+fn create_request(command_id: &str) -> altcanton_proto::participant::SubmitCommandsRequest {
+    altcanton_proto::participant::SubmitCommandsRequest {
+        command_id: command_id.into(), domain: None, act_as: vec!["alice".into()],
+        seed: vec![3u8; 32], commands: vec![create_counter("alice", 0)],
+    }
+}
+
+/// The ledger time design, T4b. An order call times out before its request reaches the
+/// sequencer, so the change stays refused: the request may have landed. Once p1 has
+/// applied a sequence stamped after the request's `max_record_time`, it cannot have, and
+/// the same command goes through to the sequencer again. Its domain time still reads 70 s
+/// behind, so the sequencer refuses it as too late, which is the measurement: a change
+/// still held would be refused as a duplicate before it was ordered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_never_landed_frees_its_change_once_the_domain_passes_its_maximum() {
+    let (mut client, reader, handle, _server, _apply) = start_losing_answers(70_000_000, false).await;
+    // A first sequence, so that the record is written on a domain p1 has applied on.
+    applied_through(&reader, advance_the_domain(&handle).await as i64).await;
+    let first = client.submit_commands(create_request("lost")).await.unwrap_err();
+    assert_eq!(first.code(), tonic::Code::Unavailable, "{}", first.message());
+    let held = resend_once_settled(&mut client, "lost").await;
+    assert_eq!(held.code(), tonic::Code::AlreadyExists, "{}", held.message());
+
+    let seq = advance_the_domain(&handle).await;
+    applied_through(&reader, seq as i64).await;
+    let again = client.submit_commands(create_request("lost")).await.unwrap_err();
+    assert_eq!(again.code(), tonic::Code::Aborted, "{}", again.message());
+    assert!(again.message().contains("not sequenced in time"), "{}", again.message());
+}
+
+/// The control. The same lost answer, but the request did land: p1's apply loop saw it
+/// sequenced, so however far the domain moves past its `max_record_time` the change stays
+/// refused, because only the request's verdict, which no mediator here gives, could say
+/// what became of it. Its domain time reads 58 s behind, so the request is in time when
+/// ordered and passed two seconds later. One sequence before it, in both tests, puts the
+/// record on a domain p1 has applied on, which settlement needs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_landed_keeps_its_change_however_far_the_domain_moves() {
+    let (mut client, reader, handle, _server, _apply) = start_losing_answers(58_000_000, true).await;
+    applied_through(&reader, advance_the_domain(&handle).await as i64).await;
+    let first = client.submit_commands(create_request("landed")).await.unwrap_err();
+    assert_eq!(first.code(), tonic::Code::Unavailable, "{}", first.message());
+    applied_through(&reader, 1).await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+    let seq = advance_the_domain(&handle).await;
+    applied_through(&reader, seq as i64).await;
+    // Bounded: a change wrongly freed is ordered in time again, and waits for ever on a
+    // verdict no mediator here gives (found by independent review).
+    let held = tokio::time::timeout(std::time::Duration::from_secs(30),
+        resend_once_settled(&mut client, "landed")).await
+        .expect("the resend was ordered: the change was freed");
+    assert_eq!(held.code(), tonic::Code::AlreadyExists, "{}", held.message());
 }

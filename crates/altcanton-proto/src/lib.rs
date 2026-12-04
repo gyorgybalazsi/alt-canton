@@ -26,7 +26,12 @@ pub mod topology_proto {
     tonic::include_proto!("altcanton.topology");
 }
 
+pub mod commitment_proto {
+    tonic::include_proto!("altcanton.commitment");
+}
+
 pub mod codec;
+pub mod commitment;
 pub mod confirmation;
 pub mod order;
 pub mod topology;

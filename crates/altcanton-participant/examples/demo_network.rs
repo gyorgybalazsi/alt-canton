@@ -46,7 +46,6 @@
 
 use altcanton_chain::config::{ChainConfig, Ordering};
 use altcanton_chain::reader::{self, Start};
-use altcanton_chain::relay::MemberView;
 use altcanton_chain::{solana, Delivery, Orderer};
 use altcanton_contract::{create_args, exercise_args};
 use altcanton_model::topology::{Mapping, Op};
@@ -61,14 +60,14 @@ use altcanton_proto::participant::{
     command::Kind, Arguments, Command, CreateCommand, ExerciseCommand, Outcome,
     SubmitCommandsRequest, SubmitCommandsResponse,
 };
-use altcanton_proto::relay_proto::relay_server::RelayServer;
 use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
 use altcanton_proto::transaction as tx;
 use altcanton_proto::{codec, SequencerServer};
 use altcanton_store::{StoreConfig, SurrealStore};
 use altcanton_sync::config::MediatorConfig;
+use altcanton_sync::on_chain::{self, ChainDomainConfig, Running};
 use altcanton_sync::topology::{describe as topology_line, order_remote};
-use altcanton_sync::{RelayService, SequencerHandle, SequencerService, SharedTopology, TopologyAdminService,
+use altcanton_sync::{SequencerHandle, SequencerService, SharedTopology, TopologyAdminService,
     TopologyKey};
 use altcanton_validation::topology::SigningKey;
 use altcanton_view::ParticipantStore;
@@ -80,7 +79,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
 use tokio_stream::wrappers::TcpListenerStream;
 use tokio_stream::Stream;
 use tonic::transport::{Channel, Server};
@@ -211,10 +209,10 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // template's ref with another's values.
     let create_shared = create_args(
         &Shared { owner: alice.into(), watcher: bob.into(), amount: altcanton_contract::Int::new(100) },
-        |module, name, leaves| Command {
+        |module, name, fields| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
             })),
         },
     );
@@ -229,10 +227,10 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
 
     let create_private = create_args(
         &Private { owner: alice.into(), amount: altcanton_contract::Int::new(7) },
-        |module, name, leaves| Command {
+        |module, name, fields| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
             })),
         },
     );
@@ -249,11 +247,11 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // can reject a command aimed at another package's contract. That is issue #40.
     let reveal = exercise_args(
         &Reveal { to: bob.into() },
-        |module, name, choice, leaves| Command {
+        |module, name, choice, fields| Command {
             kind: Some(Kind::Exercise(ExerciseCommand {
                 target: private.clone(),
                 choice: choice.into(),
-                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
+                argument: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
             })),
         },
@@ -273,11 +271,11 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // claim is the same too. `Archive` is the implicit choice `guest!` gives every template, so
     // the template names it rather than a choice type.
     let archive = |target: String| {
-        altcanton_contract::archive_args::<Shared, _>(|module, name, choice, leaves| Command {
+        altcanton_contract::archive_args::<Shared, _>(|module, name, choice, fields| Command {
             kind: Some(Kind::Exercise(ExerciseCommand {
                 target,
                 choice: choice.into(),
-                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
+                argument: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
             })),
         })
@@ -330,10 +328,10 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     let (carol, carol_key) = carol;
     let create_carols = || create_args(
         &Private { owner: carol.0.as_str().into(), amount: altcanton_contract::Int::new(3) },
-        |module, name, leaves| Command {
+        |module, name, fields| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
             })),
         },
     );
@@ -507,12 +505,6 @@ struct Admin {
     member_keys: std::collections::BTreeMap<String, Arc<Keypair>>,
 }
 
-/// A chain domain's genesis: the mediator, admitted under the topology key (T6), which is what
-/// lets every reader attribute the first topology transaction.
-fn chain_genesis(key: [u8; 32]) -> Topology {
-    Topology::genesis_with_members( [(MEDIATOR.to_string(), Some(key))])
-}
-
 /// The chain path's start-up: `start_sequencer`'s counterpart under `--ordering solana`.
 ///
 /// **It generates the four keys it needs and funds each from the faucet**, so the demo commits
@@ -532,16 +524,11 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
     // topology transactions the demo orders through the admin call. The mediator's key is the
     // topology key, as `altcanton-sync`'s own `--keypair` is on the chain.
     let topology_key = mediator_key.pubkey().to_bytes();
-    // K11: the same key signs the mediator's verdicts.
-    let verdict_key = SigningKey::from_bytes(mediator_key.secret_bytes());
     let member_keys = [("alice-node".to_string(), Arc::new(alice_key.insecure_clone())),
         ("bob-node".to_string(), Arc::new(bob_key.insecure_clone()))].into();
-    let topology = SharedTopology::new(chain_genesis(topology_key));
-    let members = MemberView::new(topology.clone());
     let funded = [relay_key, alice_key.pubkey(), bob_key.pubkey(), mediator_key.pubkey()];
 
-    // The relay, on an ephemeral port, following `start_sequencer`'s bind-then-serve pattern
-    // above. It talks to no chain, so it can start before the validator has finalized anything.
+    // The relay's port, bound first so the participants' configurations can name it.
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let relay_uri = format!("http://{}", listener.local_addr()?);
     // One directory per run, so two demos never read each other's batches. The relay writes one
@@ -549,7 +536,6 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
     let batch_dir =
         std::env::temp_dir().join(format!("altcanton-demo-batches-{}", std::process::id()));
     std::fs::create_dir_all(&batch_dir)?;
-    let relay = RelayService::new(relay_keypair.clone(), members.clone(), batch_dir.clone());
 
     // One configuration per node, differing only in the keypair. `ChainConfig` builds both the
     // submitter and the reader, so neither this demo nor either binary names `solana-client` or
@@ -579,54 +565,35 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
     for key in &funded {
         altcanton_chain::testing::fund_at(&rpc, key).await;
     }
-    // Piece 4: the mediator's key alone may release locks, at the synchronizer's default `D`.
-    let created = solana::initialize_if_absent(&rpc, &relay_keypair, &mediator.keypair.pubkey(),
-        altcanton_sync::order_locks::DEFAULT_LOCK_TTL).await?;
+
+    // Issue #199: the counter, the mediator reading the chain, and the relay with the admin call,
+    // started by the same function the synchronizer binary's `--ordering solana` calls, at its
+    // defaults.
+    let domain = ChainDomainConfig {
+        mediator: MEDIATOR.to_string(),
+        domain: DomainId::default_domain(),
+        relay_keypair,
+        batch_dir: batch_dir.clone(),
+        lock_ttl: altcanton_sync::order_locks::DEFAULT_LOCK_TTL,
+        deadline_offset: altcanton_sync::config::DEFAULT_DEADLINE_OFFSET,
+        deadline_backstop_ms: altcanton_sync::config::DEFAULT_DEADLINE_BACKSTOP_MS,
+    };
+    let Running { serving, reading, mediator: mediating } = on_chain::start(&mediator, domain, listener).await?;
+    // Any of the three ending stops the domain, so each says how it ended, an `Ok` included.
+    for (task, what) in [(serving, "the relay server"), (reading, "the chain reader"),
+        (mediating, "the mediator")]
+    {
+        tokio::spawn(async move {
+            match task.await {
+                Ok(Ok(())) => tracing::error!(node = MEDIATOR, "{what} ended"),
+                Ok(Err(e)) => tracing::error!(node = MEDIATOR, error = %e, "{what} failed"),
+                Err(e) => tracing::error!(node = MEDIATOR, error = %e, "{what} panicked"),
+            }
+        });
+    }
     println!("relay:         {relay_uri}");
     println!("batches:       {}", batch_dir.display());
-    println!(
-        "counter:       {} ({})",
-        solana::counter_address(&relay_key),
-        if created { "created by this run" } else { "already on the chain" }
-    );
-
-    // The relay and the admin call on one port, as `altcanton-sync`'s `on_chain` serves them.
-    let admin = TopologyAdminService { orderer: mediator.orderer(MEDIATOR, &members)?,
-        sender: MEDIATOR.to_string(), signer: Arc::new(mediator.keypair.insecure_clone()),
-        domain: DomainId::default_domain(), state: topology.clone() };
-    tokio::spawn(async move {
-        Server::builder()
-            .add_service(RelayServer::new(relay))
-            .add_service(TopologyAdminServer::new(admin))
-            .serve_with_incoming(TcpListenerStream::new(listener))
-            .await
-            .unwrap();
-    });
-
-    // The mediator's own submitter and its own view of the chain, exactly as
-    // `altcanton-sync`'s `on_chain` builds them: from genesis, settling only from the live
-    // head (T9). Started before this returns, so that it is already reading when the first
-    // request is ordered.
-    let orderer = mediator.orderer(MEDIATOR, &members)?;
-    let reading = mediator.reader(MEDIATOR, altcanton_model::DomainId::DEFAULT, &members);
-    let below = reader::live_head(&reading).await?;
-    let stream = reader::read(reading, Start::Genesis).await?;
-    // The depth `altcanton-sync`'s binary gives the same inbox. The pump waits on a full inbox
-    // rather than dropping, which holds the reader rather than losing a sequence.
-    let (tx, inbox) = mpsc::channel(1024);
-    let key = TopologyKey { domain: DomainId::default_domain(), key: topology_key };
-    tokio::spawn(altcanton_sync::pump(stream, tx, Some(altcanton_sync::CatchUp { below,
-        topology: topology.clone(), key: key.clone(), node: MEDIATOR.to_string() })));
-    let cfg = MediatorConfig {
-        mediator: MEDIATOR.to_string(),
-        parties: topology,
-        deadline_offset: 20,
-        deadline_backstop_ms: 30_000,
-        topology_key: Some(key),
-        domain: DomainId::default_domain(),
-        signer: verdict_key,
-    };
-    tokio::spawn(altcanton_sync::mediator::run(orderer, cfg, inbox));
+    println!("counter:       {}", solana::counter_address(&relay_key));
     Ok(Chain { alice, bob, admin: Admin { url: relay_uri, key: topology_key, member_keys } })
 }
 
@@ -719,11 +686,14 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         .collect();
     // Code identity C5: each participant vets the component it runs, named by the hash of the
     // file it loads. A participant creates only under a build it vetted, and every recipient
-    // checks that each informee's host vetted every package a view runs.
+    // checks that each informee's host vetted every package a view runs. The demo vets the
+    // committed fixtures without rebuilding them, so each names a stand-in source;
+    // `altcanton-topology ... vet <participant> <module> <bundle>` vets from a real one.
     for id in &members {
         for (module, path) in components {
             let package = altcanton_model::PackageId::of_bytes(&std::fs::read(path)?);
-            mappings.push((Mapping::VettedPackage { participant: id.clone(), module: module.clone(), package },
+            let source = altcanton_execution::testing::fixture_source(module);
+            mappings.push((Mapping::VettedPackage { participant: id.clone(), module: module.clone(), package, source },
                 keys[id].as_ref()));
         }
     }
@@ -800,7 +770,7 @@ async fn describe(
                 if row.active { "active  " } else { "archived" },
                 row.signatories,
                 row.observers,
-                // `FieldMap` has no `Display`; `Debug` prints the leaves readably.
+                // `FieldMap` has no `Display`; `Debug` prints the fields readably.
                 row.arguments.0,
             ),
             None => println!("  {label:<9} {short}…  not held — {name} never witnessed its creation"),
@@ -926,7 +896,7 @@ async fn main() -> Result<(), BoxError> {
         Ordering::Solana => {
             let chain = start_chain(&rpc_url).await?;
             let genesis = || Topologies::from_genesis([(DomainId::default_domain(),
-                chain_genesis(chain.admin.key))]);
+                on_chain::genesis(MEDIATOR, chain.admin.key))]);
             let (alice_topologies, bob_topologies) = (genesis(), genesis());
             let alice_members = alice_topologies.members(&DomainId::default_domain());
             let bob_members = bob_topologies.members(&DomainId::default_domain());

@@ -1,7 +1,7 @@
 //! `f64` cannot be a payload field.
 //!
-//! `Scalar` has no float variant — `Boolean`, `Num(i64)`, `Text`, and `Timestamp` are the whole
-//! set — so no `impl PayloadScalar for f64` exists, and the ban is enforced by the type system
+//! Daml has no float, so neither does `Value`, and no `impl ToValue for f64` exists: the ban is
+//! enforced by the type system
 //! rather than by an author remembering the "no floats" convention. Before this derive, a float
 //! field lowered to JSON `null` on `f64::NAN` and reached the *defining* package's `precond` as a
 //! decode failure blamed on the wrong package (docs/contract-language.md's "No floats" rule, and

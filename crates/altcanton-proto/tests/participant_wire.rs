@@ -11,7 +11,7 @@ use prost::Message;
 fn entry(key: &str, i: i64) -> tx::FieldEntry {
     tx::FieldEntry {
         key: key.to_string(),
-        value: Some(tx::Value { v: Some(tx::value::V::Int(i)) }),
+        value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Int64(i))),
     }
 }
 
@@ -71,24 +71,75 @@ fn proto_to_args_is_reachable_and_rejects_a_repeated_name() {
     assert!(format!("{err:?}").contains('a'), "{err:?}");
 }
 
-/// The demo builds its requests from the contract types: `exercise_args` hands it
-/// `Vec<Leaf>`, `From` turns that into a `FieldMap`, and this turns that into the
-/// wire. Both halves must be reachable, and they must agree.
+/// The demo builds its requests from the contract types: `exercise_args` hands it a guest
+/// type's fields, `FieldMap::from_guest` turns them into a `FieldMap`, and this turns that
+/// into the wire. Both halves must be reachable, and they must agree.
 #[test]
 fn args_to_proto_is_reachable_and_round_trips_with_its_twin() {
     let entries = vec![entry("a", 1), entry("b", 2)];
     let fm = altcanton_proto::codec::proto_to_args(&entries).unwrap();
-    assert_eq!(altcanton_proto::codec::args_to_proto(&fm), Ok(entries));
+    assert_eq!(altcanton_proto::codec::args_to_proto(&fm), entries);
 }
 
-/// A client's command stays flat, so a kind a `FieldEntry` has no case for is refused,
-/// naming its field, at the top and inside a list.
+/// A client's command carries every kind, nested, through the wire and back: the arena
+/// survives prost's round trip and the codec's two halves agree. A dropped field, such as a
+/// numeric's scale or an optional's child, reddens here, because every value below differs
+/// from what a dropped field would decode to.
 #[test]
-fn args_to_proto_refuses_a_kind_a_flat_entry_lacks() {
-    use altcanton_model::value::Value;
-    use altcanton_proto::codec::{args_to_proto, CodecError};
-    let top = altcanton_model::fm!{"a" => 1i64, "p" => Value::Party("alice".into())};
-    assert_eq!(args_to_proto(&top), Err(CodecError::NotFlat("p".into())));
-    let inner = altcanton_model::fm!{"xs" => vec![Value::Unit]};
-    assert_eq!(args_to_proto(&inner), Err(CodecError::NotFlat("xs".into())));
+fn a_nested_value_of_every_kind_crosses_a_client_command() {
+    use altcanton_model::value::{Numeric, Value};
+    let rec = |pairs: &[(&str, Value)]| {
+        Value::Record(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+    };
+    let fm = altcanton_model::fm!{
+        "u" => Value::Unit, "b" => true, "n" => -7i64,
+        "d" => Value::Numeric(Numeric::new(-(10i128.pow(37)) - 5, 7).unwrap()),
+        "t" => "x", "ts" => Value::Timestamp(1_700_000_000_000_000), "dt" => Value::Date(-2),
+        "p" => Value::Party("alice".into()), "c" => Value::ContractId("00ab".into()),
+        "xs" => Value::List(vec![Value::List(vec![Value::Int64(1)]), Value::List(vec![])]),
+        "o" => Value::Optional(Some(Box::new(Value::Optional(None)))),
+        "o2" => Value::Optional(Some(Box::new(Value::Int64(0)))),
+        "tm" => Value::TextMap([("k".to_string(), Value::Unit)].into()),
+        "gm" => Value::gen_map(vec![(Value::Int64(2), Value::Bool(false)), (Value::Int64(1), Value::Bool(true))]).unwrap(),
+        "r" => rec(&[("inner", Value::Enum("Red".into()))]),
+        "v" => Value::Variant("K".into(), Box::new(Value::Int64(3))),
+    };
+    let args = Arguments { fields: altcanton_proto::codec::args_to_proto(&fm) };
+    let back = Arguments::decode(args.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(altcanton_proto::codec::proto_to_args(&back.fields).unwrap(), fm);
+}
+
+/// A value nested 100 deep crosses a client command. A recursive message would not: prost
+/// refuses a message nested deeper than 100 levels, and each value level costs one or more.
+#[test]
+fn a_value_at_the_depth_limit_crosses_a_client_command() {
+    use altcanton_model::value::{Value, MAX_DEPTH};
+    let mut v = Value::Unit;
+    for _ in 1..MAX_DEPTH { v = Value::Optional(Some(Box::new(v))); }
+    let fm = altcanton_model::fm!{"deep" => v};
+    fm.validate().unwrap();
+    let args = Arguments { fields: altcanton_proto::codec::args_to_proto(&fm) };
+    let back = Arguments::decode(args.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(altcanton_proto::codec::proto_to_args(&back.fields).unwrap(), fm);
+}
+
+/// A malformed arena is refused at decode, naming its field: a node with no kind, a cycle,
+/// and a mantissa that is not an integer.
+#[test]
+fn a_malformed_client_value_is_refused_naming_its_field() {
+    use altcanton_proto::codec::{proto_to_args, CodecError};
+    use tx::value_node::Kind as K;
+    let field = |nodes: Vec<tx::ValueNode>| tx::FieldEntry {
+        key: "f".into(), value: Some(tx::Value { nodes }),
+    };
+    let node = |k: K| tx::ValueNode { kind: Some(k) };
+    for nodes in [
+        vec![tx::ValueNode { kind: None }],
+        vec![node(K::List(tx::ValueChildren { children: vec![0] }))],
+        vec![node(K::Numeric(tx::ValueNumeric { mantissa: "1.5".into(), scale: 1 }))],
+        vec![],
+    ] {
+        let err = proto_to_args(&[field(nodes)]).unwrap_err();
+        assert!(matches!(err, CodecError::BadValue { ref field, .. } if field == "f"), "{err:?}");
+    }
 }

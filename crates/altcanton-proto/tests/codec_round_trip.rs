@@ -12,7 +12,7 @@ fn round_trip_every_scalar_kind_and_consequences() {
         seed: Seed([7u8; 32]),
         submitters: vec![PartyId("alice".into())],
         roots: vec![
-            Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+            Action::Create(Create { salt: altcanton_model::Salt([3; 32]), created_at: 1_764_000_123_456_789, package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("c0".into()),
                 code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(PartyId("alice".into())),
@@ -42,7 +42,7 @@ fn empty_args_round_trip() {
     let t = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+        roots: vec![Action::Create(Create { salt: altcanton_model::Salt([3; 32]), created_at: 1_764_000_123_456_789, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
@@ -93,7 +93,7 @@ fn a_timestamp_stays_a_timestamp_and_does_not_arrive_as_an_int() {
     let t = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+        roots: vec![Action::Create(Create { salt: altcanton_model::Salt([3; 32]), created_at: 1_764_000_123_456_789, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
@@ -118,7 +118,7 @@ fn create_with(arguments: Vec<u8>) -> pb::Transaction {
         seed: vec![0u8; 32],
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
-            kind: Some(pb::action::Kind::Create(pb::Create {
+            kind: Some(pb::action::Kind::Create(pb::Create { salt: vec![0; 32], created_at: 0,
                 package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
@@ -212,7 +212,7 @@ fn a_nested_payload_round_trips_through_the_wire() {
     let t = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+        roots: vec![Action::Create(Create { salt: altcanton_model::Salt([3; 32]), created_at: 1_764_000_123_456_789, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
@@ -236,7 +236,7 @@ fn a_create_with_no_signatory_is_rejected_on_decode() {
         seed: vec![0u8; 32],
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
-            kind: Some(pb::action::Kind::Create(pb::Create {
+            kind: Some(pb::action::Kind::Create(pb::Create { salt: vec![0; 32], created_at: 0,
                 package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: "mod".into(), name: "Iou".into() }),
@@ -311,7 +311,7 @@ fn decode_reads_the_module_from_the_module_field() {
         seed: vec![0u8; 32],
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
-            kind: Some(pb::action::Kind::Create(pb::Create {
+            kind: Some(pb::action::Kind::Create(pb::Create { salt: vec![0; 32], created_at: 0,
                 package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
@@ -332,7 +332,7 @@ fn encode_writes_the_module_to_the_module_field() {
     let t = Transaction {
         seed: Seed::ZERO,
         submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+        roots: vec![Action::Create(Create { salt: altcanton_model::Salt([3; 32]), created_at: 1_764_000_123_456_789, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(PartyId("alice".into())),
@@ -355,7 +355,7 @@ fn a_create_with_no_code_ref_is_rejected_on_decode() {
         seed: vec![0u8; 32],
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
-            kind: Some(pb::action::Kind::Create(pb::Create {
+            kind: Some(pb::action::Kind::Create(pb::Create { salt: vec![0; 32], created_at: 0,
                 package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: None,                 // the fault under test
@@ -383,7 +383,7 @@ fn an_empty_module_and_name_decode_successfully() {
         seed: vec![0u8; 32],
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
-            kind: Some(pb::action::Kind::Create(pb::Create {
+            kind: Some(pb::action::Kind::Create(pb::Create { salt: vec![0; 32], created_at: 0,
                 package: vec![7; 32],
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: String::new(), name: String::new() }),
@@ -406,7 +406,7 @@ fn a_create_with_no_package_is_rejected_on_decode() {
         seed: vec![0u8; 32],
         submitters: vec!["alice".to_string()],
         roots: vec![pb::Action {
-            kind: Some(pb::action::Kind::Create(pb::Create {
+            kind: Some(pb::action::Kind::Create(pb::Create { salt: vec![0; 32], created_at: 0,
                 package: vec![],                // the fault under test
                 contract_id: "c0".into(),
                 code_ref: Some(pb::CodeRef { module: "m".into(), name: "T".into() }),
@@ -421,4 +421,26 @@ fn a_create_with_no_package_is_rejected_on_decode() {
         matches!(err, CodecError::BadLength { field: "Create.package", len: 0 }),
         "expected BadLength(Create.package, 0), got {err:?}"
     );
+}
+
+/// The ledger time design, L3 and L4: a create's salt is exactly 32 bytes, so a dropped
+/// one is refused rather than read as some salt, and a creation time no store can hold
+/// is refused as a ledger time is.
+#[test]
+fn a_create_with_a_bad_salt_or_an_unstorable_creation_time_is_rejected_on_decode() {
+    let with = |salt: Vec<u8>, created_at: i64| {
+        let mut p = create_with(vec![0, 0, 0, 0]);
+        let Some(pb::action::Kind::Create(c)) = &mut p.roots[0].kind else { unreachable!() };
+        c.salt = salt;
+        c.created_at = created_at;
+        altcanton_proto::codec::decode(&p)
+    };
+    assert!(with(vec![3; 32], 1_764_000_123_456_789).is_ok());
+    for len in [0, 31, 33] {
+        assert_eq!(with(vec![3; len], 0).unwrap_err(), CodecError::BadLength { field: "Create.salt", len });
+    }
+    for t in [i64::MIN, i64::MAX] {
+        assert_eq!(with(vec![3; 32], t).unwrap_err(),
+            CodecError::UnstorableLedgerTime { field: "Create.created_at", micros: t });
+    }
 }

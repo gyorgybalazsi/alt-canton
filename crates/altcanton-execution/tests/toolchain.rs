@@ -13,7 +13,7 @@ struct S;
 impl ledger::Host for S {
     async fn create(&mut self, _a: ledger::Payload) -> wasmtime::Result<String> { Err(wasmtime::Error::msg("no")) }
     async fn fetch(&mut self, _c: String) -> wasmtime::Result<Result<ledger::Payload, String>> { Err(wasmtime::Error::msg("no")) }
-    async fn exercise(&mut self, _c: String, _ch: String, _a: ledger::Payload) -> wasmtime::Result<Result<Vec<ledger::Leaf>, String>> { Err(wasmtime::Error::msg("no")) }
+    async fn exercise(&mut self, _c: String, _ch: String, _a: ledger::Payload) -> wasmtime::Result<Result<ledger::Value, String>> { Err(wasmtime::Error::msg("no")) }
     async fn log(&mut self, _m: String) -> wasmtime::Result<()> { Ok(()) }
     async fn abort(&mut self, m: String) -> wasmtime::Result<()> { Err(wasmtime::Error::msg(m)) }
     async fn ledger_time(&mut self) -> wasmtime::Result<i64> { Err(wasmtime::Error::msg("no")) }
@@ -46,10 +46,11 @@ async fn run() {
     let ca = ledger::Payload {
         code: counter.clone(),
         choice: None,
-        leaves: vec![
-            ledger::Leaf { path: "owner".into(), val: ledger::Scalar::Text("alice".into()) },
-            ledger::Leaf { path: "count".into(), val: ledger::Scalar::Num(0) },
-        ],
+        args: ledger::Value { nodes: vec![
+            ledger::Node::Record(vec![("count".into(), 1), ("owner".into(), 2)]),
+            ledger::Node::Int64(0),
+            ledger::Node::Party("alice".into()),
+        ] },
     };
     assert_eq!(bindings.call_signatories(&mut store, &counter, &ca).await.unwrap(), Ok(vec!["alice".to_string()]));
 }

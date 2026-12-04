@@ -15,14 +15,14 @@ use std::sync::Arc;
 
 fn reader() -> InMemoryContracts {
     let mut r = InMemoryContracts::new();
-    r.insert(fixture_package("iou"), "i0", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 5i64},
+    r.insert(fixture_package("iou"), "i0", CodeRef::new("iou", "Iou"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "amount" => 5i64},
              &["alice"], &[]);
-    r.insert(fixture_package("iou"), "i1", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 999i64},
+    r.insert(fixture_package("iou"), "i1", CodeRef::new("iou", "Iou"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "amount" => 999i64},
              &["alice"], &[]);
     // A Token, not an Iou. Its payload carries `owner` and `amount` too, so it decodes
     // cleanly as an `Iou` if nothing checks the identity.
     r.insert(fixture_package("token"), "t0", CodeRef::new("token", "Token"),
-             fm!{"issuer" => "acme", "owner" => "alice", "amount" => 999i64}, &["acme"], &["alice"]);
+             fm!{"issuer" => altcanton_model::Value::Party("acme".into()), "owner" => altcanton_model::Value::Party("alice".into()), "amount" => 999i64}, &["acme"], &["alice"]);
     r
 }
 
@@ -35,7 +35,7 @@ async fn fetch_from(target: &str) -> Result<altcanton_model::transaction::Transa
         target: "i0".into(),
         code_ref: Some(CodeRef::new("iou", "Iou")),
         choice: "FetchAndFlag".into(),
-        arg: fm!{"other" => target},
+        arg: fm!{"other" => altcanton_model::Value::ContractId(target.into())},
     }]).await
 }
 

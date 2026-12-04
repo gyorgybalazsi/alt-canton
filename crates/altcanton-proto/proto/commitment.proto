@@ -1,0 +1,18 @@
+syntax = "proto3";
+package altcanton.commitment;
+
+// The ACS commitments design, section 4. One participant's signed digest of
+// the active contracts it shares with one counter-participant on one domain,
+// over the record-time period (from_exclusive, to_inclusive], in microseconds
+// since the Unix epoch.
+//
+// **kind is always "acs-commitment", and it is what keeps this from decoding as
+// any other payload**, for the reason SettlementNotice.kind gives: a
+// ViewEnvelope's and a Verdict's field 1 is a 32-byte root hash, and every other
+// payload's is a kind the decoder compares.
+//
+// digest is 32 bytes and signature 64, so a dropped one fails to decode.
+message AcsCommitment { string kind = 1; string domain = 2; string sender = 3;
+                        string counter_participant = 4;
+                        int64 from_exclusive = 5; int64 to_inclusive = 6;
+                        bytes digest = 7; bytes signature = 8; }

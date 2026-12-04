@@ -7,36 +7,50 @@ interface ledger {
     name: string,
   }
 
-  /// A scalar that may sit inside a list. WIT forbids recursive types, so a list
-  /// element cannot be a `scalar`; this variant holds the non-list cases.
-  variant scalar-leaf {
+  /// A fixed-point decimal, `mantissa × 10^-scale`. WIT has no 128-bit integer, so the
+  /// mantissa crosses as two halves: `hi` is its upper 64 bits, signed, and `lo` its lower 64.
+  record numeric {
+    hi: s64,
+    lo: u64,
+    scale: u8,
+  }
+
+  /// One node of a value. WIT has no recursive types, so a value is a list of nodes and a
+  /// compound node names its children by index into that list (the nested payload values
+  /// design, V5). The host refuses a child that is not after its parent, a node named twice
+  /// or never, and a value nested deeper than 100.
+  variant node {
+    unit,
     boolean(bool),
-    num(s64),
+    int64(s64),
+    numeric(numeric),
     text(string),
+    /// Microseconds since the Unix epoch, UTC.
     timestamp(s64),
+    /// Days since the Unix epoch.
+    date(s32),
+    party(string),
+    contract-id(string),
+    %list(list<u32>),
+    optional(option<u32>),
+    text-map(list<tuple<string, u32>>),
+    gen-map(list<tuple<u32, u32>>),
+    %record(list<tuple<string, u32>>),
+    %variant(tuple<string, u32>),
+    %enum(string),
   }
 
-  /// A payload leaf's value.
-  variant scalar {
-    boolean(bool),
-    num(s64),
-    text(string),
-    items(list<scalar-leaf>),
-    timestamp(s64),
+  /// A value: its nodes, the root at index 0.
+  record value {
+    nodes: list<node>,
   }
 
-  /// One leaf of a flat payload. `path` is a single field name and carries no dot.
-  record leaf {
-    path: string,
-    val: scalar,
-  }
-
-  /// A payload, naming the type it was built from. A choice payload carries its
-  /// template's code ref and sets `choice`.
+  /// A payload, naming the type it was built from. A choice payload carries its template's
+  /// code ref and sets `choice`. `args`' root is a record, whose fields are the payload's.
   record payload {
     code: code-ref,
     choice: option<string>,
-    leaves: list<leaf>,
+    args: value,
   }
 
   // `create` takes no separate code ref: it is an import, so the payload is the only
@@ -45,7 +59,7 @@ interface ledger {
   // ref independently of the payload and the two can genuinely disagree.
   create: func(args: payload) -> string;
   fetch: func(cid: string) -> result<payload, string>;
-  exercise: func(cid: string, choice: string, arg: payload) -> result<list<leaf>, string>;
+  exercise: func(cid: string, choice: string, arg: payload) -> result<value, string>;
   log: func(msg: string);
   /// Ends the transaction with `msg` as its reason. A guest's panic handler calls it, so a
   /// `panic!` or an overflow reaches the host as a reason rather than a bare `unreachable`.
@@ -65,15 +79,18 @@ interface ledger {
 
 world contract {
   // `use` brings in the type; `import` is still what gives a guest the functions.
-  use ledger.{code-ref, payload, leaf};
+  use ledger.{code-ref, payload, value};
   import ledger;
-  export exercise-choice: func(code: code-ref, contract-arg: payload, choice: string, choice-arg: payload) -> result<list<leaf>, string>;
+  export exercise-choice: func(code: code-ref, contract-arg: payload, choice: string, choice-arg: payload) -> result<value, string>;
   export signatories: func(code: code-ref, contract-arg: payload) -> result<list<string>, string>;
   export observers: func(code: code-ref, contract-arg: payload) -> result<list<string>, string>;
   export controllers: func(code: code-ref, contract-arg: payload, choice: string, choice-arg: payload) -> result<list<string>, string>;
   export choice-observers: func(code: code-ref, contract-arg: payload, choice: string, choice-arg: payload) -> result<list<string>, string>;
   export consuming: func(code: code-ref, choice: string) -> result<bool, string>;
   export precond: func(code: code-ref, contract-arg: payload) -> result<_, string>;
+  /// The template's agreement text for this contract, or `none` when the template declares
+  /// no agreement. A pure function of the contract argument, like `precond`.
+  export agreement: func(code: code-ref, contract-arg: payload) -> result<option<string>, string>;
   // The module this component serves, from its `module!` declaration. The host reads
   // it at load, so a component listed under another module's name is refused there.
   export module: func() -> string;

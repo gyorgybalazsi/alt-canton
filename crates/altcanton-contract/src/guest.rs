@@ -1,11 +1,11 @@
 //! Generates a guest's WIT exports from its `Template` and `Choice` types.
 //!
-//! A guest must answer seven exported functions, each of which receives a code ref and has to
-//! recover the Rust type it names. Writing that by hand means writing the same name up to seven
+//! A guest must answer eight exported functions, each of which receives a code ref and has to
+//! recover the Rust type it names. Writing that by hand means writing the same name up to eight
 //! times, and an omission used to be silent in five of the seven. See
 //! `docs/superpowers/specs/2026-08-20-altcanton-guest-dispatch-codegen-design.md` §2.
 //!
-//! All seven now carry an error channel, so a derived table reports the key it does not know. A
+//! All eight carry an error channel, so a derived table reports the key it does not know. A
 //! hand-written table can still answer emptily, because its author chooses what each fall-through
 //! returns. `adversarial-guests/probes` does exactly that, on purpose.
 
@@ -122,71 +122,77 @@ macro_rules! payload_bridge {
         #[allow(dead_code)]
         mod __altcanton_bridge {
             use crate::bindings::alt::contract::ledger as w;
+            use $crate::arena::Node as N;
+            use $crate::__private::{String, Vec};
 
-            pub fn scalar_leaf_out(s: &$crate::ScalarLeaf) -> w::ScalarLeaf {
-                match s {
-                    $crate::ScalarLeaf::Boolean(b) => w::ScalarLeaf::Boolean(*b),
-                    $crate::ScalarLeaf::Num(n) => w::ScalarLeaf::Num(*n),
-                    $crate::ScalarLeaf::Text(t) => w::ScalarLeaf::Text(t.clone()),
-                    $crate::ScalarLeaf::Timestamp(t) => w::ScalarLeaf::Timestamp(*t),
-                }
-            }
-            pub fn scalar_leaf_in(s: w::ScalarLeaf) -> $crate::ScalarLeaf {
-                match s {
-                    w::ScalarLeaf::Boolean(b) => $crate::ScalarLeaf::Boolean(b),
-                    w::ScalarLeaf::Num(n) => $crate::ScalarLeaf::Num(n),
-                    w::ScalarLeaf::Text(t) => $crate::ScalarLeaf::Text(t),
-                    w::ScalarLeaf::Timestamp(t) => $crate::ScalarLeaf::Timestamp(t),
-                }
-            }
-            pub fn scalar_out(s: &$crate::Scalar) -> w::Scalar {
-                match s {
-                    $crate::Scalar::Boolean(b) => w::Scalar::Boolean(*b),
-                    $crate::Scalar::Num(n) => w::Scalar::Num(*n),
-                    $crate::Scalar::Text(t) => w::Scalar::Text(t.clone()),
-                    $crate::Scalar::Items(xs) => {
-                        w::Scalar::Items(xs.iter().map(scalar_leaf_out).collect())
+            fn node_out(n: N) -> w::Node {
+                match n {
+                    N::Unit => w::Node::Unit,
+                    N::Bool(b) => w::Node::Boolean(b),
+                    N::Int64(x) => w::Node::Int64(x),
+                    N::Numeric { mantissa, scale } => {
+                        let (hi, lo) = $crate::arena::split_mantissa(mantissa);
+                        w::Node::Numeric(w::Numeric { hi, lo, scale })
                     }
-                    $crate::Scalar::Timestamp(t) => w::Scalar::Timestamp(*t),
+                    N::Text(t) => w::Node::Text(t),
+                    N::Timestamp(t) => w::Node::Timestamp(t),
+                    N::Date(d) => w::Node::Date(d),
+                    N::Party(p) => w::Node::Party(p),
+                    N::ContractId(c) => w::Node::ContractId(c),
+                    N::List(cs) => w::Node::List(cs),
+                    N::Optional(c) => w::Node::Optional(c),
+                    N::TextMap(es) => w::Node::TextMap(es),
+                    N::GenMap(es) => w::Node::GenMap(es),
+                    N::Record(es) => w::Node::Record(es),
+                    N::Variant(c, x) => w::Node::Variant((c, x)),
+                    N::Enum(c) => w::Node::Enum(c),
                 }
             }
-            pub fn scalar_in(s: w::Scalar) -> $crate::Scalar {
-                match s {
-                    w::Scalar::Boolean(b) => $crate::Scalar::Boolean(b),
-                    w::Scalar::Num(n) => $crate::Scalar::Num(n),
-                    w::Scalar::Text(t) => $crate::Scalar::Text(t),
-                    w::Scalar::Items(xs) => {
-                        $crate::Scalar::Items(xs.into_iter().map(scalar_leaf_in).collect())
-                    }
-                    w::Scalar::Timestamp(t) => $crate::Scalar::Timestamp(t),
+            fn node_in(n: w::Node) -> N {
+                match n {
+                    w::Node::Unit => N::Unit,
+                    w::Node::Boolean(b) => N::Bool(b),
+                    w::Node::Int64(x) => N::Int64(x),
+                    w::Node::Numeric(n) => N::Numeric {
+                        mantissa: $crate::arena::join_mantissa(n.hi, n.lo), scale: n.scale,
+                    },
+                    w::Node::Text(t) => N::Text(t),
+                    w::Node::Timestamp(t) => N::Timestamp(t),
+                    w::Node::Date(d) => N::Date(d),
+                    w::Node::Party(p) => N::Party(p),
+                    w::Node::ContractId(c) => N::ContractId(c),
+                    w::Node::List(cs) => N::List(cs),
+                    w::Node::Optional(c) => N::Optional(c),
+                    w::Node::TextMap(es) => N::TextMap(es),
+                    w::Node::GenMap(es) => N::GenMap(es),
+                    w::Node::Record(es) => N::Record(es),
+                    w::Node::Variant((c, x)) => N::Variant(c, x),
+                    w::Node::Enum(c) => N::Enum(c),
                 }
             }
-            pub fn leaf_out(l: &$crate::Leaf) -> w::Leaf {
-                w::Leaf { path: l.path.clone(), val: scalar_out(&l.val) }
+            pub fn value_out(v: &$crate::Value) -> w::Value {
+                w::Value { nodes: $crate::arena::to_arena(v).into_iter().map(node_out).collect() }
             }
-            pub fn leaf_in(l: w::Leaf) -> $crate::Leaf {
-                $crate::Leaf { path: l.path, val: scalar_in(l.val) }
-            }
-            pub fn leaves_out(v: $crate::__private::Vec<$crate::Leaf>) -> $crate::__private::Vec<w::Leaf> {
-                v.iter().map(leaf_out).collect()
-            }
-            pub fn leaves_in(v: $crate::__private::Vec<w::Leaf>) -> $crate::__private::Vec<$crate::Leaf> {
-                v.into_iter().map(leaf_in).collect()
+            pub fn value_in(v: w::Value) -> ::core::result::Result<$crate::Value, String> {
+                $crate::arena::from_arena(v.nodes.into_iter().map(node_in).collect())
             }
             pub fn payload_out(p: &$crate::Payload) -> w::Payload {
                 w::Payload {
                     code: w::CodeRef { module: p.module.clone(), name: p.name.clone() },
                     choice: p.choice.clone(),
-                    leaves: p.leaves.iter().map(leaf_out).collect(),
+                    args: w::Value {
+                        nodes: $crate::arena::fields_to_arena(&p.fields).into_iter().map(node_out).collect(),
+                    },
                 }
             }
-            pub fn payload_in(p: w::Payload) -> $crate::Payload {
-                $crate::Payload {
+            pub fn payload_in(p: w::Payload) -> ::core::result::Result<$crate::Payload, String> {
+                let nodes: Vec<N> = p.args.nodes.into_iter().map(node_in).collect();
+                ::core::result::Result::Ok($crate::Payload {
                     module: p.code.module,
                     name: p.code.name,
                     choice: p.choice,
-                    leaves: p.leaves.into_iter().map(leaf_in).collect(),
-                }
+                    fields: $crate::arena::fields_from_arena(nodes)?,
+                })
             }
         }
     };
@@ -194,7 +200,7 @@ macro_rules! payload_bridge {
 
 /// Generates a guest's `HostLedger`, its `impl Guest` dispatch, and its `export!` call.
 ///
-/// The four per-choice exports iterate `choices`; the three per-template exports iterate
+/// The four per-choice exports iterate `choices`; the four per-template exports iterate
 /// `templates`. Five guards keep the two lists honest: every listed template belongs to the package
 /// this crate's `module!` declares, every listed choice's template has a row in `templates:`, no two
 /// templates share a dispatch key, no two choices share one, and every listed choice's template is
@@ -397,14 +403,14 @@ macro_rules! guest {
             }
             fn fetch(&self, cid: &str) -> ::core::result::Result<$crate::Payload, $crate::__private::String> {
                 crate::bindings::alt::contract::ledger::fetch(cid)
-                    .map(__altcanton_bridge::payload_in)
+                    .and_then(__altcanton_bridge::payload_in)
             }
             fn exercise(&self, cid: &str, choice: &str, arg: &$crate::Payload)
-                -> ::core::result::Result<$crate::__private::Vec<$crate::Leaf>, $crate::__private::String>
+                -> ::core::result::Result<$crate::Value, $crate::__private::String>
             {
                 crate::bindings::alt::contract::ledger::exercise(
                     cid, choice, &__altcanton_bridge::payload_out(arg),
-                ).map(__altcanton_bridge::leaves_in)
+                ).and_then(__altcanton_bridge::value_in)
             }
             fn log(&self, msg: &str) {
                 crate::bindings::alt::contract::ledger::log(msg)
@@ -421,59 +427,59 @@ macro_rules! guest {
         impl crate::bindings::Guest for Component {
             fn exercise_choice(code: crate::bindings::CodeRef, ca: crate::bindings::Payload,
                 c: $crate::__private::String, a: crate::bindings::Payload)
-                -> ::core::result::Result<$crate::__private::Vec<crate::bindings::Leaf>, $crate::__private::String>
+                -> ::core::result::Result<crate::bindings::Value, $crate::__private::String>
             {
-                let ca = __altcanton_bridge::payload_in(ca);
-                let a = __altcanton_bridge::payload_in(a);
+                let ca = __altcanton_bridge::payload_in(ca)?;
+                let a = __altcanton_bridge::payload_in(a)?;
                 match (code.module.as_str(), code.name.as_str(), c.as_str()) {
                     $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
                        <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
                        <$ch as $crate::Choice>::NAME)
-                        => $crate::run_choice::<$ch>(&HostLedger, &ca, &a)
-                               .map(__altcanton_bridge::leaves_out),)*
+                        => $crate::run_choice::<$ch>(&HostLedger, ca, a)
+                               .map(|v| __altcanton_bridge::value_out(&v)),)*
                     // The implicit Archive choice every listed template has (guard 5).
                     (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME, $crate::ARCHIVE)
-                        => $crate::run_archive::<$first>(&ca, &a).map(__altcanton_bridge::leaves_out),
+                        => $crate::run_archive::<$first>(ca, a).map(|v| __altcanton_bridge::value_out(&v)),
                     $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME, $crate::ARCHIVE)
-                        => $crate::run_archive::<$tpl>(&ca, &a).map(__altcanton_bridge::leaves_out),)*
+                        => $crate::run_archive::<$tpl>(ca, a).map(|v| __altcanton_bridge::value_out(&v)),)*
                     _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
             fn controllers(code: crate::bindings::CodeRef, ca: crate::bindings::Payload,
                 c: $crate::__private::String, a: crate::bindings::Payload) -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
             {
-                let ca = __altcanton_bridge::payload_in(ca);
-                let a = __altcanton_bridge::payload_in(a);
+                let ca = __altcanton_bridge::payload_in(ca)?;
+                let a = __altcanton_bridge::payload_in(a)?;
                 match (code.module.as_str(), code.name.as_str(), c.as_str()) {
                     $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
                        <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
                        <$ch as $crate::Choice>::NAME)
-                        => $crate::choice_controllers::<$ch>(&ca, &a)
+                        => $crate::choice_controllers::<$ch>(ca, a)
                                .map($crate::party_strings),)*
                     // The implicit Archive choice every listed template has (guard 5).
                     (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME, $crate::ARCHIVE)
-                        => $crate::archive_controllers::<$first>(&ca, &a).map($crate::party_strings),
+                        => $crate::archive_controllers::<$first>(ca, a).map($crate::party_strings),
                     $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME, $crate::ARCHIVE)
-                        => $crate::archive_controllers::<$tpl>(&ca, &a).map($crate::party_strings),)*
+                        => $crate::archive_controllers::<$tpl>(ca, a).map($crate::party_strings),)*
                     _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
             fn choice_observers(code: crate::bindings::CodeRef, ca: crate::bindings::Payload,
                 c: $crate::__private::String, a: crate::bindings::Payload) -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
             {
-                let ca = __altcanton_bridge::payload_in(ca);
-                let a = __altcanton_bridge::payload_in(a);
+                let ca = __altcanton_bridge::payload_in(ca)?;
+                let a = __altcanton_bridge::payload_in(a)?;
                 match (code.module.as_str(), code.name.as_str(), c.as_str()) {
                     $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
                        <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
                        <$ch as $crate::Choice>::NAME)
-                        => $crate::choice_observers_of::<$ch>(&ca, &a)
+                        => $crate::choice_observers_of::<$ch>(ca, a)
                                .map($crate::party_strings),)*
                     // The implicit Archive choice every listed template has (guard 5).
                     (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME, $crate::ARCHIVE)
-                        => $crate::archive_choice_observers::<$first>(&ca, &a).map($crate::party_strings),
+                        => $crate::archive_choice_observers::<$first>(ca, a).map($crate::party_strings),
                     $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME, $crate::ARCHIVE)
-                        => $crate::archive_choice_observers::<$tpl>(&ca, &a).map($crate::party_strings),)*
+                        => $crate::archive_choice_observers::<$tpl>(ca, a).map($crate::party_strings),)*
                     _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
@@ -500,36 +506,48 @@ macro_rules! guest {
             fn signatories(code: crate::bindings::CodeRef, ca: crate::bindings::Payload)
                 -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
             {
-                let ca = __altcanton_bridge::payload_in(ca);
+                let ca = __altcanton_bridge::payload_in(ca)?;
                 match (code.module.as_str(), code.name.as_str()) {
                     (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME)
-                        => $crate::tpl_signatories::<$first>(&ca).map($crate::party_strings),
+                        => $crate::tpl_signatories::<$first>(ca).map($crate::party_strings),
                     $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
-                        => $crate::tpl_signatories::<$tpl>(&ca).map($crate::party_strings),)*
+                        => $crate::tpl_signatories::<$tpl>(ca).map($crate::party_strings),)*
                     _ => ::core::result::Result::Err($crate::__private::ToString::to_string("unknown template")),
                 }
             }
             fn observers(code: crate::bindings::CodeRef, ca: crate::bindings::Payload)
                 -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
             {
-                let ca = __altcanton_bridge::payload_in(ca);
+                let ca = __altcanton_bridge::payload_in(ca)?;
                 match (code.module.as_str(), code.name.as_str()) {
                     (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME)
-                        => $crate::tpl_observers::<$first>(&ca).map($crate::party_strings),
+                        => $crate::tpl_observers::<$first>(ca).map($crate::party_strings),
                     $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
-                        => $crate::tpl_observers::<$tpl>(&ca).map($crate::party_strings),)*
+                        => $crate::tpl_observers::<$tpl>(ca).map($crate::party_strings),)*
                     _ => ::core::result::Result::Err($crate::__private::ToString::to_string("unknown template")),
                 }
             }
             fn precond(code: crate::bindings::CodeRef, ca: crate::bindings::Payload)
                 -> ::core::result::Result<(), $crate::__private::String>
             {
-                let ca = __altcanton_bridge::payload_in(ca);
+                let ca = __altcanton_bridge::payload_in(ca)?;
                 match (code.module.as_str(), code.name.as_str()) {
                     (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME)
-                        => $crate::tpl_precond::<$first>(&ca),
+                        => $crate::tpl_precond::<$first>(ca),
                     $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
-                        => $crate::tpl_precond::<$tpl>(&ca),)*
+                        => $crate::tpl_precond::<$tpl>(ca),)*
+                    _ => ::core::result::Result::Err($crate::__private::ToString::to_string("unknown template")),
+                }
+            }
+            fn agreement(code: crate::bindings::CodeRef, ca: crate::bindings::Payload)
+                -> ::core::result::Result<::core::option::Option<$crate::__private::String>, $crate::__private::String>
+            {
+                let ca = __altcanton_bridge::payload_in(ca)?;
+                match (code.module.as_str(), code.name.as_str()) {
+                    (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME)
+                        => $crate::tpl_agreement::<$first>(ca),
+                    $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
+                        => $crate::tpl_agreement::<$tpl>(ca),)*
                     _ => ::core::result::Result::Err($crate::__private::ToString::to_string("unknown template")),
                 }
             }
@@ -543,7 +561,9 @@ macro_rules! guest {
 mod tests {
 
     use crate::bindings::Guest as _;
-    use crate::{Choice, ContractId, Ledger, Leaf, Party, PartyId, Payload, Template};
+    use crate::{Choice, ContractId, Ledger, Party, PartyId, Payload, Template, Value};
+    use crate::bindings::alt::contract::ledger::Node as W;
+    use alloc::collections::BTreeMap;
 
     fn party(s: &str) -> PartyId { PartyId(s.to_string()) }
 
@@ -555,6 +575,9 @@ mod tests {
         fn observers(&self) -> Vec<Party> { vec![party("watcher")] }
         fn precond(&self) -> Result<(), String> {
             if self.count < 0 { Err("count must be >= 0".into()) } else { Ok(()) }
+        }
+        fn agreement(&self) -> Option<String> {
+            Some(format!("{} keeps count {}", self.owner.0, self.count))
         }
     }
 
@@ -578,8 +601,8 @@ mod tests {
         fn exercise(self, _l: &dyn Ledger, _t: Counter) -> Result<(), String> { Ok(()) }
     }
 
-    /// Carries a field, so a choice argument missing its leaf has somewhere to fail.
-    /// `Bump` is a unit struct and decodes from anything, so it cannot cover that path.
+    /// Carries a field, so a choice argument missing its field has somewhere to fail.
+    /// `Bump` is a unit struct and has no field to miss, so it cannot cover that path.
     #[derive(crate::Payload)]
     pub struct Rename { pub to: PartyId }
     #[crate::choice]
@@ -639,11 +662,13 @@ mod tests {
         crate::bindings::CodeRef { module: "other".into(), name: name.into() }
     }
 
-    fn archive_arg(leaves: Vec<Leaf>) -> crate::bindings::Payload { archive_arg_of::<Counter>(leaves) }
-    fn archive_arg_of<T: Template>(leaves: Vec<Leaf>) -> crate::bindings::Payload {
+    fn archive_arg(fields: BTreeMap<String, Value>) -> crate::bindings::Payload { archive_arg_of::<Counter>(fields) }
+    fn archive_arg_of<T: Template>(fields: BTreeMap<String, Value>) -> crate::bindings::Payload {
         wit(&crate::archive_args::<T, _>(|module, name, choice, _| Payload {
-            module: module.into(), name: name.into(), choice: Some(choice.into()), leaves }))
+            module: module.into(), name: name.into(), choice: Some(choice.into()), fields }))
     }
+    /// Whether a result crossed as the unit value: one node, `unit`.
+    fn is_unit(v: &crate::bindings::Value) -> bool { matches!(v.nodes.as_slice(), [W::Unit]) }
 
     /// Every listed template answers for `Archive` without declaring it: consuming, controlled
     /// by its signatories, with no choice observers and an empty result, as Daml's compiler
@@ -653,11 +678,11 @@ mod tests {
         assert_eq!(Component::consuming(demo("Counter"), crate::ARCHIVE.into()), Ok(true));
         assert_eq!(Component::consuming(demo("Ping"), crate::ARCHIVE.into()), Ok(true));
         assert_eq!(Component::controllers(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
-            archive_arg(vec![])), Ok(vec!["alice".to_string()]));
+            archive_arg(BTreeMap::new())), Ok(vec!["alice".to_string()]));
         assert_eq!(Component::choice_observers(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
-            archive_arg(vec![])), Ok(vec![]));
+            archive_arg(BTreeMap::new())), Ok(vec![]));
         assert_eq!(Component::exercise_choice(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
-            archive_arg(vec![])).map(|leaves| leaves.is_empty()), Ok(true));
+            archive_arg(BTreeMap::new())).map(|v| is_unit(&v)), Ok(true));
     }
 
     /// The same through a template listed after the first, which the macro reaches through
@@ -666,29 +691,29 @@ mod tests {
     #[test]
     fn a_template_listed_after_the_first_has_the_same_archive_choice() {
         let ping = || wit(&crate::payload_of(&Ping { owner: party("carol") }));
-        let arg = || archive_arg_of::<Ping>(vec![]);
+        let arg = || archive_arg_of::<Ping>(BTreeMap::new());
         assert_eq!(Component::controllers(demo("Ping"), ping(), crate::ARCHIVE.into(), arg()),
             Ok(vec!["carol".to_string()]));
         assert_eq!(Component::choice_observers(demo("Ping"), ping(), crate::ARCHIVE.into(), arg()),
             Ok(vec![]));
         assert_eq!(Component::exercise_choice(demo("Ping"), ping(), crate::ARCHIVE.into(), arg())
-            .map(|leaves| leaves.is_empty()), Ok(true));
+            .map(|v| is_unit(&v)), Ok(true));
         // A `Counter`'s arguments do not decode as a `Ping`, so each export decodes its own.
         assert!(Component::controllers(demo("Ping"), counter_args(), crate::ARCHIVE.into(), arg()).is_err());
     }
 
-    /// `Archive` takes no argument, so a leaf is refused as an unknown field would be.
+    /// `Archive` takes no argument, so a field is refused as an unknown field would be.
     #[test]
     fn the_implicit_archive_choice_refuses_an_argument() {
-        let leaf = Leaf { path: "extra".into(), val: crate::Scalar::Num(1) };
+        let leaf = BTreeMap::from([("extra".to_string(), Value::Int64(1))]);
         let r = Component::exercise_choice(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
-            archive_arg(vec![leaf.clone()]));
+            archive_arg(leaf.clone()));
         assert!(matches!(r, Err(ref m) if m.contains("extra")), "{r:?}");
         let r = Component::controllers(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
-            archive_arg(vec![leaf.clone()]));
+            archive_arg(leaf.clone()));
         assert!(matches!(r, Err(ref m) if m.contains("extra")), "{r:?}");
         let r = Component::choice_observers(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
-            archive_arg(vec![leaf]));
+            archive_arg(leaf));
         assert!(matches!(r, Err(ref m) if m.contains("extra")), "{r:?}");
     }
 
@@ -697,9 +722,9 @@ mod tests {
     #[test]
     fn every_archive_export_decodes_the_contract_argument() {
         let ping = || wit(&crate::payload_of(&Ping { owner: party("carol") }));
-        let r = Component::choice_observers(demo("Counter"), ping(), crate::ARCHIVE.into(), archive_arg(vec![]));
+        let r = Component::choice_observers(demo("Counter"), ping(), crate::ARCHIVE.into(), archive_arg(BTreeMap::new()));
         assert!(r.is_err(), "{r:?}");
-        let r = Component::exercise_choice(demo("Counter"), ping(), crate::ARCHIVE.into(), archive_arg(vec![]));
+        let r = Component::exercise_choice(demo("Counter"), ping(), crate::ARCHIVE.into(), archive_arg(BTreeMap::new()));
         assert!(r.is_err(), "{r:?}");
     }
 
@@ -720,47 +745,51 @@ mod tests {
             Component::choice_observers(demo("Counter"), counter_args(), "Bump".into(), bump_arg()),
             Ok(vec!["peer".to_string()])
         );
-        // `Bump::Result` is `()`, which emits no leaf. A choice that returns something
-        // is covered by `a_choice_result_crosses_as_a_leaf` below.
+        // `Bump::Result` is `()`, which crosses as the unit value. A choice that returns
+        // something is covered by `a_choice_result_crosses_as_one_value` below.
         let out = Component::exercise_choice(demo("Counter"), counter_args(), "Bump".into(), bump_arg());
-        assert!(matches!(out.as_deref(), Ok([])), "got: {out:?}");
+        assert!(out.as_ref().is_ok_and(is_unit), "got: {out:?}");
     }
 
-    /// The result path, which used to be a byte channel. A `ContractId` result becomes
-    /// exactly one leaf named `result`, and it crosses the bridge as a WIT leaf.
+    /// The result path. A `ContractId` result is one value of the contract id kind, and it
+    /// crosses the bridge as a one-node arena.
     #[test]
-    fn a_choice_result_crosses_as_a_leaf() {
+    fn a_choice_result_crosses_as_one_value() {
         let arg = wit(&crate::choice_payload(&Rename { to: party("bob") }));
         let out = Component::exercise_choice(demo("Counter"), counter_args(), "Rename".into(), arg)
             .unwrap();
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].path, crate::RESULT_LEAF);
-        assert!(matches!(&out[0].val,
-            crate::bindings::alt::contract::ledger::Scalar::Text(t) if t == "cid:0"), "got: {out:?}");
+        assert!(matches!(out.nodes.as_slice(), [W::ContractId(c)] if c == "cid:0"), "got: {out:?}");
     }
 
-    /// Every value the bridge can carry, out and back, unchanged. Nothing else compares
-    /// the two enums arm by arm, and a swapped arm is invisible in one direction alone.
+    /// Every kind the bridge can carry, nested, out and back, unchanged. Nothing else compares
+    /// the two node enums arm by arm, and a swapped arm is invisible in one direction alone.
     #[test]
-    fn the_bridge_round_trips_every_scalar_kind() {
-        use crate::{Scalar, ScalarLeaf};
-        let leaves = vec![
-            Leaf { path: "b".into(), val: Scalar::Boolean(true) },
-            Leaf { path: "n".into(), val: Scalar::Num(-7) },
-            Leaf { path: "t".into(), val: Scalar::Text("x".into()) },
-            Leaf { path: "ts".into(), val: Scalar::Timestamp(1_700_000_000_000_000) },
-            Leaf { path: "xs".into(), val: Scalar::Items(vec![
-                ScalarLeaf::Boolean(false), ScalarLeaf::Num(1),
-                ScalarLeaf::Text("y".into()), ScalarLeaf::Timestamp(2),
-            ]) },
-        ];
+    fn the_bridge_round_trips_every_value_kind() {
+        let fields = BTreeMap::from([
+            ("u".to_string(), Value::Unit),
+            ("b".to_string(), Value::Bool(true)), ("f".to_string(), Value::Bool(false)),
+            ("n".to_string(), Value::Int64(-7)),
+            ("d".to_string(), Value::Numeric { mantissa: -(10i128.pow(37)) - 5, scale: 3 }),
+            ("t".to_string(), Value::Text("x".into())),
+            ("ts".to_string(), Value::Timestamp(1_700_000_000_000_000)),
+            ("dt".to_string(), Value::Date(-4)),
+            ("p".to_string(), Value::Party("alice".into())),
+            ("c".to_string(), Value::ContractId("00ab".into())),
+            ("xs".to_string(), Value::List(vec![Value::List(vec![Value::Int64(1)])])),
+            ("o".to_string(), Value::Optional(Some(Box::new(Value::Optional(None))))),
+            ("tm".to_string(), Value::TextMap(BTreeMap::from([("k".to_string(), Value::Unit)]))),
+            ("gm".to_string(), Value::GenMap(vec![(Value::Int64(2), Value::Bool(false))])),
+            ("r".to_string(), Value::Record(BTreeMap::from([("in".to_string(), Value::Enum("Red".into()))]))),
+            ("v".to_string(), Value::Variant("Some".into(), Box::new(Value::Int64(3)))),
+        ]);
         let p = Payload {
             module: "demo".into(), name: "Counter".into(),
-            choice: Some("Bump".into()), leaves: leaves.clone(),
+            choice: Some("Bump".into()), fields,
         };
-        let back = __altcanton_bridge::payload_in(__altcanton_bridge::payload_out(&p));
+        let back = __altcanton_bridge::payload_in(__altcanton_bridge::payload_out(&p)).unwrap();
         assert_eq!(back, p);
-        assert_eq!(back.leaves, leaves);
+        let v = Value::Record(p.fields.clone());
+        assert_eq!(__altcanton_bridge::value_in(__altcanton_bridge::value_out(&v)).unwrap(), v);
     }
 
     #[test]
@@ -768,10 +797,14 @@ mod tests {
         assert_eq!(Component::signatories(demo("Counter"), counter_args()), Ok(vec!["alice".to_string()]));
         assert_eq!(Component::observers(demo("Counter"), counter_args()), Ok(vec!["watcher".to_string()]));
         assert_eq!(Component::precond(demo("Counter"), counter_args()), Ok(()));
+        assert_eq!(
+            Component::agreement(demo("Counter"), counter_args()),
+            Ok(Some("alice keeps count 1".to_string()))
+        );
     }
 
     /// A template a choice reaches through `Choice::Tpl` is now also listed, and it
-    /// answers on all three per-template exports. Guard 4 is what forces the listing.
+    /// answers on the per-template exports. Guard 4 is what forces the listing.
     #[test]
     fn a_choices_template_is_listed_and_answers() {
         let pa = || wit(&crate::payload_of(&Ping { owner: party("carol") }));
@@ -786,6 +819,29 @@ mod tests {
         assert_eq!(Component::signatories(demo("Note"), ca()), Ok(vec!["bob".to_string()]));
         assert_eq!(Component::observers(demo("Note"), ca()), Ok(Vec::<String>::new()));
         assert_eq!(Component::precond(demo("Note"), ca()), Ok(()));
+        // `Note` declares no agreement, so the default answers `None` rather than an empty text.
+        assert_eq!(Component::agreement(demo("Note"), ca()), Ok(None));
+    }
+
+    /// The text is computed from the argument the host passes, not fixed per template.
+    #[test]
+    fn agreement_reads_the_contract_argument() {
+        let ca = wit(&crate::payload_of(&Counter { owner: party("bob"), count: crate::Int::new(7) }));
+        assert_eq!(Component::agreement(demo("Counter"), ca), Ok(Some("bob keeps count 7".to_string())));
+    }
+
+    #[test]
+    fn an_unknown_or_foreign_template_is_rejected_by_agreement() {
+        assert_eq!(Component::agreement(demo("Nope"), counter_args()), Err("unknown template".into()));
+        assert_eq!(Component::agreement(foreign("Counter"), counter_args()), Err("unknown template".into()));
+    }
+
+    /// A malformed argument is reported, not answered as "no agreement". `None` means the
+    /// template declares none, and a decode failure must not be mistaken for that.
+    #[test]
+    fn agreement_reports_an_undecodable_argument() {
+        let ca = wit(&crate::payload_of(&Note { owner: party("bob") }));
+        assert!(Component::agreement(demo("Counter"), ca).is_err());
     }
 
     #[test]
@@ -875,7 +931,7 @@ mod tests {
     fn an_undecodable_choice_argument_is_reported_not_swallowed() {
         let empty = wit(&Payload {
             module: "demo".into(), name: "Counter".into(),
-            choice: Some("Rename".into()), leaves: Vec::new(),
+            choice: Some("Rename".into()), fields: BTreeMap::new(),
         });
         let err = Component::controllers(demo("Counter"), counter_args(), "Rename".into(), empty)
             .unwrap_err();

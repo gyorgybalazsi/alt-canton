@@ -18,7 +18,7 @@ async fn conformance_and_commit_commits_a_faithful_tx() {
             vec![PartyId("alice".into())],
             Seed::ZERO,
             &CodeRef::new("counter", "Counter"),
-            altcanton_model::fm!{"owner" => "alice", "count" => 0i64},
+            altcanton_model::fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64},
         ).await
         .unwrap();
 
@@ -39,11 +39,11 @@ async fn conformance_and_commit_rejects_tampered_before_commit() {
             vec![PartyId("alice".into())],
             Seed::ZERO,
             &CodeRef::new("counter", "Counter"),
-            altcanton_model::fm!{"owner" => "alice", "count" => 0i64},
+            altcanton_model::fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64},
         ).await
         .unwrap();
     if let Action::Create(c) = &mut tx.roots[0] {
-        c.arguments = altcanton_model::fm!{"owner" => "alice", "count" => 42i64};
+        c.arguments = altcanton_model::fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 42i64};
     }
 
     let err = conformance_and_commit(&interp, &store, &tx).await.unwrap_err();
@@ -69,7 +69,7 @@ async fn conformance_and_commit_surfaces_layer1_rejection() {
     // test used a create submitted by a non-signatory, which the interpreter now refuses as
     // it goes (design 2026-12-04 A1), so it never reached Layer 1.
     let create = Command::Create { code_ref: CodeRef::new("counter", "Counter"),
-        args: altcanton_model::fm!{"owner" => "alice", "count" => 0i64} };
+        args: altcanton_model::fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64} };
     let first = interp.run_commands(vec![PartyId("alice".into())], Seed::ZERO, std::slice::from_ref(&create))
         .await.unwrap();
     let Action::Create(c) = &first.roots[0] else { panic!("expected a create") };

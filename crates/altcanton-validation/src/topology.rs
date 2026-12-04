@@ -78,15 +78,17 @@ pub fn signing_hash(domain: &DomainId, tx: &TopologyTransaction) -> Hash {
             put_str(&mut out, &party.0);
             out.extend_from_slice(key);
         }
-        Mapping::VettedPackage { participant, module, package } => {
+        Mapping::VettedPackage { participant, module, package, source } => {
             out.push(0x04);
             put_str(&mut out, participant);
             put_str(&mut out, module);
             out.extend_from_slice(&package.0);
+            out.extend_from_slice(&source.0);
         }
-        Mapping::DomainParameters { ledger_time_tolerance_micros } => {
+        Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs } => {
             out.push(0x05);
             out.extend_from_slice(&ledger_time_tolerance_micros.to_be_bytes());
+            out.extend_from_slice(&reconciliation_interval_secs.to_be_bytes());
         }
     }
     hash_with(TOPOLOGY_DS, &out)
@@ -221,7 +223,7 @@ pub fn check_and_fold(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use altcanton_model::{PackageId, PartyId};
+    use altcanton_model::{PackageId, PartyId, SourceId};
 
     fn domain(s: &str) -> DomainId { DomainId::new(s).unwrap() }
     fn key() -> SigningKey { SigningKey::from_bytes(&[3; 32]) }
@@ -336,7 +338,7 @@ mod tests {
             TopologyTransaction { mapping: Mapping::single_host(p("p1"), String::new()), ..base.clone() },
             TopologyTransaction { mapping: Mapping::PartyKey { party: p("p1"), key: [9; 32] }, ..base.clone() },
             TopologyTransaction { mapping: Mapping::VettedPackage { participant: "p1".into(), module: String::new(),
-                package: PackageId([9; 32]) }, ..base.clone() },
+                package: PackageId([9; 32]), source: SourceId([9; 32]) }, ..base.clone() },
         ];
         assert!(verify(&pubkey(), &d, &s));
         for tx in variants {
@@ -344,13 +346,21 @@ mod tests {
                 "{tx:?} verified under the base transaction's signature");
         }
         let params = |micros| TopologyTransaction {
-            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: micros }, ..base.clone() };
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: micros,
+                reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS }, ..base.clone() };
         assert_ne!(signing_hash(&d, &params(1)), signing_hash(&d, &params(2)));
+        let interval = |secs| TopologyTransaction { mapping: Mapping::DomainParameters {
+            ledger_time_tolerance_micros: 1, reconciliation_interval_secs: secs }, ..base.clone() };
+        assert_ne!(signing_hash(&d, &interval(1)), signing_hash(&d, &interval(2)));
         let pk = |key| TopologyTransaction { mapping: Mapping::PartyKey { party: p("bob"), key }, ..base.clone() };
         assert_ne!(signing_hash(&d, &pk([1; 32])), signing_hash(&d, &pk([2; 32])));
-        let vet = |participant: &str, module: &str, b| TopologyTransaction { mapping: Mapping::VettedPackage {
-            participant: participant.into(), module: module.into(), package: PackageId([b; 32]) }, ..base.clone() };
-        let hashes = [vet("p1", "token", 1), vet("p2", "token", 1), vet("p1", "iou", 1), vet("p1", "token", 2)]
+        let vet = |participant: &str, module: &str, b, s| TopologyTransaction { mapping: Mapping::VettedPackage {
+            participant: participant.into(), module: module.into(), package: PackageId([b; 32]),
+            source: SourceId([s; 32]) }, ..base.clone() };
+        // O2: the source is signed too, so a vetting of one package from another bundle is
+        // another transaction.
+        let hashes = [vet("p1", "token", 1, 1), vet("p2", "token", 1, 1), vet("p1", "iou", 1, 1),
+            vet("p1", "token", 2, 1), vet("p1", "token", 1, 2)]
             .map(|tx| signing_hash(&d, &tx));
         for (i, a) in hashes.iter().enumerate() {
             for b in &hashes[i + 1..] { assert_ne!(a, b, "two vettings share a signing hash"); }

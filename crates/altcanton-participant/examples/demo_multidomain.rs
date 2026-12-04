@@ -139,14 +139,28 @@ async fn start_domain(domain: &str, mediator: &str) -> Result<(String, [u8; 32])
 }
 
 fn create_counter(owner: &PartyId, count: i64) -> Command {
-    let entry = |key: &str, v| tx::FieldEntry { key: key.into(), value: Some(tx::Value { v: Some(v) }) };
+    let entry = |key: &str, v: altcanton_model::Value| tx::FieldEntry { key: key.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) };
     Command {
         kind: Some(Kind::Create(CreateCommand {
             code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
             arguments: Some(Arguments { fields: vec![
-                entry("owner", tx::value::V::Str(owner.0.clone())),
-                entry("count", tx::value::V::Int(count)),
+                entry("owner", altcanton_model::Value::Party(owner.0.clone())),
+                entry("count", altcanton_model::Value::Int64(count)),
             ] }),
+        })),
+    }
+}
+
+/// `IncrementOther` on `on`: a nested `Increment` of `other`, so the command
+/// reads both contracts.
+fn increment_other(on: &str, other: &str) -> Command {
+    Command {
+        kind: Some(Kind::Exercise(ExerciseCommand {
+            target: on.into(),
+            choice: "IncrementOther".into(),
+            argument: Some(Arguments { fields: vec![tx::FieldEntry { key: "other".into(),
+                value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::ContractId(other.into()))) }] }),
+            code_ref: None,
         })),
     }
 }
@@ -256,14 +270,17 @@ async fn main() -> Result<(), BoxError> {
         Ordering::Solana => {
             println!("Two counters on one validator at {rpc_url}: domain-a (mediator med-a) and");
             println!("domain-b (mediator med-b), each with its own relay key, relay and mediator.");
-            let mut chains = Vec::new();
-            for (name, mediator) in names {
-                let chain = ChainDomain::start(&rpc_url, DomainId::new(name)?, mediator).await?;
-                println!("   {name}: relay {}, counter {}", chain.relay_url,
+            // Issue #200: both domains start, and the node's key is funded, at once.
+            let node = node_key.pubkey();
+            let (a, b, ()) = tokio::try_join!(
+                ChainDomain::start(&rpc_url, DomainId::new(names[0].0)?, names[0].1),
+                ChainDomain::start(&rpc_url, DomainId::new(names[1].0)?, names[1].1),
+                altcanton_sync::testing::fund(&rpc_url, &node))?;
+            let chains = vec![a, b];
+            for chain in &chains {
+                println!("   {}: relay {}, counter {}", chain.domain, chain.relay_url,
                     altcanton_chain::solana::counter_address(&chain.relay_key));
-                chains.push(chain);
             }
-            chains[0].fund(&node_key.pubkey()).await?;
             let domains: Vec<Domain> = chains.iter().zip(names).map(|(c, (_, mediator))| Domain {
                 name: c.domain.clone(), mediator, admin: c.relay_url.clone(),
                 topology_key: c.topology_key, genesis: c.genesis() }).collect();
@@ -347,9 +364,12 @@ where
     for d in &domains {
         let member = Mapping::Member { id: NODE.to_string(), key: Some(node_key.pubkey().to_bytes()) };
         let hosting = Mapping::single_host(alice.clone(), NODE.to_string());
-        // Code identity C5: the node creates only under a build it vetted on the domain.
+        // Code identity C5: the node creates only under a build it vetted on the domain. The
+        // demo vets the committed fixture without rebuilding it, so it names a stand-in source;
+        // `altcanton-topology ... vet <participant> counter <bundle>` vets from a real one.
         let vetting = Mapping::VettedPackage { participant: NODE.to_string(), module: "counter".into(),
-            package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM)?) };
+            package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM)?),
+            source: altcanton_execution::testing::fixture_source("counter") };
         for mapping in [member, vetting, hosting] {
             let (seq, serial) = order_remote(&d.admin, Op::Replace, &mapping, &[&node_key]).await?;
             println!("   {}: {} at sequence {seq}, serial {serial}", d.name, describe(&mapping));
@@ -367,30 +387,30 @@ where
     println!("   {}", outcome(&submit(&mut client, &alice, Some("domain-b"), 2, create_counter(&alice, 10)).await?));
 
     let on_a = counter_on(&reader, "domain-a").await?;
-    println!("3. Increment domain-a's counter, naming domain-b. Its input sits on domain-a,");
-    println!("   so the participant refuses it before anything is ordered.");
-    match submit(&mut client, &alice, Some("domain-b"), 3, increment(&on_a)).await {
-        Ok(r) => return Err(format!("expected a refusal, got {}", outcome(&r)).into()),
-        Err(status) => println!("   refused: {:?}: {}", status.code(), status.message()),
-    }
-    println!("4. The same increment, naming no domain. It routes to domain-a, where its input sits.");
-    println!("   {}", outcome(&submit(&mut client, &alice, None, 4, increment(&on_a)).await?));
-    println!("5. A create naming no domain has nothing to route by, and this node orders on two.");
-    match submit(&mut client, &alice, None, 5, create_counter(&alice, 1)).await {
-        Ok(r) => return Err(format!("expected a refusal, got {}", outcome(&r)).into()),
-        Err(status) => println!("   refused: {:?}: {}", status.code(), status.message()),
-    }
+    let on_b = counter_on(&reader, "domain-b").await?;
+    println!("3. Increment domain-a's counter, naming no domain. It routes to domain-a, where its input sits.");
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 3, increment(&on_a)).await?));
 
     let moving = counter_on(&reader, "domain-a").await?;
-    println!("6. Reassign domain-a's counter to domain-b: an unassignment ordered on domain-a,");
+    println!("4. Reassign domain-a's counter to domain-b by hand: an unassignment ordered on domain-a,");
     println!("   then an assignment ordered on domain-b.");
     let r = client.reassign(ReassignRequest { submitter: alice.0.clone(),
         contract_id: moving.clone(), target: "domain-b".into(), seed: vec![6; 32] }).await?.into_inner();
     println!("   unassign: {}", half(&r.unassign));
     println!("   assign:   {} ({} attempt(s))", half(&r.assign), r.assign_attempts);
-    println!("7. Increment the reassigned counter, naming no domain. It now sits on domain-b,");
+    println!("5. Increment the reassigned counter, naming no domain. It now sits on domain-b,");
     println!("   so it routes there.");
-    println!("   {}", outcome(&submit(&mut client, &alice, None, 7, increment(&moving)).await?));
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 5, increment(&moving)).await?));
+
+    println!("6. A create naming no domain. This node orders on two, and both host alice at");
+    println!("   priority 0, so the router picks by domain id: domain-a.");
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 6, create_counter(&alice, 20)).await?));
+    let fresh = counter_on(&reader, "domain-a").await?;
+    println!("7. One command whose inputs sit on both domains: increment domain-a's new counter,");
+    println!("   which increments domain-b's first counter inside it. The router moves domain-b's");
+    println!("   counter to domain-a first, as its own reassignment, then orders the command on");
+    println!("   domain-a. The move is a separate, earlier commit; only the command is atomic.");
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 7, increment_other(&fresh, &on_b)).await?));
 
     println!("\nEach domain keeps its own watermark:");
     for d in &domains {

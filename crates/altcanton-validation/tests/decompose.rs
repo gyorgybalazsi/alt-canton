@@ -9,7 +9,7 @@ use altcanton_validation::view::{Anchor, ContractIndex, CoreKind, InputContract,
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 
 fn input(id: &str, sigs: &[&str], obs: &[&str]) -> InputContract {
-    InputContract { package: altcanton_model::PackageId([7; 32]),
+    InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("m", "T"),
         signatories: sigs.iter().map(|s| p(s)).collect(),
@@ -25,7 +25,7 @@ fn index(cs: Vec<InputContract>) -> ContractIndex {
 }
 
 fn create(id: &str, sigs: &[&str], obs: &[&str]) -> Action {
-    Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+    Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::new(sigs.iter().map(|s| p(s)).collect()).unwrap(),

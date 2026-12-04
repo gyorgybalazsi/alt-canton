@@ -12,10 +12,11 @@
 //! reports a `CodecError` instead of trusting the sender.
 
 use crate::transaction as tx;
+use altcanton_model::arena::{self, Node};
 use altcanton_model::fieldmap::{canonical_bytes, FieldMap};
 use altcanton_model::value::{Value, ValueError};
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
-use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, Seed};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, Salt, Seed};
 
 /// Why a wire `Transaction` could not become a model `Transaction`.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -48,8 +49,10 @@ pub enum CodecError {
     /// and why. Empty bytes land here too, since a payload holds at least its count, so a
     /// dropped field fails rather than decoding to an empty payload.
     BadPayload { field: &'static str, error: ValueError },
-    /// A value a client's flat `FieldEntry` has no case for. Carries the field name.
-    NotFlat(String),
+    /// A client's value arena the participant refuses: a node with no kind, a numeric whose
+    /// mantissa is not an integer, or a shape `altcanton_model::arena` refuses. Carries the
+    /// field name and why.
+    BadValue { field: String, error: String },
     /// Piece 6: a host permission outside 1 to 3. Carries the number.
     UnknownPermission(u32),
     /// Piece 6: a hosting that names one participant twice. Carries the name.
@@ -75,7 +78,7 @@ impl std::fmt::Display for CodecError {
             CodecError::BadLength { field, len } => write!(f, "{field} is {len} bytes, which is not its width"),
             CodecError::UnknownOp(n) => write!(f, "topology op {n} is neither 1 (replace) nor 2 (remove)"),
             CodecError::BadPayload { field, error } => write!(f, "{field} is not a payload: {error}"),
-            CodecError::NotFlat(k) => write!(f, "payload field `{k}` holds a value a flat FieldEntry cannot carry"),
+            CodecError::BadValue { field, error } => write!(f, "payload field `{field}` is not a value: {error}"),
             CodecError::UnknownPermission(n) => write!(f, "host permission {n} is not 1, 2 or 3"),
             CodecError::DuplicateHost(h) => write!(f, "host {h} is named twice"),
         }
@@ -104,47 +107,85 @@ pub fn args_from_bytes(b: &[u8], field: &'static str) -> Result<FieldMap, CodecE
     FieldMap::decode(b).map_err(|error| CodecError::BadPayload { field, error })
 }
 
-/// One flat value as a client's `FieldEntry` value, or `None` for a kind it lacks.
-fn scalar_to_proto(s: &Value) -> Option<tx::Value> {
-    let v = match s {
-        Value::Int64(i) => tx::value::V::Int(*i),
-        Value::Bool(b) => tx::value::V::Bool(*b),
-        Value::Text(s) => tx::value::V::Str(s.clone()),
-        Value::List(items) => tx::value::V::List(tx::ValueList {
-            items: items.iter().map(scalar_to_proto).collect::<Option<_>>()?,
-        }),
-        Value::Timestamp(t) => tx::value::V::Timestamp(*t),
-        _ => return None,
+fn node_to_proto(n: Node) -> tx::ValueNode {
+    use tx::value_node::Kind as K;
+    let entries = |es: Vec<(String, u32)>| tx::ValueEntries {
+        entries: es.into_iter().map(|(key, child)| tx::ValueEntry { key, child }).collect(),
     };
-    Some(tx::Value { v: Some(v) })
+    let kind = match n {
+        Node::Unit => K::Unit(tx::ValueUnit {}),
+        Node::Bool(b) => K::Bool(b),
+        Node::Int64(x) => K::Int64(x),
+        Node::Numeric { mantissa, scale } => K::Numeric(tx::ValueNumeric {
+            mantissa: mantissa.to_string(), scale: scale as u32,
+        }),
+        Node::Text(t) => K::Text(t),
+        Node::Timestamp(t) => K::Timestamp(t),
+        Node::Date(d) => K::Date(d),
+        Node::Party(p) => K::Party(p),
+        Node::ContractId(c) => K::ContractId(c),
+        Node::List(children) => K::List(tx::ValueChildren { children }),
+        Node::Optional(child) => K::Optional(tx::ValueOptional { child }),
+        Node::TextMap(es) => K::TextMap(entries(es)),
+        Node::GenMap(ps) => K::GenMap(tx::ValuePairs {
+            pairs: ps.into_iter().map(|(key, value)| tx::ValuePair { key, value }).collect(),
+        }),
+        Node::Record(es) => K::Record(entries(es)),
+        Node::Variant(name, child) => K::Variant(tx::ValueConstructor { name, child }),
+        Node::Enum(c) => K::Enum(c),
+    };
+    tx::ValueNode { kind: Some(kind) }
 }
 
-fn proto_to_scalar(v: &tx::Value) -> Result<Value, CodecError> {
-    Ok(match v.v.as_ref().ok_or(CodecError::MissingField("Value.v"))? {
-        tx::value::V::Int(i) => Value::Int64(*i),
-        tx::value::V::Bool(b) => Value::Bool(*b),
-        tx::value::V::Str(s) => Value::Text(s.clone()),
-        tx::value::V::List(l) => {
-            Value::List(l.items.iter().map(proto_to_scalar).collect::<Result<_, _>>()?)
-        }
-        tx::value::V::Timestamp(t) => Value::Timestamp(*t),
+fn node_from_proto(n: &tx::ValueNode) -> Result<Node, String> {
+    use tx::value_node::Kind as K;
+    let entries = |es: &tx::ValueEntries| es.entries.iter().map(|e| (e.key.clone(), e.child)).collect();
+    Ok(match n.kind.as_ref().ok_or("a node with no kind")? {
+        K::Unit(_) => Node::Unit,
+        K::Bool(b) => Node::Bool(*b),
+        K::Int64(x) => Node::Int64(*x),
+        K::Numeric(n) => Node::Numeric {
+            mantissa: n.mantissa.parse::<i128>()
+                .map_err(|_| format!("numeric mantissa {:?} is not an integer", n.mantissa))?,
+            scale: u8::try_from(n.scale).map_err(|_| format!("numeric scale {} is too large", n.scale))?,
+        },
+        K::Text(t) => Node::Text(t.clone()),
+        K::Timestamp(t) => Node::Timestamp(*t),
+        K::Date(d) => Node::Date(*d),
+        K::Party(p) => Node::Party(p.clone()),
+        K::ContractId(c) => Node::ContractId(c.clone()),
+        K::List(l) => Node::List(l.children.clone()),
+        K::Optional(o) => Node::Optional(o.child),
+        K::TextMap(es) => Node::TextMap(entries(es)),
+        K::GenMap(ps) => Node::GenMap(ps.pairs.iter().map(|p| (p.key, p.value)).collect()),
+        K::Record(es) => Node::Record(entries(es)),
+        K::Variant(c) => Node::Variant(c.name.clone(), c.child),
+        K::Enum(c) => Node::Enum(c.clone()),
     })
 }
 
+/// One value as a client's arena.
+pub fn value_to_proto(v: &Value) -> tx::Value {
+    tx::Value { nodes: arena::to_arena(v).into_iter().map(node_to_proto).collect() }
+}
+
+/// One value from a client's arena, with the arena's shape checks. The value rules are
+/// `value::validate`'s, which the interpreter runs on every command.
+pub fn value_from_proto(v: &tx::Value) -> Result<Value, String> {
+    let nodes = v.nodes.iter().map(node_from_proto).collect::<Result<Vec<_>, _>>()?;
+    arena::from_arena(nodes).map_err(|e| e.to_string())
+}
+
 /// For a client building a `SubmitCommandsRequest`: `create_args` and `exercise_args`
-/// hand it `Vec<Leaf>`, which becomes a `FieldMap`, which becomes this. A client's
-/// command stays flat, so a value outside the flat kinds is refused, naming its field.
-pub fn args_to_proto(fm: &FieldMap) -> Result<Vec<tx::FieldEntry>, CodecError> {
+/// hand it a guest type's fields, which become a `FieldMap`, which becomes this.
+pub fn args_to_proto(fm: &FieldMap) -> Vec<tx::FieldEntry> {
     fm.0.iter()
-        .map(|(k, s)| Ok(tx::FieldEntry {
-            key: k.clone(),
-            value: Some(scalar_to_proto(s).ok_or_else(|| CodecError::NotFlat(k.clone()))?),
-        }))
+        .map(|(k, v)| tx::FieldEntry { key: k.clone(), value: Some(value_to_proto(v)) })
         .collect()
 }
 
-// Fallible: `FieldEntry.value` and `Value.v` are both optional on the wire, and proto3
-// cannot make either required. Only a client's command arrives this way now; a peer's
+// Fallible: `FieldEntry.value` and a node's kind are both optional on the wire, and proto3
+// cannot make either required, and a value arena has a shape to check. Only a client's command arrives this way now; a peer's
 // payload is canonical bytes, decoded by `args_from_bytes`.
 //
 // An **empty** or **repeated** name is refused here. A repeated one would silently
@@ -161,7 +202,9 @@ pub fn proto_to_args(entries: &[tx::FieldEntry]) -> Result<FieldMap, CodecError>
             return Err(CodecError::BadFieldName(e.key.clone()));
         }
         let v = e.value.as_ref().ok_or(CodecError::MissingField("FieldEntry.value"))?;
-        if m.insert(e.key.clone(), proto_to_scalar(v)?).is_some() {
+        let v = value_from_proto(v)
+            .map_err(|error| CodecError::BadValue { field: e.key.clone(), error })?;
+        if m.insert(e.key.clone(), v).is_some() {
             return Err(CodecError::BadFieldName(e.key.clone()));
         }
     }
@@ -173,6 +216,20 @@ pub fn proto_to_args(entries: &[tx::FieldEntry]) -> Result<FieldMap, CodecError>
 pub(crate) fn package_of(b: &[u8], field: &'static str) -> Result<PackageId, CodecError> {
     let a: [u8; 32] = b.try_into().map_err(|_| CodecError::BadLength { field, len: b.len() })?;
     Ok(PackageId(a))
+}
+
+/// A salt is exactly 32 bytes, so a dropped field fails here, as a package id's does.
+pub(crate) fn salt_of(b: &[u8], field: &'static str) -> Result<Salt, CodecError> {
+    let a: [u8; 32] = b.try_into().map_err(|_| CodecError::BadLength { field, len: b.len() })?;
+    Ok(Salt(a))
+}
+
+/// A creation time a store can record (the ledger time design, L3), the range a
+/// ledger time keeps. **A dropped field decodes to 0, a valid time**, so only a
+/// fixture with another value shows that one survives the wire.
+pub(crate) fn created_at_of(micros: i64, field: &'static str) -> Result<i64, CodecError> {
+    if altcanton_model::value::timestamp_is_storable(micros) { Ok(micros) }
+    else { Err(CodecError::UnstorableLedgerTime { field, micros }) }
 }
 
 fn action_to_proto(a: &Action) -> tx::Action {
@@ -187,6 +244,8 @@ fn action_to_proto(a: &Action) -> tx::Action {
             observers: ps(&c.observers),
             package: c.package.0.to_vec(),
             arguments: args_to_bytes(&c.arguments),
+            salt: c.salt.0.to_vec(),
+            created_at: c.created_at,
         }),
         Action::Exercise(e) => tx::action::Kind::Exercise(tx::Exercise {
             target: e.target.0.clone(),
@@ -209,6 +268,8 @@ fn proto_to_action(a: &tx::Action) -> Result<Action, CodecError> {
     Ok(match a.kind.as_ref().ok_or(CodecError::MissingField("Action.kind"))? {
         tx::action::Kind::Create(c) => Action::Create(Create { package: package_of(&c.package, "Create.package")?,
             contract_id: ContractId(c.contract_id.clone()),
+            salt: salt_of(&c.salt, "Create.salt")?,
+            created_at: created_at_of(c.created_at, "Create.created_at")?,
             code_ref: {
                 let cr = c.code_ref.as_ref().ok_or(CodecError::MissingField("Create.code_ref"))?;
                 CodeRef::new(cr.module.clone(), cr.name.clone())

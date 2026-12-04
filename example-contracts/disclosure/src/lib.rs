@@ -53,9 +53,9 @@ mod tests {
         assert_eq!(Component::consuming(code("Shared"), "Archive".into()), Ok(true));
         assert_eq!(
             Component::controllers(code("Shared"), shared(), "Archive".into(),
-                                   wit(&altcanton_contract::archive_args::<Shared, _>(|module, name, choice, leaves|
+                                   wit(&altcanton_contract::archive_args::<Shared, _>(|module, name, choice, fields|
                                        altcanton_contract::Payload { module: module.into(), name: name.into(),
-                                           choice: Some(choice.into()), leaves }))),
+                                           choice: Some(choice.into()), fields }))),
             Ok(vec!["alice".to_string()])
         );
 

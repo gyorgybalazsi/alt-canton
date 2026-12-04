@@ -2,21 +2,22 @@
 #![allow(dead_code)]
 
 /// wit-bindgen aliases three types at the bindings root, so the `guest!` macro can
-/// name them `crate::bindings::CodeRef`, `::Payload` and `::Leaf`. Mirror that.
-/// `Scalar` and `ScalarLeaf` get no alias there, so they stay reachable only
+/// name them `crate::bindings::CodeRef`, `::Payload` and `::Value`. Mirror that.
+/// `Node` and `Numeric` get no alias there, so they stay reachable only
 /// through `alt::contract::ledger`.
 pub type CodeRef = alt::contract::ledger::CodeRef;
 pub type Payload = alt::contract::ledger::Payload;
-pub type Leaf = alt::contract::ledger::Leaf;
+pub type Value = alt::contract::ledger::Value;
 
 pub trait Guest {
-    fn exercise_choice(code: CodeRef, ca: Payload, c: String, a: Payload) -> Result<Vec<Leaf>, String>;
+    fn exercise_choice(code: CodeRef, ca: Payload, c: String, a: Payload) -> Result<Value, String>;
     fn signatories(code: CodeRef, ca: Payload) -> Result<Vec<String>, String>;
     fn observers(code: CodeRef, ca: Payload) -> Result<Vec<String>, String>;
     fn controllers(code: CodeRef, ca: Payload, c: String, a: Payload) -> Result<Vec<String>, String>;
     fn choice_observers(code: CodeRef, ca: Payload, c: String, a: Payload) -> Result<Vec<String>, String>;
     fn consuming(code: CodeRef, c: String) -> Result<bool, String>;
     fn precond(code: CodeRef, ca: Payload) -> Result<(), String>;
+    fn agreement(code: CodeRef, ca: Payload) -> Result<Option<String>, String>;
     fn module() -> String;
 }
 
@@ -27,17 +28,22 @@ pub mod alt { pub mod contract { pub mod ledger {
     #[derive(Clone, Debug)]
     pub struct CodeRef { pub module: String, pub name: String }
     #[derive(Clone, Debug)]
-    pub enum ScalarLeaf { Boolean(bool), Num(i64), Text(String), Timestamp(i64) }
+    pub struct Numeric { pub hi: i64, pub lo: u64, pub scale: u8 }
     #[derive(Clone, Debug)]
-    pub enum Scalar { Boolean(bool), Num(i64), Text(String), Items(Vec<ScalarLeaf>), Timestamp(i64) }
+    pub enum Node {
+        Unit, Boolean(bool), Int64(i64), Numeric(Numeric), Text(String), Timestamp(i64), Date(i32),
+        Party(String), ContractId(String), List(Vec<u32>), Optional(Option<u32>),
+        TextMap(Vec<(String, u32)>), GenMap(Vec<(u32, u32)>), Record(Vec<(String, u32)>),
+        Variant((String, u32)), Enum(String),
+    }
     #[derive(Clone, Debug)]
-    pub struct Leaf { pub path: String, pub val: Scalar }
+    pub struct Value { pub nodes: Vec<Node> }
     #[derive(Clone, Debug)]
-    pub struct Payload { pub code: CodeRef, pub choice: Option<String>, pub leaves: Vec<Leaf> }
+    pub struct Payload { pub code: CodeRef, pub choice: Option<String>, pub args: Value }
 
     pub fn create(_args: &Payload) -> String { "cid:0".to_string() }
     pub fn fetch(_cid: &str) -> Result<Payload, String> { Err("no fetch".into()) }
-    pub fn exercise(_cid: &str, _c: &str, _a: &Payload) -> Result<Vec<Leaf>, String> { Err("no exercise".into()) }
+    pub fn exercise(_cid: &str, _c: &str, _a: &Payload) -> Result<Value, String> { Err("no exercise".into()) }
     pub fn log(_msg: &str) {}
     pub fn abort(_msg: &str) {}
     pub fn ledger_time() -> i64 { 0 }

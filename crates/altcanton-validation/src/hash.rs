@@ -11,8 +11,8 @@
 //! between fields while keeping the view hash.
 
 use crate::view::{Anchor, CoreAction, CoreKind, Informee, InputContract, Role, Subview, View};
-use altcanton_model::canon::{put_bool, put_bytes, put_code_ref, put_field_map, put_package, put_parties,
-    put_seed, put_str, put_u32};
+use altcanton_model::canon::{put_bool, put_bytes, put_code_ref, put_field_map, put_i64, put_package, put_parties,
+    put_salt, put_seed, put_str, put_u32};
 use altcanton_model::PartyId;
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -47,6 +47,12 @@ pub(crate) const REQUEST_SIG_DS: &[u8] = b"altcanton-request-sig-v1";
 pub(crate) const RESPONSE_SIG_DS: &[u8] = b"altcanton-response-sig-v1";
 pub(crate) const VERDICT_SIG_DS: &[u8] = b"altcanton-verdict-sig-v1";
 pub(crate) const PARTY_SIG_DS: &[u8] = b"altcanton-party-sig-v1";
+// The ACS commitments design: H1's element, under which BLAKE3's XOF expands
+// one element to its lattice-hash lanes; H5's wire digest of a lattice hash;
+// and the signature over a commitment.
+pub(crate) const ACS_ELEMENT_DS: &[u8] = b"altcanton-acs-element-v1";
+pub(crate) const ACS_DIGEST_DS: &[u8] = b"altcanton-acs-digest-v1";
+pub(crate) const ACS_COMMITMENT_SIG_DS: &[u8] = b"altcanton-acs-commitment-sig-v1";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Hash(pub [u8; 32]);
@@ -104,6 +110,8 @@ fn put_core_action(out: &mut Vec<u8>, a: &CoreAction) {
         CoreKind::Create(c) => {
             out.push(0x01);
             put_str(out, &c.contract_id.0);
+            put_salt(out, &c.salt);
+            put_i64(out, c.created_at);
             put_package(out, &c.package);
             put_code_ref(out, &c.code_ref);
             put_parties(out, &c.signatories);
@@ -144,6 +152,8 @@ pub(crate) fn inputs_hash(inputs: &[InputContract]) -> Hash {
     put_u32(&mut out, sorted.len() as u32);
     for c in sorted {
         put_str(&mut out, &c.contract_id.0);
+        put_salt(&mut out, &c.salt);
+        put_i64(&mut out, c.created_at);
         put_package(&mut out, &c.package);
         put_code_ref(&mut out, &c.code_ref);
         put_parties(&mut out, &c.signatories);
@@ -283,7 +293,7 @@ mod tests {
     fn seed(b: u8) -> Seed { Seed([b; 32]) }
 
     fn create(id: &str) -> CoreKind {
-        CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
+        CoreKind::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(id.into()),
             code_ref: CodeRef::new("m", "T"),
             signatories: NonEmpty::one(p("alice")),
@@ -365,9 +375,11 @@ mod tests {
             ("reassignment-id", REASSIGNMENT_ID_DS), ("topology-tx", TOPOLOGY_DS),
             ("nullifier", NULLIFIER_DS), ("request-sig", REQUEST_SIG_DS),
             ("response-sig", RESPONSE_SIG_DS), ("verdict-sig", VERDICT_SIG_DS),
-            ("party-sig", PARTY_SIG_DS), ("fingerprint", altcanton_model::ids::FINGERPRINT_DS),
+            ("party-sig", PARTY_SIG_DS), ("acs-element", ACS_ELEMENT_DS),
+            ("acs-digest", ACS_DIGEST_DS), ("acs-commitment-sig", ACS_COMMITMENT_SIG_DS),
+            ("fingerprint", altcanton_model::ids::FINGERPRINT_DS),
             ("tx-seed", altcanton_model::ids::TX_SEED_DS), ("cid", altcanton_model::ids::CID_DS),
-            ("node-seed", altcanton_model::ids::SEED_DS),
+            ("node-seed", altcanton_model::ids::SEED_DS), ("salt", altcanton_model::ids::SALT_DS),
             ("source-bundle", altcanton_model::ids::SOURCE_DS)];
         for (i, (na, a)) in all.iter().enumerate() {
             for (j, (nb, b)) in all.iter().enumerate() {
@@ -506,7 +518,7 @@ mod tests {
     }
 
     fn input(id: &str) -> InputContract {
-        InputContract { package: altcanton_model::PackageId([7; 32]),
+        InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId(id.into()), code_ref: CodeRef::new("m", "T"),
             signatories: vec![p("alice")], observers: vec![], arguments: fm!{"n" => 1i64},
         }

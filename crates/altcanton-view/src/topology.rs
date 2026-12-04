@@ -25,7 +25,7 @@
 use crate::pipeline::{advance_watermark, check_watermark, ApplyOutcome, Position};
 use crate::store::ParticipantStore;
 use altcanton_model::topology::{Mapping, Op, Permission, Topology, TopologyTransaction};
-use altcanton_model::{DomainId, PackageId, PartyId};
+use altcanton_model::{DomainId, PackageId, PartyId, SourceId};
 use altcanton_validation::topology::{consent_and_fold, CoSignature, SignedTopologyTransaction};
 use altcanton_validation::StoreError;
 use altcanton_store::script::{self, bytes, int, opt, rows, string, strings, Script};
@@ -59,6 +59,7 @@ pub async fn apply_topology(
     seq: u64,
     accepted: &[SignedTopologyTransaction],
     cursor: Option<&str>,
+    record_time: Option<i64>,
 ) -> Result<ApplyOutcome, StoreError> {
     if let Position::AlreadyPassed = check_watermark(store, domain, seq).await? {
         return Ok(ApplyOutcome::Skipped);
@@ -78,14 +79,15 @@ pub async fn apply_topology(
                 ("vetted_package", None, None, None, None, None),
             Mapping::DomainParameters { .. } => ("domain_parameters", None, None, None, None, None),
         };
-        let tolerance = match &signed.tx.mapping {
-            Mapping::DomainParameters { ledger_time_tolerance_micros } => Some(*ledger_time_tolerance_micros),
-            _ => None,
+        let (tolerance, interval) = match &signed.tx.mapping {
+            Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs } =>
+                (Some(*ledger_time_tolerance_micros), Some(*reconciliation_interval_secs as i64)),
+            _ => (None, None),
         };
-        let (participant, module, package) = match &signed.tx.mapping {
-            Mapping::VettedPackage { participant, module, package } =>
-                (Some(participant.clone()), Some(module.clone()), Some(package.0.to_vec())),
-            _ => (None, None, None),
+        let (participant, module, package, source) = match &signed.tx.mapping {
+            Mapping::VettedPackage { participant, module, package, source } =>
+                (Some(participant.clone()), Some(module.clone()), Some(package.0.to_vec()), Some(source.0.to_vec())),
+            _ => (None, None, None, None),
         };
         let pos = sc.bind(int(position as i64));
         let op = sc.bind(string(signed.tx.op.as_str()));
@@ -103,7 +105,9 @@ pub async fn apply_topology(
         let ptc = sc.bind(opt(participant.map(string)));
         let md = sc.bind(opt(module.map(string)));
         let pkg = sc.bind(opt(package.map(bytes)));
+        let src = sc.bind(opt(source.map(bytes)));
         let tol = sc.bind(opt(tolerance.map(int)));
+        let ivl = sc.bind(opt(interval.map(int)));
         let sig = sc.bind(bytes(signed.signature.to_vec()));
         let co = sc.bind(bytes(co_signatures_bytes(&signed.co_signatures)));
         let t = sc.let_var(format!("type::record('topology_transaction', [{d}, {off}, {pos}])"));
@@ -111,7 +115,8 @@ pub async fn apply_topology(
             "CREATE {t} CONTENT {{ domain: {d}, offset: {off}, position: {pos}, op: {op}, \
              serial: {serial}, mapping: {k}, member_id: {mid}, member_key: {mkey}, party: {pty}, \
              threshold: {thr}, hosts: {hps}, permissions: {hpm}, participant: {ptc}, party_key: {pkey}, \
-             module: {md}, package: {pkg}, ledger_time_tolerance_micros: {tol}, signature: {sig}, \
+             module: {md}, package: {pkg}, source: {src}, ledger_time_tolerance_micros: {tol}, \
+             reconciliation_interval_secs: {ivl}, signature: {sig}, \
              co_signatures: {co} }} RETURN NONE"));
         // The edge's table depends on the mapping: a hosting `hosts` its party, a party
         // key `keys` it, and a member names no party.
@@ -121,7 +126,7 @@ pub async fn apply_topology(
             sc.relate(rel, &t, &p, &[]);
         }
     }
-    advance_watermark(&mut sc, domain, seq, cursor);
+    advance_watermark(&mut sc, domain, seq, cursor, record_time);
     store.inner.run(sc).await?;
     Ok(ApplyOutcome::Applied)
 }
@@ -178,15 +183,22 @@ pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
             }
             "vetted_package" => {
                 let package = r.bytes("package")?;
+                let source = r.bytes("source")?;
                 Mapping::VettedPackage {
                     participant: r.str("participant")?,
                     module: r.str("module")?,
                     package: PackageId(package.as_slice().try_into()
                         .map_err(|_| backend("a stored vetted package is not 32 bytes"))?),
+                    source: SourceId(source.as_slice().try_into()
+                        .map_err(|_| backend("a stored vetting's source is not 32 bytes"))?),
                 }
             }
+            // A record written before the ACS commitments design has no interval, and reads as
+            // the default it was folded under.
             "domain_parameters" => Mapping::DomainParameters {
                 ledger_time_tolerance_micros: r.i64("ledger_time_tolerance_micros")?,
+                reconciliation_interval_secs: r.opt_i64("reconciliation_interval_secs")?
+                    .map(|s| s as u64).unwrap_or(altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS),
             },
             other => return Err(backend(format!("a stored topology mapping is {other:?}"))),
         };

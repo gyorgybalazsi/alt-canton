@@ -163,7 +163,7 @@ mod tests {
     #[test]
     fn accepts_create_authorized_by_submitter_signatory() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("alice")), observers: vec![], arguments: fm!{} })
         ] };
         assert!(check_authorization(&tx, &SigStore(HashMap::new()))
@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn rejects_create_whose_signatory_did_not_authorize() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
-            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
+            Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: fm!{} })
         ] };
         assert!(matches!(check_authorization(&tx, &SigStore(HashMap::new())),
@@ -190,7 +190,7 @@ mod tests {
                 target: ContractId("c1".into()), choice: "Do".into(),
                 actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
                 consuming: false,
-                consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c1".into()),
+                consequences: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c1".into()),
                     code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p("bob")),
                     observers: vec![], arguments: fm!{} })],
             })
@@ -253,7 +253,7 @@ mod tests {
     #[test]
     fn accepts_fetch_by_an_observer_of_a_contract_created_in_the_transaction() {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice"), p("bob")], roots: vec![
-            Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()),
+            Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()),
                 code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p("bob")),
                 observers: vec![p("alice")], arguments: fm!{} }),
             Action::Fetch(Fetch { target: ContractId("c0".into()), actors: NonEmpty::one(p("alice")) }),
@@ -273,7 +273,7 @@ mod tests {
             ("c1".to_string(), vec!["alice"]),
             ("c2".to_string(), vec!["carol"]),
         ]));
-        let inner_create = |sig: &str| Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c9".into()),
+        let inner_create = |sig: &str| Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c9".into()),
             code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p(sig)),
             observers: vec![], arguments: fm!{} });
         let tx = |sig: &str| Transaction { seed: altcanton_model::Seed::ZERO,
@@ -316,7 +316,7 @@ mod tests {
                     target: ContractId("c2".into()), choice: "Do".into(),
                     actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
                     consuming: false,
-                    consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c9".into()),
+                    consequences: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c9".into()),
                         code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p(sig)),
                         observers: vec![], arguments: fm!{} })],
                 })],

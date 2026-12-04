@@ -78,12 +78,14 @@ impl Node {
 
 async fn net() -> Net {
     let v = validator().await;
-    let mut domains = Vec::new();
-    for (name, mediator) in [("domain-a", "med-a"), ("domain-b", "med-b")] {
-        domains.push(ChainDomain::start(&v.rpc_url, DomainId::new(name).unwrap(), mediator).await.unwrap());
-    }
     let node_key = Keypair::new();
-    domains[0].fund(&node_key.pubkey()).await.unwrap();
+    // Issue #200: both domains start, and the node's key is funded, at once.
+    let node = node_key.pubkey();
+    let (a, b, ()) = tokio::try_join!(
+        ChainDomain::start(&v.rpc_url, DomainId::new("domain-a").unwrap(), "med-a"),
+        ChainDomain::start(&v.rpc_url, DomainId::new("domain-b").unwrap(), "med-b"),
+        altcanton_sync::testing::fund(&v.rpc_url, &node)).unwrap();
+    let domains = vec![a, b];
     let container = TestServer::start().await;
     let uri = container.database("store").await;
     let store = ParticipantStore::connect(NODE, &uri).await.unwrap();
@@ -155,7 +157,8 @@ impl Net {
             let hosting = Mapping::single_host(alice.clone(), NODE.to_string());
             // Code identity C5: the node creates only under a build it vetted.
             let vetting = Mapping::VettedPackage { participant: NODE.to_string(), module: "counter".into(),
-                package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM).unwrap()) };
+                package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM).unwrap()),
+                source: altcanton_execution::testing::fixture_source("counter") };
             for mapping in [member, vetting, hosting] {
                 order_remote(&d.relay_url, Op::Replace, &mapping, &[&self.node_key]).await.unwrap();
             }
@@ -208,13 +211,13 @@ impl Net {
 }
 
 fn create_counter(owner: &PartyId, count: i64) -> Command {
-    let entry = |key: &str, v| tx::FieldEntry { key: key.into(), value: Some(tx::Value { v: Some(v) }) };
+    let entry = |key: &str, v: altcanton_model::Value| tx::FieldEntry { key: key.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) };
     Command {
         kind: Some(Kind::Create(CreateCommand {
             code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
             arguments: Some(Arguments { fields: vec![
-                entry("owner", tx::value::V::Str(owner.0.clone())),
-                entry("count", tx::value::V::Int(count)),
+                entry("owner", altcanton_model::Value::Party(owner.0.clone())),
+                entry("count", altcanton_model::Value::Int64(count)),
             ] }),
         })),
     }
@@ -283,12 +286,13 @@ async fn two_chain_domains_route_reassign_and_resume() {
     assert_applied(&r, "domain-b");
     let on_b = net.active_id("domain-b", None).await;
 
-    // 2. An exercise naming the wrong domain is refused before anything is ordered.
+    // 2. An exercise naming a domain this node does not order on is refused before anything
+    //    is ordered. (Naming domain-b would move the input there: the router's, tested on gRPC.)
     let on_a = net.active_id("domain-a", None).await;
     let next_b = net.domain("domain-b").counter_next().await.unwrap();
-    let refused = submit(&mut node.client, &alice, Some("domain-b"), 3, increment(&on_a)).await.unwrap_err();
+    let refused = submit(&mut node.client, &alice, Some("domain-c"), 3, increment(&on_a)).await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{refused:?}");
-    assert!(refused.message().contains("sit on domain-a"), "{refused:?}");
+    assert!(refused.message().contains("domain-c"), "{refused:?}");
     assert_eq!(net.domain("domain-b").counter_next().await.unwrap(), next_b,
         "a refused request must order nothing on domain-b");
 

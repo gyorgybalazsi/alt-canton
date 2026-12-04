@@ -24,8 +24,10 @@ async fn start() -> (impl Sized, ParticipantStore) {
     (container, store)
 }
 
+/// Its salt and creation time are not what a dropped field reads back as, so a writer
+/// that loses either fails the comparisons below.
 fn contract() -> InputContract {
-    InputContract { package: altcanton_model::PackageId([7; 32]),
+    InputContract { salt: altcanton_model::Salt([3; 32]), created_at: 1_764_000_123_456_789, package: altcanton_model::PackageId([7; 32]),
         contract_id: cid(), code_ref: CodeRef::new("iou", "Iou"),
         signatories: vec![p("alice")], observers: vec![p("bob")],
         arguments: fm!{"amount" => 7i64},
@@ -35,16 +37,16 @@ fn contract() -> InputContract {
 /// The contract, created on domain `a` at sequence 0.
 async fn create_on_a(store: &ParticipantStore) {
     let c = contract();
-    let create = Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+    let create = Action::Create(Create { salt: c.salt, created_at: c.created_at, package: altcanton_model::PackageId([7; 32]),
         contract_id: c.contract_id, code_ref: c.code_ref,
         signatories: NonEmpty::one(p("alice")), observers: c.observers, arguments: c.arguments,
     });
-    let out = apply_views(store, &dom("a"), 0, Hash([1; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![create], 0, None)
+    let out = apply_views(store, &dom("a"), 0, Hash([1; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![create], 0, None, None)
         .await.unwrap();
     assert_eq!(out, ApplyOutcome::Applied);
     // The unassignment request's own sequence, which the apply loop records
     // before its verdict lands at 2.
-    record_skipped(store, &dom("a"), 1, None).await.unwrap();
+    record_skipped(store, &dom("a"), 1, None, None).await.unwrap();
 }
 
 fn half(kind: ReassignmentKind) -> ReassignmentEnvelope {
@@ -77,7 +79,7 @@ async fn a_contract_moves_through_transit_to_its_target() {
         (ContractStatus::Active, Some(dom("a")), 0));
     assert_eq!(before.stored, Some(contract()));
 
-    let out = apply_reassignment(&store, &dom("a"), 2, 1, Hash([2; 32]), &unassign(), None)
+    let out = apply_reassignment(&store, &dom("a"), 2, 1, Hash([2; 32]), &unassign(), None, None)
         .await.unwrap();
     assert_eq!(out, ApplyOutcome::Applied);
     let transit = reassignment_state(&store, &cid()).await.unwrap();
@@ -89,7 +91,7 @@ async fn a_contract_moves_through_transit_to_its_target() {
     let snap = store.snapshot_for(&[cid()]).await.unwrap();
     assert!(matches!(snap.contract_info(&cid()).unwrap().status, ContractStatus::ReassignedAway { .. }));
 
-    apply_reassignment(&store, &dom("b"), 0, 0, Hash([3; 32]), &assign(), None).await.unwrap();
+    apply_reassignment(&store, &dom("b"), 0, 0, Hash([3; 32]), &assign(), None, None).await.unwrap();
     let after = reassignment_state(&store, &cid()).await.unwrap();
     assert_eq!((after.status, after.domain, after.counter),
         (ContractStatus::Active, Some(dom("b")), 1));
@@ -109,8 +111,8 @@ async fn a_contract_moves_through_transit_to_its_target() {
 async fn an_assignment_applied_first_leaves_the_same_end_state() {
     let (_c, store) = start().await;
     create_on_a(&store).await;
-    apply_reassignment(&store, &dom("b"), 0, 0, Hash([3; 32]), &assign(), None).await.unwrap();
-    apply_reassignment(&store, &dom("a"), 2, 1, Hash([2; 32]), &unassign(), None).await.unwrap();
+    apply_reassignment(&store, &dom("b"), 0, 0, Hash([3; 32]), &assign(), None, None).await.unwrap();
+    apply_reassignment(&store, &dom("a"), 2, 1, Hash([2; 32]), &unassign(), None, None).await.unwrap();
     let after = reassignment_state(&store, &cid()).await.unwrap();
     assert_eq!((after.status, after.domain, after.counter),
         (ContractStatus::Active, Some(dom("b")), 1));
@@ -121,7 +123,7 @@ async fn an_assignment_applied_first_leaves_the_same_end_state() {
 #[tokio::test]
 async fn an_assignment_writes_a_contract_the_store_never_held() {
     let (_c, store) = start().await;
-    apply_reassignment(&store, &dom("b"), 0, 0, Hash([3; 32]), &assign(), None).await.unwrap();
+    apply_reassignment(&store, &dom("b"), 0, 0, Hash([3; 32]), &assign(), None, None).await.unwrap();
     let state = reassignment_state(&store, &cid()).await.unwrap();
     assert_eq!((state.status, state.domain, state.counter),
         (ContractStatus::Active, Some(dom("b")), 1));

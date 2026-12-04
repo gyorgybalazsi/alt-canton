@@ -80,7 +80,7 @@ fn seed(b: u8) -> Seed { Seed([b; 32]) }
 fn views() -> Vec<View> {
     vec![View {
         core: vec![CoreAction { node_seed: seed(1), parent: None,
-            kind: CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
+            kind: CoreKind::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("alice")), observers: vec![p("carol")],
                 arguments: fm!{"n" => 1i64} }) }],

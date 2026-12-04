@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn counter_args(owner: &str, count: i64) -> altcanton_model::FieldMap {
-    fm!{"owner" => owner, "count" => count}
+    fm!{"owner" => altcanton_model::Value::Party(owner.into()), "count" => count}
 }
 
 fn interp() -> Interpreter {
@@ -21,7 +21,7 @@ fn interp() -> Interpreter {
 }
 
 fn input(id: &str, owner: &str, count: i64) -> InputContract {
-    InputContract { package: fixture_package("counter"),
+    InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: fixture_package("counter"),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("counter", "Counter"),
         signatories: vec![p(owner)], observers: vec![],
@@ -44,7 +44,7 @@ async fn transaction_and_views() -> (altcanton_model::transaction::Transaction, 
     own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"), counter_args("bob", 40), &["bob"], &[]);
     let tx = interp().with_reader(Arc::new(own))
         .run_exercise_command(vec![p("alice")], Seed([7u8; 32]), "5#0", "IncrementOther",
-            fm!{"other" => "6#0"}).await.unwrap();
+            fm!{"other" => altcanton_model::Value::ContractId("6#0".into())}).await.unwrap();
 
     let mut ix = ContractIndex::new();
     ix.insert(InputContract { signatories: vec![p("alice"), p("bob")], ..input("5#0", "alice", 0) });
@@ -250,12 +250,12 @@ async fn a_view_whose_create_is_refused_reports_nonconformant_reject() {
         core: vec![CoreAction {
             node_seed: Seed::ZERO,
             parent: None,
-            kind: CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
+            kind: CoreKind::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("probes#0".into()),
                 code_ref: CodeRef::new("probes", "Refuses"),
                 signatories: NonEmpty::one(p("alice")),
                 observers: vec![],
-                arguments: fm!{"owner" => "alice"},
+                arguments: fm!{"owner" => altcanton_model::Value::Party("alice".into())},
             }),
         }],
         inputs: vec![], informees: vec![], threshold: 0, subviews: vec![],

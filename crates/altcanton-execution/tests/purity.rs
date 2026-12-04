@@ -17,7 +17,7 @@ async fn impure_signatories_traps() {
     let reg = ComponentRegistry::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap();
     let ctx = InterpCtx::new(Arc::new(reg), Arc::new(NoReader),
         Arc::new(Mutex::new(PartialTx::new(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO))));
-    let args = altcanton_model::fm!{"owner" => "alice", "seq" => 0i64};
+    let args = altcanton_model::fm!{"owner" => altcanton_model::Value::Party("alice".into()), "seq" => 0i64};
     let r = party_list_export(&ctx, &ctx.registry.package_of("probes").unwrap(), &CodeRef::new("probes", "Naughty"), PartyExport::Signatories, &args, "", &Default::default()).await;
     assert!(matches!(r, Err(ExErr::Trap(_))), "impure metadata must trap");
 }

@@ -108,10 +108,10 @@ pub fn describe(m: &Mapping) -> String {
         Mapping::Hosting { party, threshold, hosts } => format!("{} on {} ({threshold} of {})", party.0,
             hosts.iter().map(|(h, p)| format!("{h}:{}", p.as_str())).collect::<Vec<_>>().join(","), hosts.len()),
         Mapping::PartyKey { party, .. } => format!("{}'s own key", party.0),
-        Mapping::VettedPackage { participant, module, package } =>
-            format!("{participant} vets {module} as package {package}"),
-        Mapping::DomainParameters { ledger_time_tolerance_micros } =>
-            format!("ledger time tolerance {ledger_time_tolerance_micros} µs"),
+        Mapping::VettedPackage { participant, module, package, source } =>
+            format!("{participant} vets {module} as package {package}, from source {source}"),
+        Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs } =>
+            format!("ledger time tolerance {ledger_time_tolerance_micros} µs, reconciliation interval {reconciliation_interval_secs} s"),
     }
 }
 
@@ -272,12 +272,12 @@ pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&K
         Mapping::PartyKey { party, key } =>
             (order_topology_request::Mapping::PartyKey(party_key_to_wire(party, key)),
              prepare_topology_request::Mapping::PartyKey(party_key_to_wire(party, key))),
-        Mapping::VettedPackage { participant, module, package } =>
-            (order_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package)),
-             prepare_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package))),
-        Mapping::DomainParameters { ledger_time_tolerance_micros: t } =>
-            (order_topology_request::Mapping::DomainParameters(domain_parameters_to_wire(*t)),
-             prepare_topology_request::Mapping::DomainParameters(domain_parameters_to_wire(*t))),
+        Mapping::VettedPackage { participant, module, package, source } =>
+            (order_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, source)),
+             prepare_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, source))),
+        Mapping::DomainParameters { ledger_time_tolerance_micros: t, reconciliation_interval_secs: i } =>
+            (order_topology_request::Mapping::DomainParameters(domain_parameters_to_wire(*t, *i)),
+             prepare_topology_request::Mapping::DomainParameters(domain_parameters_to_wire(*t, *i))),
     };
     let mut client = TopologyAdminClient::connect(url.to_string()).await?;
     let prepared = client.prepare(PrepareTopologyRequest { mapping: Some(prepare_wire) }).await?

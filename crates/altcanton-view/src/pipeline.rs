@@ -17,7 +17,7 @@
 
 use crate::store::ParticipantStore;
 use altcanton_store::commit::RESERVED_CREATED;
-use altcanton_store::script::{bytes, fieldmap_canon, fieldmap_to_value, int, opt, string, strings, Script};
+use altcanton_store::script::{bytes, creation_values, fieldmap_canon, fieldmap_to_value, int, opt, string, strings, Script};
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{ContractId, DomainId, PartyId};
 use altcanton_validation::projection::projection_for;
@@ -115,7 +115,7 @@ pub(crate) fn check_payloads_of_create(c: &altcanton_validation::InputContract) 
         seed: altcanton_model::Seed::ZERO,
         submitters: Vec::new(),
         roots: vec![Action::Create(altcanton_model::transaction::Create { package: c.package,
-            contract_id: c.contract_id.clone(),
+            contract_id: c.contract_id.clone(), salt: c.salt, created_at: c.created_at,
             code_ref: c.code_ref.clone(),
             signatories,
             observers: c.observers.clone(),
@@ -148,7 +148,7 @@ pub async fn apply_sequenced(
     }
     if witnessed.is_empty() {
         tracing::debug!(node = %store.node, seq, "skipped: not witnessed");
-        set_applied(store, domain, seq, None).await?; // record progress even for no-op
+        set_applied(store, domain, seq, None, None).await?; // record progress even for no-op
         return Ok(ApplyOutcome::Skipped);
     }
     tracing::debug!(node = %store.node, seq, witnessed = witnessed.len(), "projected");
@@ -160,7 +160,7 @@ pub async fn apply_sequenced(
     // restates the other's level.
     if let Err(r) = check_root_authorization(tx) {
         tracing::debug!(node = %store.node, seq, gate = "root_authorization", reason = %r, "rejecting");
-        set_applied(store, domain, seq, None).await?;
+        set_applied(store, domain, seq, None, None).await?;
         return Ok(ApplyOutcome::Rejected(
             ViewRejection::new(ReasonCode::RootAuthorization, format!("{}", r))));
     }
@@ -170,13 +170,13 @@ pub async fn apply_sequenced(
     // the compiler accepts the wrong one silently.
     if let Err(r) = check_consistency_tolerant(tx, &snapshot)? {
         tracing::debug!(node = %store.node, seq, gate = "consistency", reason = %r, "rejecting");
-        set_applied(store, domain, seq, None).await?;
+        set_applied(store, domain, seq, None, None).await?;
         return Ok(ApplyOutcome::Rejected(
             ViewRejection::new(ReasonCode::Consistency, format!("{}", r))));
     }
     if let Err(r) = check_payloads(tx, &witnessed) {
         tracing::debug!(node = %store.node, seq, gate = "payload", reason = %r, "rejecting");
-        set_applied(store, domain, seq, None).await?;
+        set_applied(store, domain, seq, None, None).await?;
         return Ok(ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, r)));
     }
     // Contract ids arrive from the wire as arbitrary strings, and nothing
@@ -189,14 +189,14 @@ pub async fn apply_sequenced(
         if !matches!(held.contract_info(cid)?.status, ContractStatus::Unknown) {
             let reason = format!("contract {} already exists in this store", cid.0);
             tracing::debug!(node = %store.node, seq, gate = "duplicate_contract", reason = %reason, "rejecting");
-            set_applied(store, domain, seq, None).await?;
+            set_applied(store, domain, seq, None, None).await?;
             return Ok(ApplyOutcome::Rejected(
                 ViewRejection::new(ReasonCode::DuplicateContract, reason)));
         }
     }
 
     // Apply: materialize the witnessed sub-DAG.
-    write_projection(store, domain, seq, tx, &witnessed, &snapshot, None, None).await?;
+    write_projection(store, domain, seq, tx, &witnessed, &snapshot, None, None, None).await?;
     Ok(ApplyOutcome::Applied)
 }
 
@@ -276,6 +276,7 @@ pub async fn apply_views(
     subtrees: Vec<Action>,
     discarded: usize,
     cursor: Option<&str>,
+    record_time: Option<i64>,
 ) -> Result<ApplyOutcome, StoreError> {
     if let Position::AlreadyPassed = check_watermark(store, domain, seq).await? {
         return Ok(ApplyOutcome::Skipped);
@@ -286,7 +287,7 @@ pub async fn apply_views(
         ApplyOutcome::PartiallyApplied { discarded }
     };
     if subtrees.is_empty() {
-        set_applied(store, domain, seq, cursor).await?;
+        set_applied(store, domain, seq, cursor, record_time).await?;
         return Ok(outcome);
     }
 
@@ -303,7 +304,7 @@ pub async fn apply_views(
 
     if let Err(r) = check_payloads(&tx, &witnessed) {
         tracing::debug!(node = %store.node, seq, gate = "payload", reason = %r, "rejecting");
-        set_applied(store, domain, seq, cursor).await?;
+        set_applied(store, domain, seq, cursor, record_time).await?;
         return Ok(ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, r)));
     }
     // An id this store already holds would violate the uniqueness constraint
@@ -315,7 +316,7 @@ pub async fn apply_views(
         if !matches!(held.contract_info(cid)?.status, ContractStatus::Unknown) {
             let reason = format!("contract {} already exists in this store", cid.0);
             tracing::debug!(node = %store.node, seq, gate = "duplicate_contract", reason = %reason, "rejecting");
-            set_applied(store, domain, seq, cursor).await?;
+            set_applied(store, domain, seq, cursor, record_time).await?;
             return Ok(ApplyOutcome::Rejected(ViewRejection::new(
                 ReasonCode::DuplicateContract,
                 reason,
@@ -324,7 +325,7 @@ pub async fn apply_views(
     }
 
     write_projection(store, domain, seq, &tx, &witnessed, &snapshot,
-        Some((root_hash, evidence)), cursor).await?;
+        Some((root_hash, evidence)), cursor, record_time).await?;
     Ok(outcome)
 }
 
@@ -400,10 +401,11 @@ pub(crate) async fn check_watermark(store: &ParticipantStore, domain: &DomainId,
 ///
 /// `cursor` is written beside the watermark, as `apply_views` writes it. A
 /// sequence already passed writes neither.
-pub async fn record_skipped(store: &ParticipantStore, domain: &DomainId, seq: u64, cursor: Option<&str>) -> Result<(), StoreError> {
+pub async fn record_skipped(store: &ParticipantStore, domain: &DomainId, seq: u64, cursor: Option<&str>,
+    record_time: Option<i64>) -> Result<(), StoreError> {
     match check_watermark(store, domain, seq).await? {
         Position::AlreadyPassed => Ok(()),
-        Position::Next => set_applied(store, domain, seq, cursor).await,
+        Position::Next => set_applied(store, domain, seq, cursor, record_time).await,
     }
 }
 
@@ -413,22 +415,32 @@ pub async fn record_skipped(store: &ParticipantStore, domain: &DomainId, seq: u6
 /// **The cursor is written in the same statement, and `None` removes it.** It
 /// names the chain transaction that ordered the sequence the watermark covers,
 /// so a cursor left behind by an earlier write would name another sequence.
-pub(crate) async fn set_applied(store: &ParticipantStore, domain: &DomainId, seq: u64, cursor: Option<&str>) -> Result<(), StoreError> {
+pub(crate) async fn set_applied(store: &ParticipantStore, domain: &DomainId, seq: u64, cursor: Option<&str>,
+    record_time: Option<i64>) -> Result<(), StoreError> {
     let mut s = Script::new();
-    advance_watermark(&mut s, domain, seq, cursor);
+    advance_watermark(&mut s, domain, seq, cursor, record_time);
     store.inner.run(s).await.map(|_| ())
 }
 
 /// The statement that moves `domain`'s watermark past `seq`, for a script to carry. Every
 /// write that applies a sequence carries it in the same transaction.
-pub(crate) fn advance_watermark(s: &mut Script, domain: &DomainId, seq: u64, cursor: Option<&str>) {
+///
+/// **`record_time` is the sequence's own record time, written beside it** (the ledger time
+/// design, T4b). A domain's record times never decrease along its sequences, so the watermark
+/// then says that every request stamped at or before it has been seen here, which is what lets
+/// the deduplication table settle a request that never was (`altcanton_view::dedup::lookup`).
+/// `None`, from the test-only `apply_sequenced`, removes it, and settles nothing.
+pub(crate) fn advance_watermark(s: &mut Script, domain: &DomainId, seq: u64, cursor: Option<&str>,
+    record_time: Option<i64>)
+{
     let w = crate::store::watermark(s, domain);
     let d = s.bind(string(domain.as_str()));
     let next = s.bind(int(seq as i64 + 1));
     let sig = s.bind(opt(cursor.map(string)));
+    let rt = s.bind(opt(record_time.map(int)));
     s.stmt(format!(
-        "UPSERT {w} SET name = 'applied_seq', domain = {d}, value = {next}, last_signature = {sig} \
-         RETURN NONE"));
+        "UPSERT {w} SET name = 'applied_seq', domain = {d}, value = {next}, last_signature = {sig}, \
+         record_time = {rt} RETURN NONE"));
 }
 
 /// Materialize the witnessed sub-DAG.
@@ -453,6 +465,7 @@ async fn write_projection(
     snapshot: &altcanton_store::SnapshotStore,
     request: Option<(altcanton_validation::Hash, Evidence)>,
     cursor: Option<&str>,
+    record_time: Option<i64>,
 ) -> Result<(), StoreError> {
     let mut sc = Script::transaction();
     let d = sc.bind(string(domain.as_str()));
@@ -511,11 +524,13 @@ async fn write_projection(
                 let name = sc.bind(string(c.code_ref.name.clone()));
                 let canon = sc.bind(fieldmap_canon(&c.arguments)?);
                 let args = sc.bind(payload(&c.arguments)?);
+                let [salt, micros, at] = creation_values(&c.salt, c.created_at)?.map(|v| sc.bind(v));
                 let v = sc.let_var(format!("type::record('created', {cid})"));
                 sc.stmt(format!(
                     "CREATE {v} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
                      template_name: {name}, domain: {d}, offset: {off}, create_arguments: {args}, \
-                     create_arguments_canon: {canon} }} RETURN NONE"));
+                     create_arguments_canon: {canon}, salt: {salt}, created_at_micros: {micros}, \
+                     created_at: {at} }} RETURN NONE"));
                 wire_parties(&mut sc, &v, "signatory", &c.signatories);
                 wire_parties(&mut sc, &v, "observer", &c.observers);
                 v
@@ -567,7 +582,7 @@ async fn write_projection(
         sc.relate("requested", &pv, &t, &[]);
     }
     // 5. the watermark (next expected sequence), in the same transaction.
-    advance_watermark(&mut sc, domain, seq, cursor);
+    advance_watermark(&mut sc, domain, seq, cursor, record_time);
     store.inner.run(sc).await.map(|_| ())
 }
 

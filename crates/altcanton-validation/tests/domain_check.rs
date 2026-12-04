@@ -31,7 +31,7 @@ fn exercise(target: &str, consuming: bool, consequences: Vec<Action>) -> Action 
 }
 
 fn create(cid: &str) -> Action {
-    Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+    Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId(cid.into()),
         code_ref: CodeRef::new("m", "T"),
         signatories: NonEmpty::one(p("alice")),

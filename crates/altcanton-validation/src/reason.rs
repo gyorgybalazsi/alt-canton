@@ -67,6 +67,12 @@ pub enum ReasonCode {
     /// `LedgerTimeRecordTimeDeltaTooLargeError` (`participant/protocol/validation/TimeValidator.scala`,
     /// read 2026-12-03 at `3694e3f`).
     LedgerTime,
+    /// The ledger time design, L5. An input contract the view declares was created
+    /// after the request's ledger time. Canton's `ReferenceToFutureContractError`, from
+    /// `ContractConsistencyChecker.assertInputContractsInPast`
+    /// (`participant/protocol/validation/ContractConsistencyChecker.scala`, read
+    /// 2026-12-04 at `3694e3f`).
+    InputFromTheFuture,
 }
 
 impl ReasonCode {
@@ -98,12 +104,13 @@ impl ReasonCode {
             ReasonCode::InputContract => "input_contract",
             ReasonCode::UnvettedPackage => "unvetted_package",
             ReasonCode::LedgerTime => "ledger_time",
+            ReasonCode::InputFromTheFuture => "input_from_the_future",
         }
     }
 
     /// Every variant, so a test can quantify over the set without a second list
     /// that drifts from the enum.
-    pub const ALL: [ReasonCode; 25] = [
+    pub const ALL: [ReasonCode; 26] = [
         ReasonCode::ViewHash, ReasonCode::ContractId, ReasonCode::Conformance,
         ReasonCode::Consistency, ReasonCode::RootAuthorization, ReasonCode::Grounding,
         ReasonCode::Informees, ReasonCode::Conflict, ReasonCode::Payload,
@@ -113,6 +120,7 @@ impl ReasonCode {
         ReasonCode::NotReassigning, ReasonCode::UnassignmentUnknown,
         ReasonCode::UndeclaredConsumption, ReasonCode::SubmitterAuthentication,
         ReasonCode::InputContract, ReasonCode::UnvettedPackage, ReasonCode::LedgerTime,
+        ReasonCode::InputFromTheFuture,
     ];
 
     /// Whether this code is an abstain: the participant did not judge the view,
@@ -166,7 +174,7 @@ mod tests {
         assert_eq!(spellings.len(), ReasonCode::ALL.len());
     }
 
-    /// The twenty-five rows of §7.2's table, written out. If somebody renames a
+    /// The twenty-six rows of §7.2's table, written out. If somebody renames a
     /// variant's string without editing the design, this is what says so.
     #[test]
     fn the_spellings_are_the_ones_the_design_table_gives() {
@@ -178,6 +186,7 @@ mod tests {
             "duplicate_request", "reassembly", "wrong_domain", "reassignment",
             "not_reassigning", "unassignment_unknown", "undeclared_consumption",
             "submitter_authentication", "input_contract", "unvetted_package", "ledger_time",
+            "input_from_the_future",
         ]);
     }
 
@@ -185,9 +194,9 @@ mod tests {
     /// skips one. The compiler cannot check an array against an enum, so the
     /// count is the guard.
     #[test]
-    fn the_all_array_holds_twenty_five_distinct_variants() {
+    fn the_all_array_holds_twenty_six_distinct_variants() {
         let distinct: BTreeSet<ReasonCode> = ReasonCode::ALL.into_iter().collect();
-        assert_eq!(distinct.len(), 25);
+        assert_eq!(distinct.len(), 26);
     }
 
     /// Exactly two codes abstain. A third would let a participant that judged a

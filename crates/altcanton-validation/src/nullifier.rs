@@ -113,7 +113,7 @@ mod tests {
         use crate::reassignment::{ReassignmentKind, ReassignmentView};
         use crate::view::InputContract;
         use altcanton_model::{fm, CodeRef, Seed};
-        let contract = InputContract { package: altcanton_model::PackageId([7; 32]), contract_id: c("c1"), code_ref: CodeRef::new("m", "T"),
+        let contract = InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: c("c1"), code_ref: CodeRef::new("m", "T"),
             signatories: vec![], observers: vec![], arguments: fm!{} };
         let half = |kind| ReassignmentView { seed: Seed::ZERO, kind, contract: contract.clone(),
             counter: 3, source: d("a"), target: d("b"), informees: vec![], threshold: 0 };

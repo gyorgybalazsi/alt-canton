@@ -20,8 +20,8 @@ async fn run_commands_multi_root_gives_each_create_its_own_node_seed() {
     // Two root creates in ONE session get distinct content-addressed ids, because
     // they sit at positions 0 and 1 of the root frame — not two id-0 creates.
     let tx = counter_interp().run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[
-        Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: fm!{"owner" => "alice", "count" => 0i64} },
-        Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: fm!{"owner" => "alice", "count" => 0i64} },
+        Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64} },
+        Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64} },
     ]).await.unwrap();
     assert_eq!(tx.roots.len(), 2);
     let ids: Vec<String> = tx.roots.iter().map(|a| match a {
@@ -35,7 +35,7 @@ async fn run_commands_multi_root_gives_each_create_its_own_node_seed() {
 async fn reinterpret_reproduces_a_faithful_tx() {
     let interp = counter_interp();
     let tx = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
-        &CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}).await.unwrap();
+        &CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}).await.unwrap();
     let again = interp.reinterpret(&tx).await.unwrap();
     assert_eq!(again, tx, "re-interpreting a faithful tx reproduces it byte-identically");
 }
@@ -44,7 +44,7 @@ async fn reinterpret_reproduces_a_faithful_tx() {
 async fn faithful_create_is_conformant() {
     let interp = counter_interp();
     let tx = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
-        &CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}).await.unwrap();
+        &CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}).await.unwrap();
     assert!(check_conformance(&interp, &tx).await.is_ok());
 }
 
@@ -52,10 +52,10 @@ async fn faithful_create_is_conformant() {
 async fn tampered_create_field_is_nonconformant() {
     let interp = counter_interp();
     let mut tx = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
-        &CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}).await.unwrap();
+        &CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}).await.unwrap();
     // Mutate the recorded create's argument; the recorded id no longer matches re-derivation.
     if let altcanton_model::transaction::Action::Create(c) = &mut tx.roots[0] {
-        c.arguments = fm!{"owner" => "alice", "count" => 999i64};
+        c.arguments = fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 999i64};
     }
     assert!(matches!(check_conformance(&interp, &tx).await, Err(ConformanceError::Nonconformant { .. })));
 }
@@ -64,7 +64,7 @@ async fn tampered_create_field_is_nonconformant() {
 async fn tampered_signatory_is_nonconformant() {
     let interp = counter_interp();
     let mut tx = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
-        &CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}).await.unwrap();
+        &CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}).await.unwrap();
     if let altcanton_model::transaction::Action::Create(c) = &mut tx.roots[0] {
         c.signatories = NonEmpty::one(PartyId("bob".into())); // code computes [alice]
     }
@@ -75,7 +75,7 @@ async fn tampered_signatory_is_nonconformant() {
 async fn wrong_contract_id_is_nonconformant() {
     let interp = counter_interp();
     let mut tx = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
-        &CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}).await.unwrap();
+        &CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}).await.unwrap();
     if let altcanton_model::transaction::Action::Create(c) = &mut tx.roots[0] {
         c.contract_id = altcanton_model::ContractId("deadbeef".into());
     }
@@ -86,12 +86,12 @@ async fn wrong_contract_id_is_nonconformant() {
 async fn multi_root_tampered_subtree_is_nonconformant() {
     let interp = counter_interp();
     let mut tx = interp.run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[
-        Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: fm!{"owner" => "alice", "count" => 0i64} },
-        Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: fm!{"owner" => "alice", "count" => 1i64} },
+        Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64} },
+        Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 1i64} },
     ]).await.unwrap();
     assert!(check_conformance(&interp, &tx).await.is_ok()); // faithful multi-root passes
     if let altcanton_model::transaction::Action::Create(c) = &mut tx.roots[1] {
-        c.arguments = fm!{"owner" => "alice", "count" => 7i64};
+        c.arguments = fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 7i64};
     }
     assert!(matches!(check_conformance(&interp, &tx).await, Err(ConformanceError::Nonconformant { .. })));
 }
@@ -101,7 +101,7 @@ async fn faithful_exercise_conformant_but_tampered_consequence_not() {
     use altcanton_model::transaction::Action;
     // An existing committed counter, exposed via the in-memory reader.
     let mut reader = InMemoryContracts::new();
-    reader.insert(fixture_package("counter"), "existing", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 5i64}, &["alice"], &[]);
+    reader.insert(fixture_package("counter"), "existing", CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 5i64}, &["alice"], &[]);
     let interp = counter_interp_with(reader);
     // Increment is consuming and creates a successor Counter{count+1} as its consequence.
     let mut tx = interp.run_exercise_command(vec![PartyId("alice".into())], Seed::ZERO,
@@ -110,7 +110,7 @@ async fn faithful_exercise_conformant_but_tampered_consequence_not() {
     // Tamper the consequence create's arguments; re-running Increment yields count 6, not 999.
     if let Action::Exercise(ex) = &mut tx.roots[0]
         && let Action::Create(c) = &mut ex.consequences[0] {
-        c.arguments = fm!{"owner" => "alice", "count" => 999i64};
+        c.arguments = fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 999i64};
     }
     assert!(matches!(check_conformance(&interp, &tx).await, Err(ConformanceError::Nonconformant { .. })),
         "a mutated consequence subtree must be nonconformant");
@@ -122,11 +122,11 @@ async fn missing_code_is_missing_code() {
     // Build a tx with a create referencing an unregistered module (hand-built; ids irrelevant).
     let tx = Transaction {
         seed: Seed::ZERO, submitters: vec![PartyId("alice".into())],
-        roots: vec![altcanton_model::transaction::Action::Create(altcanton_model::transaction::Create { package: altcanton_model::PackageId([7; 32]),
+        roots: vec![altcanton_model::transaction::Action::Create(altcanton_model::transaction::Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
             contract_id: altcanton_model::ContractId("x".into()),
             code_ref: altcanton_model::CodeRef::new("counter", "Counter"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
-            arguments: fm!{"owner" => "alice", "count" => 0i64},
+            arguments: fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64},
         })],
     };
     assert!(matches!(check_conformance(&empty, &tx).await, Err(ConformanceError::MissingCode(_))));
@@ -140,11 +140,11 @@ async fn precond_failing_reinterpret_is_nonconformant_reject() {
     let interp = counter_interp();
     let tx = Transaction {
         seed: Seed::ZERO, submitters: vec![PartyId("alice".into())],
-        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
+        roots: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("x".into()),
             code_ref: CodeRef::new("counter", "Counter"),
             signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![],
-            arguments: fm!{"owner" => "alice", "count" => -1i64},
+            arguments: fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => -1i64},
         })],
     };
     assert!(matches!(check_conformance(&interp, &tx).await, Err(ConformanceError::NonconformantReject(_))));
@@ -177,7 +177,7 @@ async fn unresolvable_target_is_interp_error() {
 #[tokio::test]
 async fn faithful_fetch_root_is_conformant() {
     let mut reader = InMemoryContracts::new();
-    reader.insert(fixture_package("counter"), "fc", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 3i64}, &["alice"], &[]);
+    reader.insert(fixture_package("counter"), "fc", CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 3i64}, &["alice"], &[]);
     let interp = counter_interp_with(reader);
     let tx = Transaction {
         seed: Seed::ZERO, submitters: vec![PartyId("alice".into())],

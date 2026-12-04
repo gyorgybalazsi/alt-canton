@@ -51,13 +51,13 @@ impl Orderer for ScriptedClock {
 }
 
 async fn p1(server: &TestServer, times: Vec<i64>) -> (SubmissionClient<Channel>, Arc<AtomicUsize>) {
-    let (client, mut reads) = p1_on(server, vec![(DomainId::default_domain(), times)]).await;
+    let (client, mut reads, _) = p1_on(server, vec![(DomainId::default_domain(), times)]).await;
     (client, reads.remove(0))
 }
 
 /// [`p1`], ordering on each domain under its own scripted clock, with one topology on each.
 async fn p1_on(server: &TestServer, clocks: Vec<(DomainId, Vec<i64>)>)
-    -> (SubmissionClient<Channel>, Vec<Arc<AtomicUsize>>)
+    -> (SubmissionClient<Channel>, Vec<Arc<AtomicUsize>>, ParticipantStore)
 {
     let t = vet_fixtures(keyed(Topology::parse("alice=p1").unwrap()));
     let store = ParticipantStore::connect("p1", &server.database("p1").await).await.unwrap();
@@ -78,18 +78,18 @@ async fn p1_on(server: &TestServer, clocks: Vec<(DomainId, Vec<i64>)>)
     let addr = listener.local_addr().unwrap();
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
         .serve_with_incoming(TcpListenerStream::new(listener)));
-    (SubmissionClient::connect(format!("http://{addr}")).await.unwrap(), reads)
+    (SubmissionClient::connect(format!("http://{addr}")).await.unwrap(), reads, store)
 }
 
 fn counter() -> SubmitCommandsRequest {
-    let field = |k: &str, v: tx::value::V| tx::FieldEntry { key: k.into(), value: Some(tx::Value { v: Some(v) }) };
+    let field = |k: &str, v: altcanton_model::Value| tx::FieldEntry { key: k.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) };
     SubmitCommandsRequest {
         command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
         act_as: vec!["alice".into()], seed: vec![5; 32],
         commands: vec![Command { kind: Some(Kind::Create(CreateCommand {
             code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
-            arguments: Some(Arguments { fields: vec![field("owner", tx::value::V::Str("alice".into())),
-                field("count", tx::value::V::Int(0))] }) })) }],
+            arguments: Some(Arguments { fields: vec![field("owner", altcanton_model::Value::Party("alice".into())),
+                field("count", altcanton_model::Value::Int64(0))] }) })) }],
     }
 }
 
@@ -151,13 +151,125 @@ async fn a_repeated_prepare_of_a_stale_request_prepares_it_again() {
 }
 
 /// Several domains and none named: one whose time cannot be read is skipped like one whose
-/// interpretation fails, so the request is judged on the others. Here that judgement is the
-/// usual refusal of a create that names no domain, rather than the dead clock's.
+/// interpretation fails, so the request is judged on the
+/// other. The router drops the dead clock's domain, although it ranks first by id, so a
+/// create that names no domain prepares on `domain-b` (found by the router's independent
+/// review: before, `domain-a`'s clock refused it).
 #[tokio::test]
 async fn an_unreadable_domain_time_does_not_refuse_a_request_another_domain_judges() {
     let server = TestServer::start().await;
-    let (mut client, _) = p1_on(&server, vec![(DomainId::new("domain-a").unwrap(), vec![]),
+    let (mut client, _, _) = p1_on(&server, vec![(DomainId::new("domain-a").unwrap(), vec![]),
         (DomainId::new("domain-b").unwrap(), vec![BASE])]).await;
-    let refused = client.prepare(counter()).await.unwrap_err();
-    assert!(refused.message().contains("names no domain"), "{refused:?}");
+    let prepared = client.prepare(counter()).await.expect("domain-b carries it").into_inner();
+    assert_eq!(prepared.domain, "domain-b");
+}
+
+/// alice's counter, created at `created_at` and applied to p1's store on the default
+/// domain, as if a transaction ordered there had made it. Returns its id.
+async fn a_counter_created_at(store: &ParticipantStore, created_at: i64) -> String {
+    let tx = altcanton_execution::interp::Interpreter::new(vec![("counter".into(), fixture_path("counter").into())])
+        .unwrap()
+        .with_ledger_time(created_at)
+        .run_create_command(vec![altcanton_model::PartyId("alice".into())], altcanton_model::Seed([4; 32]),
+            &altcanton_model::CodeRef::new("counter", "Counter"),
+            altcanton_model::fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64})
+        .await.unwrap();
+    altcanton_view::apply_sequenced(store, &DomainId::default_domain(), 0, &tx,
+        &[altcanton_model::PartyId("alice".into())]).await.unwrap();
+    let altcanton_model::transaction::Action::Create(c) = &tx.roots[0] else { panic!("one create") };
+    assert_eq!(c.created_at, created_at);
+    c.contract_id.0.clone()
+}
+
+fn increment(target: &str) -> SubmitCommandsRequest {
+    use altcanton_proto::participant::ExerciseCommand;
+    SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
+        act_as: vec!["alice".into()], seed: vec![5; 32],
+        commands: vec![Command { kind: Some(Kind::Exercise(ExerciseCommand {
+            target: target.into(), choice: "Increment".into(),
+            argument: Some(Arguments { fields: vec![] }), code_ref: None })) }],
+    }
+}
+
+/// L2: an input created ahead of the domain's time. The first interpretation runs at the
+/// domain's time, earlier than the input, so the request runs again at the input's
+/// creation time and waits until the domain's time is within half the tolerance of it.
+/// Four reads: the provisional one, two settling ones, and one after the wait.
+#[tokio::test]
+async fn an_input_created_ahead_of_the_domain_raises_the_ledger_time_and_waits() {
+    let server = TestServer::start().await;
+    let ahead = BASE + STEP;
+    let (mut client, mut reads, store) = p1_on(&server,
+        vec![(DomainId::default_domain(), vec![BASE, BASE, BASE, ahead])]).await;
+    let target = a_counter_created_at(&store, ahead).await;
+    let started = std::time::Instant::now();
+    let prepared = client.prepare(increment(&target)).await.unwrap().into_inner();
+    assert_eq!(prepared.ledger_time, Some(ahead), "no earlier than the input's creation");
+    assert_eq!(reads.remove(0).load(Ordering::SeqCst), 4);
+    // 40 s ahead and a 30 s margin leave 10 s to wait, slept a second at a time.
+    assert!(started.elapsed() >= std::time::Duration::from_millis(900), "{:?}", started.elapsed());
+}
+
+/// The control: an input created at the domain's time raises nothing and waits for
+/// nothing, so the test above measures the input's time and not the exercise.
+#[tokio::test]
+async fn an_input_created_at_the_domains_time_does_not_move_the_ledger_time() {
+    let server = TestServer::start().await;
+    let (mut client, mut reads, store) = p1_on(&server, vec![(DomainId::default_domain(), vec![BASE])]).await;
+    let target = a_counter_created_at(&store, BASE).await;
+    let prepared = client.prepare(increment(&target)).await.unwrap().into_inner();
+    assert_eq!(prepared.ledger_time, Some(BASE));
+    assert_eq!(reads.remove(0).load(Ordering::SeqCst), 2);
+}
+
+/// An input created further ahead of the domain than the whole tolerance is not waited
+/// for. The request is refused as `unavailable`, which a client retries once the gap
+/// has closed, rather than held open for minutes.
+#[tokio::test]
+async fn an_input_further_ahead_than_the_tolerance_is_refused_not_waited_for() {
+    let server = TestServer::start().await;
+    let far = BASE + 3 * STEP;
+    let (mut client, _, store) = p1_on(&server, vec![(DomainId::default_domain(), vec![BASE])]).await;
+    let target = a_counter_created_at(&store, far).await;
+    let started = std::time::Instant::now();
+    let refused = client.prepare(increment(&target)).await.unwrap_err();
+    assert_eq!(refused.code(), Code::Unavailable, "{refused:?}");
+    assert!(refused.message().contains("more than its tolerance"), "{}", refused.message());
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
+/// The refusal's boundary: an input exactly the whole tolerance past what the domain's
+/// time allows is still waited for, not refused. Ninety seconds ahead, less the 30 s
+/// margin, leaves 60 s to wait, the default tolerance itself. The clock reaches the input
+/// after the first one-second sleep, so the wait is short.
+#[tokio::test]
+async fn an_input_exactly_the_tolerance_ahead_is_waited_for() {
+    let server = TestServer::start().await;
+    let edge = BASE + 90_000_000;
+    let (mut client, _, store) = p1_on(&server,
+        vec![(DomainId::default_domain(), vec![BASE, BASE, BASE, edge])]).await;
+    let target = a_counter_created_at(&store, edge).await;
+    let prepared = client.prepare(increment(&target)).await.unwrap().into_inner();
+    assert_eq!(prepared.ledger_time, Some(edge));
+}
+
+/// The ledger time design, L8, at the submitter. A domain whose clock reads a year and more
+/// behind the sequencer's gives a ledger time whose `max_record_time`, the ledger time plus
+/// the tolerance, the sequencer's stamp has long passed, so the sequencer refuses the order.
+/// The client reads `ABORTED`, and the change is free: the same command again is refused for
+/// the same reason, not as a duplicate or as one in flight.
+#[tokio::test]
+async fn a_request_ordered_after_its_max_record_time_is_aborted_and_frees_its_change() {
+    let server = TestServer::start().await;
+    let (mut client, _) = p1(&server, vec![BASE]).await;
+    let request = counter();
+    for attempt in ["first", "second"] {
+        let refused = client.submit_commands(request.clone()).await.unwrap_err();
+        assert_eq!(refused.code(), Code::Aborted, "{attempt}: {refused:?}");
+        assert!(refused.message().contains("not sequenced in time"), "{attempt}: {}", refused.message());
+        // The maximum is the ledger time, the domain's, plus the default 60 s tolerance.
+        assert!(refused.message().contains(&format!("max_record_time of {} µs", BASE + 60_000_000)),
+            "{attempt}: {}", refused.message());
+    }
 }

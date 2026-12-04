@@ -1,24 +1,25 @@
 //! The boundary between the host's types and the WIT records a component sees.
 //!
-//! **This is the trust boundary.** A guest builds its own leaves, so the host checks
-//! what arrives: no duplicate name, no name a store writes structurally, and everything
-//! `altcanton_model::value::validate` checks, which is every name an identifier, the
-//! nesting, size and node limits, and every timestamp one a SurrealDB datetime can hold.
-//! Everything a component sends crosses through `payload_from_wit` or
-//! `fieldmap_from_leaves`, and both apply the same rules.
+//! **This is the trust boundary.** A guest builds its own values, so the host checks what
+//! arrives. A value crosses as an arena of nodes (the nested payload values design, V5), and
+//! `altcanton_model::arena::from_arena` refuses a child that is not after its parent, a node
+//! named twice or never, a key twice and a value nested too deep, building the value without
+//! recursion. Then a payload gets `check_field_map`: no name a store writes structurally, and
+//! everything `altcanton_model::value::validate` checks, which is every name an identifier, the
+//! nesting, size and node limits, every timestamp and date one a SurrealDB datetime can hold,
+//! and every gen map in canonical order. A choice result gets `validate_value`, the same rules
+//! for one value. Everything a component sends crosses through `payload_from_wit` or
+//! `value_from_wit`.
 //!
-//! The WIT leaves are still flat (stage N4 of the nested payload values design makes them
-//! a tree), so a guest's payload maps into the flat subset of `Value`: an int, a bool,
-//! text, a timestamp, and a list of those.
-//!
-//! A client's command does not arrive as leaves, so it misses that path entirely.
-//! [`check_field_map`] applies the same rules to a field map, and `Interpreter`'s
-//! command entry points call it before any component runs.
+//! A client's command does not arrive as an arena from a guest, so it misses that path.
+//! [`check_field_map`] applies the same rules to a field map, and `Interpreter`'s command entry
+//! points call it before any component runs.
 
+use crate::host::ledger as W;
+use altcanton_model::arena::{self, Node};
 use altcanton_model::fieldmap::FieldMap;
-use altcanton_model::value::Value;
+use altcanton_model::value::{validate_value, Value};
 use altcanton_model::{CodeRef, ContractId};
-use std::collections::BTreeMap;
 
 pub fn parse_ref(s: &str) -> ContractId {
     ContractId(s.to_string())
@@ -27,12 +28,12 @@ pub fn parse_ref(s: &str) -> ContractId {
 /// The model type crossing to the WIT record, for an export call. Named
 /// functions rather than `From` impls, because `tests/toolchain.rs` carries its
 /// own `bindgen!` and so its own, distinct WIT type.
-pub fn to_wit(c: &CodeRef) -> crate::host::ledger::CodeRef {
-    crate::host::ledger::CodeRef { module: c.module.clone(), name: c.name.clone() }
+pub fn to_wit(c: &CodeRef) -> W::CodeRef {
+    W::CodeRef { module: c.module.clone(), name: c.name.clone() }
 }
 
 /// The WIT record crossing back, for the `create` import.
-pub fn from_wit(c: crate::host::ledger::CodeRef) -> CodeRef {
+pub fn from_wit(c: W::CodeRef) -> CodeRef {
     CodeRef { module: c.module, name: c.name }
 }
 
@@ -81,29 +82,15 @@ pub fn check_agreement(
 fn check_reserved(name: &str) -> Result<(), String> {
     if altcanton_store::commit::RESERVED_CREATED.contains(&name) {
         return Err(format!(
-            "payload leaf name `{name}` is reserved for a structural store property"
+            "payload field name `{name}` is reserved for a structural store property"
         ));
     }
     Ok(())
 }
 
-/// The leaves a component sent, as a field map.
-pub fn fieldmap_from_leaves(leaves: Vec<crate::host::ledger::Leaf>) -> Result<FieldMap, String> {
-    let mut m = BTreeMap::new();
-    for leaf in leaves {
-        let val = scalar_from_wit(leaf.val);
-        if m.insert(leaf.path.clone(), val).is_some() {
-            return Err(format!("payload names `{}` twice", leaf.path));
-        }
-    }
-    let fm = FieldMap(m);
-    check_field_map(&fm)?;
-    Ok(fm)
-}
-
-/// The same rules over a field map a client built.
+/// The rules a payload must meet, over a field map from either side.
 ///
-/// A command's arguments never become leaves, so they miss `fieldmap_from_leaves`
+/// A command's arguments never cross as an arena, so they miss `payload_from_wit`
 /// entirely. Without this a client submitting a field named `offset` or `_lock` builds
 /// a transaction that only fails at commit, which is the store error the rules exist to
 /// prevent. A map cannot hold a duplicate, so that rule has nothing to do here.
@@ -114,98 +101,91 @@ pub fn check_field_map(fm: &FieldMap) -> Result<(), String> {
     fm.validate().map_err(|e| format!("payload refused: {e}"))
 }
 
+fn node_from_wit(n: W::Node) -> Node {
+    match n {
+        W::Node::Unit => Node::Unit,
+        W::Node::Boolean(b) => Node::Bool(b),
+        W::Node::Int64(x) => Node::Int64(x),
+        W::Node::Numeric(n) => Node::Numeric { mantissa: join_mantissa(n.hi, n.lo), scale: n.scale },
+        W::Node::Text(t) => Node::Text(t),
+        W::Node::Timestamp(t) => Node::Timestamp(t),
+        W::Node::Date(d) => Node::Date(d),
+        W::Node::Party(p) => Node::Party(p),
+        W::Node::ContractId(c) => Node::ContractId(c),
+        W::Node::List(cs) => Node::List(cs),
+        W::Node::Optional(c) => Node::Optional(c),
+        W::Node::TextMap(es) => Node::TextMap(es),
+        W::Node::GenMap(es) => Node::GenMap(es),
+        W::Node::Record(es) => Node::Record(es),
+        W::Node::Variant((c, x)) => Node::Variant(c, x),
+        W::Node::Enum(c) => Node::Enum(c),
+    }
+}
+
+fn node_to_wit(n: Node) -> W::Node {
+    match n {
+        Node::Unit => W::Node::Unit,
+        Node::Bool(b) => W::Node::Boolean(b),
+        Node::Int64(x) => W::Node::Int64(x),
+        Node::Numeric { mantissa, scale } => {
+            let (hi, lo) = split_mantissa(mantissa);
+            W::Node::Numeric(W::Numeric { hi, lo, scale })
+        }
+        Node::Text(t) => W::Node::Text(t),
+        Node::Timestamp(t) => W::Node::Timestamp(t),
+        Node::Date(d) => W::Node::Date(d),
+        Node::Party(p) => W::Node::Party(p),
+        Node::ContractId(c) => W::Node::ContractId(c),
+        Node::List(cs) => W::Node::List(cs),
+        Node::Optional(c) => W::Node::Optional(c),
+        Node::TextMap(es) => W::Node::TextMap(es),
+        Node::GenMap(es) => W::Node::GenMap(es),
+        Node::Record(es) => W::Node::Record(es),
+        Node::Variant(c, x) => W::Node::Variant((c, x)),
+        Node::Enum(c) => W::Node::Enum(c),
+    }
+}
+
+/// The WIT's numeric carries a mantissa as two halves, because WIT has no 128-bit integer:
+/// `hi` the upper 64 bits, signed, and `lo` the lower 64.
+pub fn split_mantissa(m: i128) -> (i64, u64) { ((m >> 64) as i64, m as u64) }
+/// The inverse of [`split_mantissa`].
+pub fn join_mantissa(hi: i64, lo: u64) -> i128 { ((hi as i128) << 64) | lo as i128 }
+
+/// A value a guest sent, such as a choice's result, with every rule a payload's value meets.
+pub fn value_from_wit(v: W::Value) -> Result<Value, String> {
+    let value = arena::from_arena(v.nodes.into_iter().map(node_from_wit).collect())
+        .map_err(|e| e.to_string())?;
+    validate_value(&value).map_err(|e| format!("value refused: {e}"))?;
+    Ok(value)
+}
+
+/// A host value crossing out to a guest. Every value has an arena form, so this cannot fail.
+pub fn value_to_wit(v: &Value) -> W::Value {
+    W::Value { nodes: arena::to_arena(v).into_iter().map(node_to_wit).collect() }
+}
+
 /// A guest-supplied payload crossing into the host, with the code ref and choice it
 /// names. The caller decides what to compare those against; see [`check_agreement`].
-pub fn payload_from_wit(
-    p: crate::host::ledger::Payload,
-) -> Result<(CodeRef, Option<String>, FieldMap), String> {
-    let fm = fieldmap_from_leaves(p.leaves)?;
+pub fn payload_from_wit(p: W::Payload) -> Result<(CodeRef, Option<String>, FieldMap), String> {
+    let fields = arena::fields_from_arena(p.args.nodes.into_iter().map(node_from_wit).collect())?;
+    let fm = FieldMap(fields);
+    check_field_map(&fm)?;
     Ok((from_wit(p.code), p.choice, fm))
 }
 
 /// A host payload crossing out to a guest.
-///
-/// Fallible, because a nested list has no representation on the wire and the store refuses
-/// one too. An infallible signature would force a silent substitution, which
-/// hides a host bug instead of reporting it.
-pub fn payload_to_wit(
-    code: &CodeRef, choice: Option<&str>, fm: &FieldMap,
-) -> Result<crate::host::ledger::Payload, String> {
-    Ok(crate::host::ledger::Payload {
+pub fn payload_to_wit(code: &CodeRef, choice: Option<&str>, fm: &FieldMap) -> W::Payload {
+    W::Payload {
         code: to_wit(code),
         choice: choice.map(|c| c.to_string()),
-        leaves: leaves_to_wit(fm)?,
-    })
-}
-
-/// A field map as a WIT leaf list, for a choice result crossing back to a guest.
-pub fn leaves_to_wit(fm: &FieldMap) -> Result<Vec<crate::host::ledger::Leaf>, String> {
-    fm.0.iter()
-        .map(|(k, v)| Ok(crate::host::ledger::Leaf { path: k.clone(), val: scalar_to_wit(v)? }))
-        .collect()
-}
-
-fn scalar_from_wit(s: crate::host::ledger::Scalar) -> Value {
-    use crate::host::ledger::Scalar as W;
-    match s {
-        W::Boolean(b) => Value::Bool(b),
-        W::Num(n) => Value::Int64(n),
-        W::Text(t) => Value::Text(t),
-        W::Items(xs) => Value::List(xs.into_iter().map(leaf_from_wit).collect()),
-        W::Timestamp(t) => Value::Timestamp(t),
+        args: W::Value { nodes: arena::fields_to_arena(&fm.0).into_iter().map(node_to_wit).collect() },
     }
-}
-
-fn leaf_from_wit(s: crate::host::ledger::ScalarLeaf) -> Value {
-    use crate::host::ledger::ScalarLeaf as W;
-    match s {
-        W::Boolean(b) => Value::Bool(b),
-        W::Num(n) => Value::Int64(n),
-        W::Text(t) => Value::Text(t),
-        W::Timestamp(t) => Value::Timestamp(t),
-    }
-}
-
-fn scalar_to_wit(s: &Value) -> Result<crate::host::ledger::Scalar, String> {
-    use crate::host::ledger::Scalar as W;
-    Ok(match s {
-        Value::Bool(b) => W::Boolean(*b),
-        Value::Int64(i) => W::Num(*i),
-        Value::Text(t) => W::Text(t.clone()),
-        Value::Timestamp(t) => W::Timestamp(*t),
-        Value::List(items) => {
-            W::Items(items.iter().map(leaf_to_wit).collect::<Result<Vec<_>, String>>()?)
-        }
-        other => return Err(not_flat(other)),
-    })
-}
-
-/// A value the WIT leaves have no shape for yet (stage N4 gives them one). A peer's
-/// canonical bytes can carry one into a view's core or input contracts, so this is
-/// reachable: the error becomes a trap, and conformance rejects the view. Reporting it
-/// beats substituting something the guest would then read as real data.
-fn not_flat(v: &Value) -> String {
-    format!("{v:?} is not representable in a flat payload")
-}
-
-/// A list element. `Value::List` has no arm: the flat WIT leaf has no recursive case, so a
-/// list cannot hold a list. Reporting that beats substituting something for it.
-fn leaf_to_wit(s: &Value) -> Result<crate::host::ledger::ScalarLeaf, String> {
-    use crate::host::ledger::ScalarLeaf as W;
-    Ok(match s {
-        Value::Bool(b) => W::Boolean(*b),
-        Value::Int64(i) => W::Num(*i),
-        Value::Text(t) => W::Text(t.clone()),
-        Value::Timestamp(t) => W::Timestamp(*t),
-        Value::List(_) => return Err("a nested list is not representable in a flat payload".into()),
-        other => return Err(not_flat(other)),
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use altcanton_model::fm;
 
     #[test]
     fn parse_ref_is_a_contract_id() {
@@ -225,40 +205,89 @@ mod tests {
         assert_eq!(back, CodeRef::new("iou", "Iou"));
     }
 
-    /// Every kind, host to guest and back. The two enums name their integer case
-    /// differently — `Int` here, `Num` there — so a swapped arm is a real hazard.
+    fn rec(pairs: &[(&str, Value)]) -> Value {
+        Value::Record(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+    }
+
+    /// Every kind, nested, host to guest and back. The WIT and the model name some kinds
+    /// differently — `boolean` there, `Bool` here — so a swapped arm is a real hazard, and
+    /// only a round trip over every kind catches it in both directions.
     #[test]
-    fn every_scalar_kind_crosses_out_and_back_unchanged() {
-        let fm = fm!{
-            "b" => true, "n" => -7i64, "t" => "x",
-            "ts" => Value::Timestamp(1_700_000_000_000_000),
-            "xs" => vec![Value::Bool(false), Value::Int64(1), Value::Text("y".into()),
-                         Value::Timestamp(2)],
-        };
-        let out = payload_to_wit(&CodeRef::new("m", "T"), Some("Go"), &fm).unwrap();
+    fn every_kind_crosses_out_and_back_unchanged() {
+        let fm = FieldMap([
+            ("u", Value::Unit), ("b", Value::Bool(true)), ("f", Value::Bool(false)), ("n", Value::Int64(-7)),
+            ("d", Value::Numeric(altcanton_model::Numeric::new(-(10i128.pow(37)) - 3, 5).unwrap())),
+            ("t", Value::Text("x".into())), ("ts", Value::Timestamp(1_700_000_000_000_000)),
+            ("dt", Value::Date(-30)), ("p", Value::Party("alice".into())),
+            ("c", Value::ContractId("00ab".into())),
+            ("xs", Value::List(vec![Value::List(vec![Value::Int64(1)]), Value::List(vec![])])),
+            ("o", Value::Optional(Some(Box::new(Value::Optional(None))))),
+            ("tm", Value::TextMap([("k".to_string(), Value::Unit)].into())),
+            ("gm", Value::gen_map(vec![(Value::Int64(2), Value::Unit), (Value::Int64(1), Value::Unit)]).unwrap()),
+            ("r", rec(&[("inner", Value::Enum("Red".into()))])),
+            ("v", Value::Variant("K".into(), Box::new(Value::Int64(3)))),
+        ].into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        let out = payload_to_wit(&CodeRef::new("m", "T"), Some("Go"), &fm);
         let (code, choice, back) = payload_from_wit(out).unwrap();
         assert_eq!(code, CodeRef::new("m", "T"));
         assert_eq!(choice.as_deref(), Some("Go"));
         assert_eq!(back, fm);
+        let v = rec(&fm.0.iter().map(|(k, v)| (k.as_str(), v.clone())).collect::<Vec<_>>());
+        assert_eq!(value_from_wit(value_to_wit(&v)).unwrap(), v);
     }
 
-    /// A nested list reaching here is a host bug, and reporting it beats
-    /// substituting something the guest would then read as real data.
     #[test]
-    fn a_nested_list_is_reported_rather_than_substituted() {
-        let fm = fm!{"xs" => vec![Value::List(vec![Value::Int64(1)])]};
-        let err = payload_to_wit(&CodeRef::new("m", "T"), None, &fm).unwrap_err();
-        assert!(err.contains("nested list"), "{err}");
-    }
-
-    /// The same for every kind the flat leaves lack, at the top and inside a list.
-    #[test]
-    fn a_kind_the_flat_leaves_lack_is_reported_rather_than_substituted() {
-        for v in [Value::Unit, Value::Party("alice".into()), Value::Enum("Red".into())] {
-            let top = payload_to_wit(&CodeRef::new("m", "T"), None, &fm!{"x" => v.clone()});
-            assert!(top.unwrap_err().contains("not representable"));
-            let inner = payload_to_wit(&CodeRef::new("m", "T"), None, &fm!{"x" => vec![v]});
-            assert!(inner.unwrap_err().contains("not representable"));
+    fn a_mantissa_splits_and_joins_at_every_sign() {
+        for m in [0i128, 1, -1, u64::MAX as i128, -(u64::MAX as i128), 10i128.pow(38) - 1, -(10i128.pow(38) - 1)] {
+            let (hi, lo) = split_mantissa(m);
+            assert_eq!(join_mantissa(hi, lo), m);
         }
+    }
+
+    fn payload(nodes: Vec<W::Node>) -> W::Payload {
+        W::Payload { code: to_wit(&CodeRef::new("m", "T")), choice: None, args: W::Value { nodes } }
+    }
+
+    /// A payload's root is a record: the fields of one.
+    #[test]
+    fn a_payload_whose_root_is_not_a_record_is_refused() {
+        let err = payload_from_wit(payload(vec![W::Node::Int64(1)])).unwrap_err();
+        assert!(err.contains("root must be a record"), "{err}");
+    }
+
+    /// The arena's shape checks reach a guest's payload. Each is pinned in `altcanton-model`;
+    /// these prove the boundary runs them.
+    #[test]
+    fn a_malformed_arena_is_refused_at_the_boundary() {
+        let cycle = payload(vec![W::Node::Record(vec![("a".into(), 0)])]);
+        assert!(payload_from_wit(cycle).unwrap_err().contains("not after it"));
+        let shared = payload(vec![
+            W::Node::Record(vec![("a".into(), 1), ("b".into(), 1)]), W::Node::Unit,
+        ]);
+        assert!(payload_from_wit(shared).unwrap_err().contains("named twice"));
+    }
+
+    /// After the arena, the payload rules: a reserved name, and `validate`'s, at any depth.
+    #[test]
+    fn a_payload_rule_is_enforced_after_the_arena() {
+        let reserved = payload(vec![W::Node::Record(vec![("domain".into(), 1)]), W::Node::Unit]);
+        assert!(payload_from_wit(reserved).unwrap_err().contains("reserved"));
+        let deep_bad_name = payload(vec![
+            W::Node::Record(vec![("a".into(), 1)]),
+            W::Node::Record(vec![("not a name".into(), 2)]),
+            W::Node::Unit,
+        ]);
+        assert!(payload_from_wit(deep_bad_name).unwrap_err().contains("not a name"));
+        let bad_ts = payload(vec![W::Node::Record(vec![("a".into(), 1)]), W::Node::List(vec![2]), W::Node::Timestamp(i64::MAX)]);
+        assert!(payload_from_wit(bad_ts).unwrap_err().contains("timestamp"));
+    }
+
+    /// A choice result is one value and gets the same rules.
+    #[test]
+    fn a_result_value_is_validated() {
+        let ok = W::Value { nodes: vec![W::Node::ContractId("00".into())] };
+        assert_eq!(value_from_wit(ok).unwrap(), Value::ContractId("00".into()));
+        let bad = W::Value { nodes: vec![W::Node::Enum("not a name".into())] };
+        assert!(value_from_wit(bad).unwrap_err().contains("not a name"));
     }
 }

@@ -20,7 +20,7 @@
 //! The accessors live here rather than in the synchronizer because
 //! participants need the same state, to learn who else is an informee.
 
-use crate::{PackageId, PartyId};
+use crate::{PackageId, PartyId, SourceId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -48,6 +48,12 @@ use std::fmt;
 /// that created them, and a new create uses the build its submitting participant
 /// vetted most recently (C4(b)). Canton's `VettedPackages`, one package per entry.
 ///
+/// **`source` names the source bundle the package was rebuilt from** (the overflow
+/// guarantee design, O2). The operator's tool rebuilds the bundle and vets only a
+/// package whose bytes it reproduced, so anyone can see which source a participant
+/// checked and check the same bundle. The fold refuses a vetting whose source is
+/// all zeros, the value an absent one would take (O-Q5).
+///
 /// **`DomainParameters` holds the domain's dynamic parameters** (the ledger time
 /// design, L7): today only the ledger-time/record-time tolerance, in microseconds.
 /// One entry per domain, under the topology key alone. Every confirmer reads it as
@@ -59,8 +65,11 @@ pub enum Mapping {
     Member { id: String, key: Option<[u8; 32]> },
     Hosting { party: PartyId, threshold: u32, hosts: BTreeMap<String, Permission> },
     PartyKey { party: PartyId, key: [u8; 32] },
-    VettedPackage { participant: String, module: String, package: PackageId },
-    DomainParameters { ledger_time_tolerance_micros: i64 },
+    VettedPackage { participant: String, module: String, package: PackageId, source: SourceId },
+    /// The ACS commitments design adds `reconciliation_interval_secs`: the spacing of the
+    /// record-time grid commitments are exchanged on, Canton's
+    /// `DynamicSynchronizerParameters.reconciliationInterval`. Positive, in whole seconds.
+    DomainParameters { ledger_time_tolerance_micros: i64, reconciliation_interval_secs: u64 },
 }
 
 /// What a host may do for a party (piece 6, H2), Canton's
@@ -105,6 +114,17 @@ impl Permission {
 /// `DynamicSynchronizerParameters.defaultLedgerTimeRecordTimeTolerance`, read 2026-12-03
 /// at `3694e3f`).
 pub const DEFAULT_LEDGER_TIME_TOLERANCE_MICROS: i64 = 60_000_000;
+
+/// The reconciliation interval a domain has before any `DomainParameters`: 60 s, Canton's
+/// default (`SynchronizerParameters.scala:1002`, `DynamicSynchronizerParameters
+/// .defaultReconciliationInterval`, read 2026-12-04 at `3694e3f`).
+pub const DEFAULT_RECONCILIATION_INTERVAL_SECS: u64 = 60;
+
+/// The longest reconciliation interval the fold accepts: the most whole seconds whose
+/// microseconds fit the `i64` a record time is. A longer one would overflow the grid's
+/// arithmetic and silently close no checkpoint at all. The bound is this repository's
+/// representation, not a Canton rule.
+pub const MAX_RECONCILIATION_INTERVAL_SECS: u64 = (i64::MAX / 1_000_000) as u64;
 
 /// The unique key of a mapping. At most one transaction per key is active.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -261,10 +281,15 @@ pub enum TopologyRejection {
     /// another module. A package's module is a property of its bytes, which
     /// `module()` reports, so one package never serves two modules.
     PackageModuleChanged { package: PackageId, module: String },
+    /// A `VettedPackage` whose source is all zeros: no bundle was named (O-Q5).
+    MissingSource { package: PackageId },
     /// A `DomainParameters` whose tolerance is not positive. A zero tolerance
     /// would reject every request whose ledger time is not its record time to
     /// the microsecond, and a negative one every request.
     BadTolerance { micros: i64 },
+    /// A reconciliation interval of zero seconds would put every instant on the
+    /// commitment grid (the ACS commitments design, A1).
+    BadReconciliationInterval,
 }
 
 impl fmt::Display for TopologyRejection {
@@ -304,8 +329,10 @@ impl fmt::Display for TopologyRejection {
                 write!(f, "party {}'s fingerprint does not name the key that creates it", party.0),
             PackageModuleChanged { package, module } =>
                 write!(f, "package {package} was vetted for module {module}, and a package's module never changes"),
+            MissingSource { package } => write!(f, "package {package} is vetted with no source bundle"),
             BadTolerance { micros } =>
                 write!(f, "a ledger time tolerance of {micros} µs, and it must be positive"),
+            BadReconciliationInterval => write!(f, "a reconciliation interval outside 1 s to {MAX_RECONCILIATION_INTERVAL_SECS} s"),
         }
     }
 }
@@ -391,12 +418,15 @@ impl Topology {
         t
     }
 
-    /// This topology with `participant` vetting `package` for `module` from
-    /// sequence 0, as genesis holds it. Tests and fixtures use it: a participant
-    /// runs a new create only under a package its topology says it vetted.
-    pub fn with_vetting(mut self, participant: &str, module: &str, package: PackageId) -> Topology {
+    /// This topology with `participant` vetting `package` for `module`, built
+    /// from `source`, from sequence 0, as genesis holds it. Tests and fixtures use
+    /// it: a participant runs a new create only under a package its topology says
+    /// it vetted.
+    /// A genesis skips the fold, so this asserts the fold's O-Q5 rule itself: `source` is no zero hash.
+    pub fn with_vetting(mut self, participant: &str, module: &str, package: PackageId, source: SourceId) -> Topology {
+        assert!(source != SourceId([0; 32]), "package {package} is vetted with no source bundle");
         self.insert_genesis(Mapping::VettedPackage { participant: participant.to_string(),
-            module: module.to_string(), package });
+            module: module.to_string(), package, source });
         self
     }
 
@@ -579,8 +609,17 @@ impl Topology {
     /// `DomainParameters` takes effect, and again after one is removed.
     pub fn ledger_time_tolerance(&self, seq: u64) -> i64 {
         match self.active_at(&MappingKey::DomainParameters, seq).map(|t| &t.mapping) {
-            Some(Mapping::DomainParameters { ledger_time_tolerance_micros }) => *ledger_time_tolerance_micros,
+            Some(Mapping::DomainParameters { ledger_time_tolerance_micros, .. }) => *ledger_time_tolerance_micros,
             _ => DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
+        }
+    }
+
+    /// The reconciliation interval as of `seq`, in seconds (the ACS commitments design, A1). The
+    /// default until a `DomainParameters` takes effect, and again after one is removed.
+    pub fn reconciliation_interval(&self, seq: u64) -> u64 {
+        match self.active_at(&MappingKey::DomainParameters, seq).map(|t| &t.mapping) {
+            Some(Mapping::DomainParameters { reconciliation_interval_secs, .. }) => *reconciliation_interval_secs,
+            _ => DEFAULT_RECONCILIATION_INTERVAL_SECS,
         }
     }
 
@@ -880,7 +919,10 @@ impl Topology {
                         return Err(FingerprintMismatch { party: party.clone() });
                     }
                 }
-                Mapping::VettedPackage { participant, module, package } => {
+                Mapping::VettedPackage { participant, module, package, source } => {
+                    if *source == SourceId([0; 32]) {
+                        return Err(MissingSource { package: *package });
+                    }
                     if self.member_key_latest(participant).is_none() {
                         return Err(UnknownMember { participant: participant.clone() });
                     }
@@ -893,9 +935,13 @@ impl Topology {
                         return Err(PackageModuleChanged { package: *package, module: m.clone() });
                     }
                 }
-                Mapping::DomainParameters { ledger_time_tolerance_micros } => {
+                Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs } => {
                     if *ledger_time_tolerance_micros <= 0 {
                         return Err(BadTolerance { micros: *ledger_time_tolerance_micros });
+                    }
+                    if *reconciliation_interval_secs == 0
+                        || *reconciliation_interval_secs > MAX_RECONCILIATION_INTERVAL_SECS {
+                        return Err(BadReconciliationInterval);
                     }
                 }
                 Mapping::Member { id, key: member_key } => {
@@ -1594,7 +1640,23 @@ mod tests {
 
     fn vet(serial: u32, participant: &str, module: &str, b: u8) -> TopologyTransaction {
         TopologyTransaction { op: Op::Replace, serial, mapping: Mapping::VettedPackage {
-            participant: participant.into(), module: module.into(), package: PackageId([b; 32]) } }
+            participant: participant.into(), module: module.into(), package: PackageId([b; 32]),
+            source: SourceId([b ^ 0x80; 32]) } }
+    }
+
+    /// O-Q5: a vetting names the source it was rebuilt from, and the fold refuses one that names
+    /// none. A removal must name the active one's source, as it must every other field.
+    #[test]
+    fn a_vetting_without_a_source_is_refused() {
+        let mut t = ledger();
+        let mut v = vet(1, "p1", "token", 1);
+        if let Mapping::VettedPackage { source, .. } = &mut v.mapping { *source = SourceId([0; 32]); }
+        assert_eq!(t.fold(6, v), Err(TopologyRejection::MissingSource { package: PackageId([1; 32]) }));
+        t.fold(6, vet(1, "p1", "token", 1)).unwrap();
+        let mut other = remove(vet(1, "p1", "token", 1), 2);
+        if let Mapping::VettedPackage { source, .. } = &mut other.mapping { *source = SourceId([9; 32]); }
+        assert_eq!(t.fold(7, other), Err(TopologyRejection::RemoveMismatch));
+        t.fold(7, remove(vet(1, "p1", "token", 1), 2)).unwrap();
     }
 
     /// C5: a vetting takes effect from the sequence after its own, as every
@@ -1673,7 +1735,7 @@ mod tests {
     /// `with_vetting` is a genesis vetting, in effect from sequence 0.
     #[test]
     fn with_vetting_vets_from_genesis() {
-        let t = topo().with_vetting("participant-a", "token", PackageId([4; 32]));
+        let t = topo().with_vetting("participant-a", "token", PackageId([4; 32]), SourceId([5; 32]));
         assert!(t.vets("participant-a", "token", &PackageId([4; 32]), 0));
         assert_eq!(t.vetted_modules("participant-a", 0)["token"], PackageId([4; 32]));
     }
@@ -1703,7 +1765,31 @@ mod tests {
 
     fn params(serial: u32, micros: i64) -> TopologyTransaction {
         TopologyTransaction { op: Op::Replace, serial,
-            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: micros } }
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: micros,
+                reconciliation_interval_secs: DEFAULT_RECONCILIATION_INTERVAL_SECS } }
+    }
+
+    fn interval(serial: u32, secs: u64) -> TopologyTransaction {
+        TopologyTransaction { op: Op::Replace, serial,
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
+                reconciliation_interval_secs: secs } }
+    }
+
+    /// A1: 60 s until a `DomainParameters` takes effect, from the sequence after its own, and a
+    /// zero interval is refused. One second is the boundary.
+    #[test]
+    fn the_reconciliation_interval_is_sixty_seconds_until_a_domain_parameters_sets_it() {
+        let mut t = ledger();
+        assert_eq!(t.reconciliation_interval(0), 60);
+        assert_eq!(t.fold(6, interval(1, 0)), Err(TopologyRejection::BadReconciliationInterval));
+        assert_eq!(t.fold(6, interval(1, MAX_RECONCILIATION_INTERVAL_SECS + 1)),
+            Err(TopologyRejection::BadReconciliationInterval));
+        t.fold(6, interval(1, 1)).unwrap();
+        assert_eq!(t.reconciliation_interval(6), 60);
+        assert_eq!(t.reconciliation_interval(7), 1);
+        t.fold(8, interval(2, MAX_RECONCILIATION_INTERVAL_SECS)).unwrap();
+        assert_eq!(t.reconciliation_interval(9), MAX_RECONCILIATION_INTERVAL_SECS);
+        assert_eq!(t.ledger_time_tolerance(7), DEFAULT_LEDGER_TIME_TOLERANCE_MICROS);
     }
 
     /// L7: 60 s until a `DomainParameters` takes effect, from the sequence after

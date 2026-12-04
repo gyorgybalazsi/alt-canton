@@ -213,7 +213,7 @@ async fn an_order_over_the_cap_is_refused_before_the_relay() {
     use altcanton_validation::Hash;
     let key = Keypair::new();
     let nullifiers: Vec<Hash> = (0..=solana::MAX_NULLIFIERS).map(|i| Hash([i as u8; 32])).collect();
-    let item = altcanton_chain::OrderItem { sender: "p1".into(), envelopes: vec![], nullifiers, release: None };
+    let item = altcanton_chain::OrderItem { sender: "p1".into(), envelopes: vec![], nullifiers, release: None, max_record_time: None };
     let err = member("p1", &key).order(item).await.unwrap_err();
     assert!(matches!(err, OrderError::TooManyNullifiers { count: 11, max: 10 }), "{err}");
 }
@@ -225,7 +225,7 @@ async fn an_order_of_exactly_the_cap_reaches_the_relay() {
     use altcanton_validation::Hash;
     let key = Keypair::new();
     let nullifiers: Vec<Hash> = (0..solana::MAX_NULLIFIERS).map(|i| Hash([i as u8; 32])).collect();
-    let item = altcanton_chain::OrderItem { sender: "p1".into(), envelopes: vec![], nullifiers, release: None };
+    let item = altcanton_chain::OrderItem { sender: "p1".into(), envelopes: vec![], nullifiers, release: None, max_record_time: None };
     let err = member("p1", &key).order(item).await.unwrap_err();
     assert!(matches!(err, OrderError::Relay(_)), "{err}");
 }
@@ -235,7 +235,7 @@ async fn a_nullifier_declared_twice_is_refused_before_the_relay() {
     use altcanton_validation::Hash;
     let key = Keypair::new();
     let nullifiers = vec![Hash([1; 32]), Hash([2; 32]), Hash([1; 32])];
-    let item = altcanton_chain::OrderItem { sender: "p1".into(), envelopes: vec![], nullifiers, release: None };
+    let item = altcanton_chain::OrderItem { sender: "p1".into(), envelopes: vec![], nullifiers, release: None, max_record_time: None };
     let err = member("p1", &key).order(item).await.unwrap_err();
     assert!(matches!(err, OrderError::DuplicateNullifier { nullifier } if nullifier == Hash([1; 32])), "{err}");
 }
@@ -246,7 +246,7 @@ async fn a_nullifier_declared_twice_is_refused_before_the_relay() {
 async fn a_release_naming_no_nullifier_is_stale_before_the_chain() {
     let key = Keypair::new();
     let item = altcanton_chain::OrderItem { sender: "p1".into(), envelopes: vec![], nullifiers: vec![],
-        release: Some(altcanton_chain::Release { holder: 4, nullifiers: vec![] }) };
+        release: Some(altcanton_chain::Release { holder: 4, nullifiers: vec![] }), max_record_time: None };
     let err = member("p1", &key).order(item).await.unwrap_err();
     assert!(matches!(err, OrderError::StaleRelease { release: 4 }), "{err}");
 }

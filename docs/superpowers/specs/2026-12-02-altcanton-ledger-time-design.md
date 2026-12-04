@@ -405,3 +405,138 @@ Canton claims it checked hold. It found these, and the sections above carry the 
 The domain a request routes to is known only after interpretation, which the amendment did not
 handle; L2 now interprets with a provisional time and re-runs when the routed domain's time is far
 from it.
+
+## 11. Building T3, 2026-12-04
+
+T3 built L3, L4, L5's input check and L2's input floor. Where the build had to choose, it chose
+this, and each point is open to the pilot:
+
+- **The salt is written as the seed was: 32 bytes, no length prefix.** L4 said "length-prefixed
+  like the seed it replaces", but `derive_contract_id` never prefixed the seed. Both are fixed
+  width, so the next field's prefix still starts at a fixed offset. `CID_DS` is
+  `altcanton-cid-v3`, and `derive_contract_id_byte_format_is_pinned` rebuilds the preimage byte by
+  byte.
+- **The salt and the creation time travel on every create, and check 2 compares them.** A view's
+  create carries both on the wire (`transaction.Create` fields 8 and 9), so a recipient stores
+  them as it stores the rest of the create. Check 2 refuses a salt that does not derive from the
+  create's node seed, a creation time other than the envelope's ledger time, and an id that does
+  not derive from both. The view hash covers both fields too, which a sabotage run showed is
+  redundant with check 2; it is kept so the hash covers everything a view says.
+- **The input check reads every declared copy, duplicates included,** in the view and every
+  subview, and refuses a copy whose id does not derive as `contract_id` before it reads that
+  copy's time. A reassignment's carried contract gets the same id check, at every recipient, and a
+  holder's comparison with its own copy covers the salt and the creation time.
+- **Issue #71's comparison stays, and is now implied for an honest store.** An authentic declared
+  copy and a correctly stored one derive the same id, so they cannot differ. It still catches a
+  store record that disagrees with an authentic copy, in every field the id commits to: the
+  independent review found it compared five of the seven, so it now compares the salt and the
+  creation time too. Those two arms guard only against a store record that disagrees with its own
+  id, since a declared copy that differs from an honest record already fails as `contract_id`;
+  the second review said so, and the submitter's floor reads its own store, not this check.
+  Removing the comparison would save one store read per input; that is the pilot's call.
+- **A request whose input is ahead of the domain waits until the domain's time is within half
+  the tolerance of the ledger time**, the margin L2 already grants a provisional time, rather
+  than until the ledger time itself as Canton's `submitTransactionWithDelay` does. A wait longer
+  than the whole tolerance is refused as `unavailable`, so a client retries later rather than
+  holding a call open for minutes, and the whole wait is bounded so a domain whose time stops
+  refuses the request. The wait comes after decomposition, the vetting check and the
+  nullifiers, so a request those refuse is refused at once rather than after the wait. No test
+  stops the domain's clock mid-wait: under the default 60 s tolerance the bound is at least a
+  minute, and that is a named accept. The bound also assumes a read of the domain's time
+  returns; the gRPC orderer reads the local clock, and the Solana one makes two RPC calls with
+  no timeout of their own.
+- **The second independent review, after main's router was merged in**, found the merge sound
+  and four low points. A settling re-interpretation forgot which domains' times could not be
+  read, so a floor that moved the time could route the request to an unreachable domain and
+  refuse it; the settle loop now routes around them too. Three named accepts: the router's
+  refusals of an external party, of an input that moved since routing, and a failed nullifier
+  read come after the wait, because they run when the request is ordered; the wait does not
+  check that a domain clock jumping during one sleep overshot the window, which only a jump
+  larger than the tolerance within a second could do; and no test combines the floor with a
+  router move, a two-domain path that is correct on reading.
+- **A run without a ledger time stamps its creates at 0.** Only Layer 2's own tests run that way;
+  both participant paths set the time, and check 2 refuses a create stamped with any other time
+  than the envelope's.
+- **A `created` record stores `salt` (bytes), `created_at_micros` (the integer every read takes)
+  and `created_at`**, a datetime in canton-event-graph-syncer's shape for the explorer. None of
+  the three names joins `RESERVED_CREATED`: a payload is stored as its own `create_arguments`
+  object since the nested payload values design, so a payload field of those names collides with
+  nothing, and refusing `created_at` would refuse a likely field name.
+
+
+## 12. Building T4, 2026-12-04
+
+T4 is built in two parts. **T4a** is the orderers' refusal and what the submitter does with it.
+**T4b** settles an unknown outcome once the domain's record time passes `max_record_time`.
+
+- **Both orderers refuse an order past its `max_record_time`, before any lock or sequence.** The
+  gRPC sequencer stamps the record time it would give, refuses with `OrderedTooLate` when that
+  passes the maximum, and leaves its sequence and its clamp where they were. A stamp at the
+  maximum itself is in time, as the Solana program's `record_time <= max_record_time` is. Over
+  gRPC the refusal travels as `DEADLINE_EXCEEDED` with the maximum's 8 bytes as details, and the
+  client reads it back into the same variant, as piece 4's refusals do. On Solana the submitter
+  maps the program's error 6018 to the same variant.
+- **A request's `max_record_time` is its ledger time plus the tolerance the submitter read at
+  `Prepare`.** A confirmer reads the tolerance at the request's sequence, so a tolerance changed
+  in between makes the two differ; the confirmers' check stays the rule, and this one only saves
+  work. Reassignments and the mediator's orders carry none: a reassignment has no ledger time.
+- **A refusal is `ABORTED`, and the change is free before the client hears of it.** Canton
+  answers the same case with `NOT_SEQUENCED_TIMEOUT`, category `ContentionOnSharedResources`,
+  which is `ABORTED` (`TransactionProcessor.scala`, `TimeoutError`, at 3694e3f, read 2026-12-04).
+  A guard dropped after a refusal used to free the change on a spawned task, so a retry straight
+  after the refusal was refused as in flight; `Pending::refused` now frees it first.
+- **Every answer marks the guard done only after its write** (found by independent review). A
+  client that hung up while an answer awaited the store dropped a guard already marked done, so
+  nothing released the change until the process restarted. The four answers had the pattern, and
+  `refused` repeated it. No test drops a guard mid-answer; it is a named accept, since it needs a
+  store slow enough to hold the await.
+- **A gRPC `DEADLINE_EXCEEDED` is a refusal only with the server's 8 bytes.** A transport
+  timeout carries none and stays `Rpc`, which keeps the change refused, because its request may
+  have landed. A test pins that direction.
+- **T4b needs the record time a participant has applied up to, which no store records yet.** An
+  unknown outcome may be settled only when this node has applied a message stamped after the
+  request's `max_record_time` and never saw the request sequenced: a request that was sequenced
+  is settled by its verdict, which may come later than the maximum. Canton's
+  `InFlightSubmissionTracker` settles on the same condition. That means the watermark carries the
+  record time, written by every applying path in the same transaction, and the dedup record
+  carries `max_record_time` and the sequence the apply path saw. Until T4b, such a change stays
+  refused for the deduplication window, as before T4.
+
+T4b, as built:
+
+- **Every write that moves a domain's watermark writes the sequence's record time beside
+  it**, in the same transaction: a skipped sequence, a topology sequence, a reassignment, a
+  verdict with nothing to write and an applied transaction. Both orderers stamp record times
+  that never decrease along the sequences, so a watermark whose record time passes a request's
+  `max_record_time` has been carried past every sequence the request could have taken.
+- **A `pending` record carries `max_record_time`**, and the apply loop writes `seen`, the
+  sequence of this node's own request, as soon as it decodes it, before anything can refuse it
+  and before the watermark moves. It finds the record by domain and root hash, as
+  `observeSequencedRootHash` finds Canton's (`InFlightSubmissionTracker.scala`, at 3694e3f,
+  read 2026-12-04). Every request reaches its sender, because the sender hosts every submitter
+  (check 0) and a submitter is an informee of its root action.
+- **The settlement is a read, not a write.** `lookup` returns nothing for a `pending` or
+  `unknown` record with no sequence from the submitter, no `seen`, and a maximum its domain's
+  watermark has passed, so the change takes a fresh `pending` record on its next submission.
+  Canton publishes a rejection event at the timeout instead; alt-canton has no command
+  completion stream to publish one on, and the next submission is the only reader.
+- **A record also keeps the watermark it was written under, and settles only once the
+  watermark has moved past it** (found by independent review). The gap check makes every
+  sequence after a domain's first applied one pass through the apply loop, but a fresh store
+  may start part-way through: a node that stopped before its first apply on a domain could
+  resume past its own request without seeing it, and a multi-hosted submitter's other hosts
+  could still commit that request. A record written before the domain's first apply never
+  settles. The same rule keeps a renumbered gRPC sequencer, whose sequences the watermark
+  reads as already applied and whose record time it therefore never updates, from settling
+  anything against the stale time.
+- **Named accepts.** No Solana-group test checks that the reader delivers this node's own
+  order to it so that it is marked `seen`; the mark is the apply loop's, which both orderings
+  share. `record_seen` scans `dedup` by domain and root hash with no index, as the acceptance
+  `write_projection` writes already does. No test pins the record time the apply loop passes
+  to a verdict's write: one dropped there leaves the watermark's time behind until the next
+  sequence, which settles later, never sooner. `lookup` checks the record's state, though a
+  record with no sequence is never `accepted`, so the check is redundant (its sabotage row
+  stays green). A request whose own envelope this node cannot decode is never marked
+  seen; this node then cannot confirm it either, and a submitter it hosts is a confirming
+  party, so the request commits only if another host confirms for that party. A record from
+  before T4b has no maximum and stays refused for the window.

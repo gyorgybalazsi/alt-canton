@@ -9,6 +9,7 @@ rust-version.workspace = true
 # recipe that rebuilds it. An operator's tool, never a node's: rebuilding needs a toolchain.
 [dependencies]
 altcanton-model = { path = "../altcanton-model" }
+altcanton-execution = { path = "../altcanton-execution" }
 anyhow = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

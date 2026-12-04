@@ -11,6 +11,9 @@ pub struct ResolvedContract {
     pub arguments: FieldMap,
     pub signatories: Vec<PartyId>,
     pub observers: Vec<PartyId>,
+    /// The salt and creation time the contract's id commits to (the ledger time design, L3).
+    pub salt: altcanton_model::Salt,
+    pub created_at: i64,
     pub active: bool,
 }
 
@@ -41,8 +44,16 @@ impl InMemoryContracts {
             arguments: args,
             signatories: signatories.iter().map(|s| PartyId(s.to_string())).collect(),
             observers: observers.iter().map(|s| PartyId(s.to_string())).collect(),
+            salt: altcanton_model::Salt([0; 32]), created_at: 0,
             active: true,
         });
+    }
+    /// Records the salt and creation time of a contract [`insert`](Self::insert) added,
+    /// which `insert` leaves at zero.
+    pub fn set_creation(&mut self, id: &str, salt: altcanton_model::Salt, created_at: i64) {
+        let c = self.map.get_mut(id).expect("set_creation names a contract insert added");
+        c.salt = salt;
+        c.created_at = created_at;
     }
     /// The contracts a view carries for its core (§6.3 item 3). They are
     /// `active`: a view carries a contract its core consumes or reads, and
@@ -56,6 +67,7 @@ impl InMemoryContracts {
                 arguments: c.arguments.clone(),
                 signatories: c.signatories.clone(),
                 observers: c.observers.clone(),
+                salt: c.salt, created_at: c.created_at,
                 active: true,
             });
         }

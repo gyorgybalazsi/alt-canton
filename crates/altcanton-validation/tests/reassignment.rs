@@ -14,15 +14,21 @@ use std::collections::BTreeMap;
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn dom(s: &str) -> DomainId { DomainId::new(s).unwrap() }
 
+/// An authentic contract: its id derives from its salt, creation time and fields.
 fn contract() -> InputContract {
-    InputContract { package: altcanton_model::PackageId([7; 32]),
-        contract_id: ContractId("c1".into()),
+    let mut c = InputContract { salt: altcanton_model::Salt([3; 32]), created_at: 1_764_000_123_456_789,
+        package: altcanton_model::PackageId([7; 32]),
+        contract_id: ContractId(String::new()),
         code_ref: CodeRef::new("iou", "Iou"),
         signatories: vec![p("alice")],
         observers: vec![p("bob")],
         arguments: fm!{"amount" => 7i64},
-    }
+    };
+    c.contract_id = c.derived_id();
+    c
 }
+
+fn c1() -> ContractId { contract().contract_id }
 
 fn maps(a: &str, b: &str) -> BTreeMap<DomainId, Topology> {
     BTreeMap::from([
@@ -54,7 +60,7 @@ fn assign(counter: u64, unassignment_seq: u64) -> ReassignmentEnvelope {
     env.view.kind = ReassignmentKind::Assign {
         unassignment_seq,
         reassignment_id: reassignment_id(&dom("a"), &dom("b"), unassignment_seq,
-            &ContractId("c1".into()), counter),
+            &c1(), counter),
     };
     env
 }
@@ -166,30 +172,54 @@ fn a_submitter_the_map_places_on_another_participant_is_refused() {
         Some(ReasonCode::Reassignment));
 }
 
+/// L4: a carried copy whose fields were changed under its id no longer derives that id,
+/// and every recipient refuses it, holder or not.
 #[test]
-fn a_copy_that_differs_from_the_stored_one_is_refused() {
+fn a_carried_copy_changed_under_its_id_is_refused_by_every_recipient() {
     let mut env = unassign(1);
     env.view.contract.arguments = fm!{"amount" => 8i64};
     assert_eq!(check(&env, "p1", "a", &both(), &held(ContractStatus::Active, "a", 0)),
-        Some(ReasonCode::Reassignment));
+        Some(ReasonCode::ContractId));
+    let unheld = ReassignmentState { stored: None, ..held(ContractStatus::Unknown, "a", 0) };
+    assert_eq!(check(&env, "p1", "a", &both(), &unheld), Some(ReasonCode::ContractId));
+    let mut env = unassign(1);
+    env.view.contract.created_at -= 1;
+    assert_eq!(check(&env, "p1", "a", &both(), &unheld), Some(ReasonCode::ContractId));
 }
 
-/// Code identity: a carried copy that names another build of the contract is not
-/// the stored contract. A target that never held it would otherwise store it under
-/// that build, and the contract would change code under its holders.
+/// A holder compares the carried copy with its own, field by field. With ids
+/// authenticated, only a holder whose own record disagrees with an authentic copy
+/// reaches this: the copy is refused rather than trusted over the record.
+#[test]
+fn a_copy_that_differs_from_the_stored_one_is_refused() {
+    let env = unassign(1);
+    let mut state = held(ContractStatus::Active, "a", 0);
+    state.stored.as_mut().unwrap().arguments = fm!{"amount" => 8i64};
+    assert_eq!(check(&env, "p1", "a", &both(), &state), Some(ReasonCode::Reassignment));
+}
+
+/// Code identity: a stored copy that names another build of the contract is not the
+/// carried contract. The comparison covers the package, and since T3 the salt and the
+/// creation time too.
 #[test]
 fn a_copy_that_differs_only_in_its_package_is_refused() {
-    let mut env = unassign(1);
-    env.view.contract.package = altcanton_model::PackageId([8; 32]);
-    assert_eq!(check(&env, "p1", "a", &both(), &held(ContractStatus::Active, "a", 0)),
-        Some(ReasonCode::Reassignment));
+    let env = unassign(1);
+    for change in [
+        (|c: &mut InputContract| c.package = altcanton_model::PackageId([8; 32])) as fn(&mut InputContract),
+        |c| c.salt = altcanton_model::Salt([4; 32]),
+        |c| c.created_at += 1,
+    ] {
+        let mut state = held(ContractStatus::Active, "a", 0);
+        change(state.stored.as_mut().unwrap());
+        assert_eq!(check(&env, "p1", "a", &both(), &state), Some(ReasonCode::Reassignment));
+    }
 }
 
 #[test]
 fn a_contract_locked_by_another_request_is_a_conflict() {
     let env = unassign(1);
     let mut locks = LockRegistry::new();
-    locks.take(Hash([9; 32]), vec![ContractId("c1".into())]).unwrap();
+    locks.take(Hash([9; 32]), vec![c1()]).unwrap();
     let d = dom("a");
     let m = both();
     let got = check_reassignment(&env, root_hash_of(&env), &judge("p1", &d, &m, &locks),
@@ -202,7 +232,7 @@ fn a_contract_locked_by_another_request_is_a_conflict() {
 fn in_transit(unassignment_seq: u64) -> ReassignmentState {
     ReassignmentState {
         unassignment_id: Some(reassignment_id(&dom("a"), &dom("b"), unassignment_seq,
-            &ContractId("c1".into()), 1)),
+            &c1(), 1)),
         ..held(ContractStatus::ReassignedAway { target: dom("b"), counter: 1 }, "a", 1)
     }
 }
@@ -216,7 +246,7 @@ fn a_reassigning_participant_holding_the_unassignment_approves_the_assignment() 
 fn an_assignment_whose_id_does_not_recompute_is_rejected() {
     let mut env = assign(1, 5);
     env.view.kind = ReassignmentKind::Assign { unassignment_seq: 6,
-        reassignment_id: reassignment_id(&dom("a"), &dom("b"), 5, &ContractId("c1".into()), 1) };
+        reassignment_id: reassignment_id(&dom("a"), &dom("b"), 5, &c1(), 1) };
     assert_eq!(check(&env, "p1", "b", &both(), &in_transit(5)), Some(ReasonCode::Reassignment));
 }
 

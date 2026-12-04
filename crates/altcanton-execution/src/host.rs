@@ -82,8 +82,7 @@ impl ledger::Host for HostState {
         match interp::do_fetch(&self.ctx, &self.authorizers, &cid).await {
             // The payload names the contract's own template, so the guest decodes a
             // value that says what it is.
-            Ok((code_ref, fm)) => Ok(Ok(crate::wire::payload_to_wit(&code_ref, None, &fm)
-                .map_err(wasmtime::Error::msg)?)),
+            Ok((code_ref, fm)) => Ok(Ok(crate::wire::payload_to_wit(&code_ref, None, &fm))),
             // An authorization failure traps, so the body cannot catch it and carry on:
             // Speedy's `FailedAuthorization` aborts the whole transaction (design A1).
             Err(interp::ExErr::Reject(m)) if self.ctx.is_unauthorized() => Err(wasmtime::Error::msg(m)),
@@ -97,7 +96,7 @@ impl ledger::Host for HostState {
         }
     }
     async fn exercise(&mut self, cid: String, choice: String, arg: ledger::Payload)
-        -> wasmtime::Result<Result<Vec<ledger::Leaf>, String>>
+        -> wasmtime::Result<Result<ledger::Value, String>>
     {
         if self.mode == Mode::Pure {
             return Err(wasmtime::Error::msg("exercise() forbidden in pure/metadata context"));
@@ -109,7 +108,7 @@ impl ledger::Host for HostState {
             .map_err(wasmtime::Error::msg)?;
         let claim = crate::wire::Claim { code_ref: Some(code_ref), choice: payload_choice };
         match interp::run_exercise(&self.ctx, &self.authorizers, &cid, &claim, &choice, arg).await {
-            Ok(fm) => Ok(Ok(crate::wire::leaves_to_wit(&fm).map_err(wasmtime::Error::msg)?)),
+            Ok(v) => Ok(Ok(crate::wire::value_to_wit(&v))),
             // An authorization failure traps, so the body cannot catch it and carry on:
             // Speedy's `FailedAuthorization` aborts the whole transaction (design A1).
             Err(interp::ExErr::Reject(m)) if self.ctx.is_unauthorized() => Err(wasmtime::Error::msg(m)),
@@ -267,7 +266,13 @@ impl ComponentRegistry {
         // template" on every later call. The participant builds one registry at startup for
         // exactly this, before its apply loop and submission service build their own.
         for (id, path, package) in paths {
-            let served = crate::interp::module_of(&registry, package)?;
+            // A component built against an earlier `contract.wit` lacks an export this host
+            // calls, `agreement` the latest of them, and fails to instantiate here. The error
+            // says so, rather than leaving wasmtime's missing-export message to explain it.
+            let served = crate::interp::module_of(&registry, package).map_err(|e| anyhow!(
+                "{} could not be instantiated as a contract component: {e:#}; a component built \
+                 against an earlier contract.wit, such as one without the `agreement` export, must be \
+                 rebuilt", path.display()))?;
             if served != id {
                 return Err(anyhow!("{} is configured as module {id}, but the component serves module {served}",
                     path.display()));

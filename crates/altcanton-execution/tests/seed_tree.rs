@@ -7,7 +7,7 @@ use altcanton_model::{derive_contract_id, derive_node_seed, CodeRef, PartyId, Se
 use altcanton_model::fm;
 use std::sync::Arc;
 
-fn counter(count: i64) -> altcanton_model::FieldMap { fm!{"owner" => "alice", "count" => count} }
+fn counter(count: i64) -> altcanton_model::FieldMap { fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => count} }
 
 /// The two contracts `IncrementOther` needs: the one it is exercised on, and the
 /// one its body reaches.
@@ -33,7 +33,7 @@ fn interp() -> Interpreter {
 #[tokio::test]
 async fn a_nested_creates_id_walks_the_seed_tree() {
     let tx = interp()
-        .run_exercise_command(vec![PartyId("alice".into())], Seed::ZERO, "5#0", "IncrementOther", fm!{"other" => "6#0"}).await.unwrap();
+        .run_exercise_command(vec![PartyId("alice".into())], Seed::ZERO, "5#0", "IncrementOther", fm!{"other" => altcanton_model::Value::ContractId("6#0".into())}).await.unwrap();
 
     let outer = match &tx.roots[0] { Action::Exercise(e) => e, _ => panic!("expected outer exercise") };
     let inner = match &outer.consequences[0] { Action::Exercise(e) => e, _ => panic!("expected nested exercise") };
@@ -42,7 +42,7 @@ async fn a_nested_creates_id_walks_the_seed_tree() {
     let outer_seed = derive_node_seed(&Seed::ZERO, 0);
     let inner_seed = derive_node_seed(&outer_seed, 0);
     let create_seed = derive_node_seed(&inner_seed, 0);
-    let expected = derive_contract_id(&create_seed, &created.package, &created.code_ref,
+    let expected = derive_contract_id(&altcanton_model::derive_salt(&create_seed), 0, &created.package, &created.code_ref,
         &canonical_bytes(&created.arguments), &created.signatories, &created.observers);
     assert_eq!(created.contract_id, expected);
 }
@@ -67,7 +67,7 @@ async fn every_id_re_derives_from_the_transaction_alone() {
         Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: counter(0) },
         Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: counter(7) },
         Command::Exercise { target: "5#0".into(), code_ref: None,
-            choice: "IncrementOther".into(), arg: fm!{"other" => "6#0"} },
+            choice: "IncrementOther".into(), arg: fm!{"other" => altcanton_model::Value::ContractId("6#0".into())} },
     ]).await.unwrap();
 
     let mut seeds: Vec<Seed> = Vec::new();
@@ -79,7 +79,7 @@ async fn every_id_re_derives_from_the_transaction_alone() {
         seeds.push(derive_node_seed(&parent_seed, n.child_pos as u32));
         if let Action::Create(c) = n.action {
             creates += 1;
-            let expected = derive_contract_id(&seeds[n.index], &c.package, &c.code_ref,
+            let expected = derive_contract_id(&altcanton_model::derive_salt(&seeds[n.index]), 0, &c.package, &c.code_ref,
                 &canonical_bytes(&c.arguments), &c.signatories, &c.observers);
             assert_eq!(c.contract_id, expected, "create at preorder index {}", n.index);
         }

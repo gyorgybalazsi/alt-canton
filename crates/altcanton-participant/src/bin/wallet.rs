@@ -4,16 +4,21 @@
 //! altcanton-wallet keygen <keypair-file>
 //! altcanton-wallet pubkey <keypair-file>
 //! altcanton-wallet id <name> <keypair-file>
-//! altcanton-wallet submit <participant-url> <keypair-file> <name> --create <module>:<template> [field=value]...
-//! altcanton-wallet submit <participant-url> <keypair-file> <name> --exercise <contract-id> <choice> [field=value]...
+//! altcanton-wallet submit <participant-url> <keypair-file> <name> --create <module>:<template> [field[:kind]=value]...
+//! altcanton-wallet submit <participant-url> <keypair-file> <name> --exercise <contract-id> <choice> [field[:kind]=value]...
 //! altcanton-wallet reassign <participant-url> <keypair-file> <name> <contract-id> <target-domain>
 //! ```
 //!
 //! `just party` runs it, and adds `register`. A keypair file is a Solana CLI keypair file.
 //! `<name>` is the party's plain name, completed to `name::fingerprint` with the file's key (K12).
-//! A field value that parses as an integer is an `int`, `true` and `false` are a `bool`, and
-//! anything else is a `str`.
+//! A field is `name=value` or `name:kind=value`. Without a kind, a value that parses as an
+//! integer is an `int64`, `true` and `false` are a `bool`, and anything else is `text`. A kind
+//! says what the value is: `int64`, `bool`, `text`, `party`, `cid`, `timestamp` (microseconds
+//! since the epoch), `date` (days since the epoch) or `numeric` (decimal digits, whose scale is
+//! the count after the point: `12.50` is scale 2). A contract's party field needs `:party`, because
+//! a payload reads a party and a text strictly apart. A nested value has no command-line form.
 
+use altcanton_model::value::{Numeric, Value};
 use altcanton_model::PartyId;
 use altcanton_participant::wallet;
 use altcanton_proto::participant::submission_client::SubmissionClient;
@@ -30,8 +35,8 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 const USAGE: &str = "usage: altcanton-wallet keygen <keypair-file>\n       \
     altcanton-wallet pubkey <keypair-file>\n       \
     altcanton-wallet id <name> <keypair-file>\n       \
-    altcanton-wallet submit <participant-url> <keypair-file> <name> --create <module>:<template> [field=value]...\n       \
-    altcanton-wallet submit <participant-url> <keypair-file> <name> --exercise <contract-id> <choice> [field=value]...\n       \
+    altcanton-wallet submit <participant-url> <keypair-file> <name> --create <module>:<template> [field[:kind]=value]...\n       \
+    altcanton-wallet submit <participant-url> <keypair-file> <name> --exercise <contract-id> <choice> [field[:kind]=value]...\n       \
     altcanton-wallet reassign <participant-url> <keypair-file> <name> <contract-id> <target-domain>";
 
 fn read(path: &str) -> Result<Keypair, BoxError> {
@@ -45,15 +50,42 @@ fn party_of(name: &str, keypair: &Keypair) -> PartyId {
 /// `field=value` pairs, typed by the rule the module doc gives.
 fn arguments(pairs: &[String]) -> Result<Arguments, String> {
     let fields = pairs.iter().map(|p| {
-        let (key, raw) = p.split_once('=').ok_or_else(|| format!("not field=value: {p}"))?;
-        let v = match raw {
-            "true" => tx::value::V::Bool(true),
-            "false" => tx::value::V::Bool(false),
-            _ => raw.parse::<i64>().map(tx::value::V::Int).unwrap_or_else(|_| tx::value::V::Str(raw.into())),
+        let (lhs, raw) = p.split_once('=').ok_or_else(|| format!("not field=value: {p}"))?;
+        let (key, kind) = match lhs.split_once(':') {
+            Some((k, kind)) => (k, Some(kind)),
+            None => (lhs, None),
         };
-        Ok(tx::FieldEntry { key: key.into(), value: Some(tx::Value { v: Some(v) }) })
+        let v = value_of(kind, raw).map_err(|e| format!("{p}: {e}"))?;
+        Ok(tx::FieldEntry { key: key.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) })
     }).collect::<Result<_, String>>()?;
     Ok(Arguments { fields })
+}
+
+/// One command-line value, by the rule the module doc gives.
+fn value_of(kind: Option<&str>, raw: &str) -> Result<Value, String> {
+    let int = |raw: &str| raw.parse::<i64>().map_err(|_| format!("{raw} is not an integer"));
+    Ok(match kind {
+        None => match raw {
+            "true" => Value::Bool(true),
+            "false" => Value::Bool(false),
+            _ => raw.parse::<i64>().map(Value::Int64).unwrap_or_else(|_| Value::Text(raw.into())),
+        },
+        Some("int64") => Value::Int64(int(raw)?),
+        Some("bool") => Value::Bool(raw.parse().map_err(|_| format!("{raw} is not true or false"))?),
+        Some("text") => Value::Text(raw.into()),
+        Some("party") => Value::Party(raw.into()),
+        Some("cid") => Value::ContractId(raw.into()),
+        Some("timestamp") => Value::Timestamp(int(raw)?),
+        Some("date") => Value::Date(raw.parse().map_err(|_| format!("{raw} is not a day count"))?),
+        Some("numeric") => {
+            let (whole, frac) = raw.split_once('.').unwrap_or((raw, ""));
+            let digits = format!("{whole}{frac}");
+            let mantissa = digits.parse::<i128>().map_err(|_| format!("{raw} is not a decimal"))?;
+            let scale = u8::try_from(frac.len()).map_err(|_| format!("{raw} has too many decimals"))?;
+            Value::Numeric(Numeric::new(mantissa, scale).map_err(|e| e.to_string())?)
+        }
+        Some(other) => return Err(format!("{other} is not a kind")),
+    })
 }
 
 /// The one command a `submit` line names.
@@ -141,5 +173,25 @@ async fn main() -> ExitCode {
             eprintln!("{e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kind_types_a_value_and_its_absence_falls_back_to_the_guess() {
+        assert_eq!(value_of(None, "7"), Ok(Value::Int64(7)));
+        assert_eq!(value_of(None, "true"), Ok(Value::Bool(true)));
+        assert_eq!(value_of(None, "alice"), Ok(Value::Text("alice".into())));
+        assert_eq!(value_of(Some("party"), "alice::12"), Ok(Value::Party("alice::12".into())));
+        assert_eq!(value_of(Some("text"), "7"), Ok(Value::Text("7".into())));
+        assert_eq!(value_of(Some("cid"), "00ab"), Ok(Value::ContractId("00ab".into())));
+        assert_eq!(value_of(Some("numeric"), "-12.50"), Ok(Value::Numeric(Numeric::new(-1250, 2).unwrap())));
+        assert_eq!(value_of(Some("numeric"), "3"), Ok(Value::Numeric(Numeric::new(3, 0).unwrap())));
+        assert_eq!(value_of(Some("date"), "-1"), Ok(Value::Date(-1)));
+        assert!(value_of(Some("int64"), "x").is_err());
+        assert!(value_of(Some("float"), "1").is_err());
     }
 }
