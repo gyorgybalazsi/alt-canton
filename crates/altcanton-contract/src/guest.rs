@@ -812,7 +812,7 @@ mod tests {
     /// The text is computed from the argument the host passes, not fixed per template.
     #[test]
     fn agreement_reads_the_contract_argument() {
-        let ca = wit(&crate::payload_of(&Counter { owner: party("bob"), count: 7 }));
+        let ca = wit(&crate::payload_of(&Counter { owner: party("bob"), count: crate::Int::new(7) }));
         assert_eq!(Component::agreement(demo("Counter"), ca), Ok(Some("bob keeps count 7".to_string())));
     }
 
