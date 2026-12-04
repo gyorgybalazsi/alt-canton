@@ -66,7 +66,10 @@ pub enum Mapping {
     Hosting { party: PartyId, threshold: u32, hosts: BTreeMap<String, Permission> },
     PartyKey { party: PartyId, key: [u8; 32] },
     VettedPackage { participant: String, module: String, package: PackageId, source: SourceId },
-    DomainParameters { ledger_time_tolerance_micros: i64 },
+    /// The ACS commitments design adds `reconciliation_interval_secs`: the spacing of the
+    /// record-time grid commitments are exchanged on, Canton's
+    /// `DynamicSynchronizerParameters.reconciliationInterval`. Positive, in whole seconds.
+    DomainParameters { ledger_time_tolerance_micros: i64, reconciliation_interval_secs: u64 },
 }
 
 /// What a host may do for a party (piece 6, H2), Canton's
@@ -111,6 +114,17 @@ impl Permission {
 /// `DynamicSynchronizerParameters.defaultLedgerTimeRecordTimeTolerance`, read 2026-12-03
 /// at `3694e3f`).
 pub const DEFAULT_LEDGER_TIME_TOLERANCE_MICROS: i64 = 60_000_000;
+
+/// The reconciliation interval a domain has before any `DomainParameters`: 60 s, Canton's
+/// default (`SynchronizerParameters.scala:1002`, `DynamicSynchronizerParameters
+/// .defaultReconciliationInterval`, read 2026-12-04 at `3694e3f`).
+pub const DEFAULT_RECONCILIATION_INTERVAL_SECS: u64 = 60;
+
+/// The longest reconciliation interval the fold accepts: the most whole seconds whose
+/// microseconds fit the `i64` a record time is. A longer one would overflow the grid's
+/// arithmetic and silently close no checkpoint at all. The bound is this repository's
+/// representation, not a Canton rule.
+pub const MAX_RECONCILIATION_INTERVAL_SECS: u64 = (i64::MAX / 1_000_000) as u64;
 
 /// The unique key of a mapping. At most one transaction per key is active.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -273,6 +287,9 @@ pub enum TopologyRejection {
     /// would reject every request whose ledger time is not its record time to
     /// the microsecond, and a negative one every request.
     BadTolerance { micros: i64 },
+    /// A reconciliation interval of zero seconds would put every instant on the
+    /// commitment grid (the ACS commitments design, A1).
+    BadReconciliationInterval,
 }
 
 impl fmt::Display for TopologyRejection {
@@ -315,6 +332,7 @@ impl fmt::Display for TopologyRejection {
             MissingSource { package } => write!(f, "package {package} is vetted with no source bundle"),
             BadTolerance { micros } =>
                 write!(f, "a ledger time tolerance of {micros} µs, and it must be positive"),
+            BadReconciliationInterval => write!(f, "a reconciliation interval outside 1 s to {MAX_RECONCILIATION_INTERVAL_SECS} s"),
         }
     }
 }
@@ -591,8 +609,17 @@ impl Topology {
     /// `DomainParameters` takes effect, and again after one is removed.
     pub fn ledger_time_tolerance(&self, seq: u64) -> i64 {
         match self.active_at(&MappingKey::DomainParameters, seq).map(|t| &t.mapping) {
-            Some(Mapping::DomainParameters { ledger_time_tolerance_micros }) => *ledger_time_tolerance_micros,
+            Some(Mapping::DomainParameters { ledger_time_tolerance_micros, .. }) => *ledger_time_tolerance_micros,
             _ => DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
+        }
+    }
+
+    /// The reconciliation interval as of `seq`, in seconds (the ACS commitments design, A1). The
+    /// default until a `DomainParameters` takes effect, and again after one is removed.
+    pub fn reconciliation_interval(&self, seq: u64) -> u64 {
+        match self.active_at(&MappingKey::DomainParameters, seq).map(|t| &t.mapping) {
+            Some(Mapping::DomainParameters { reconciliation_interval_secs, .. }) => *reconciliation_interval_secs,
+            _ => DEFAULT_RECONCILIATION_INTERVAL_SECS,
         }
     }
 
@@ -908,9 +935,13 @@ impl Topology {
                         return Err(PackageModuleChanged { package: *package, module: m.clone() });
                     }
                 }
-                Mapping::DomainParameters { ledger_time_tolerance_micros } => {
+                Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs } => {
                     if *ledger_time_tolerance_micros <= 0 {
                         return Err(BadTolerance { micros: *ledger_time_tolerance_micros });
+                    }
+                    if *reconciliation_interval_secs == 0
+                        || *reconciliation_interval_secs > MAX_RECONCILIATION_INTERVAL_SECS {
+                        return Err(BadReconciliationInterval);
                     }
                 }
                 Mapping::Member { id, key: member_key } => {
@@ -1734,7 +1765,31 @@ mod tests {
 
     fn params(serial: u32, micros: i64) -> TopologyTransaction {
         TopologyTransaction { op: Op::Replace, serial,
-            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: micros } }
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: micros,
+                reconciliation_interval_secs: DEFAULT_RECONCILIATION_INTERVAL_SECS } }
+    }
+
+    fn interval(serial: u32, secs: u64) -> TopologyTransaction {
+        TopologyTransaction { op: Op::Replace, serial,
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
+                reconciliation_interval_secs: secs } }
+    }
+
+    /// A1: 60 s until a `DomainParameters` takes effect, from the sequence after its own, and a
+    /// zero interval is refused. One second is the boundary.
+    #[test]
+    fn the_reconciliation_interval_is_sixty_seconds_until_a_domain_parameters_sets_it() {
+        let mut t = ledger();
+        assert_eq!(t.reconciliation_interval(0), 60);
+        assert_eq!(t.fold(6, interval(1, 0)), Err(TopologyRejection::BadReconciliationInterval));
+        assert_eq!(t.fold(6, interval(1, MAX_RECONCILIATION_INTERVAL_SECS + 1)),
+            Err(TopologyRejection::BadReconciliationInterval));
+        t.fold(6, interval(1, 1)).unwrap();
+        assert_eq!(t.reconciliation_interval(6), 60);
+        assert_eq!(t.reconciliation_interval(7), 1);
+        t.fold(8, interval(2, MAX_RECONCILIATION_INTERVAL_SECS)).unwrap();
+        assert_eq!(t.reconciliation_interval(9), MAX_RECONCILIATION_INTERVAL_SECS);
+        assert_eq!(t.ledger_time_tolerance(7), DEFAULT_LEDGER_TIME_TOLERANCE_MICROS);
     }
 
     /// L7: 60 s until a `DomainParameters` takes effect, from the sequence after

@@ -1,6 +1,7 @@
 pub mod authorization;
 pub mod batch;
 pub mod checks;
+pub mod commitment;
 pub mod confirmation;
 pub mod consistency;
 pub mod decompose;

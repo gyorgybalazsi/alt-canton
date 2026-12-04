@@ -41,8 +41,9 @@ message PartyKey { string party = 1; bytes key = 2; }
 message VettedPackage { string participant = 1; string module = 2; bytes package = 3; bytes source = 4; }
 // The ledger time design, L7: the domain's dynamic parameters, set by its
 // topology key alone. ledger_time_tolerance_micros must be positive, so a dropped
-// field decodes as 0 and the fold refuses it.
-message DomainParameters { int64 ledger_time_tolerance_micros = 1; }
+// field decodes as 0 and the fold refuses it. reconciliation_interval_secs is the
+// ACS commitments design's A1, positive for the same reason.
+message DomainParameters { int64 ledger_time_tolerance_micros = 1; uint64 reconciliation_interval_secs = 2; }
 // key is 32 bytes and signature 64.
 message CoSignature { bytes key = 1; bytes signature = 2; }
 

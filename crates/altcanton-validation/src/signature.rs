@@ -15,7 +15,9 @@
 //!   that party's name alone;
 //! - the mediator, with its domain's topology key (K11):
 //!   `H(verdict-sig ‖ domain ‖ tag ‖ body)`, where the tag tells a verdict from
-//!   a settlement notice.
+//!   a settlement notice;
+//! - a participant sending an ACS commitment, with its member key:
+//!   `H(acs-commitment-sig ‖ domain ‖ sender ‖ receiver ‖ from ‖ to ‖ digest)`.
 //!
 //! **The domain is signed every time**, because a root hash names none, so a
 //! signature made for one domain never verifies on another.
@@ -24,9 +26,10 @@
 //! order key or a non-canonical signature fails rather than verifying.
 
 use crate::confirmation::{ConfirmationResponse, SettlementNotice, Verdict};
-use crate::hash::{hash_with, Hash, PARTY_SIG_DS, REQUEST_SIG_DS, RESPONSE_SIG_DS, VERDICT_SIG_DS};
+use crate::commitment::AcsCommitment;
+use crate::hash::{hash_with, Hash, ACS_COMMITMENT_SIG_DS, PARTY_SIG_DS, REQUEST_SIG_DS, RESPONSE_SIG_DS, VERDICT_SIG_DS};
 use crate::reason::ViewRejection;
-use altcanton_model::canon::{put_bool, put_bytes, put_parties, put_str, put_u32};
+use altcanton_model::canon::{put_bool, put_bytes, put_parties, put_str, put_u32, put_u64};
 use altcanton_model::DomainId;
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 
@@ -114,6 +117,20 @@ pub fn notice_hash(domain: &DomainId, notice: &SettlementNotice) -> Hash {
     hash_with(VERDICT_SIG_DS, &out)
 }
 
+/// What a participant signs on an ACS commitment (the ACS commitments
+/// design, section 4): every field but the signature. The record times are
+/// signed as their two's-complement bits.
+pub fn commitment_hash(c: &AcsCommitment) -> Hash {
+    let mut out = Vec::new();
+    put_str(&mut out, c.domain.as_str());
+    put_str(&mut out, &c.sender);
+    put_str(&mut out, &c.counter_participant);
+    put_u64(&mut out, c.from_exclusive as u64);
+    put_u64(&mut out, c.to_inclusive as u64);
+    out.extend_from_slice(&c.digest.0);
+    hash_with(ACS_COMMITMENT_SIG_DS, &out)
+}
+
 /// Sign `hash` with `key`.
 pub fn sign(key: &SigningKey, hash: &Hash) -> Signature {
     key.sign(&hash.0).to_bytes()
@@ -134,6 +151,11 @@ pub fn sign_verdict(key: &SigningKey, domain: &DomainId, verdict: &mut Verdict) 
 /// Sign every field of `notice` but its signature, in place.
 pub fn sign_notice(key: &SigningKey, domain: &DomainId, notice: &mut SettlementNotice) {
     notice.signature = sign(key, &notice_hash(domain, notice));
+}
+
+/// Sign every field of `commitment` but its signature, in place.
+pub fn sign_commitment(key: &SigningKey, commitment: &mut AcsCommitment) {
+    commitment.signature = sign(key, &commitment_hash(commitment));
 }
 
 /// Sign every field of `response` but its signature, in place.
