@@ -1,0 +1,21 @@
+[package]
+name = "altcanton-bundle"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# The overflow guarantee design's O2: a package's source bundle, its hash, and the pinned
+# recipe that rebuilds it. An operator's tool, never a node's: rebuilding needs a toolchain.
+[dependencies]
+altcanton-model = { path = "../altcanton-model" }
+anyhow = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+
+[build-dependencies]
+sha2 = { workspace = true }
+
+[[bin]]
+name = "altcanton-bundle"
+path = "src/main.rs"
