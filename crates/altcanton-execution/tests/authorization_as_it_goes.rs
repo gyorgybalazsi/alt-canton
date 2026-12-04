@@ -1,0 +1,151 @@
+//! The interpreter checks authorization as it builds the transaction, the way Canton's
+//! Speedy does (`PartialTransaction.insertCreate`, `insertFetch`, `beginExercises`), and a
+//! fetch needs a stakeholder's authority (`AuthorizationChecker.authorizeFetch`). Design
+//! `docs/superpowers/specs/2026-12-04-altcanton-daml-lf-authorization-gaps-design.md`,
+//! A1 and A2.
+//!
+//! Layer 1 still judges the finished transaction. These tests run the interpreter alone,
+//! so a rejection here can only come from the check under test.
+
+use altcanton_execution::testing::fixture_package;
+use altcanton_execution::interp::{Command, ExErr, Interpreter};
+use altcanton_execution::reader::InMemoryContracts;
+use altcanton_model::transaction::Action;
+use altcanton_model::{fm, CodeRef, PartyId, Seed};
+use std::sync::Arc;
+
+fn p(s: &str) -> PartyId { PartyId(s.into()) }
+
+fn interp(reader: InMemoryContracts) -> Interpreter {
+    Interpreter::new(vec![
+        ("counter".into(), "tests/fixtures/counter.wasm".into()),
+        ("iou".into(), "tests/fixtures/iou.wasm".into()),
+        ("probes".into(), "tests/fixtures/probes.wasm".into()),
+    ]).unwrap().with_reader(Arc::new(reader))
+}
+
+fn reject_text(r: Result<altcanton_model::transaction::Transaction, ExErr>) -> String {
+    match r {
+        Err(ExErr::Reject(m)) => m,
+        other => panic!("expected a rejection, got {other:?}"),
+    }
+}
+
+/// A create command from a party who is not a signatory fails before anything is recorded.
+#[tokio::test]
+async fn a_create_without_its_signatories_authority_is_rejected() {
+    let r = interp(InMemoryContracts::new()).run_commands(vec![p("bob")], Seed::ZERO,
+        &[Command::Create { code_ref: CodeRef::new("counter", "Counter"),
+            args: fm!{"owner" => "alice", "count" => 0i64} }]).await;
+    let m = reject_text(r);
+    assert!(m.contains("Create of counter#Counter is not authorized"), "{m}");
+    assert!(m.contains("alice"), "the message names the missing party: {m}");
+}
+
+/// The control: the signatory submitting it is accepted.
+#[tokio::test]
+async fn a_create_by_its_signatory_is_accepted() {
+    interp(InMemoryContracts::new()).run_commands(vec![p("alice")], Seed::ZERO,
+        &[Command::Create { code_ref: CodeRef::new("counter", "Counter"),
+            args: fm!{"owner" => "alice", "count" => 0i64} }]).await.unwrap();
+}
+
+/// A party who does not control the choice never runs its body. `Malformed { which: 0 }`
+/// creates a payload with a duplicate leaf, so a body that ran would be rejected for that,
+/// naming the leaf. The rejection names authorization instead.
+#[tokio::test]
+async fn an_exercise_without_its_controllers_authority_never_runs_the_body() {
+    let mut own = InMemoryContracts::new();
+    own.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"),
+        fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
+    let r = interp(own).run_commands(vec![p("bob")], Seed::ZERO, &[Command::Exercise {
+        target: "t0".into(), code_ref: None, choice: "Malformed".into(), arg: fm!{"which" => 0i64} }]).await;
+    let m = reject_text(r);
+    assert!(m.contains("Exercise of Malformed on probes#Ticker is not authorized"), "{m}");
+    assert!(!m.contains("owner"), "the body's own fault must not surface: {m}");
+}
+
+/// The control for the test above: run by the controller, the body runs and fails for
+/// its own reason, so the message above really is the body that never ran.
+#[tokio::test]
+async fn the_same_exercise_by_its_controller_runs_the_body() {
+    let mut own = InMemoryContracts::new();
+    own.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"),
+        fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
+    let r = interp(own).run_commands(vec![p("alice")], Seed::ZERO, &[Command::Exercise {
+        target: "t0".into(), code_ref: None, choice: "Malformed".into(), arg: fm!{"which" => 0i64} }]).await;
+    assert!(r.is_err(), "the duplicate leaf is still rejected");
+    let text = format!("{:?}", r.unwrap_err());
+    assert!(!text.contains("not authorized"), "{text}");
+}
+
+/// A body has its target's signatories and its controllers, and no more. `Malformed
+/// { which: 4 }` creates a well-formed `Ticker` owned by alice from a Ticker bob owns,
+/// so the create inside it needs alice, whom the body does not have.
+#[tokio::test]
+async fn a_create_inside_a_body_without_the_authority_is_rejected() {
+    let mut own = InMemoryContracts::new();
+    own.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"),
+        fm!{"owner" => "bob", "seq" => 0i64}, &["bob"], &[]);
+    let r = interp(own).run_commands(vec![p("bob")], Seed::ZERO, &[Command::Exercise {
+        target: "t0".into(), code_ref: None, choice: "Malformed".into(), arg: fm!{"which" => 4i64} }]).await;
+    let text = format!("{:?}", r.unwrap_err());
+    assert!(text.contains("Create of probes#Ticker is not authorized"), "{text}");
+}
+
+/// A nested exercise needs its controllers in the body's context too. Alice's counter
+/// increments carol's, whose controller is carol.
+#[tokio::test]
+async fn a_nested_exercise_without_its_controllers_authority_is_rejected() {
+    let mut own = InMemoryContracts::new();
+    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"),
+        fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"),
+        fm!{"owner" => "carol", "count" => 0i64}, &["carol"], &[]);
+    let r = interp(own).run_commands(vec![p("alice")], Seed::ZERO, &[Command::Exercise {
+        target: "5#0".into(), code_ref: None, choice: "IncrementOther".into(), arg: fm!{"other" => "6#0"} }]).await;
+    let m = reject_text(r);
+    assert!(m.contains("Exercise of Increment on counter#Counter is not authorized"), "{m}");
+}
+
+fn ious(other_owner: &str, other_observer: Option<&str>) -> InMemoryContracts {
+    let mut own = InMemoryContracts::new();
+    own.insert(fixture_package("iou"), "i0", CodeRef::new("iou", "Iou"),
+        fm!{"owner" => "alice", "amount" => 5i64}, &["alice"], &[]);
+    let observers: Vec<&str> = other_observer.into_iter().collect();
+    own.insert(fixture_package("iou"), "i1", CodeRef::new("iou", "Iou"),
+        fm!{"owner" => other_owner, "amount" => 9i64}, &[other_owner], &observers);
+    own
+}
+
+async fn fetch_and_flag(own: InMemoryContracts) -> Result<altcanton_model::transaction::Transaction, ExErr> {
+    interp(own).run_commands(vec![p("alice")], Seed::ZERO, &[Command::Exercise {
+        target: "i0".into(), code_ref: Some(CodeRef::new("iou", "Iou")),
+        choice: "FetchAndFlag".into(), arg: fm!{"other" => "i1"} }]).await
+}
+
+/// A body cannot read a contract none of whose stakeholders is in its context.
+#[tokio::test]
+async fn a_fetch_without_a_stakeholders_authority_is_rejected() {
+    let m = reject_text(fetch_and_flag(ious("carol", None)).await);
+    assert!(m.contains("Fetch of i1 is not authorized"), "{m}");
+}
+
+/// An observer's authority is enough, and the fetch records exactly the context's
+/// stakeholders as its actors.
+#[tokio::test]
+async fn a_fetch_records_the_contexts_stakeholders_as_its_actors() {
+    let tx = fetch_and_flag(ious("carol", Some("alice"))).await.unwrap();
+    let Action::Exercise(ex) = &tx.roots[0] else { panic!("expected the exercise") };
+    let Action::Fetch(f) = &ex.consequences[0] else { panic!("expected the fetch first") };
+    assert_eq!(f.actors.to_vec(), vec![p("alice")]);
+}
+
+/// A root fetch's actors are the submitters who are stakeholders, whoever else submits.
+#[tokio::test]
+async fn a_root_fetch_records_only_the_submitters_who_are_stakeholders() {
+    let tx = interp(ious("carol", None)).run_commands(vec![p("bob"), p("carol"), p("alice")], Seed::ZERO,
+        &[Command::Fetch { target: "i1".into() }]).await.unwrap();
+    let Action::Fetch(f) = &tx.roots[0] else { panic!("expected the fetch") };
+    assert_eq!(f.actors.to_vec(), vec![p("carol")]);
+}

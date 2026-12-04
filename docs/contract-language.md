@@ -179,7 +179,11 @@ Party roles are computed by the (pure) template/choice functions and recorded on
 trusts them and checks authorization against them:
 
 - **Create** requires the new contract's `signatories`.
-- **Exercise**/**Fetch** requires the choice's `controllers` (the acting parties).
+- **Exercise** requires the choice's `controllers` (the acting parties).
+- **Fetch** requires one stakeholder's authority. Its actors are the parties of the current
+  authorization context who are signatories or observers of the fetched contract, and there must be
+  at least one. A body cannot read a contract none of whose stakeholders gave it authority. This is
+  Canton's `insertFetch` and `authorizeFetch`, adopted on 2026-12-04.
 - A submitted command carries its **submitters** (requesters). A root action is well-authorized iff
   its required authorizers are submitters. A consequence of an exercise is well-authorized iff its
   required authorizers are among **that exercise's** target signatories ∪ actors. Authority goes
@@ -190,6 +194,13 @@ trusts them and checks authorization against them:
   exercised or control the choice, the way Daml's propose-accept pattern collects signatures.
 
 `observers`/`choice_observers` widen disclosure (who can see an action) without granting authority.
+
+**The interpreter checks as it goes**, as Canton's does. A create is checked once its signatories
+are known, an exercise once its controllers are known and **before its body runs**, and a fetch
+when it reads. A command without the authority fails there, so a party without it never sees what
+the body's asserts would say. Layer 1 and the confirmation checks still judge the finished
+transaction. `docs/superpowers/specs/2026-12-04-altcanton-daml-lf-authorization-gaps-design.md`
+has the reasons.
 
 ## The guest crate (fixed plumbing you do *not* hand-tune)
 
