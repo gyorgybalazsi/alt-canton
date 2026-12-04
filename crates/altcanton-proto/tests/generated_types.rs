@@ -6,7 +6,7 @@ fn generated_types_have_expected_fields() {
         sender: "p1".into(),
         envelopes: vec![Envelope::to(vec!["p2".into()], vec![1, 2, 3])],
         nullifiers: vec![],
-        release: None,
+        release: None, max_record_time: None
     };
     assert_eq!(req.sender, "p1");
     assert_eq!(req.envelopes[0].recipients, vec!["p2".to_string()]);

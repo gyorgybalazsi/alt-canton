@@ -161,7 +161,7 @@ async fn two_participants_build_different_views_of_one_ordered_stream() {
             sender: "submitter".into(),
             envelopes: vec![Envelope::broadcast(codec::encode_bytes(&tx))],
             nullifiers: vec![],
-            release: None,
+            release: None, max_record_time: None
         }).await.unwrap().into_inner();
         assert_eq!(resp.sequence, expected);
     }

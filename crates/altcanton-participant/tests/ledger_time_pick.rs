@@ -253,3 +253,23 @@ async fn an_input_exactly_the_tolerance_ahead_is_waited_for() {
     let prepared = client.prepare(increment(&target)).await.unwrap().into_inner();
     assert_eq!(prepared.ledger_time, Some(edge));
 }
+
+/// The ledger time design, L8, at the submitter. A domain whose clock reads a year and more
+/// behind the sequencer's gives a ledger time whose `max_record_time`, the ledger time plus
+/// the tolerance, the sequencer's stamp has long passed, so the sequencer refuses the order.
+/// The client reads `ABORTED`, and the change is free: the same command again is refused for
+/// the same reason, not as a duplicate or as one in flight.
+#[tokio::test]
+async fn a_request_ordered_after_its_max_record_time_is_aborted_and_frees_its_change() {
+    let server = TestServer::start().await;
+    let (mut client, _) = p1(&server, vec![BASE]).await;
+    let request = counter();
+    for attempt in ["first", "second"] {
+        let refused = client.submit_commands(request.clone()).await.unwrap_err();
+        assert_eq!(refused.code(), Code::Aborted, "{attempt}: {refused:?}");
+        assert!(refused.message().contains("not sequenced in time"), "{attempt}: {}", refused.message());
+        // The maximum is the ledger time, the domain's, plus the default 60 s tolerance.
+        assert!(refused.message().contains(&format!("max_record_time of {} µs", BASE + 60_000_000)),
+            "{attempt}: {}", refused.message());
+    }
+}

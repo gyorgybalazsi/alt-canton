@@ -925,7 +925,7 @@ where
     let mediator = cfg.mediator.clone();
     in_flight.spawn(async move {
         let item = OrderItem { sender: mediator.clone(), envelopes: Vec::new(),
-            nullifiers: Vec::new(), release: Some(release) };
+            nullifiers: Vec::new(), release: Some(release), max_record_time: None };
         match orderer.order(item).await {
             Ok(_) => Ok(None),
             // A lock already taken over, or released, leaves nothing to release.
@@ -981,7 +981,7 @@ async fn order<O: Orderer>(orderer: O, mediator: String, root_hash: Hash,
     -> Result<Option<(Hash, Vec<Envelope>)>, VerdictNotOrdered>
 {
     let item = OrderItem { sender: mediator.clone(), envelopes: envelopes.clone(),
-        nullifiers: Vec::new(), release };
+        nullifiers: Vec::new(), release, max_record_time: None };
     let (result, remembered) = match orderer.order(item).await {
         Err(OrderError::StaleRelease { release }) => {
             tracing::warn!(node = %mediator, root_hash = %root_hash, release,
