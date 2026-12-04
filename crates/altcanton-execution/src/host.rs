@@ -29,7 +29,9 @@ pub enum Mode { Update, Pure }
 pub struct HostState {
     pub ctx: InterpCtx,
     pub mode: Mode,
-    pub current_actors: Vec<PartyId>,
+    /// The authorization context of the body this store runs: its target's signatories
+    /// and its exercise's actors. Empty in `Mode::Pure`, which reaches no ledger import.
+    pub authorizers: Vec<PartyId>,
     pub limits: crate::limits::TxLimiter,
     /// The fuel this store was given, so its spend can be charged to the transaction.
     pub fuel_given: u64,
@@ -49,7 +51,7 @@ fn host_trap(e: anyhow::Error) -> wasmtime::Error { wasmtime::Error::msg(format!
 // link time. Behavior is mode-aware: in `Mode::Pure` (the metadata calls signatories/observers/
 // controllers/choice-observers/consuming/precond) the ledger is off-limits, so any create/fetch/
 // exercise TRAPS. In `Mode::Update` the imports delegate to the interpreter core against
-// `ctx`/`current_actors`. `ExErr` mapping: `Reject` on create traps (create has no WIT error
+// `ctx`/`authorizers`. `ExErr` mapping: `Reject` on create traps (create has no WIT error
 // channel, so a rejected create aborts the tx); `Reject` on fetch/exercise surfaces as the guest's
 // `Result::Err`; `Trap` always traps.
 impl ledger::Host for HostState {
@@ -62,7 +64,7 @@ impl ledger::Host for HostState {
         }
         let (code_ref, _choice, args) = crate::wire::payload_from_wit(args)
             .map_err(wasmtime::Error::msg)?;
-        match interp::do_create(&self.ctx, &code_ref, args).await {
+        match interp::do_create(&self.ctx, &self.authorizers, &code_ref, args).await {
             Ok(id) => Ok(id.0),
             Err(interp::ExErr::Reject(m)) => Err(wasmtime::Error::msg(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
@@ -77,12 +79,14 @@ impl ledger::Host for HostState {
         if self.mode == Mode::Pure {
             return Err(wasmtime::Error::msg("fetch() forbidden in pure/metadata context"));
         }
-        let actors = self.current_actors.clone();
-        match interp::do_fetch(&self.ctx, &cid, actors).await {
+        match interp::do_fetch(&self.ctx, &self.authorizers, &cid).await {
             // The payload names the contract's own template, so the guest decodes a
             // value that says what it is.
             Ok((code_ref, fm)) => Ok(Ok(crate::wire::payload_to_wit(&code_ref, None, &fm)
                 .map_err(wasmtime::Error::msg)?)),
+            // An authorization failure traps, so the body cannot catch it and carry on:
+            // Speedy's `FailedAuthorization` aborts the whole transaction (design A1).
+            Err(interp::ExErr::Reject(m)) if self.ctx.is_unauthorized() => Err(wasmtime::Error::msg(m)),
             Err(interp::ExErr::Reject(m)) => Ok(Err(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
             Err(interp::ExErr::NotFound(m)) => Ok(Err(m)),
@@ -104,8 +108,11 @@ impl ledger::Host for HostState {
         let (code_ref, payload_choice, arg) = crate::wire::payload_from_wit(arg)
             .map_err(wasmtime::Error::msg)?;
         let claim = crate::wire::Claim { code_ref: Some(code_ref), choice: payload_choice };
-        match interp::run_exercise(&self.ctx, &cid, &claim, &choice, arg).await {
+        match interp::run_exercise(&self.ctx, &self.authorizers, &cid, &claim, &choice, arg).await {
             Ok(fm) => Ok(Ok(crate::wire::leaves_to_wit(&fm).map_err(wasmtime::Error::msg)?)),
+            // An authorization failure traps, so the body cannot catch it and carry on:
+            // Speedy's `FailedAuthorization` aborts the whole transaction (design A1).
+            Err(interp::ExErr::Reject(m)) if self.ctx.is_unauthorized() => Err(wasmtime::Error::msg(m)),
             Err(interp::ExErr::Reject(m)) => Ok(Err(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
             Err(interp::ExErr::NotFound(m)) => Ok(Err(m)),
@@ -279,7 +286,7 @@ pub enum StoreStart {
 /// its fuel budget, before any guest code runs.
 ///
 /// A fresh store per call, so no state carries from one call to the next (§6).
-pub fn fresh_store(ctx: &InterpCtx, mode: Mode, current_actors: Vec<PartyId>)
+pub fn fresh_store(ctx: &InterpCtx, mode: Mode, authorizers: Vec<PartyId>)
     -> Result<Store<HostState>, StoreStart>
 {
     let ticks = ctx.budget.ticks_left().ok_or(StoreStart::Deadline)?;
@@ -292,7 +299,7 @@ pub fn fresh_store(ctx: &InterpCtx, mode: Mode, current_actors: Vec<PartyId>)
         .table_elements(MAX_TABLE_ELEMENTS)
         .build();
     let mut store = Store::new(ctx.registry.engine(), HostState {
-        ctx: ctx.clone(), mode, current_actors,
+        ctx: ctx.clone(), mode, authorizers,
         limits: crate::limits::TxLimiter::new(limits, ctx.budget.clone()),
         fuel_given: fuel,
     });

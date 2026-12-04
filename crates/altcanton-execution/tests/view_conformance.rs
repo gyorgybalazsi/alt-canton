@@ -35,14 +35,19 @@ fn input(id: &str, owner: &str, count: i64) -> InputContract {
 /// the subview is a nested core with no ancestor.
 async fn transaction_and_views() -> (altcanton_model::transaction::Transaction, Vec<View>) {
     let mut own = InMemoryContracts::new();
-    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
+    // bob co-signs 5#0, so the body's context holds bob's authority for the inner
+    // exercise of his counter (design 2026-12-04 A1: the interpreter checks as it goes).
+    // No real create makes this contract: a counter's signatories export answers its owner
+    // alone. The body's context comes from the signatories the reader records, which is
+    // why the fixture can say so. A check that recomputes them would refuse this fixture.
+    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice", "bob"], &[]);
     own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"), counter_args("bob", 40), &["bob"], &[]);
     let tx = interp().with_reader(Arc::new(own))
         .run_exercise_command(vec![p("alice")], Seed([7u8; 32]), "5#0", "IncrementOther",
             fm!{"other" => "6#0"}).await.unwrap();
 
     let mut ix = ContractIndex::new();
-    ix.insert(input("5#0", "alice", 0));
+    ix.insert(InputContract { signatories: vec![p("alice"), p("bob")], ..input("5#0", "alice", 0) });
     ix.insert(input("6#0", "bob", 40));
     let views = decompose(&tx, &ix).unwrap();
     (tx, views)
@@ -164,12 +169,32 @@ async fn a_view_whose_topmost_action_is_a_fetch_conforms() {
     own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
     let tx = interp().with_reader(Arc::new(own))
         .run_commands(vec![p("alice")], Seed([7u8; 32]), &[Command::Fetch {
-            target: "5#0".into(), actors: vec![p("alice")] }]).await.unwrap();
+            target: "5#0".into() }]).await.unwrap();
     let mut ix = ContractIndex::new();
     ix.insert(input("5#0", "alice", 0));
     let views = decompose(&tx, &ix).unwrap();
     assert!(matches!(views[0].core[0].kind, CoreKind::Fetch(_)));
     assert!(check_view_conformance(&interp(), &views[0]).await.is_ok());
+}
+
+/// A fetch on top whose recorded actors name a party who is no stakeholder of the
+/// target. The core re-runs with the recorded actors as its context, as Canton's
+/// `RootAction.authorizers` does, and keeps only the stakeholders among them, so the
+/// produced fetch disagrees with the recorded one (design 2026-12-04 A2).
+#[tokio::test]
+async fn a_fetch_on_top_naming_a_non_stakeholder_actor_does_not_conform() {
+    let mut own = InMemoryContracts::new();
+    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
+    let tx = interp().with_reader(Arc::new(own))
+        .run_commands(vec![p("alice")], Seed([7u8; 32]), &[Command::Fetch {
+            target: "5#0".into() }]).await.unwrap();
+    let mut ix = ContractIndex::new();
+    ix.insert(input("5#0", "alice", 0));
+    let mut views = decompose(&tx, &ix).unwrap();
+    let CoreKind::Fetch(f) = &mut views[0].core[0].kind else { panic!("expected a fetch on top") };
+    f.actors = altcanton_model::NonEmpty::new(vec![p("alice"), p("mallory")]).unwrap();
+    let r = check_view_conformance(&interp(), &views[0]).await;
+    assert!(matches!(r, Err(ConformanceError::ViewNonconformant { .. })), "got {r:?}");
 }
 
 /// The view path reaches the same error mapping the transaction path does.
