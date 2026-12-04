@@ -93,21 +93,30 @@ fn return_data(program_id: &str, bytes: &[u8]) -> UiTransactionReturnData {
         data: (base64::engine::general_purpose::STANDARD.encode(bytes), UiReturnDataEncoding::Base64) }
 }
 
+fn ordered(sequence: u64, record_time: i64) -> Vec<u8> {
+    [sequence.to_le_bytes(), record_time.to_le_bytes()].concat()
+}
+
+/// The ledger time design's L1: sixteen bytes, a `u64` sequence then an `i64` record time, both
+/// little-endian. The values differ so a swapped half fails.
 #[test]
-fn a_sequence_is_eight_little_endian_bytes_from_the_ordering_program() {
+fn a_sequence_and_record_time_are_sixteen_little_endian_bytes_from_the_ordering_program() {
     let id = altcanton_chain::ORDERING_PROGRAM_ID;
-    assert_eq!(solana::sequence_from_return_data(&return_data(id, &258u64.to_le_bytes())), Some(258));
-    assert_eq!(solana::sequence_from_return_data(&return_data(id, &[0; 8])), Some(0));
+    assert_eq!(solana::sequence_from_return_data(&return_data(id, &ordered(258, 1_796_291_891_000_000))),
+        Some((258, 1_796_291_891_000_000)));
+    assert_eq!(solana::sequence_from_return_data(&return_data(id, &ordered(0, -1))), Some((0, -1)));
 }
 
 #[test]
 fn return_data_from_another_program_or_of_another_length_is_no_sequence() {
     let id = altcanton_chain::ORDERING_PROGRAM_ID;
     let other = Keypair::new().pubkey().to_string();
-    assert_eq!(solana::sequence_from_return_data(&return_data(&other, &258u64.to_le_bytes())), None);
-    assert_eq!(solana::sequence_from_return_data(&return_data(id, &[1; 7])), None);
-    assert_eq!(solana::sequence_from_return_data(&return_data(id, &[1; 9])), None);
-    let mut garbled = return_data(id, &[1; 8]);
+    assert_eq!(solana::sequence_from_return_data(&return_data(&other, &ordered(258, 1))), None);
+    // The old eight-byte form, a sequence alone, is no longer an order's.
+    assert_eq!(solana::sequence_from_return_data(&return_data(id, &258u64.to_le_bytes())), None);
+    assert_eq!(solana::sequence_from_return_data(&return_data(id, &[1; 15])), None);
+    assert_eq!(solana::sequence_from_return_data(&return_data(id, &[1; 17])), None);
+    let mut garbled = return_data(id, &[1; 16]);
     garbled.data.0 = "not base64!".into();
     assert_eq!(solana::sequence_from_return_data(&garbled), None);
 }
@@ -172,7 +181,9 @@ fn an_order_of_the_cap_fits_a_transaction_and_one_more_does_not() {
     let size = |n: usize| {
         let nullifiers: Vec<Hash> = (0..n).map(|i| Hash([i as u8 + 1; 32])).collect();
         let receipt = solana::receipt_instruction(&relay, &[3; 64], &solana_signature::Signature::from([5; 64]));
-        wire_size(&submitter, &[receipt, solana::order_instruction(&submitter, &relay, &root, &nullifiers, None)])
+        // With a `max_record_time`, as every request will carry one (the ledger time design's L8).
+        wire_size(&submitter, &[receipt,
+            solana::order_instruction(&submitter, &relay, &root, &nullifiers, None, Some(i64::MAX))])
     };
     let (at, over) = (size(MAX_NULLIFIERS), size(MAX_NULLIFIERS + 1));
     eprintln!("MEASURED an order of {MAX_NULLIFIERS} nullifiers: {at} bytes; of {}: {over}", MAX_NULLIFIERS + 1);
@@ -183,7 +194,7 @@ fn an_order_of_the_cap_fits_a_transaction_and_one_more_does_not() {
     let release = solana::ChainRelease { holder: u64::MAX, locks };
     let receipt = solana::receipt_instruction(&relay, &[3; 64], &solana_signature::Signature::from([5; 64]));
     let releasing = wire_size(&submitter,
-        &[receipt, solana::order_instruction(&submitter, &relay, &root, &[], Some(&release))]);
+        &[receipt, solana::order_instruction(&submitter, &relay, &root, &[], Some(&release), None)]);
     eprintln!("MEASURED a release of {MAX_NULLIFIERS} locks with distinct payers: {releasing} bytes");
     assert!(releasing <= PACKET_DATA_SIZE, "{releasing}");
 }
