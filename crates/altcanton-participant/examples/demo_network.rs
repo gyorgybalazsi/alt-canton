@@ -1,21 +1,22 @@
 //! Layer 3 (3b) demo: two participants build different views of one ordered
 //! stream, each in its own SurrealDB database.
 //!
-//! 1. Start the server and its databases: `cargo xtask surreal`
-//! 2. Run this demo: `cargo run -p altcanton-participant --example demo_layer3`
-//!    (or `cargo xtask demo-layer3-up` for both steps at once)
-//! 3. Browse the two stores in Surrealist (https://app.surrealdb.com, or the desktop
-//!    app): connect to `ws://localhost:8000`, namespace `altcanton`, database `alice`
-//!    or `bob`, signing in as the database user of the same name with password
-//!    `password`. The demo prints its guide's queries when it finishes, and
-//!    `docs/demo-surrealql.md` holds them too.
+//! 1. Start the server and its databases: `just surreal`
+//! 2. Run this demo: `cargo run -p altcanton-participant --example demo_network`
+//!    (or `just demo-network-up` for both steps at once)
+//! 3. Watch the two stores in SurrealDB Explorer: `just explorer alice` and
+//!    `just explorer bob` open its Canton view on each (`just demo-network-up` opens
+//!    both itself). It connects to `ws://localhost:8000`, namespace `altcanton`,
+//!    database `alice` or `bob`, signing in as the database user of the same name
+//!    with password `password`. The demo prints its guide's queries when it finishes,
+//!    to paste into the explorer's query panel, and `docs/demo-surrealql.md` holds them too.
 //!
 //! Override the connection with env vars: SURREAL_URL, SURREAL_NAMESPACE,
 //! STORE_PASSWORD. Each participant signs in as its own database's user.
 //!
 //! `--ordering solana` runs the same scenario on a local Solana validator instead
-//! of the in-process sequencer: `cargo xtask validator` starts the chain and
-//! `cargo xtask demo-layer3-up solana` does both steps at once. The demo then
+//! of the in-process sequencer: `just solana-validator` starts the chain and
+//! `just demo-network-up solana` does both steps at once. The demo then
 //! generates every key it needs, funds each from the validator's faucet, creates
 //! the ordering counter, and runs the relay in this process. `--rpc-url` points it
 //! at another endpoint than http://127.0.0.1:8899. No key is committed.
@@ -35,8 +36,8 @@
 //! The demo submits every command to alice's own 3c submission service, which runs the
 //! `disclosure` example contracts in WASM through the Layer 2 interpreter, so the party
 //! sets, the consuming flags and the content-addressed ids are all the contracts' own
-//! work rather than this file's. Run `cargo xtask build-contracts` first, or use
-//! `cargo xtask demo-layer3-up`, which does it for you.
+//! work rather than this file's. Run `just build-contracts` first, or use
+//! `just demo-network-up`, which does it for you.
 //!
 //! It builds its commands with `altcanton_contract::create_args` and `exercise_args`, from the very
 //! types `disclosure-lib` defines and the `disclosure` component compiles. Nothing below writes the
@@ -72,7 +73,7 @@ use altcanton_sync::{RelayService, SequencerHandle, SequencerService, SharedTopo
 use altcanton_validation::topology::SigningKey;
 use altcanton_view::ParticipantStore;
 use altcanton_contract::Template as _;
-use disclosure_lib::{Archive, Private, Reveal, Revealed, Shared};
+use disclosure_lib::{Private, Reveal, Revealed, Shared};
 use solana_keypair::Keypair;
 use solana_signer::Signer as _;
 use std::path::PathBuf;
@@ -96,7 +97,7 @@ const PARTY_MAP: &str = "alice=alice-node,bob=bob-node";
 const MEDIATOR: &str = "mediator";
 
 /// Where `--ordering solana` looks for the chain when `--rpc-url` is absent. It is the port
-/// `cargo xtask validator` binds.
+/// `just solana-validator` binds.
 const DEFAULT_RPC_URL: &str = "http://127.0.0.1:8899";
 
 /// The demo's two flags. **It takes neither `--keypair` nor `--member-keys`**, the seven other
@@ -157,6 +158,7 @@ async fn submit(
 ) -> Result<SubmitCommandsResponse, BoxError> {
     let resp = client
         .submit_commands(SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec![act_as.to_string()],
             seed: vec![seed; 32],
@@ -200,7 +202,7 @@ async fn active_contract_id(
 /// derived from each host's member key.
 ///
 /// `carol` is the external party and her wallet's key. Her one step goes through `Prepare` and
-/// `Execute`, as `cargo xtask party submit` does.
+/// `Execute`, as `just party submit` does.
 async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantStore, alice: &str, bob: &str,
     carol: (&PartyId, &SigningKey)) -> Result<Scenario, BoxError>
 {
@@ -208,11 +210,11 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // never holds a code ref and an argument set separately, so it cannot pair one
     // template's ref with another's values.
     let create_shared = create_args(
-        &Shared { owner: alice.into(), watcher: bob.into(), amount: 100 },
+        &Shared { owner: alice.into(), watcher: bob.into(), amount: altcanton_contract::Int::new(100) },
         |module, name, leaves| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
             })),
         },
     );
@@ -226,11 +228,11 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     let shared = active_contract_id(store, Shared::MODULE, Shared::NAME).await?;
 
     let create_private = create_args(
-        &Private { owner: alice.into(), amount: 7 },
+        &Private { owner: alice.into(), amount: altcanton_contract::Int::new(7) },
         |module, name, leaves| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
             })),
         },
     );
@@ -251,7 +253,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
             kind: Some(Kind::Exercise(ExerciseCommand {
                 target: private.clone(),
                 choice: choice.into(),
-                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
             })),
         },
@@ -267,14 +269,15 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     );
     let revealed = active_contract_id(store, Revealed::MODULE, Revealed::NAME).await?;
 
-    // One builder serves both archivals below. `Archive`'s template is `Shared`, and
-    // both archivals aim at the same `Shared` contract, so the claim is the same too.
+    // One builder serves both archivals below. Both aim at the same `Shared` contract, so the
+    // claim is the same too. `Archive` is the implicit choice `guest!` gives every template, so
+    // the template names it rather than a choice type.
     let archive = |target: String| {
-        exercise_args(&Archive, |module, name, choice, leaves| Command {
+        altcanton_contract::archive_args::<Shared, _>(|module, name, choice, leaves| Command {
             kind: Some(Kind::Exercise(ExerciseCommand {
                 target,
                 choice: choice.into(),
-                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
             })),
         })
@@ -326,11 +329,11 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // Piece 5-3: carol is external, so her participant cannot submit for her on its own.
     let (carol, carol_key) = carol;
     let create_carols = || create_args(
-        &Private { owner: carol.0.as_str().into(), amount: 3 },
+        &Private { owner: carol.0.as_str().into(), amount: altcanton_contract::Int::new(3) },
         |module, name, leaves| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()) }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
             })),
         },
     );
@@ -338,7 +341,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
         .expect_err("a participant cannot submit for an external party");
     println!("carol is external: alice's participant refuses to submit for her alone: {}",
         refused.downcast::<tonic::Status>().map_err(|e| format!("not a status: {e}"))?.message());
-    let request = SubmitCommandsRequest { domain: None, act_as: vec![carol.0.clone()], seed: vec![6; 32],
+    let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(), domain: None, act_as: vec![carol.0.clone()], seed: vec![6; 32],
         commands: vec![create_carols()] };
     let (reviewed, resp) = altcanton_participant::wallet::submit(client, request, carol, carol_key).await?;
     assert_eq!(resp.outcome, Outcome::Applied as i32, "carol's Private: {}", resp.reason);
@@ -380,7 +383,7 @@ const Q_WHO_SEES_WHAT: &str = include_str!("guide/who_sees_what.surql");
 const Q_PROGRESS: &str = include_str!("guide/progress.surql");
 
 /// The guide, printed when the demo finishes: what to run against each participant's
-/// database, and what the answers show. Surrealist has no guide a server can push, so the
+/// database, and what the answers show. The explorer has no guide a server can push, so the
 /// queries arrive as text to paste.
 fn guide() -> String {
     let slides = [
@@ -565,7 +568,7 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
     let mediator = config(mediator_key);
 
     println!("chain:         {rpc_url}");
-    // **Before anything else touches the RPC endpoint.** `cargo xtask validator` returns as soon
+    // **Before anything else touches the RPC endpoint.** `just solana-validator` returns as soon
     // as it has spawned the validator, and neither the airdrop below nor `initialize_if_absent`
     // retries a chain that is not there yet.
     wait_for_chain(&alice).await?;
@@ -645,7 +648,7 @@ async fn wait_for_chain(chain: &ChainConfig) -> Result<(), BoxError> {
             return Ok(());
         }
         if started.elapsed() > Duration::from_secs(60) {
-            return Err("the validator did not finalize a slot within 60 s; is `cargo xtask validator` running?".into());
+            return Err("the validator did not finalize a slot within 60 s; is `just solana-validator` running?".into());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -695,13 +698,15 @@ async fn start_submission<O: Orderer + Clone + Send + Sync + 'static>(
 ///
 /// Piece 5-3: `carol` is external. Her own key, which only her wallet holds, names her and
 /// consents to her key and to her hosting on alice's participant.
-async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], carol: &Keypair)
+async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], carol: &Keypair,
+    components: &[(String, PathBuf)])
     -> Result<std::collections::BTreeMap<String, PartyId>, BoxError>
 {
     let url = &admin.url;
     let domain = DomainId::default_domain();
     let members: Vec<String> = map.members(0).into_keys().collect();
-    println!("topology: the domain starts empty, so order its members and hostings. Each is signed");
+    println!("topology: the domain starts empty, so order its members, the code each runs, and its");
+    println!("hostings. Each is signed");
     println!("by the topology key and co-signed by the participant it names, its consent.");
     // Piece 5: every member has a key (K2), and it signs that member's requests and responses.
     // On the chain it is the participant's Solana key.
@@ -712,12 +717,25 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         .map(|id| (Mapping::Member { id: id.clone(), key: Some(keys[id].pubkey().to_bytes()) },
             keys[id].as_ref()))
         .collect();
+    // Code identity C5: each participant vets the component it runs, named by the hash of the
+    // file it loads. A participant creates only under a build it vetted, and every recipient
+    // checks that each informee's host vetted every package a view runs. The demo vets the
+    // committed fixtures without rebuilding them, so each names a stand-in source;
+    // `altcanton-topology ... vet <participant> <module> <bundle>` vets from a real one.
+    for id in &members {
+        for (module, path) in components {
+            let package = altcanton_model::PackageId::of_bytes(&std::fs::read(path)?);
+            let source = altcanton_execution::testing::fixture_source(module);
+            mappings.push((Mapping::VettedPackage { participant: id.clone(), module: module.clone(), package, source },
+                keys[id].as_ref()));
+        }
+    }
     let mut parties = std::collections::BTreeMap::new();
     for id in &members {
         for named in map.parties_of(id, 0) {
             let party = PartyId::with_fingerprint(&named.0, &keys[id].pubkey().to_bytes());
             parties.insert(named.0, party.clone());
-            mappings.push((Mapping::Hosting { party, participant: id.clone() }, keys[id].as_ref()));
+            mappings.push((Mapping::single_host(party, id.clone()), keys[id].as_ref()));
         }
     }
     for (mapping, consent) in &mappings {
@@ -729,7 +747,7 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
     parties.insert("carol".to_string(), carol_id.clone());
     for (mapping, consent) in [
         (Mapping::PartyKey { party: carol_id.clone(), key: carol.pubkey().to_bytes() }, vec![carol]),
-        (Mapping::Hosting { party: carol_id, participant: "alice-node".into() },
+        (Mapping::single_host(carol_id, "alice-node"),
             vec![keys["alice-node"].as_ref(), carol]),
     ] {
         let (seq, serial) = order_remote(url, Op::Replace, &mapping, &consent).await?;
@@ -737,7 +755,7 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
     }
     for node in nodes {
         for party in parties.values() {
-            while node.hosts(&domain, party, LATEST).is_none() {
+            while node.hosts_of(&domain, party, LATEST).is_none() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
@@ -805,7 +823,7 @@ async fn describe(
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
     // The demo's own narration stays on stdout as `println!`. This stream is
-    // separate and goes to stderr, so `cargo xtask demo-layer3-up 2>/dev/null` reads as a
+    // separate and goes to stderr, so `just demo-network-up 2>/dev/null` reads as a
     // story on its own. Left together in a terminal the two interleave, which is
     // the price of the INFO default.
     //
@@ -921,7 +939,7 @@ async fn main() -> Result<(), BoxError> {
             let alice_orderer = chain.alice.orderer("alice-node", &alice_members)?;
             let bob_orderer = chain.bob.orderer("bob-node", &bob_members)?;
             let fetch_timeout = chain.alice.fetch_timeout;
-            // Both stores are fresh every run — `cargo xtask surreal` recreates the server —
+            // Both stores are fresh every run — `just surreal` recreates the server —
             // so both readers start from genesis, as a fresh store in the binary
             // does (T9). The binary is what resumes; `reader::start_from` holds that decision.
             let alice_stream = reader::read(chain.alice.reader("alice-node", altcanton_model::DomainId::DEFAULT,
@@ -1029,7 +1047,8 @@ where
 
     // Carol's wallet key. The demo plays her wallet too, and no participant is given it.
     let carol_key = Keypair::new();
-    let parties = order_topology(&admin, &map, &[&alice_topologies, &bob_topologies], &carol_key).await?;
+    let parties = order_topology(&admin, &map, &[&alice_topologies, &bob_topologies], &carol_key,
+        &components).await?;
 
     let alice_submission_addr = start_submission(
         "alice-node".to_string(),
@@ -1072,10 +1091,10 @@ where
 
     println!();
     println!("The two stores hold different graphs, and neither holds the whole ledger.");
-    println!("Browse them in Surrealist: connect to {}, namespace {}, database alice or bob,", alice_cfg.url, alice_cfg.namespace);
-    println!("signing in as the database user of the same name. The guide:");
+    println!("The SurrealDB Explorer windows draw them: {}, namespace {}, database alice and bob.", alice_cfg.url, alice_cfg.namespace);
+    println!("`just explorer alice` or `just explorer bob` reopens one. Paste the guide's queries into its query panel:");
     println!("{}", guide());
-    println!("Press Ctrl-C to stop. The databases outlive it; `cargo xtask surreal-stop` clears them.");
+    println!("`just demo-stop` stops the demo, the explorers, SurrealDB and the Solana validator.");
     loop {
         tokio::time::sleep(Duration::from_secs(3600)).await;
     }

@@ -3,10 +3,14 @@
 //! See `docs/superpowers/specs/2026-07-04-altcanton-layer1-design.md` and
 //! `docs/superpowers/specs/2026-07-11-altcanton-layer2-execution-boundary-design.md`.
 
+pub mod admission;
 pub mod builder;
 pub mod conformance;
 pub mod host;
 pub mod interp;
+pub mod limits;
 pub mod store_reader;
 pub mod reader;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod wire;

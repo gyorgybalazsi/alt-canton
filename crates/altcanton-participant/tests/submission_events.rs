@@ -4,7 +4,7 @@
 //! loop. Sub-project 3d adds the mediator to that path, so the span that ties the
 //! three together is what makes a wrong verdict readable.
 //!
-//! Needs the `surreal` program and the WASM fixtures (`cargo xtask build-contracts`). One test in this
+//! Needs the `surreal` program and the WASM fixtures (`just build-contracts`). One test in this
 //! file on purpose: `set_global_default` takes effect once per process.
 //!
 //! The harness helpers below are copied from `apply_loop.rs` rather than shared
@@ -70,7 +70,7 @@ async fn start_sequencer() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn(1024);
-    let parties = altcanton_validation::testing::keyed(Topology::parse("alice=p1").unwrap());
+    let parties = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=p1").unwrap()));
     // Subscribe, then spawn. Delivery is live-only, so a mediator that
     // subscribed inside its own spawned future could miss a tree submitted
     // meanwhile.
@@ -116,7 +116,7 @@ async fn start_participant(
     let submission_outcomes = outcomes.subscribe();
     let mut c = client::connect(seq_addr.to_string()).await.unwrap();
     let stream = run::subscribe(&mut c, "p1").await.unwrap();
-    let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap()))]);
+    let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap())))]);
     tokio::spawn(run::apply_stream(
         vec![(dom(), stream)],
         store,
@@ -216,6 +216,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
 
     let response = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".to_string()],
             seed: vec![0u8; 32],
@@ -277,6 +278,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     // client and wrote nothing at all.
     let refused = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["mallory".to_string()],
             seed: vec![0u8; 32],
@@ -320,6 +322,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     // client-error set would drop a node fault below WARN and the suite would pass.
     let misconfigured = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".to_string()],
             seed: vec![0u8; 32],
@@ -347,6 +350,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     // path: it passes `validate_request` and fails inside the guest.
     let after_validation = client
         .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".to_string()],
             seed: vec![0u8; 32],

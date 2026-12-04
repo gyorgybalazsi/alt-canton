@@ -1,21 +1,27 @@
 //! A template's optional agreement text: evaluated at create time, recomputed on demand, and
 //! never recorded.
+use altcanton_execution::host::ComponentRegistry;
 use altcanton_execution::interp::{ExErr, Interpreter};
 use altcanton_model::transaction::Action;
-use altcanton_model::{fm, CodeRef, PartyId, Seed};
+use altcanton_model::{fm, CodeRef, PackageId, PartyId, Seed};
 
-fn interp() -> Interpreter {
-    Interpreter::new(vec![
+fn fixtures() -> Vec<(String, std::path::PathBuf)> {
+    vec![
         ("iou".into(), "tests/fixtures/iou.wasm".into()),
         ("counter".into(), "tests/fixtures/counter.wasm".into()),
         ("probes".into(), "tests/fixtures/probes.wasm".into()),
-    ]).unwrap()
+    ]
 }
+
+fn interp() -> Interpreter { Interpreter::new(fixtures()).unwrap() }
+
+/// The package a stored contract would carry: the hash of its module's bytes.
+fn pkg(module: &str) -> PackageId { ComponentRegistry::new(fixtures()).unwrap().package_of(module).unwrap() }
 
 #[tokio::test]
 async fn a_template_declaring_an_agreement_answers_with_its_text() {
     let text = interp()
-        .agreement(&CodeRef::new("iou", "Iou"), &fm!{"owner" => "alice", "amount" => 42i64})
+        .agreement(&pkg("iou"), &CodeRef::new("iou", "Iou"), &fm!{"owner" => "alice", "amount" => 42i64})
         .await.unwrap();
     assert_eq!(text.as_deref(), Some("alice holds an IOU for 42"));
 }
@@ -25,8 +31,8 @@ async fn a_template_declaring_an_agreement_answers_with_its_text() {
 #[tokio::test]
 async fn the_text_is_computed_from_the_contract_argument() {
     let i = interp();
-    let a = i.agreement(&CodeRef::new("iou", "Iou"), &fm!{"owner" => "bob", "amount" => 7i64}).await.unwrap();
-    let b = i.agreement(&CodeRef::new("iou", "Iou"), &fm!{"owner" => "carol", "amount" => 9i64}).await.unwrap();
+    let a = i.agreement(&pkg("iou"), &CodeRef::new("iou", "Iou"), &fm!{"owner" => "bob", "amount" => 7i64}).await.unwrap();
+    let b = i.agreement(&pkg("iou"), &CodeRef::new("iou", "Iou"), &fm!{"owner" => "carol", "amount" => 9i64}).await.unwrap();
     assert_eq!((a.as_deref(), b.as_deref()), (Some("bob holds an IOU for 7"), Some("carol holds an IOU for 9")));
 }
 
@@ -35,7 +41,7 @@ async fn the_text_is_computed_from_the_contract_argument() {
 async fn a_template_declaring_no_agreement_answers_none() {
     let i = interp();
     let args = fm!{"owner" => "alice", "count" => 0i64};
-    assert_eq!(i.agreement(&CodeRef::new("counter", "Counter"), &args).await.unwrap(), None);
+    assert_eq!(i.agreement(&pkg("counter"), &CodeRef::new("counter", "Counter"), &args).await.unwrap(), None);
     let tx = i.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
         &CodeRef::new("counter", "Counter"), args).await.unwrap();
     assert_eq!(tx.roots.len(), 1);
@@ -69,7 +75,7 @@ async fn a_failing_agreement_rejects_the_create() {
 /// The export is pure: a ledger effect from it traps, as from any metadata export.
 #[tokio::test]
 async fn an_impure_agreement_traps() {
-    let r = interp().agreement(&CodeRef::new("probes", "Naughty"), &fm!{"owner" => "alice", "seq" => 0i64}).await;
+    let r = interp().agreement(&pkg("probes"), &CodeRef::new("probes", "Naughty"), &fm!{"owner" => "alice", "seq" => 0i64}).await;
     assert!(matches!(r, Err(ExErr::Trap(_))), "impure agreement must trap, got {r:?}");
 }
 

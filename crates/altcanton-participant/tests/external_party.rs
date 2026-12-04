@@ -41,9 +41,9 @@ fn carol() -> PartyId { PartyId::with_fingerprint("carol", &carol_key().verifyin
 /// p1 hosts alice, local, and carol, whose key is on the domain. Carol's mappings are folded at
 /// 0, so they take effect from 1 (T2): each test orders alice's request at 0 first.
 fn topology() -> Topology {
-    let mut t = keyed(Topology::parse("alice=p1").unwrap());
+    let mut t = altcanton_execution::testing::vet_fixtures(keyed(Topology::parse("alice=p1").unwrap()));
     for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
-        Mapping::Hosting { party: carol(), participant: NODE.into() }]
+        Mapping::single_host(carol(), NODE)]
     {
         t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
     }
@@ -114,6 +114,7 @@ async fn surreal() -> (TestServer, StoreConfig) {
 fn create_counter(owner: &PartyId, seed: u8) -> SubmitCommandsRequest {
     let entry = |key: &str, v| tx::FieldEntry { key: key.into(), value: Some(tx::Value { v: Some(v) }) };
     SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None,
         act_as: vec![owner.0.clone()],
         seed: vec![seed; 32],
@@ -192,6 +193,33 @@ async fn execute_refuses_any_signature_but_the_external_submitters_own() {
     assert_eq!(again.code(), tonic::Code::NotFound, "a prepared request is executed at most once");
 }
 
+/// **A repeated `Prepare` of one change answers with what was prepared**, so it takes no
+/// second slot and the wallet signs the same root hash; once that change is executed, a
+/// further `Prepare` of it is a duplicate.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_prepare_of_one_change_is_answered_from_the_table() {
+    let (_c, uri) = surreal().await;
+    let (_store, mut client) = start(&uri).await;
+    let request = create_counter(&carol(), 1);
+    let first = client.prepare(request.clone()).await.unwrap().into_inner();
+    let second = client.prepare(request.clone()).await.unwrap().into_inner();
+    assert_eq!(first.root_hash, second.root_hash, "the second Prepare answers with the first");
+    // The same change asking for something else is refused, not answered with
+    // what the first one prepared.
+    let mut other = request.clone();
+    other.seed = vec![99; 32];
+    let refused = client.prepare(other).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::AlreadyExists, "{}", refused.message());
+    assert!(refused.message().contains("already prepared with another request"), "{}", refused.message());
+
+    let reviewed = wallet::review(&second).unwrap();
+    let r = client.execute(wallet::execute_request(&reviewed, &carol(), &carol_key()).unwrap())
+        .await.unwrap().into_inner();
+    assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    let again = client.prepare(request).await.unwrap_err();
+    assert_eq!(again.code(), tonic::Code::AlreadyExists, "{}", again.message());
+}
+
 /// **A wallet signs nothing whose root hash its views do not produce.**
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wallet_refuses_a_root_hash_its_views_do_not_produce() {
@@ -205,8 +233,20 @@ async fn a_wallet_refuses_a_root_hash_its_views_do_not_produce() {
     assert!(matches!(wallet::review(&prepared), Err(wallet::WalletError::RootMismatch { .. })),
         "the submitters are under the root hash");
     prepared.submitters = honest;
+    let honest = prepared.root_hash.clone();
     prepared.root_hash[0] ^= 1;
     assert!(matches!(wallet::review(&prepared), Err(wallet::WalletError::RootMismatch { .. })));
+    prepared.root_hash = honest;
+
+    // The ledger time is under the root hash too (the ledger time design, L2), so a
+    // node cannot show its wallet one time and order another; and with none the
+    // wallet has nothing to recompute the root from.
+    let lt = prepared.ledger_time.expect("a transaction's prepare carries its ledger time");
+    prepared.ledger_time = Some(lt + 1);
+    assert!(matches!(wallet::review(&prepared), Err(wallet::WalletError::RootMismatch { .. })),
+        "the ledger time is under the root hash");
+    prepared.ledger_time = None;
+    assert!(matches!(wallet::review(&prepared), Err(wallet::WalletError::Malformed(_))));
 }
 
 /// **A request its own node refuses at check 0 is reported to its client, not left waiting.**
@@ -220,5 +260,5 @@ async fn a_request_its_own_node_refuses_is_reported_to_its_client() {
         wallet::submit(&mut client, create_counter(&carol(), 1), &carol(), &carol_key()))
         .await.expect("the client hears an outcome").unwrap();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Rejected);
-    assert!(r.reason.contains("is not hosted by the sender p1 at sequence 0"), "{}", r.reason);
+    assert!(r.reason.contains("is not hosted by the sender p1 with permission to submit at sequence 0"), "{}", r.reason);
 }

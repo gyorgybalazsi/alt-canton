@@ -68,7 +68,7 @@ async fn start_sequencer() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn(1024);
-    let parties = altcanton_validation::testing::keyed(Topology::parse("alice=p1").unwrap());
+    let parties = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=p1").unwrap()));
     // Subscribe, then spawn. Delivery is live-only, so a mediator that
     // subscribed inside its own spawned future could miss a tree submitted
     // meanwhile.
@@ -115,7 +115,7 @@ async fn start_participant(
     let submission_outcomes = outcomes.subscribe();
     let mut c = client::connect(seq_addr.to_string()).await.unwrap();
     let stream = run::subscribe(&mut c, "p1").await.unwrap();
-    let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap()))]);
+    let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(altcanton_model::Topology::parse("alice=p1").unwrap())))]);
     tokio::spawn(run::apply_stream(
         vec![(dom(), stream)],
         store,
@@ -196,6 +196,7 @@ fn submit(commands: Vec<altcanton_proto::participant::Command>, seed: u8)
     -> altcanton_proto::participant::SubmitCommandsRequest
 {
     altcanton_proto::participant::SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None,
         act_as: vec!["alice".into()],
         seed: vec![seed; 32],

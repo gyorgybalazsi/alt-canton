@@ -1,9 +1,11 @@
 use crate::fieldmap::FieldMap;
-use crate::{CodeRef, ContractId, NonEmpty, PartyId};
+use crate::{CodeRef, ContractId, NonEmpty, PackageId, PartyId};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Create {
     pub contract_id: ContractId,
+    /// The build of the code `code_ref` names, which this contract runs for life.
+    pub package: PackageId,
     pub code_ref: CodeRef,
     pub signatories: NonEmpty<PartyId>,
     pub observers: Vec<PartyId>,
@@ -104,7 +106,7 @@ mod tests {
     use crate::fm;
 
     fn create(local: u32) -> Action {
-        Action::Create(Create {
+        Action::Create(Create { package: crate::PackageId([7; 32]),
             contract_id: ContractId(format!("c{local}")),
             code_ref: CodeRef::new("mod", "Iou"),
             signatories: crate::NonEmpty::one(PartyId("alice".into())),

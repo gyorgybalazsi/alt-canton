@@ -1,10 +1,11 @@
 //! §9's check 3, for one view, and the boundary it does not cover.
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::conformance::{check_view_conformance, ConformanceError};
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::Create;
-use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Scalar, Seed};
+use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Value, Seed};
 use altcanton_validation::decompose::decompose;
 use altcanton_validation::view::{Anchor, ContractIndex, CoreAction, CoreExercise, CoreKind,
     InputContract, View};
@@ -20,7 +21,7 @@ fn interp() -> Interpreter {
 }
 
 fn input(id: &str, owner: &str, count: i64) -> InputContract {
-    InputContract {
+    InputContract { package: fixture_package("counter"),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("counter", "Counter"),
         signatories: vec![p(owner)], observers: vec![],
@@ -34,14 +35,19 @@ fn input(id: &str, owner: &str, count: i64) -> InputContract {
 /// the subview is a nested core with no ancestor.
 async fn transaction_and_views() -> (altcanton_model::transaction::Transaction, Vec<View>) {
     let mut own = InMemoryContracts::new();
-    own.insert("5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
-    own.insert("6#0", CodeRef::new("counter", "Counter"), counter_args("bob", 40), &["bob"], &[]);
+    // bob co-signs 5#0, so the body's context holds bob's authority for the inner
+    // exercise of his counter (design 2026-12-04 A1: the interpreter checks as it goes).
+    // No real create makes this contract: a counter's signatories export answers its owner
+    // alone. The body's context comes from the signatories the reader records, which is
+    // why the fixture can say so. A check that recomputes them would refuse this fixture.
+    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice", "bob"], &[]);
+    own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"), counter_args("bob", 40), &["bob"], &[]);
     let tx = interp().with_reader(Arc::new(own))
         .run_exercise_command(vec![p("alice")], Seed([7u8; 32]), "5#0", "IncrementOther",
             fm!{"other" => "6#0"}).await.unwrap();
 
     let mut ix = ContractIndex::new();
-    ix.insert(input("5#0", "alice", 0));
+    ix.insert(InputContract { signatories: vec![p("alice"), p("bob")], ..input("5#0", "alice", 0) });
     ix.insert(input("6#0", "bob", 40));
     let views = decompose(&tx, &ix).unwrap();
     (tx, views)
@@ -94,7 +100,7 @@ async fn a_tampered_core_fails() {
     let (_tx, views) = transaction_and_views().await;
     let mut inner = views[0].subviews[0].view.clone();
     if let CoreKind::Create(c) = &mut inner.core[1].kind {
-        c.arguments.0.insert("count".into(), Scalar::Int(999));
+        c.arguments.0.insert("count".into(), Value::Int64(999));
     }
     assert!(matches!(check_view_conformance(&interp(), &inner).await,
         Err(ConformanceError::ViewNonconformant { .. })));
@@ -160,15 +166,35 @@ async fn a_view_whose_topmost_action_is_a_create_conforms() {
 #[tokio::test]
 async fn a_view_whose_topmost_action_is_a_fetch_conforms() {
     let mut own = InMemoryContracts::new();
-    own.insert("5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
+    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
     let tx = interp().with_reader(Arc::new(own))
         .run_commands(vec![p("alice")], Seed([7u8; 32]), &[Command::Fetch {
-            target: "5#0".into(), actors: vec![p("alice")] }]).await.unwrap();
+            target: "5#0".into() }]).await.unwrap();
     let mut ix = ContractIndex::new();
     ix.insert(input("5#0", "alice", 0));
     let views = decompose(&tx, &ix).unwrap();
     assert!(matches!(views[0].core[0].kind, CoreKind::Fetch(_)));
     assert!(check_view_conformance(&interp(), &views[0]).await.is_ok());
+}
+
+/// A fetch on top whose recorded actors name a party who is no stakeholder of the
+/// target. The core re-runs with the recorded actors as its context, as Canton's
+/// `RootAction.authorizers` does, and keeps only the stakeholders among them, so the
+/// produced fetch disagrees with the recorded one (design 2026-12-04 A2).
+#[tokio::test]
+async fn a_fetch_on_top_naming_a_non_stakeholder_actor_does_not_conform() {
+    let mut own = InMemoryContracts::new();
+    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
+    let tx = interp().with_reader(Arc::new(own))
+        .run_commands(vec![p("alice")], Seed([7u8; 32]), &[Command::Fetch {
+            target: "5#0".into() }]).await.unwrap();
+    let mut ix = ContractIndex::new();
+    ix.insert(input("5#0", "alice", 0));
+    let mut views = decompose(&tx, &ix).unwrap();
+    let CoreKind::Fetch(f) = &mut views[0].core[0].kind else { panic!("expected a fetch on top") };
+    f.actors = altcanton_model::NonEmpty::new(vec![p("alice"), p("mallory")]).unwrap();
+    let r = check_view_conformance(&interp(), &views[0]).await;
+    assert!(matches!(r, Err(ConformanceError::ViewNonconformant { .. })), "got {r:?}");
 }
 
 /// The view path reaches the same error mapping the transaction path does.
@@ -182,8 +208,9 @@ async fn a_view_whose_topmost_action_is_a_fetch_conforms() {
 async fn a_core_naming_an_unregistered_module_reports_missing_code() {
     let (_tx, views) = transaction_and_views().await;
     let empty = Interpreter::new(vec![]).unwrap();
+    let want = format!("counter (package {})", fixture_package("counter"));
     assert!(matches!(check_view_conformance(&empty, &views[0]).await,
-        Err(ConformanceError::MissingCode(m)) if m == "counter"));
+        Err(ConformanceError::MissingCode(m)) if m == want));
 }
 
 /// Every view of the transaction conforms, checked the way a recipient holding
@@ -223,7 +250,7 @@ async fn a_view_whose_create_is_refused_reports_nonconformant_reject() {
         core: vec![CoreAction {
             node_seed: Seed::ZERO,
             parent: None,
-            kind: CoreKind::Create(Create {
+            kind: CoreKind::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("probes#0".into()),
                 code_ref: CodeRef::new("probes", "Refuses"),
                 signatories: NonEmpty::one(p("alice")),
@@ -262,4 +289,34 @@ async fn a_view_whose_exercise_recurses_without_bound_reports_interp() {
     };
     assert!(matches!(check_view_conformance(&interp(), &view).await,
         Err(ConformanceError::Interp(_))));
+}
+
+struct FailingStore;
+#[async_trait::async_trait]
+impl altcanton_execution::reader::ContractReader for FailingStore {
+    async fn resolve(&self, _: &ContractId)
+        -> Result<altcanton_execution::reader::ResolvedContract, altcanton_execution::reader::ReadError>
+    {
+        Err(altcanton_execution::reader::ReadError::Backend("the store is down".into()))
+    }
+}
+
+fn strip_inputs(v: &mut View) {
+    v.inputs.clear();
+    for s in &mut v.subviews { strip_inputs(&mut s.view); }
+}
+
+/// A store failure under re-interpretation is `ConformanceError::Store`, which the
+/// participant's check 3 turns into a stopped node. It used to be `Interp`, a
+/// `Conformance` rejection of a view that may have been valid (safety report,
+/// finding 10). The view carries no inputs here, so the interpreter has to ask the
+/// store for the target.
+#[tokio::test]
+async fn a_store_failure_under_re_interpretation_is_a_store_error() {
+    let (_tx, mut views) = transaction_and_views().await;
+    strip_inputs(&mut views[0]);
+    let err = check_view_conformance(&interp().with_reader(Arc::new(FailingStore)), &views[0])
+        .await.unwrap_err();
+    assert!(matches!(&err, ConformanceError::Store(altcanton_validation::StoreError::Backend(m))
+        if m == "the store is down"), "got {err:?}");
 }

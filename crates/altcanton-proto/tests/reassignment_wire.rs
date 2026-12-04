@@ -15,7 +15,7 @@ use altcanton_validation::{Hash, InputContract, ViewEnvelope};
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 
 fn envelope(kind: ReassignmentKind) -> ReassignmentEnvelope {
-    let contract = InputContract {
+    let contract = InputContract { package: altcanton_model::PackageId([7; 32]),
         contract_id: ContractId("c-17".into()),
         code_ref: CodeRef::new("iou", "Iou"),
         signatories: vec![p("alice"), p("carol")],
@@ -59,7 +59,7 @@ fn an_assignment_round_trips() {
 /// direction is the one a view envelope's safety rests on.
 #[test]
 fn a_reassignment_and_a_view_envelope_never_decode_as_each_other() {
-    let view = ViewEnvelope { request_signature: [6; 64], party_signatures: vec![], root_hash: Hash([1; 32]), submitters: vec![p("alice")],
+    let view = ViewEnvelope { ledger_time: 1_764_000_000_000_000, request_signature: [6; 64], party_signatures: vec![], root_hash: Hash([1; 32]), submitters: vec![p("alice")],
         root_view_hashes: vec![Hash([2; 32])], tops: Vec::new() };
     assert!(decode_reassignment_envelope_bytes(&encode_view_envelope_bytes(&view)).is_err());
     let r = envelope(ReassignmentKind::Unassign { target_topology_seq: 41 });

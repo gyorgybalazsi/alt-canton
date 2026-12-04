@@ -39,10 +39,15 @@ pub struct ConfirmationResponse {
 /// One answer the aggregation used. A participant recomputes §10's rule over
 /// these and compares the answer against the verdict it received, which is what
 /// §18's second accept claims the field buys.
+///
+/// **Piece 6, H10: it names the host that gave the vote.** A party with several
+/// confirming hosts settles at its threshold, so the audit needs to see `t`
+/// approves from distinct hosts, and an outvoted host's dissent beside them.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct CountedResponse {
     pub view_hash: Hash,
     pub party: PartyId,
+    pub participant: String,
     pub approve: bool,
 }
 

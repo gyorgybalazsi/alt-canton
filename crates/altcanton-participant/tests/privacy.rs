@@ -13,8 +13,9 @@
 //! `subscribe` hands back the delivery channel, and reading two of them is what
 //! shows the two participants receiving different bytes.
 //!
-//! Needs the WASM fixtures (`cargo xtask build-contracts`).
+//! Needs the WASM fixtures (`just build-contracts`).
 
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{fm, CodeRef, ContractId, FieldMap, PartyId, Seed, Topology};
@@ -42,7 +43,7 @@ fn interp() -> Interpreter {
 }
 
 fn input(id: &str, owner: &str, amount: i64) -> InputContract {
-    InputContract {
+    InputContract { package: fixture_package("disclosure"),
         contract_id: ContractId(id.into()),
         code_ref: CodeRef::new("disclosure", "Private"),
         signatories: vec![p(owner)],
@@ -73,9 +74,9 @@ fn reveal(target: &str, to: &str) -> Command {
 /// and an addressed send deliver the same views and nothing distinguishes them.
 async fn two_roots_one_of_which_is_bobs_alone() -> Vec<View> {
     let mut own = InMemoryContracts::new();
-    own.insert("a#0", CodeRef::new("disclosure", "Private"), private_args("alice", 10),
+    own.insert(fixture_package("disclosure"), "a#0", CodeRef::new("disclosure", "Private"), private_args("alice", 10),
         &["alice"], &[]);
-    own.insert("b#0", CodeRef::new("disclosure", "Private"), private_args("bob", 20),
+    own.insert(fixture_package("disclosure"), "b#0", CodeRef::new("disclosure", "Private"), private_args("bob", 20),
         &["bob"], &[]);
     let mut ix = ContractIndex::new();
     ix.insert(input("a#0", "alice", 10));
@@ -140,7 +141,7 @@ async fn no_party_data_travels_in_an_envelope_addressed_elsewhere() {
     let mut bob_node = handle.subscribe("bob-node".to_string()).await;
 
     let (_root, envelopes) = altcanton_participant::request::confirmation_request(
-        &views, &submitters, &topo, u64::MAX, MEDIATOR,
+        &views, &submitters, altcanton_chain::wall_clock_micros(), &topo, u64::MAX, MEDIATOR,
         &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("alice-node"),
     )
     .unwrap();

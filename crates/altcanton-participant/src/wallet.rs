@@ -1,8 +1,8 @@
 //! Piece 5-3, K5: an external party's wallet. Its key never reaches a participant.
 //!
 //! The participant's `Prepare` interprets and decomposes, keeps the request, and answers with
-//! the root hash, the domain, the submitters and the root views. The wallet decodes the views,
-//! **recomputes the root hash from them**, signs `party_hash(domain, root_hash)` with the party's
+//! the root hash, the domain, the submitters, the ledger time and the root views. The wallet
+//! decodes the views, **recomputes the root hash from them** and the ledger time, signs `party_hash(domain, root_hash)` with the party's
 //! own key, and sends `Execute`. A participant that answered with a root hash its views do not
 //! produce gets no signature.
 //!
@@ -29,6 +29,10 @@ pub struct Reviewed {
     pub domain: DomainId,
     pub root_hash: Hash,
     pub submitters: Vec<PartyId>,
+    /// The ledger time design, L2 and Q12: the time the participant interpreted the request at,
+    /// which the root hash covers, so the wallet signs a time it has seen. It is not compared with
+    /// the wallet's own clock: a Solana domain's time may sit further from it than the tolerance.
+    pub ledger_time: i64,
     pub views: Vec<View>,
 }
 
@@ -68,11 +72,13 @@ pub fn review(response: &PrepareResponse) -> Result<Reviewed, WalletError> {
     let submitters: Vec<PartyId> = response.submitters.iter().cloned().map(PartyId).collect();
     let views = response.views.iter().map(decode_full_view).collect::<Result<Vec<_>, _>>()
         .map_err(|e| WalletError::Malformed(format!("{e:?}")))?;
-    let recomputed = root_hash(&views.iter().map(view_hash).collect::<Vec<_>>(), &submitters);
+    let ledger_time = response.ledger_time
+        .ok_or_else(|| WalletError::Malformed("no ledger_time".to_string()))?;
+    let recomputed = root_hash(&views.iter().map(view_hash).collect::<Vec<_>>(), &submitters, ledger_time);
     if recomputed != claimed {
         return Err(WalletError::RootMismatch { claimed, recomputed });
     }
-    Ok(Reviewed { domain, root_hash: recomputed, submitters, views })
+    Ok(Reviewed { domain, root_hash: recomputed, submitters, ledger_time, views })
 }
 
 /// The `Execute` call for a reviewed request, signed by `party`'s own key.

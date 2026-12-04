@@ -2,11 +2,12 @@
 //! worker, and routes each request to the domain its inputs sit on. Piece 2c's steps 6 and 7
 //! move a contract from one domain to the other and exercise it where it arrived.
 //!
-//! 1. Start the server and its databases: `cargo xtask surreal` (this demo uses alice's)
+//! 1. Start the server and its databases: `just surreal` (this demo uses alice's)
 //! 2. Run this demo: `cargo run -p altcanton-participant --example demo_multidomain`
-//!    (or `cargo xtask demo-multidomain-up` for both steps at once)
-//! 3. Browse the store in Surrealist: `ws://localhost:8000`, namespace `altcanton`,
-//!    database `alice`, user `alice`, password `password`. Every `transaction` and
+//!    (or `just demo-multidomain-up` for both steps at once)
+//! 3. Watch the store in SurrealDB Explorer: `just explorer alice` opens its Canton view
+//!    (`just demo-multidomain-up` opens it itself) on `ws://localhost:8000`, namespace
+//!    `altcanton`, database `alice`, user `alice`, password `password`. Every `transaction` and
 //!    `created` record carries the `domain` that ordered it, and `SELECT * FROM counter`
 //!    shows one watermark per domain.
 //!
@@ -15,8 +16,8 @@
 //! **Two orderings.** `--ordering grpc`, the default, runs two in-process sequencers, each with
 //! its own mediator, stamping its own domain on everything it delivers. `--ordering solana` runs
 //! the same scenario on two counters of one local validator: two relay keys, so two counters,
-//! each with its own relay and mediator in this process. `cargo xtask validator` starts the
-//! chain, `cargo xtask demo-multidomain-up solana` does every step at once, and `--rpc-url`
+//! each with its own relay and mediator in this process. `just solana-validator` starts the
+//! chain, `just demo-multidomain-up solana` does every step at once, and `--rpc-url`
 //! points it elsewhere. Either way each domain numbers from 0.
 //!
 //! The demo narrates on stdout, and the nodes' events go to stderr as JSON, as in the Layer 3
@@ -58,8 +59,8 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// One domain's deliveries, boxed so that either ordering's stream fits one `Vec`.
 type Deliveries = std::pin::Pin<Box<dyn Stream<Item = Result<Delivery, BoxError>> + Send>>;
 
-/// Where `--ordering solana` looks for the chain when `--rpc-url` is absent: `cargo xtask
-/// validator`'s port.
+/// Where `--ordering solana` looks for the chain when `--rpc-url` is absent: `just solana-validator`'s
+/// port.
 const DEFAULT_RPC_URL: &str = "http://127.0.0.1:8899";
 
 /// `--ordering grpc|solana` and `--rpc-url`, nothing else: the demo generates every key itself.
@@ -150,6 +151,20 @@ fn create_counter(owner: &PartyId, count: i64) -> Command {
     }
 }
 
+/// `IncrementOther` on `on`: a nested `Increment` of `other`, so the command
+/// reads both contracts.
+fn increment_other(on: &str, other: &str) -> Command {
+    Command {
+        kind: Some(Kind::Exercise(ExerciseCommand {
+            target: on.into(),
+            choice: "IncrementOther".into(),
+            argument: Some(Arguments { fields: vec![tx::FieldEntry { key: "other".into(),
+                value: Some(tx::Value { v: Some(tx::value::V::Str(other.into())) }) }] }),
+            code_ref: None,
+        })),
+    }
+}
+
 fn increment(target: &str) -> Command {
     Command {
         kind: Some(Kind::Exercise(ExerciseCommand {
@@ -166,6 +181,7 @@ async fn submit(client: &mut SubmissionClient<Channel>, alice: &PartyId, domain:
     command: Command) -> Result<SubmitCommandsResponse, tonic::Status>
 {
     client.submit_commands(SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: domain.map(String::from),
         act_as: vec![alice.0.clone()],
         seed: vec![seed; 32],
@@ -336,21 +352,27 @@ where
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
         .serve_with_incoming(TcpListenerStream::new(listener)));
     let mut client = SubmissionClient::connect(format!("http://{svc_addr}")).await?;
-    println!("Order {NODE} as a member of both domains, then alice");
-    println!("on {NODE}: four topology transactions, each signed with its domain's topology key");
+    println!("Order {NODE} as a member of both domains, its vetting of the counter, then alice");
+    println!("on {NODE}: six topology transactions, each signed with its domain's topology key");
     println!("and co-signed by {NODE}'s own key, its consent to each.");
     // K12: alice's id names the key of the node that creates her.
     let alice = PartyId::with_fingerprint("alice", &node_key.pubkey().to_bytes());
     // Piece 5: one key per participant process, registered on every domain (K2).
     for d in &domains {
         let member = Mapping::Member { id: NODE.to_string(), key: Some(node_key.pubkey().to_bytes()) };
-        let hosting = Mapping::Hosting { party: alice.clone(), participant: NODE.to_string() };
-        for mapping in [member, hosting] {
+        let hosting = Mapping::single_host(alice.clone(), NODE.to_string());
+        // Code identity C5: the node creates only under a build it vetted on the domain. The
+        // demo vets the committed fixture without rebuilding it, so it names a stand-in source;
+        // `altcanton-topology ... vet <participant> counter <bundle>` vets from a real one.
+        let vetting = Mapping::VettedPackage { participant: NODE.to_string(), module: "counter".into(),
+            package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM)?),
+            source: altcanton_execution::testing::fixture_source("counter") };
+        for mapping in [member, vetting, hosting] {
             let (seq, serial) = order_remote(&d.admin, Op::Replace, &mapping, &[&node_key]).await?;
             println!("   {}: {} at sequence {seq}, serial {serial}", d.name, describe(&mapping));
         }
         // The admin call returns once the mediator has folded it; the node folds on its own.
-        while topologies.hosts(&d.name, &alice, LATEST).is_none() {
+        while topologies.hosts_of(&d.name, &alice, LATEST).is_none() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }
@@ -362,37 +384,38 @@ where
     println!("   {}", outcome(&submit(&mut client, &alice, Some("domain-b"), 2, create_counter(&alice, 10)).await?));
 
     let on_a = counter_on(&reader, "domain-a").await?;
-    println!("3. Increment domain-a's counter, naming domain-b. Its input sits on domain-a,");
-    println!("   so the participant refuses it before anything is ordered.");
-    match submit(&mut client, &alice, Some("domain-b"), 3, increment(&on_a)).await {
-        Ok(r) => return Err(format!("expected a refusal, got {}", outcome(&r)).into()),
-        Err(status) => println!("   refused: {:?}: {}", status.code(), status.message()),
-    }
-    println!("4. The same increment, naming no domain. It routes to domain-a, where its input sits.");
-    println!("   {}", outcome(&submit(&mut client, &alice, None, 4, increment(&on_a)).await?));
-    println!("5. A create naming no domain has nothing to route by, and this node orders on two.");
-    match submit(&mut client, &alice, None, 5, create_counter(&alice, 1)).await {
-        Ok(r) => return Err(format!("expected a refusal, got {}", outcome(&r)).into()),
-        Err(status) => println!("   refused: {:?}: {}", status.code(), status.message()),
-    }
+    let on_b = counter_on(&reader, "domain-b").await?;
+    println!("3. Increment domain-a's counter, naming no domain. It routes to domain-a, where its input sits.");
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 3, increment(&on_a)).await?));
 
     let moving = counter_on(&reader, "domain-a").await?;
-    println!("6. Reassign domain-a's counter to domain-b: an unassignment ordered on domain-a,");
+    println!("4. Reassign domain-a's counter to domain-b by hand: an unassignment ordered on domain-a,");
     println!("   then an assignment ordered on domain-b.");
     let r = client.reassign(ReassignRequest { submitter: alice.0.clone(),
         contract_id: moving.clone(), target: "domain-b".into(), seed: vec![6; 32] }).await?.into_inner();
     println!("   unassign: {}", half(&r.unassign));
     println!("   assign:   {} ({} attempt(s))", half(&r.assign), r.assign_attempts);
-    println!("7. Increment the reassigned counter, naming no domain. It now sits on domain-b,");
+    println!("5. Increment the reassigned counter, naming no domain. It now sits on domain-b,");
     println!("   so it routes there.");
-    println!("   {}", outcome(&submit(&mut client, &alice, None, 7, increment(&moving)).await?));
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 5, increment(&moving)).await?));
+
+    println!("6. A create naming no domain. This node orders on two, and both host alice at");
+    println!("   priority 0, so the router picks by domain id: domain-a.");
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 6, create_counter(&alice, 20)).await?));
+    let fresh = counter_on(&reader, "domain-a").await?;
+    println!("7. One command whose inputs sit on both domains: increment domain-a's new counter,");
+    println!("   which increments domain-b's first counter inside it. The router moves domain-b's");
+    println!("   counter to domain-a first, as its own reassignment, then orders the command on");
+    println!("   domain-a. The move is a separate, earlier commit; only the command is atomic.");
+    println!("   {}", outcome(&submit(&mut client, &alice, None, 7, increment_other(&fresh, &on_b)).await?));
 
     println!("\nEach domain keeps its own watermark:");
     for d in &domains {
         println!("   {}: applied through sequence {}", d.name, reader.applied_seq(&d.name).await?);
     }
-    println!("\nBrowse the store in Surrealist: {}, database {}/alice. Ctrl-C stops the demo.",
+    println!("\nThe SurrealDB Explorer window draws the store: {}, database {}/alice.",
         store_cfg.url, store_cfg.namespace);
+    println!("`just explorer alice` reopens it, and `just demo-stop` stops everything.");
     apply.await??;
     Ok(())
 }

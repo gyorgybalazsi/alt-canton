@@ -1,4 +1,5 @@
 use altcanton_model::CodeRef;
+use altcanton_execution::testing::fixture_package;
 use altcanton_execution::interp::Interpreter;
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::transaction::Action;
@@ -23,7 +24,7 @@ async fn create_command_yields_root_create() {
 #[tokio::test]
 async fn increment_yields_consuming_exercise_with_create_consequence() {
     let mut reader = InMemoryContracts::new();
-    reader.insert("7#0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 4i64}, &["alice"], &[]);
+    reader.insert(fixture_package("counter"), "7#0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 4i64}, &["alice"], &[]);
     let tx = interp().with_reader(Arc::new(reader))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, "7#0", "Increment", fm!{}).await.unwrap();
     assert_eq!(tx.roots.len(), 1);

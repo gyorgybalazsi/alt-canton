@@ -5,8 +5,10 @@
 pub mod apply;
 pub mod client;
 pub mod config;
+pub mod dedup;
 pub mod confirm;
 pub mod request;
+pub mod router;
 pub mod run;
 pub mod submission;
 pub mod topology;

@@ -24,11 +24,11 @@
 
 use crate::pipeline::{advance_watermark, check_watermark, ApplyOutcome, Position};
 use crate::store::ParticipantStore;
-use altcanton_model::topology::{Mapping, Op, Topology, TopologyTransaction};
-use altcanton_model::{DomainId, PartyId};
+use altcanton_model::topology::{Mapping, Op, Permission, Topology, TopologyTransaction};
+use altcanton_model::{DomainId, PackageId, PartyId, SourceId};
 use altcanton_validation::topology::{consent_and_fold, CoSignature, SignedTopologyTransaction};
 use altcanton_validation::StoreError;
-use altcanton_store::script::{self, bytes, int, opt, rows, string, Script};
+use altcanton_store::script::{self, bytes, int, opt, rows, string, strings, Script};
 
 fn backend(e: impl std::fmt::Display) -> StoreError { StoreError::Backend(e.to_string()) }
 
@@ -67,13 +67,25 @@ pub async fn apply_topology(
     let d = sc.bind(string(domain.as_str()));
     let off = sc.bind(int(seq as i64));
     for (position, signed) in accepted.iter().enumerate() {
-        let (kind, member_id, member_key, party, participant, party_key) = match &signed.tx.mapping {
+        let (kind, member_id, member_key, party, hosting, party_key) = match &signed.tx.mapping {
             Mapping::Member { id, key } =>
                 ("member", Some(id.clone()), key.map(|k| k.to_vec()), None, None, None),
-            Mapping::Hosting { party, participant } =>
-                ("hosting", None, None, Some(party.0.clone()), Some(participant.clone()), None),
+            Mapping::Hosting { party, threshold, hosts } =>
+                ("hosting", None, None, Some(party.0.clone()), Some((*threshold, hosts)), None),
             Mapping::PartyKey { party, key } =>
                 ("party_key", None, None, Some(party.0.clone()), None, Some(key.to_vec())),
+            Mapping::VettedPackage { .. } =>
+                ("vetted_package", None, None, None, None, None),
+            Mapping::DomainParameters { .. } => ("domain_parameters", None, None, None, None, None),
+        };
+        let tolerance = match &signed.tx.mapping {
+            Mapping::DomainParameters { ledger_time_tolerance_micros } => Some(*ledger_time_tolerance_micros),
+            _ => None,
+        };
+        let (participant, module, package, source) = match &signed.tx.mapping {
+            Mapping::VettedPackage { participant, module, package, source } =>
+                (Some(participant.clone()), Some(module.clone()), Some(package.0.to_vec()), Some(source.0.to_vec())),
+            _ => (None, None, None, None),
         };
         let pos = sc.bind(int(position as i64));
         let op = sc.bind(string(signed.tx.op.as_str()));
@@ -82,15 +94,26 @@ pub async fn apply_topology(
         let mid = sc.bind(opt(member_id.map(string)));
         let mkey = sc.bind(opt(member_key.map(bytes)));
         let pty = sc.bind(opt(party.clone().map(string)));
-        let ptc = sc.bind(opt(participant.map(string)));
+        // Piece 6: a hosting's threshold, and its hosts and their permissions as two
+        // lists in the same order, so no separator inside a participant id can split one.
+        let thr = sc.bind(opt(hosting.map(|(t, _)| int(t as i64))));
+        let hps = sc.bind(opt(hosting.map(|(_, h)| strings(h.keys().cloned()))));
+        let hpm = sc.bind(opt(hosting.map(|(_, h)| strings(h.values().map(|p| p.as_str().to_string())))));
         let pkey = sc.bind(opt(party_key.map(bytes)));
+        let ptc = sc.bind(opt(participant.map(string)));
+        let md = sc.bind(opt(module.map(string)));
+        let pkg = sc.bind(opt(package.map(bytes)));
+        let src = sc.bind(opt(source.map(bytes)));
+        let tol = sc.bind(opt(tolerance.map(int)));
         let sig = sc.bind(bytes(signed.signature.to_vec()));
         let co = sc.bind(bytes(co_signatures_bytes(&signed.co_signatures)));
         let t = sc.let_var(format!("type::record('topology_transaction', [{d}, {off}, {pos}])"));
         sc.stmt(format!(
             "CREATE {t} CONTENT {{ domain: {d}, offset: {off}, position: {pos}, op: {op}, \
              serial: {serial}, mapping: {k}, member_id: {mid}, member_key: {mkey}, party: {pty}, \
-             participant: {ptc}, party_key: {pkey}, signature: {sig}, co_signatures: {co} }} RETURN NONE"));
+             threshold: {thr}, hosts: {hps}, permissions: {hpm}, participant: {ptc}, party_key: {pkey}, \
+             module: {md}, package: {pkg}, source: {src}, ledger_time_tolerance_micros: {tol}, signature: {sig}, \
+             co_signatures: {co} }} RETURN NONE"));
         // The edge's table depends on the mapping: a hosting `hosts` its party, a party
         // key `keys` it, and a member names no party.
         let rel = match kind { "hosting" => Some("hosts"), "party_key" => Some("keys"), _ => None };
@@ -133,10 +156,20 @@ pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
                         .map_err(|_| backend("a stored member key is not 32 bytes"))).transpose()?,
                 }
             }
-            "hosting" => Mapping::Hosting {
-                party: PartyId(r.str("party")?),
-                participant: r.str("participant")?,
-            },
+            "hosting" => {
+                let hosts = r.strs("hosts")?;
+                let permissions = r.strs("permissions")?;
+                if hosts.len() != permissions.len() {
+                    return Err(backend(format!("a stored hosting names {} hosts and {} permissions",
+                        hosts.len(), permissions.len())));
+                }
+                let hosts = hosts.into_iter().zip(permissions).map(|(h, p)| Permission::parse(&p)
+                    .map(|p| (h, p)).ok_or_else(|| backend(format!("a stored permission is {p:?}"))))
+                    .collect::<Result<_, _>>()?;
+                let threshold = u32::try_from(r.i64("threshold")?)
+                    .map_err(|_| backend("a stored hosting threshold is not a u32"))?;
+                Mapping::Hosting { party: PartyId(r.str("party")?), threshold, hosts }
+            }
             "party_key" => {
                 let key = r.bytes("party_key")?;
                 Mapping::PartyKey {
@@ -144,6 +177,21 @@ pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
                     key: key.as_slice().try_into().map_err(|_| backend("a stored party key is not 32 bytes"))?,
                 }
             }
+            "vetted_package" => {
+                let package = r.bytes("package")?;
+                let source = r.bytes("source")?;
+                Mapping::VettedPackage {
+                    participant: r.str("participant")?,
+                    module: r.str("module")?,
+                    package: PackageId(package.as_slice().try_into()
+                        .map_err(|_| backend("a stored vetted package is not 32 bytes"))?),
+                    source: SourceId(source.as_slice().try_into()
+                        .map_err(|_| backend("a stored vetting's source is not 32 bytes"))?),
+                }
+            }
+            "domain_parameters" => Mapping::DomainParameters {
+                ledger_time_tolerance_micros: r.i64("ledger_time_tolerance_micros")?,
+            },
             other => return Err(backend(format!("a stored topology mapping is {other:?}"))),
         };
         let sig = r.bytes("signature")?;

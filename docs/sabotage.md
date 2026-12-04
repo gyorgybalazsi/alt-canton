@@ -34,4 +34,4 @@ and rust-analyzer re-checks the workspace after every edit.
 `fieldmap.rs` names `create_args` in rustdoc. `altcanton-participant`'s `tests/submission.rs` and
 `altcanton-proto`'s `tests/participant_wire.rs` name `exercise_args` in comments. Their zeros are
 honest, because the task measured them. The task's search cannot tell a mention from a call.
-`demo_layer3.rs` is the one real caller, and it is an example, so it never reaches this table.
+`demo_network.rs` is the one real caller, and it is an example, so it never reaches this table.

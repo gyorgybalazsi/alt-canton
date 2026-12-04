@@ -1,12 +1,12 @@
 //! Demo: commit a few transactions to a SurrealDB server so you can browse the
-//! event graph in Surrealist.
+//! event graph in SurrealDB Explorer.
 //!
-//! 1. Start the server and its databases: `cargo xtask surreal`
+//! 1. Start the server and its databases: `just surreal`
 //! 2. Run this demo:
 //!    cargo run -p altcanton-ledger --example demo
-//! 3. Connect Surrealist to ws://localhost:8000 (namespace `altcanton`, database
-//!    `ledger`, user `ledger`, password `password`) and run the SurrealQL queries
-//!    printed at the end.
+//! 3. Open SurrealDB Explorer with `just explorer ledger`, which connects to
+//!    ws://localhost:8000 (namespace `altcanton`, database `ledger`, user `ledger`,
+//!    password `password`), and run the SurrealQL queries printed at the end.
 //!
 //! Override the connection with env vars: SURREAL_URL, SURREAL_NAMESPACE,
 //! SURREAL_DATABASE, SURREAL_USERNAME, SURREAL_PASSWORD.
@@ -41,7 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tx1 = Transaction {
         seed: altcanton_model::Seed::ZERO,
         submitters: vec![party("alice")],
-        roots: vec![Action::Create(Create {
+        roots: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("c0".into()),
             code_ref: CodeRef::new("demo", "Iou"),
             signatories: NonEmpty::one(party("alice")),
@@ -67,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             choice_observers: vec![party("bob")],
             argument: fm!{"rate_bps" => 500i64},
             consuming: false,
-            consequences: vec![Action::Create(Create {
+            consequences: vec![Action::Create(Create { package: altcanton_model::PackageId([7; 32]),
                 contract_id: ContractId("c1".into()),
                 code_ref: CodeRef::new("demo", "Receipt"),
                 signatories: NonEmpty::one(party("alice")),
@@ -118,7 +118,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("tx4 @ offset {}: archived Iou {}", c4.offset.0, iou.0);
 
     println!();
-    println!("Done. In Surrealist, try:");
+    println!("Done. In SurrealDB Explorer (`just explorer ledger`), try:");
     println!("  SELECT id, ->action->? AS actions FROM transaction   -- each transaction's root actions");
     println!("  SELECT * FROM created WHERE array::len(<-consumes) = 0   -- active contracts (the Receipt; the Iou is now archived)");
 

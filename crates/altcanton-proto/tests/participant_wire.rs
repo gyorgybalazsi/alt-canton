@@ -18,6 +18,7 @@ fn entry(key: &str, i: i64) -> tx::FieldEntry {
 #[test]
 fn a_create_command_round_trips() {
     let req = SubmitCommandsRequest {
+        command_id: "wire-test".into(),
         domain: None,
         act_as: vec!["alice".into()],
         seed: vec![7u8; 32],
@@ -77,5 +78,17 @@ fn proto_to_args_is_reachable_and_rejects_a_repeated_name() {
 fn args_to_proto_is_reachable_and_round_trips_with_its_twin() {
     let entries = vec![entry("a", 1), entry("b", 2)];
     let fm = altcanton_proto::codec::proto_to_args(&entries).unwrap();
-    assert_eq!(altcanton_proto::codec::args_to_proto(&fm), entries);
+    assert_eq!(altcanton_proto::codec::args_to_proto(&fm), Ok(entries));
+}
+
+/// A client's command stays flat, so a kind a `FieldEntry` has no case for is refused,
+/// naming its field, at the top and inside a list.
+#[test]
+fn args_to_proto_refuses_a_kind_a_flat_entry_lacks() {
+    use altcanton_model::value::Value;
+    use altcanton_proto::codec::{args_to_proto, CodecError};
+    let top = altcanton_model::fm!{"a" => 1i64, "p" => Value::Party("alice".into())};
+    assert_eq!(args_to_proto(&top), Err(CodecError::NotFlat("p".into())));
+    let inner = altcanton_model::fm!{"xs" => vec![Value::Unit]};
+    assert_eq!(args_to_proto(&inner), Err(CodecError::NotFlat("xs".into())));
 }

@@ -18,7 +18,7 @@
 //! `--listen <host:port>` binds the submission service (3c). Requires `--store-uri`
 //! and at least one `--component`.
 //! `--component <package>=<path>` adds a package and its wasm component (3c).
-//! Repeatable, and required with `--store-uri`: from 3d a recipient
+//! Repeatable, for one module too, once per build the node vets, and required with `--store-uri`: from 3d a recipient
 //! re-interprets every view it receives, so a store-backed node with no
 //! component would reject every transaction it received.
 //! `--mediator <name>` is §13's mediator identifier, defaulting to `mediator`.
@@ -28,7 +28,9 @@
 //! chain domain the domain's own `--keypair` is that key.
 //!
 //! **`--domain <id>` opens a block** (piece 2a). The flags after it, until the next `--domain`,
-//! belong to that domain: `--synchronizer` or the chain flags, `--mediator` and `--topology-key`.
+//! belong to that domain: `--synchronizer` or the chain flags, `--mediator`, `--topology-key` and
+//! `--priority`, the domain's routing priority (an integer, 0 by default, higher wins: the router's
+//! G2, Canton's per-connection `priority`).
 //! Every other flag is the node's own. **A command line with no `--domain` is one domain named
 //! `default`**, so every command line written before 2a behaves as it did.
 
@@ -77,6 +79,9 @@ pub struct DomainConfig {
     /// and every transaction to a timeout, so the default matches
     /// `SyncConfig`'s.
     pub mediator: String,
+    /// The router's priority for this domain (G2): higher wins, and it ranks
+    /// before the number of reassignments. 0 by default, as Canton's is.
+    pub priority: i32,
 }
 
 /// One domain's flags as read, before any check runs.
@@ -86,6 +91,7 @@ struct Block {
     synchronizer: Option<String>,
     topology_key: Option<[u8; 32]>,
     mediator: String,
+    priority: i32,
     chain: ChainOptions,
     /// The first per-domain flag this block read, for the refusal below.
     first_flag: Option<String>,
@@ -98,6 +104,7 @@ impl Block {
             synchronizer: None,
             topology_key: None,
             mediator: "mediator".to_string(),
+            priority: 0,
             chain: ChainOptions::default(),
             first_flag: None,
         }
@@ -114,6 +121,10 @@ impl Block {
                 self.topology_key = Some(key.to_bytes());
             }
             "--mediator" => self.mediator = it.next().ok_or("--mediator needs a value")?,
+            "--priority" => {
+                let raw = it.next().ok_or("--priority needs a value")?;
+                self.priority = raw.parse().map_err(|e| format!("--priority: not an integer: {e}"))?;
+            }
             // The Solana ordering design's nine shared flags. `altcanton-sync` hands its own
             // unrecognised flags to the same parser, so the two binaries cannot drift.
             other => {
@@ -185,6 +196,7 @@ impl Block {
             chain,
             topology_key: self.topology_key,
             mediator,
+            priority: self.priority,
         })
     }
 }
@@ -221,11 +233,11 @@ impl ParticipantConfig {
                     let (pkg, path) = raw
                         .split_once('=')
                         .ok_or("--component needs <package>=<path>")?;
-                    // `ComponentRegistry::new` rejects a duplicate module id as well, but
-                    // only once the participant is already starting up. Failing here names
-                    // the flag rather than the module.
-                    if components.iter().any(|(p, _)| p == pkg) {
-                        return Err(format!("--component names package {pkg} twice"));
+                    // One module may name several builds, because a node runs every build it
+                    // vets (code identity C4(b)): old contracts keep theirs while new ones get
+                    // the newer. The same file twice is a typo, and failing here names the flag.
+                    if components.iter().any(|(p, f)| p == pkg && f.as_os_str() == path) {
+                        return Err(format!("--component names {pkg}={path} twice"));
                     }
                     components.push((pkg.to_string(), std::path::PathBuf::from(path)));
                 }

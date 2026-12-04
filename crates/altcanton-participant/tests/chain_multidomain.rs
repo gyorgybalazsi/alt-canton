@@ -147,13 +147,17 @@ impl Net {
         Node { apply, serving, client, topologies }
     }
 
-    /// Admit the node and host `alice` on both domains, through each domain's admin call, and
-    /// wait until the node has folded both.
+    /// Admit the node, host `alice` and vet the counter on both domains, through each domain's
+    /// admin call, and wait until the node has folded them.
     async fn admit(&self, node: &Node, alice: &PartyId) {
         for d in &self.domains {
             let member = Mapping::Member { id: NODE.to_string(), key: Some(self.node_key.pubkey().to_bytes()) };
-            let hosting = Mapping::Hosting { party: alice.clone(), participant: NODE.to_string() };
-            for mapping in [member, hosting] {
+            let hosting = Mapping::single_host(alice.clone(), NODE.to_string());
+            // Code identity C5: the node creates only under a build it vetted.
+            let vetting = Mapping::VettedPackage { participant: NODE.to_string(), module: "counter".into(),
+                package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM).unwrap()),
+                source: altcanton_execution::testing::fixture_source("counter") };
+            for mapping in [member, vetting, hosting] {
                 order_remote(&d.relay_url, Op::Replace, &mapping, &[&self.node_key]).await.unwrap();
             }
             let started = Instant::now();
@@ -232,6 +236,7 @@ async fn submit(client: &mut SubmissionClient<Channel>, alice: &PartyId, domain:
     command: Command) -> Result<SubmitCommandsResponse, tonic::Status>
 {
     client.submit_commands(SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: domain.map(String::from),
         act_as: vec![alice.0.clone()],
         seed: vec![seed; 32],
@@ -279,12 +284,13 @@ async fn two_chain_domains_route_reassign_and_resume() {
     assert_applied(&r, "domain-b");
     let on_b = net.active_id("domain-b", None).await;
 
-    // 2. An exercise naming the wrong domain is refused before anything is ordered.
+    // 2. An exercise naming a domain this node does not order on is refused before anything
+    //    is ordered. (Naming domain-b would move the input there: the router's, tested on gRPC.)
     let on_a = net.active_id("domain-a", None).await;
     let next_b = net.domain("domain-b").counter_next().await.unwrap();
-    let refused = submit(&mut node.client, &alice, Some("domain-b"), 3, increment(&on_a)).await.unwrap_err();
+    let refused = submit(&mut node.client, &alice, Some("domain-c"), 3, increment(&on_a)).await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{refused:?}");
-    assert!(refused.message().contains("sit on domain-a"), "{refused:?}");
+    assert!(refused.message().contains("domain-c"), "{refused:?}");
     assert_eq!(net.domain("domain-b").counter_next().await.unwrap(), next_b,
         "a refused request must order nothing on domain-b");
 

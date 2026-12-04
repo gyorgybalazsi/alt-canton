@@ -34,6 +34,10 @@ pub struct InformeeTree {
     pub root_hash: Hash,
     pub submitters_hash: Hash,
     pub root_view_hashes: Vec<Hash>,
+    /// The ledger time design, L2: a transaction's ledger time, which its root
+    /// hash covers, and `None` for a reassignment, whose root hash carries none.
+    /// The mediator recomputes the root hash in the form this selects.
+    pub ledger_time: Option<i64>,
     pub views: Vec<InformeeView>,
     /// Piece 5-2: the submitting participant's member key over
     /// `signature::request_hash`. [`informee_tree`] leaves it zero, and the
@@ -43,15 +47,16 @@ pub struct InformeeTree {
 
 /// Build the tree a submitter sends to the mediator. Every view in the
 /// transaction appears, root views first, each view before its own subviews.
-pub fn informee_tree(root_views: &[View], submitters: &[PartyId]) -> InformeeTree {
+pub fn informee_tree(root_views: &[View], submitters: &[PartyId], ledger_time: i64) -> InformeeTree {
     let root_view_hashes: Vec<Hash> = root_views.iter().map(view_hash).collect();
     let subs = submitters_hash(submitters);
     let mut views = Vec::new();
     for v in root_views { push_view(v, &mut views); }
     InformeeTree {
-        root_hash: root_hash_from_parts(&root_view_hashes, subs),
+        root_hash: root_hash_from_parts(&root_view_hashes, subs, ledger_time),
         submitters_hash: subs,
         root_view_hashes,
+        ledger_time: Some(ledger_time),
         views,
         request_signature: [0; 64],
     }
