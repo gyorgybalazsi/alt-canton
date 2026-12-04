@@ -40,6 +40,8 @@ pub mod alt { pub mod contract { pub mod ledger {
     pub fn exercise(_cid: &str, _c: &str, _a: &Payload) -> Result<Vec<Leaf>, String> { Err("no exercise".into()) }
     pub fn log(_msg: &str) {}
     pub fn abort(_msg: &str) {}
+    pub fn ledger_time() -> i64 { 0 }
+    pub fn ledger_time_before(_t: i64) -> bool { false }
 }}}
 
 macro_rules! __stub_export { ($($t:tt)*) => {}; }

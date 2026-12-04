@@ -42,6 +42,9 @@ pub use altcanton_contract_macros::{choice, template, Payload};
 pub mod int;
 pub use int::Int;
 
+pub mod time;
+pub use time::Duration;
+
 pub mod payload;
 pub use payload::{
     ChoiceResult, ContractId, Leaf, PartyId, Payload, PayloadField, PayloadInner,
@@ -87,6 +90,26 @@ pub trait Ledger {
     fn fetch(&self, cid: &str) -> Result<Payload, String>;
     fn exercise(&self, cid: &str, choice: &str, arg: &Payload) -> Result<Vec<Leaf>, String>;
     fn log(&self, msg: &str);
+    /// The transaction's ledger time (the ledger time design, L6): the time its submitter chose
+    /// before running it, the same at every confirmer. Daml's `getTime`. Fails in a party-set or
+    /// precondition function.
+    fn time(&self) -> Timestamp;
+    /// Whether the ledger time is before `t`. Daml 3's `isLedgerTimeLT`. Prefer it to reading
+    /// [`Ledger::time`] for a deadline: it answers the same today, and a contract written with it
+    /// keeps working if a later design lets the ledger time be chosen inside bounds.
+    fn time_before(&self, t: Timestamp) -> bool;
+    /// `Ok` while the ledger time is before `deadline`, else an error naming it. Daml's
+    /// `assertWithinDeadline`. A deadline is soft by the domain's tolerance, 60 s by default.
+    fn require_before(&self, deadline: Timestamp) -> Result<(), String> {
+        if self.time_before(deadline) { Ok(()) }
+        else { Err(alloc::format!("the deadline {} µs has passed", deadline.micros())) }
+    }
+    /// `Ok` once the ledger time is at or after `t`, else an error naming it. Daml's
+    /// `assertDeadlineExceeded`.
+    fn require_not_before(&self, t: Timestamp) -> Result<(), String> {
+        if self.time_before(t) { Err(alloc::format!("it is not yet {} µs", t.micros())) }
+        else { Ok(()) }
+    }
 }
 
 pub trait Template: ToPayload {
@@ -359,6 +382,8 @@ mod tests {
             Ok(Vec::new())
         }
         fn log(&self, _msg: &str) {}
+        fn time(&self) -> Timestamp { Timestamp::from_micros(1_700_000_000_000_000) }
+        fn time_before(&self, t: Timestamp) -> bool { self.time() < t }
     }
 
     fn sample(owner: &str, count: i64) -> Payload {

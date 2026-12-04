@@ -991,4 +991,15 @@ mod tests {
         assert_eq!(gen_map(1, 0), Err(ValueError::Unsorted("gen map")));
         assert_eq!(gen_map(1, 1), Err(ValueError::Duplicate("gen map")));
     }
+
+    /// The contract crate cannot depend on this one, so it writes the store's range as two
+    /// constants of its own. This pins them to the range `timestamp_is_storable` reads.
+    #[test]
+    fn the_contract_crates_timestamp_bounds_are_the_stores() {
+        use altcanton_contract::Timestamp;
+        assert!(timestamp_is_storable(Timestamp::MIN.micros()));
+        assert!(!timestamp_is_storable(Timestamp::MIN.micros() - 1));
+        assert!(timestamp_is_storable(Timestamp::MAX.micros()));
+        assert!(!timestamp_is_storable(Timestamp::MAX.micros() + 1));
+    }
 }

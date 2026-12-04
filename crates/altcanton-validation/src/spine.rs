@@ -49,6 +49,10 @@ pub struct ViewEnvelope {
     pub root_hash: Hash,
     pub submitters: Vec<PartyId>,
     pub root_view_hashes: Vec<Hash>,
+    /// The ledger time design, L2: the time the submitter chose, which the root
+    /// hash covers. A recipient re-runs the contract at it, and L5 checks it
+    /// against the record time.
+    pub ledger_time: i64,
     pub tops: Vec<TopView>,
     /// Piece 5-2: the submitting participant's signature over
     /// `signature::request_hash`, the same one its informee tree carries.
@@ -82,8 +86,8 @@ fn meets(v: &View, parties: &BTreeSet<PartyId>) -> bool {
 ///
 /// This computes the addressing and does not deliver it. Putting the result on
 /// the wire is branch three's work.
-pub fn envelope_for(root_views: &[View], submitters: &[PartyId], parties: &BTreeSet<PartyId>)
-    -> ViewEnvelope
+pub fn envelope_for(root_views: &[View], submitters: &[PartyId], ledger_time: i64,
+    parties: &BTreeSet<PartyId>) -> ViewEnvelope
 {
     let root_view_hashes: Vec<Hash> = root_views.iter().map(view_hash).collect();
     let mut tops = Vec::new();
@@ -91,9 +95,10 @@ pub fn envelope_for(root_views: &[View], submitters: &[PartyId], parties: &BTree
         collect_tops(v, &mut Vec::new(), parties, &mut tops);
     }
     ViewEnvelope {
-        root_hash: root_hash(&root_view_hashes, submitters),
+        root_hash: root_hash(&root_view_hashes, submitters, ledger_time),
         submitters: submitters.to_vec(),
         root_view_hashes,
+        ledger_time,
         tops,
         request_signature: [0; 64],
         party_signatures: vec![],
@@ -131,7 +136,7 @@ pub fn check_inclusion(env: &ViewEnvelope) -> Result<(), InclusionError> {
             return Err(InclusionError::RootViewNotListed { top: t });
         }
     }
-    let computed = root_hash(&env.root_view_hashes, &env.submitters);
+    let computed = root_hash(&env.root_view_hashes, &env.submitters, env.ledger_time);
     if computed != env.root_hash {
         return Err(InclusionError::RootHashMismatch { declared: env.root_hash, computed });
     }

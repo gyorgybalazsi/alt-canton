@@ -141,7 +141,7 @@ async fn no_party_data_travels_in_an_envelope_addressed_elsewhere() {
     let mut bob_node = handle.subscribe("bob-node".to_string()).await;
 
     let (_root, envelopes) = altcanton_participant::request::confirmation_request(
-        &views, &submitters, &topo, u64::MAX, MEDIATOR,
+        &views, &submitters, altcanton_chain::wall_clock_micros(), &topo, u64::MAX, MEDIATOR,
         &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("alice-node"),
     )
     .unwrap();

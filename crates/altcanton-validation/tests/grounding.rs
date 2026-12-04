@@ -78,7 +78,7 @@ fn nested() -> Vec<View> {
 /// hold it. Canton's `checkAuthorizersAreNotHosted` is the same rule.
 #[test]
 fn a_top_below_the_root_whose_authorizer_is_hosted_here_is_rejected() {
-    let env = envelope_for(&nested(), &[p("alice")], &set(&["bob"]));
+    let env = envelope_for(&nested(), &[p("alice")], LT, &set(&["bob"]));
     assert_eq!(env.tops.len(), 1);
     assert!(!env.tops[0].spine.is_empty(), "the fixture's top must sit below the root");
     let err = check_envelope_grounding(&env, &set(&["bob"])).unwrap_err();
@@ -95,7 +95,7 @@ fn a_top_below_the_root_whose_authorizers_are_hosted_elsewhere_is_conceded() {
     let sub = &mut roots[0].subviews[0].view;
     if let CoreKind::Create(c) = &mut sub.core[0].kind { c.observers = vec![p("carol")]; }
     sub.informees.push(Informee { party: p("carol"), role: Role::Plain });
-    let env = envelope_for(&roots, &[p("alice")], &set(&["carol"]));
+    let env = envelope_for(&roots, &[p("alice")], LT, &set(&["carol"]));
     assert_eq!(env.tops.len(), 1);
     assert!(!env.tops[0].spine.is_empty(), "the fixture's top must sit below the root");
     assert_eq!(check_envelope_grounding(&env, &set(&["carol"])), Ok(()));
@@ -149,7 +149,7 @@ fn a_view_that_does_not_reassemble_is_rejected_rather_than_panicking() {
     let mut roots = nested();
     // The subview's only core action now hangs from itself, so nothing is topmost.
     roots[0].subviews[0].view.core[0].parent = Some(Anchor { core_index: 0, position: 0 });
-    let env = envelope_for(&roots, &[p("alice")], &set(&["bob"]));
+    let env = envelope_for(&roots, &[p("alice")], LT, &set(&["bob"]));
     assert!(!env.tops[0].spine.is_empty(), "the fixture's top must sit below the root");
     let err = check_envelope_grounding(&env, &set(&["bob"])).unwrap_err();
     assert_eq!(err.code, ReasonCode::Reassembly);
@@ -160,7 +160,10 @@ fn a_view_that_does_not_reassemble_is_rejected_rather_than_panicking() {
 /// say so: conformance does.
 #[test]
 fn a_root_top_is_check_fives_and_passes_here() {
-    let env = envelope_for(&nested(), &[p("alice")], &set(&["alice", "bob"]));
+    let env = envelope_for(&nested(), &[p("alice")], LT, &set(&["alice", "bob"]));
     assert!(env.tops[0].spine.is_empty());
     assert_eq!(check_envelope_grounding(&env, &set(&["alice", "bob"])), Ok(()));
 }
+
+/// A ledger time of no zero byte, which the root hash covers.
+const LT: i64 = 1_764_000_000_000_000;
