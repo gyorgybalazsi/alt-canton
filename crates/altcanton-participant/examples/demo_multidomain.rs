@@ -139,13 +139,13 @@ async fn start_domain(domain: &str, mediator: &str) -> Result<(String, [u8; 32])
 }
 
 fn create_counter(owner: &PartyId, count: i64) -> Command {
-    let entry = |key: &str, v| tx::FieldEntry { key: key.into(), value: Some(tx::Value { v: Some(v) }) };
+    let entry = |key: &str, v: altcanton_model::Value| tx::FieldEntry { key: key.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) };
     Command {
         kind: Some(Kind::Create(CreateCommand {
             code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
             arguments: Some(Arguments { fields: vec![
-                entry("owner", tx::value::V::Str(owner.0.clone())),
-                entry("count", tx::value::V::Int(count)),
+                entry("owner", altcanton_model::Value::Party(owner.0.clone())),
+                entry("count", altcanton_model::Value::Int64(count)),
             ] }),
         })),
     }
@@ -159,7 +159,7 @@ fn increment_other(on: &str, other: &str) -> Command {
             target: on.into(),
             choice: "IncrementOther".into(),
             argument: Some(Arguments { fields: vec![tx::FieldEntry { key: "other".into(),
-                value: Some(tx::Value { v: Some(tx::value::V::Str(other.into())) }) }] }),
+                value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::ContractId(other.into()))) }] }),
             code_ref: None,
         })),
     }

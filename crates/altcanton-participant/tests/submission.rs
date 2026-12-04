@@ -17,7 +17,7 @@ fn a_create() -> Command {
             arguments: Some(Arguments {
                 fields: vec![tx::FieldEntry {
                     key: "count".into(),
-                    value: Some(tx::Value { v: Some(tx::value::V::Int(1)) }),
+                    value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Int64(1))),
                 }],
             }),
         })),
@@ -134,13 +134,11 @@ fn a_request_built_without_the_contract_crate_validates() {
                     fields: vec![
                         tx::FieldEntry {
                             key: "owner".to_string(),
-                            value: Some(tx::Value {
-                                v: Some(tx::value::V::Str("alice".to_string())),
-                            }),
+                            value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Party("alice".to_string()))),
                         },
                         tx::FieldEntry {
                             key: "count".to_string(),
-                            value: Some(tx::Value { v: Some(tx::value::V::Int(0)) }),
+                            value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Int64(0))),
                         },
                     ],
                 }),

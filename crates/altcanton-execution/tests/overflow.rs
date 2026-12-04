@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 async fn increment(fixture: &str, count: i64) -> Result<altcanton_model::transaction::Transaction, ExErr> {
     let mut r = InMemoryContracts::new();
-    r.insert(fixture_package(fixture), "c0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => count}, &["alice"], &[]);
+    r.insert(fixture_package(fixture), "c0", CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => count}, &["alice"], &[]);
     let interp = Interpreter::new(vec![("counter".into(), format!("tests/fixtures/{fixture}.wasm").into())]).unwrap()
         .with_reader(Arc::new(r));
     interp.run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[Command::Exercise {

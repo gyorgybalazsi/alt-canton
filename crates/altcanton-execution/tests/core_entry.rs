@@ -9,7 +9,7 @@ use altcanton_model::{derive_contract_id, derive_node_seed, fm, CodeRef, Contrac
 use altcanton_validation::view::InputContract;
 use std::sync::Arc;
 
-fn counter_args(count: i64) -> altcanton_model::FieldMap { fm!{"owner" => "alice", "count" => count} }
+fn counter_args(count: i64) -> altcanton_model::FieldMap { fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => count} }
 
 /// The topmost action's recorded required authorizers, which stand in for the parent's context.
 fn alice() -> Vec<PartyId> { vec![PartyId("alice".into())] }
@@ -66,7 +66,7 @@ async fn the_participants_reader_answers_what_the_view_does_not_carry() {
     let mut own = InMemoryContracts::new();
     own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"), counter_args(40), &["alice"], &[]);
     let cmd = Command::Exercise { target: "5#0".into(), code_ref: None,
-        choice: "IncrementOther".into(), arg: fm!{"other" => "6#0"} };
+        choice: "IncrementOther".into(), arg: fm!{"other" => altcanton_model::Value::ContractId("6#0".into())} };
     let action = interp().with_reader(Arc::new(own))
         .run_core(Seed([4u8; 32]), &cmd, &alice(), &[input("5#0", 0)]).await.unwrap();
     let outer = match &action { Action::Exercise(e) => e, _ => panic!() };
@@ -98,7 +98,7 @@ async fn a_views_input_stands_in_front_of_the_participants_reader() {
 #[tokio::test]
 async fn a_core_command_with_a_reserved_field_name_is_rejected() {
     let cmd = Command::Create { code_ref: CodeRef::new("counter", "Counter"),
-        args: fm!{"owner" => "alice", "count" => 1i64, "offset" => 2i64} };
+        args: fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 1i64, "offset" => 2i64} };
     let err = interp().run_core(Seed([4u8; 32]), &cmd, &alice(), &[]).await.unwrap_err();
     assert!(matches!(err, altcanton_execution::interp::ExErr::Reject(_)), "got {err:?}");
 }

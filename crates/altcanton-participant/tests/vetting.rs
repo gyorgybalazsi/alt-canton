@@ -56,8 +56,8 @@ async fn p1_on(server: &TestServer, domains: &[DomainId], components: &[(&str, &
     SubmissionClient::connect(format!("http://{addr}")).await.unwrap()
 }
 
-fn entry(key: &str, v: tx::value::V) -> tx::FieldEntry {
-    tx::FieldEntry { key: key.into(), value: Some(tx::Value { v: Some(v) }) }
+fn entry(key: &str, v: altcanton_model::Value) -> tx::FieldEntry {
+    tx::FieldEntry { key: key.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) }
 }
 
 fn create(module: &str, name: &str, fields: Vec<tx::FieldEntry>) -> SubmitCommandsRequest {
@@ -75,13 +75,13 @@ fn create(module: &str, name: &str, fields: Vec<tx::FieldEntry>) -> SubmitComman
 
 /// alice's `Shared` contract, which bob watches: an informee on p2.
 fn shared_watched_by_bob() -> SubmitCommandsRequest {
-    create("disclosure", "Shared", vec![entry("owner", tx::value::V::Str("alice".into())),
-        entry("watcher", tx::value::V::Str("bob".into())), entry("amount", tx::value::V::Int(3))])
+    create("disclosure", "Shared", vec![entry("owner", altcanton_model::Value::Party("alice".into())),
+        entry("watcher", altcanton_model::Value::Party("bob".into())), entry("amount", altcanton_model::Value::Int64(3))])
 }
 
 fn counter() -> SubmitCommandsRequest {
-    create("counter", "Counter", vec![entry("owner", tx::value::V::Str("alice".into())),
-        entry("count", tx::value::V::Int(0))])
+    create("counter", "Counter", vec![entry("owner", altcanton_model::Value::Party("alice".into())),
+        entry("count", altcanton_model::Value::Int64(0))])
 }
 
 /// C5 before ordering: bob's host p2 has not vetted `disclosure`, so p1 refuses to prepare a

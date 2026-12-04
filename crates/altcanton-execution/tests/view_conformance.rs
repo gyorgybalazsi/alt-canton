@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn counter_args(owner: &str, count: i64) -> altcanton_model::FieldMap {
-    fm!{"owner" => owner, "count" => count}
+    fm!{"owner" => altcanton_model::Value::Party(owner.into()), "count" => count}
 }
 
 fn interp() -> Interpreter {
@@ -44,7 +44,7 @@ async fn transaction_and_views() -> (altcanton_model::transaction::Transaction, 
     own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"), counter_args("bob", 40), &["bob"], &[]);
     let tx = interp().with_reader(Arc::new(own))
         .run_exercise_command(vec![p("alice")], Seed([7u8; 32]), "5#0", "IncrementOther",
-            fm!{"other" => "6#0"}).await.unwrap();
+            fm!{"other" => altcanton_model::Value::ContractId("6#0".into())}).await.unwrap();
 
     let mut ix = ContractIndex::new();
     ix.insert(InputContract { signatories: vec![p("alice"), p("bob")], ..input("5#0", "alice", 0) });
@@ -255,7 +255,7 @@ async fn a_view_whose_create_is_refused_reports_nonconformant_reject() {
                 code_ref: CodeRef::new("probes", "Refuses"),
                 signatories: NonEmpty::one(p("alice")),
                 observers: vec![],
-                arguments: fm!{"owner" => "alice"},
+                arguments: fm!{"owner" => altcanton_model::Value::Party("alice".into())},
             }),
         }],
         inputs: vec![], informees: vec![], threshold: 0, subviews: vec![],

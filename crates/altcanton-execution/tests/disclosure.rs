@@ -21,7 +21,7 @@ async fn create_shared() -> Transaction {
     interp(InMemoryContracts::new())
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Create {
             code_ref: CodeRef::new("disclosure", "Shared"),
-            args: altcanton_model::fm!{"owner" => "alice", "watcher" => "bob", "amount" => 100i64},
+            args: altcanton_model::fm!{"owner" => altcanton_model::Value::Party("alice".into()), "watcher" => altcanton_model::Value::Party("bob".into()), "amount" => 100i64},
         }]).await
         .unwrap()
 }
@@ -39,7 +39,7 @@ async fn owner_and_watcher_must_differ() {
     let err = interp(InMemoryContracts::new())
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Create {
             code_ref: CodeRef::new("disclosure", "Shared"),
-            args: altcanton_model::fm!{"owner" => "alice", "watcher" => "alice", "amount" => 1i64},
+            args: altcanton_model::fm!{"owner" => altcanton_model::Value::Party("alice".into()), "watcher" => altcanton_model::Value::Party("alice".into()), "amount" => 1i64},
         }]).await
         .unwrap_err();
     assert!(format!("{err:?}").contains("must differ"), "got: {err:?}");
@@ -75,7 +75,7 @@ async fn reveal_consumes_the_private_contract_and_creates_a_revealed_one() {
     let created = interp(InMemoryContracts::new())
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Create {
             code_ref: CodeRef::new("disclosure", "Private"),
-            args: altcanton_model::fm!{"owner" => "alice", "amount" => 7i64},
+            args: altcanton_model::fm!{"owner" => altcanton_model::Value::Party("alice".into()), "amount" => 7i64},
         }]).await
         .unwrap();
     let Action::Create(c) = &created.roots[0] else { panic!("expected a create") };
@@ -88,7 +88,7 @@ async fn reveal_consumes_the_private_contract_and_creates_a_revealed_one() {
             target: c.contract_id.0.clone(),
             code_ref: Some(c.code_ref.clone()),
             choice: "Reveal".into(),
-            arg: altcanton_model::fm!{"to" => "bob"},
+            arg: altcanton_model::fm!{"to" => altcanton_model::Value::Party("bob".into())},
         }]).await
         .unwrap();
 

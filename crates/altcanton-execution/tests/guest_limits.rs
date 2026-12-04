@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 fn interp() -> Interpreter {
     let mut r = InMemoryContracts::new();
-    r.insert(fixture_package("probes"), "c0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("probes"), "c0", CodeRef::new("probes", "Ticker"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "seq" => 0i64}, &["alice"], &[]);
     Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap()
         .with_reader(Arc::new(r))
 }
@@ -32,7 +32,7 @@ async fn ex(choice: &str, arg: FieldMap) -> Result<Transaction, ExErr> {
 async fn a_create_with_a_field_the_template_lacks_is_rejected() {
     let r = interp().run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[Command::Create {
         code_ref: CodeRef::new("probes", "Ticker"),
-        args: fm!{"owner" => "alice", "seq" => 0i64, "junk" => "anything"} }]).await;
+        args: fm!{"owner" => altcanton_model::Value::Party("alice".into()), "seq" => 0i64, "junk" => "anything"} }]).await;
     let Err(ExErr::Reject(msg)) = r else { panic!("expected a rejection, got {r:?}") };
     assert!(msg.contains("junk"), "{msg}");
 }
@@ -41,7 +41,7 @@ async fn a_create_with_a_field_the_template_lacks_is_rejected() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_create_with_exactly_the_templates_fields_is_accepted() {
     let r = interp().run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[Command::Create {
-        code_ref: CodeRef::new("probes", "Ticker"), args: fm!{"owner" => "alice", "seq" => 0i64} }]).await;
+        code_ref: CodeRef::new("probes", "Ticker"), args: fm!{"owner" => altcanton_model::Value::Party("alice".into()), "seq" => 0i64} }]).await;
     assert!(r.is_ok(), "{r:?}");
 }
 
@@ -122,7 +122,7 @@ async fn the_cores_of_one_envelope_share_one_budget() {
     let inputs = [InputContract { package: fixture_package("probes"),
         contract_id: ContractId("c0".into()), code_ref: CodeRef::new("probes", "Ticker"),
         signatories: vec![PartyId("alice".into())], observers: vec![],
-        arguments: fm!{"owner" => "alice", "seq" => 0i64},
+        arguments: fm!{"owner" => altcanton_model::Value::Party("alice".into()), "seq" => 0i64},
     }];
     let cmd = Command::Exercise { target: "c0".into(), code_ref: None, choice: "Burn".into(),
         arg: fm!{"n" => 10i64, "k" => 5_000_000i64} };
@@ -147,6 +147,6 @@ async fn a_transaction_past_its_deadline_is_no_verdict() {
     let ctx = InterpCtx::with_budget(Arc::new(reg), Arc::new(InMemoryContracts::new()),
         Arc::new(std::sync::Mutex::new(PartialTx::new(vec![PartyId("alice".into())], Seed::ZERO))),
         Arc::new(Budget::starting_at(std::time::Instant::now() - std::time::Duration::from_secs(3600))));
-    let r = precond(&ctx, &ctx.registry.package_of("probes").unwrap(), &CodeRef::new("probes", "Ticker"), &fm!{"owner" => "alice", "seq" => 0i64}).await;
+    let r = precond(&ctx, &ctx.registry.package_of("probes").unwrap(), &CodeRef::new("probes", "Ticker"), &fm!{"owner" => altcanton_model::Value::Party("alice".into()), "seq" => 0i64}).await;
     assert!(matches!(&r, Err(ExErr::Store(m)) if m.contains("deadline")), "got {r:?}");
 }

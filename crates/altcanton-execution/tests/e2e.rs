@@ -15,7 +15,7 @@ async fn create_then_increment_commits_against_the_store() {
     let interp = || Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
 
     // 1. create a Counter and commit it
-    let create_tx = interp().run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, &CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}).await.unwrap();
+    let create_tx = interp().run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO, &CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}).await.unwrap();
     let committed = validate_and_commit(&store, &create_tx).await.unwrap();
     let cid: ContractId = committed.contract_ids[0].clone();
 

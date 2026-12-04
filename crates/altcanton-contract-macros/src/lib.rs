@@ -4,7 +4,7 @@
 //! See `docs/superpowers/specs/2026-08-21-altcanton-template-identity-design.md` §2.1.
 
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{quote, quote_spanned};
 use syn::{Error, ImplItem, ItemImpl, Type, ext::IdentExt, parse_quote, spanned::Spanned};
 
 /// Derives `Template::MODULE` from the crate's `module!` declaration, and `Template::NAME` from
@@ -158,134 +158,303 @@ fn expect_no_const(item: &ItemImpl, name: &str, which: Which) -> syn::Result<()>
     Ok(())
 }
 
-/// Derives the payload conversion from a struct's Rust field types, and asserts
-/// that each field's type is a legal payload field.
+/// Derives a type's payload conversion, `ToValue` and `FromValue`, from its Rust shape (the
+/// nested payload values design, V6).
+///
+/// - A struct with named fields, or a unit struct, is a record, and also `PayloadRecord`, so it
+///   can be a template or a choice argument.
+/// - An enum whose variants all carry nothing is an enum.
+/// - Any other enum is a variant. A unit variant carries the unit value, a one-field tuple
+///   variant its field, a wider tuple variant a record `{_1, _2, …}`, and a struct variant a
+///   record of its fields.
+///
+/// Reading a value back is strict at every level: a missing field, a field the type lacks and
+/// an unknown constructor are all refused (V6a). A generic type is fine, because the encoding
+/// carries no type name; a template stays non-generic, which `#[template]` checks.
 #[proc_macro_derive(Payload)]
 pub fn derive_payload(item: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = syn::parse_macro_input!(item as syn::DeriveInput);
     payload_impl(input).unwrap_or_else(Error::into_compile_error).into()
 }
 
-fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
-    let name = &input.ident;
-    let syn::Data::Struct(data) = &input.data else {
-        return Err(Error::new(input.ident.span(), "a payload must be a struct"));
-    };
-    if !input.generics.params.is_empty() {
+/// A field or constructor name on the wire: the identifier unraw'd, and ASCII.
+///
+/// A `syn::Ident` can be raw (`r#type`), and `Ident::to_string` keeps the `r#` prefix, so it is
+/// stripped. rustc allows a non-ASCII identifier and only warns about it, so `аmount` (Cyrillic
+/// а) and `amount` (Latin a) both compile as distinct fields that render identically. The host
+/// refuses a non-identifier name anyway; refusing it here says why at compile time.
+fn wire_name(id: &syn::Ident) -> Result<String, Error> {
+    let name = id.unraw().to_string();
+    if !name.is_ascii() {
         return Err(Error::new(
-            input.generics.params.span(),
-            "a payload struct may not be generic: its field names and types are a wire identity",
+            id.span(),
+            "a payload field or constructor name must be ASCII: a non-ASCII identifier can \
+             render identically to a different one, and the wire has no way to tell them apart",
         ));
     }
-    // The struct's own shape is checked here rather than by a trait bound. The
-    // derive sees its own item, so no type alias can hide its shape.
-    // A unit struct and a fieldless struct are both fine. They were banned in an
-    // earlier draft because serde could not deserialize a unit struct from the `{}`
-    // the field map returned. This derive uses no serde and no JSON: it emits no
-    // leaves and reconstructs the value from the type, so nothing is ambiguous.
-    // A tuple struct is still rejected, because a leaf needs a field name.
+    Ok(name)
+}
+
+/// The generics of `input` with `bound` added to every type parameter, for one impl.
+fn bounded(input: &syn::DeriveInput, bound: TokenStream) -> syn::Generics {
+    use syn::parse::Parser;
+    let bounds = syn::punctuated::Punctuated::<syn::TypeParamBound, syn::Token![+]>::parse_terminated
+        .parse2(bound)
+        .expect("trait paths");
+    let mut g = input.generics.clone();
+    for p in g.type_params_mut() {
+        p.bounds.extend(bounds.iter().cloned());
+    }
+    g
+}
+
+/// `{ "a": self.a.to_value(), … }`: each name paired with the value `access` reads, written
+/// through its type's `ToValue`. The call is spanned to the field's type, so a type that cannot
+/// be a payload is reported at the field, not at the derive.
+fn write_record(names: &[String], access: &[TokenStream], tys: &[&syn::Type]) -> TokenStream {
+    let writes = access.iter().zip(tys).map(|(a, ty)| quote_spanned! { ty.span() =>
+        <#ty as ::altcanton_contract::ToValue>::to_value(#a)
+    });
+    quote! {{
+        let mut m = ::altcanton_contract::__private::BTreeMap::new();
+        #(m.insert(::altcanton_contract::__private::ToString::to_string(#names), #writes);)*
+        m
+    }}
+}
+
+/// Reads `fields` out of a record held in `m`, then refuses whatever is left.
+fn read_record(ctor: TokenStream, idents: &[TokenStream], names: &[String], tys: &[&syn::Type]) -> TokenStream {
+    quote! {{
+        let out = #ctor { #(#idents: ::altcanton_contract::payload::take_field::<#tys>(&mut m, #names)?,)* };
+        ::altcanton_contract::payload::no_unknown_field(&m)?;
+        out
+    }}
+}
+
+fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
+    if let Some(l) = input.generics.lifetimes().next() {
+        return Err(Error::new(
+            l.span(),
+            "a payload type may not borrow: a value read back from the ledger owns its data",
+        ));
+    }
+    match &input.data {
+        syn::Data::Struct(data) => struct_impl(&input, data),
+        syn::Data::Enum(data) => enum_impl(&input, data),
+        syn::Data::Union(_) => Err(Error::new(input.ident.span(), "a payload is a struct or an enum")),
+    }
+}
+
+fn struct_impl(input: &syn::DeriveInput, data: &syn::DataStruct) -> Result<TokenStream, Error> {
+    let name = &input.ident;
+    // A unit struct and a fieldless struct are both records with no field. A tuple struct is
+    // refused, because a record field needs a name and a tuple field has none.
     let empty: syn::punctuated::Punctuated<syn::Field, syn::Token![,]> = syn::punctuated::Punctuated::new();
     let fields = match &data.fields {
         syn::Fields::Named(f) => &f.named,
         syn::Fields::Unit => &empty,
         syn::Fields::Unnamed(_) => return Err(Error::new(
             input.ident.span(),
-            "a payload must have named fields: a leaf needs a name, and a tuple field has none",
+            "a payload struct must have named fields: a record field needs a name, and a tuple \
+             field has none",
         )),
     };
-
-    let mut asserts = Vec::new();
-    let mut writes = Vec::new();
-    let mut reads = Vec::new();
-    let mut paths = Vec::new();
+    let mut names = Vec::new();
+    let mut idents = Vec::new();
+    let mut access = Vec::new();
+    let mut tys = Vec::new();
     for f in fields {
         let id = f.ident.as_ref().expect("named");
-        let ty = &f.ty;
-        // A `syn::Ident` on a named field can never contain a dot, but it can be
-        // raw (`r#type`), and `Ident::to_string` keeps the `r#` prefix. Strip it
-        // with `unraw`, or a field named `r#type` leaves a leaf path of `r#type`
-        // rather than `type`.
-        let path = id.unraw().to_string();
-        // rustc allows a non-ASCII identifier and only warns about it, so `аmount`
-        // (Cyrillic а) and `amount` (Latin a) both compile as distinct fields and
-        // become two leaf paths that are byte-distinct but render identically. That
-        // passes every host-side check a leaf path gets: non-empty, no dot, no
-        // duplicate, not reserved. Reject it here, the same way a raw identifier's
-        // `r#` prefix is stripped rather than left for a host-side check to catch.
-        if !path.is_ascii() {
-            return Err(Error::new(
-                id.span(),
-                "a payload field name must be ASCII: a non-ASCII identifier can render \
-                 identically to a different one, and the wire has no way to tell them apart",
-            ));
-        }
-        paths.push(path.clone());
-        asserts.push(quote! {
-            const _: fn() = || {
-                fn assert_field<T: ::altcanton_contract::PayloadField>() {}
-                assert_field::<#ty>();
-            };
-        });
-        writes.push(quote! {
-            if let ::core::option::Option::Some(v) = ::altcanton_contract::PayloadField::to_leaf(&self.#id) {
-                out.push(::altcanton_contract::Leaf { path: ::altcanton_contract::__private::ToString::to_string(#path), val: v });
+        names.push(wire_name(id)?);
+        idents.push(quote! { #id });
+        access.push(quote! { &self.#id });
+        tys.push(&f.ty);
+    }
+    let write = write_record(&names, &access, &tys);
+    let read = read_record(quote! { Self }, &idents, &names, &tys);
+
+    let to_g = bounded(input, quote! { ::altcanton_contract::ToValue });
+    let from_g = bounded(input, quote! { ::altcanton_contract::FromValue });
+    let rec_g = bounded(input, quote! { ::altcanton_contract::ToValue + ::altcanton_contract::FromValue });
+    let key_g = bounded(input, quote! { ::altcanton_contract::MapKey });
+    let (to_i, ty_g, to_w) = to_g.split_for_impl();
+    let (from_i, _, from_w) = from_g.split_for_impl();
+    let (rec_i, _, rec_w) = rec_g.split_for_impl();
+    let (key_i, _, key_w) = key_g.split_for_impl();
+    Ok(quote! {
+        impl #to_i ::altcanton_contract::ToValue for #name #ty_g #to_w {
+            fn to_value(&self) -> ::altcanton_contract::Value {
+                ::altcanton_contract::Value::Record(#write)
             }
+        }
+        impl #from_i ::altcanton_contract::FromValue for #name #ty_g #from_w {
+            fn from_value(v: ::altcanton_contract::Value)
+                -> ::core::result::Result<Self, ::altcanton_contract::__private::String>
+            {
+                let mut m = ::altcanton_contract::payload::record_fields(v)?;
+                ::core::result::Result::Ok(#read)
+            }
+        }
+        impl #rec_i ::altcanton_contract::PayloadRecord for #name #ty_g #rec_w {
+            fn to_fields(&self) -> ::altcanton_contract::__private::BTreeMap<
+                ::altcanton_contract::__private::String, ::altcanton_contract::Value>
+            {
+                #write
+            }
+            fn from_fields(mut m: ::altcanton_contract::__private::BTreeMap<
+                ::altcanton_contract::__private::String, ::altcanton_contract::Value>)
+                -> ::core::result::Result<Self, ::altcanton_contract::__private::String>
+            {
+                ::core::result::Result::Ok(#read)
+            }
+        }
+        impl #key_i ::altcanton_contract::MapKey for #name #ty_g #key_w {}
+    })
+}
+
+fn enum_impl(input: &syn::DeriveInput, data: &syn::DataEnum) -> Result<TokenStream, Error> {
+    let name = &input.ident;
+    if data.variants.is_empty() {
+        return Err(Error::new(
+            input.ident.span(),
+            "a payload enum needs a variant: a value of a type with none cannot be built",
+        ));
+    }
+    let unit_only = data.variants.iter().all(|v| matches!(v.fields, syn::Fields::Unit));
+    let mut writes = Vec::new();
+    let mut reads = Vec::new();
+    let mut cons = Vec::new();
+    for v in &data.variants {
+        let vid = &v.ident;
+        let con = wire_name(vid)?;
+        cons.push(con.clone());
+        if unit_only {
+            writes.push(quote! {
+                Self::#vid => ::altcanton_contract::Value::Enum(
+                    ::altcanton_contract::__private::ToString::to_string(#con)),
+            });
+            reads.push(quote! { #con => ::core::result::Result::Ok(Self::#vid), });
+            continue;
+        }
+        let ctx = quote! {
+            |e: ::altcanton_contract::__private::String|
+                ::altcanton_contract::__private::format!("constructor `{}`: {}", #con, e)
+        };
+        let (pat, payload, read) = match &v.fields {
+            syn::Fields::Unit => (
+                quote! { Self::#vid },
+                quote! { ::altcanton_contract::Value::Unit },
+                quote! {{
+                    <() as ::altcanton_contract::FromValue>::from_value(x).map_err(#ctx)?;
+                    Self::#vid
+                }},
+            ),
+            syn::Fields::Unnamed(f) if f.unnamed.len() == 1 => {
+                let ty = &f.unnamed[0].ty;
+                (
+                    quote! { Self::#vid(a) },
+                    quote_spanned! { ty.span() => <#ty as ::altcanton_contract::ToValue>::to_value(a) },
+                    quote! { Self::#vid(<#ty as ::altcanton_contract::FromValue>::from_value(x).map_err(#ctx)?) },
+                )
+            }
+            syn::Fields::Unnamed(f) => {
+                let binds: Vec<syn::Ident> = (0..f.unnamed.len())
+                    .map(|i| syn::Ident::new(&format!("a{i}"), proc_macro2::Span::call_site()))
+                    .collect();
+                let names: Vec<String> = (1..=f.unnamed.len()).map(|i| format!("_{i}")).collect();
+                let access: Vec<TokenStream> = binds.iter().map(|b| quote! { #b }).collect();
+                let tys: Vec<&syn::Type> = f.unnamed.iter().map(|f| &f.ty).collect();
+                let write = write_record(&names, &access, &tys);
+                let idx: Vec<TokenStream> = (0..f.unnamed.len())
+                    .map(|i| { let i = syn::Index::from(i); quote! { #i } })
+                    .collect();
+                let read = read_record(quote! { Self::#vid }, &idx, &names, &tys);
+                (
+                    quote! { Self::#vid(#(#binds),*) },
+                    quote! { ::altcanton_contract::Value::Record(#write) },
+                    quote! {{
+                        let mut m = ::altcanton_contract::payload::record_fields(x).map_err(#ctx)?;
+                        (|| -> ::core::result::Result<Self, ::altcanton_contract::__private::String> {
+                            ::core::result::Result::Ok(#read)
+                        })().map_err(#ctx)?
+                    }},
+                )
+            }
+            syn::Fields::Named(f) => {
+                let ids: Vec<&syn::Ident> = f.named.iter().map(|f| f.ident.as_ref().expect("named")).collect();
+                let names = ids.iter().map(|i| wire_name(i)).collect::<Result<Vec<_>, _>>()?;
+                let access: Vec<TokenStream> = ids.iter().map(|i| quote! { #i }).collect();
+                let tys: Vec<&syn::Type> = f.named.iter().map(|f| &f.ty).collect();
+                let write = write_record(&names, &access, &tys);
+                let read = read_record(quote! { Self::#vid }, &access, &names, &tys);
+                (
+                    quote! { Self::#vid { #(#ids),* } },
+                    quote! { ::altcanton_contract::Value::Record(#write) },
+                    quote! {{
+                        let mut m = ::altcanton_contract::payload::record_fields(x).map_err(#ctx)?;
+                        (|| -> ::core::result::Result<Self, ::altcanton_contract::__private::String> {
+                            ::core::result::Result::Ok(#read)
+                        })().map_err(#ctx)?
+                    }},
+                )
+            }
+        };
+        writes.push(quote! {
+            #pat => ::altcanton_contract::Value::Variant(
+                ::altcanton_contract::__private::ToString::to_string(#con),
+                ::altcanton_contract::__private::Box::new(#payload),
+            ),
         });
-        reads.push(quote! {
-            #id: <#ty as ::altcanton_contract::PayloadField>::from_leaf(p.get(#path))
-                .map_err(|e| ::altcanton_contract::__private::format!("field `{}`: {}", #path, e))?,
-        });
+        reads.push(quote! { #con => ::core::result::Result::Ok(#read), });
     }
 
-    let ctor = match &data.fields {
-        syn::Fields::Unit => quote! { Self },
-        _ => quote! { Self { #(#reads)* } },
+    let read_body = if unit_only {
+        quote! {
+            match v {
+                ::altcanton_contract::Value::Enum(c) => match c.as_str() {
+                    #(#reads)*
+                    other => ::core::result::Result::Err(::altcanton_contract::__private::format!(
+                        "unknown constructor `{}`: the type has no variant of that name", other)),
+                },
+                other => ::core::result::Result::Err(::altcanton_contract::payload::expected("enum", &other)),
+            }
+        }
+    } else {
+        quote! {
+            match v {
+                ::altcanton_contract::Value::Variant(c, x) => {
+                    let x = *x;
+                    match c.as_str() {
+                        #(#reads)*
+                        other => ::core::result::Result::Err(::altcanton_contract::__private::format!(
+                            "unknown constructor `{}`: the type has no variant of that name", other)),
+                    }
+                }
+                other => ::core::result::Result::Err(::altcanton_contract::payload::expected("variant", &other)),
+            }
+        }
     };
 
+    let to_g = bounded(input, quote! { ::altcanton_contract::ToValue });
+    let from_g = bounded(input, quote! { ::altcanton_contract::FromValue });
+    let key_g = bounded(input, quote! { ::altcanton_contract::MapKey });
+    let (to_i, ty_g, to_w) = to_g.split_for_impl();
+    let (from_i, _, from_w) = from_g.split_for_impl();
+    let (key_i, _, key_w) = key_g.split_for_impl();
     Ok(quote! {
-        #(#asserts)*
-        impl ::altcanton_contract::ToPayload for #name {
-            fn leaves(&self) -> ::altcanton_contract::__private::Vec<::altcanton_contract::Leaf> {
-                let mut out = ::altcanton_contract::__private::Vec::new();
-                #(#writes)*
-                out
-            }
-            fn from_leaves(p: &::altcanton_contract::Payload)
-                -> ::core::result::Result<Self, ::altcanton_contract::__private::String>
-            {
-                // Every leaf must name a field of this type. Daml type-checks a
-                // value against its template; without this a contract could carry
-                // data no template ever saw, and that data would reach the
-                // contract id and the store (safety report, finding 4).
-                const FIELDS: &[&str] = &[#(#paths),*];
-                if let ::core::option::Option::Some(l) =
-                    p.leaves.iter().find(|l| !FIELDS.contains(&l.path.as_str()))
-                {
-                    return ::core::result::Result::Err(::altcanton_contract::__private::format!(
-                        "unknown field `{}`: the type has no field of that name", l.path));
-                }
-                ::core::result::Result::Ok(#ctor)
+        impl #to_i ::altcanton_contract::ToValue for #name #ty_g #to_w {
+            fn to_value(&self) -> ::altcanton_contract::Value {
+                match self { #(#writes)* }
             }
         }
-        // A derived struct is also usable as a choice result, so a result may
-        // carry more than one value. `ChoiceResult` cannot be blanket-implemented
-        // for `ToPayload` types, because that would overlap the scalar impls.
-        impl ::altcanton_contract::ChoiceResult for #name {
-            fn to_leaves(&self) -> ::altcanton_contract::__private::Vec<::altcanton_contract::Leaf> {
-                ::altcanton_contract::ToPayload::leaves(self)
-            }
-            fn from_leaves(leaves: &[::altcanton_contract::Leaf])
+        impl #from_i ::altcanton_contract::FromValue for #name #ty_g #from_w {
+            fn from_value(v: ::altcanton_contract::Value)
                 -> ::core::result::Result<Self, ::altcanton_contract::__private::String>
             {
-                let p = ::altcanton_contract::Payload {
-                    module: ::altcanton_contract::__private::String::new(),
-                    name: ::altcanton_contract::__private::String::new(),
-                    choice: ::core::option::Option::None,
-                    leaves: leaves.to_vec(),
-                };
-                <Self as ::altcanton_contract::ToPayload>::from_leaves(&p)
+                #read_body
             }
         }
+        impl #key_i ::altcanton_contract::MapKey for #name #ty_g #key_w {}
     })
 }
 
@@ -453,14 +622,14 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_struct_derives_and_emits_no_leaf() {
+    fn a_unit_struct_derives_a_record_with_no_field() {
         let out = payload_impl(syn::parse_quote! { pub struct Archive; }).unwrap().to_string();
-        assert!(out.contains("impl :: altcanton_contract :: ToPayload for Archive"), "{out}");
-        assert_eq!(out.matches("assert_field ::").count(), 0, "{out}");
+        assert!(out.contains("PayloadRecord for Archive"), "{out}");
+        assert_eq!(out.matches("take_field ::").count(), 0, "{out}");
     }
 
     #[test]
-    fn derive_rejects_a_tuple_struct_because_a_leaf_needs_a_name() {
+    fn derive_rejects_a_tuple_struct_because_a_record_field_needs_a_name() {
         let out = payload_impl(syn::parse_quote! { pub struct Wrong(i64); })
             .unwrap_err()
             .to_compile_error()
@@ -469,34 +638,61 @@ mod tests {
     }
 
     #[test]
-    fn derive_emits_one_assertion_and_one_leaf_per_field() {
+    fn derive_reads_each_field_by_its_name_in_both_impls() {
         let out = payload_impl(syn::parse_quote! {
             pub struct Iou { pub owner: String, pub amount: i64 }
         }).unwrap().to_string();
-        // Count the call form (`assert_field ::<...>()`), not the bare identifier: the
-        // local `fn assert_field<T: ...>() {}` declaration also contains the identifier,
-        // so counting it too would double the count and couple the test to that
-        // incidental repetition rather than to "one call per field".
-        assert_eq!(out.matches("assert_field ::").count(), 2, "{out}");
+        // `FromValue` and `PayloadRecord::from_fields` each read both fields.
+        assert_eq!(out.matches("take_field ::").count(), 4, "{out}");
         assert!(out.contains("\"owner\""), "{out}");
         assert!(out.contains("\"amount\""), "{out}");
     }
 
+    /// A generic payload is legal: the encoding carries no type name. Each impl bounds the
+    /// parameter by the trait it implements.
     #[test]
-    fn a_generic_payload_is_rejected_because_its_fields_are_a_wire_identity() {
-        let out = payload_impl(syn::parse_quote! { pub struct Generic<T> { pub a: T } })
-            .unwrap_err()
-            .to_compile_error()
+    fn a_generic_payload_bounds_its_parameters() {
+        let out = payload_impl(syn::parse_quote! { pub struct Pair<A, B> { pub a: A, pub b: B } })
+            .unwrap()
             .to_string();
-        assert!(out.contains("may not be generic"), "{out}");
+        assert!(out.contains("A : :: altcanton_contract :: ToValue"), "{out}");
+        assert!(out.contains("B : :: altcanton_contract :: FromValue"), "{out}");
     }
 
     #[test]
-    fn a_raw_field_identifier_unraws_to_its_plain_leaf_path() {
+    fn a_borrowing_payload_is_rejected() {
+        let out = payload_impl(syn::parse_quote! { pub struct Bad<'a> { pub a: &'a str } })
+            .unwrap_err()
+            .to_compile_error()
+            .to_string();
+        assert!(out.contains("may not borrow"), "{out}");
+    }
+
+    #[test]
+    fn a_raw_field_identifier_unraws_to_its_plain_name() {
         let out = payload_impl(syn::parse_quote! { pub struct Bad { pub r#type: i64 } })
             .unwrap()
             .to_string();
         assert!(out.contains("\"type\""), "{out}");
         assert!(!out.contains("\"r#type\""), "{out}");
+    }
+
+    #[test]
+    fn a_unit_only_enum_is_an_enum_and_any_other_a_variant() {
+        let e = payload_impl(syn::parse_quote! { enum Color { Red, Green } }).unwrap().to_string();
+        assert!(e.contains("Value :: Enum"), "{e}");
+        assert!(!e.contains("Value :: Variant"), "{e}");
+        let v = payload_impl(syn::parse_quote! { enum Shape { Dot, Circle(Int), Rect { w: Int, h: Int } } })
+            .unwrap().to_string();
+        assert!(v.contains("Value :: Variant"), "{v}");
+        assert!(!v.contains("Value :: Enum"), "{v}");
+        assert!(!v.contains("PayloadRecord"), "an enum is never a template: {v}");
+    }
+
+    #[test]
+    fn an_empty_enum_is_rejected() {
+        let out = payload_impl(syn::parse_quote! { enum Never {} })
+            .unwrap_err().to_compile_error().to_string();
+        assert!(out.contains("needs a variant"), "{out}");
     }
 }

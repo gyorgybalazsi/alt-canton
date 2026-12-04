@@ -25,17 +25,14 @@
 //! `form*` covers the two `compile_error!` arms that reject a malformed invocation, and the missing
 //! `module!` declaration that guard 1 made a requirement of invoking `guest!` at all.
 //!
-//! `payload*` covers the bans `#[derive(Payload)]` and the three sealed payload traits
-//! enforce: an unnamed (tuple-struct) field, a generic struct — its field names and types are a
-//! wire identity, so a type parameter has no wire meaning — a non-ASCII field identifier — which
-//! would otherwise render identically to a different one and go unnoticed — a scalar the
-//! boundary has no representation for (`f64`, `u64`), a type alias hiding one of those — proving
-//! the bound resolves the alias rather than reading the name written in the struct — a
-//! dynamic-key map, the nesting shapes `PayloadInner`/`PayloadScalar` are missing on purpose
-//! (`Option<Option<_>>`, `Vec<Option<_>>`, `Vec<Vec<_>>`), a derived struct nested as another
-//! payload's field, and a downstream crate hand-implementing `PayloadField` for a type the
-//! derive never touched. The last proves the traits are sealed against an outside `impl`, not
-//! merely undocumented.
+//! `payload*` covers the bans `#[derive(Payload)]` and the `ToValue` bound enforce: an unnamed
+//! (tuple-struct) field, a non-ASCII field identifier — which would otherwise render identically
+//! to a different one and go unnoticed — a type the value has no kind for (`f64`, `u64`), `i64`
+//! where a ledger integer is `Int`, a type alias hiding one of those — proving the bound resolves
+//! the alias rather than reading the name written in the struct — a hash map, whose order
+//! depends on a seed, and an enum offered as a template, which must be a record. Nesting, generic
+//! payload types and enums as fields are legal since the nested payload values design (N5), so
+//! the cases that pinned flatness became round trips in `derive_roundtrip.rs`.
 //!
 //! Each case's expected output lives beside it in `tests/ui/<case>.stderr`. Regenerate with
 //! `TRYBUILD=overwrite cargo test -p altcanton-contract --test compile_fail`, then read the diff:

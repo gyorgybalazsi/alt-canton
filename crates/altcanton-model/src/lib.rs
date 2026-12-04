@@ -3,6 +3,7 @@ pub mod transaction;
 pub mod canon;
 pub mod fieldmap;
 pub mod value;
+pub mod arena;
 pub mod nonempty;
 pub mod topology;
 pub mod domain;

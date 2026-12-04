@@ -28,6 +28,8 @@ pub mod prelude {
 /// The paths `guest!` and `#[derive(Payload)]` expand to. Not for authors.
 #[doc(hidden)]
 pub mod __private {
+    pub use alloc::boxed::Box;
+    pub use alloc::collections::BTreeMap;
     pub use alloc::format;
     pub use alloc::string::{String, ToString};
     pub use alloc::vec::Vec;
@@ -45,11 +47,16 @@ pub use int::Int;
 pub mod time;
 pub use time::Duration;
 
+pub mod numeric;
+
 pub mod payload;
 pub use payload::{
-    ChoiceResult, ContractId, Leaf, PartyId, Payload, PayloadField, PayloadInner,
-    PayloadScalar, Scalar, ScalarLeaf, Timestamp, ToPayload, RESULT_LEAF,
+    ContractId, Date, FromValue, MapKey, Numeric, PartyId, Payload, PayloadRecord, Timestamp,
+    ToValue, Value,
 };
+
+#[doc(hidden)]
+pub mod arena;
 
 /// Declares this package's module name, once per crate.
 ///
@@ -88,7 +95,8 @@ pub type Party = PartyId;
 pub trait Ledger {
     fn create(&self, args: &Payload) -> String;
     fn fetch(&self, cid: &str) -> Result<Payload, String>;
-    fn exercise(&self, cid: &str, choice: &str, arg: &Payload) -> Result<Vec<Leaf>, String>;
+    /// Exercises `choice` on `cid` and answers the choice's result, one value.
+    fn exercise(&self, cid: &str, choice: &str, arg: &Payload) -> Result<Value, String>;
     fn log(&self, msg: &str);
     /// The transaction's ledger time (the ledger time design, L6): the time its submitter chose
     /// before running it, the same at every confirmer. Daml's `getTime`. Fails in a party-set or
@@ -112,7 +120,7 @@ pub trait Ledger {
     }
 }
 
-pub trait Template: ToPayload {
+pub trait Template: PayloadRecord {
     /// The package that defines this template.
     const MODULE: &'static str;
     /// Its name inside that package. `Choice` also declares a `NAME`, so a type
@@ -131,11 +139,11 @@ pub trait Template: ToPayload {
     fn agreement(&self) -> Option<String> { None }
 }
 
-pub trait Choice: ToPayload {
+pub trait Choice: PayloadRecord {
     type Tpl: Template;
-    /// What the choice body returns. `()` emits no leaf; any payload field emits one
-    /// named `result`; a derived struct emits its own. Nothing crosses as bytes.
-    type Result: ChoiceResult;
+    /// What the choice body returns: any payload type, which crosses as one value. `()` is
+    /// the unit value.
+    type Result: ToValue + FromValue;
     const NAME: &'static str;
     const CONSUMING: bool;
     fn controllers(&self, tpl: &Self::Tpl) -> Vec<Party>;
@@ -143,19 +151,19 @@ pub trait Choice: ToPayload {
     fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl) -> Result<Self::Result, String>;
 }
 
-/// A template's payload: its leaves, named by its own code ref.
+/// A template's payload: its fields, named by its own code ref.
 pub fn payload_of<T: Template>(tpl: &T) -> Payload {
-    Payload { module: T::MODULE.into(), name: T::NAME.into(), choice: None, leaves: tpl.leaves() }
+    Payload { module: T::MODULE.into(), name: T::NAME.into(), choice: None, fields: tpl.to_fields() }
 }
 
-/// A choice argument's payload: its leaves, named by its **template's** code ref and its
+/// A choice argument's payload: its fields, named by its **template's** code ref and its
 /// own choice name. That pairing is what issue #40 says is missing, and the host checks it.
 pub fn choice_payload<C: Choice>(arg: &C) -> Payload {
     Payload {
         module: <C::Tpl as Template>::MODULE.into(),
         name: <C::Tpl as Template>::NAME.into(),
         choice: Some(<C as Choice>::NAME.into()),
-        leaves: arg.leaves(),
+        fields: arg.to_fields(),
     }
 }
 
@@ -168,10 +176,10 @@ pub fn party_strings(parties: Vec<Party>) -> Vec<String> {
 pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String { l.create(&payload_of(tpl)) }
 /// Reads a contract and decodes it as `T`.
 ///
-/// **The identity check here has two real sources**, unlike the one `ToPayload::from_leaves`
-/// deliberately omits. The caller names `T`; the host answers with the contract it resolved
-/// for `cid`, which names itself. `from_leaves` has only the payload it was handed, so a
-/// check there could compare a value with itself; this one cannot.
+/// **The identity check here has two real sources**, unlike the one
+/// `PayloadRecord::from_fields` deliberately omits. The caller names `T`; the host answers with
+/// the contract it resolved for `cid`, which names itself. `from_fields` has only the fields it
+/// was handed, so a check there could compare a value with itself; this one cannot.
 ///
 /// Without it a fetch across templates succeeds whenever the field names happen to line up.
 /// Measured on this repo's own contracts: `fetch::<Iou>` against a `token#Token` returned an
@@ -184,22 +192,19 @@ pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String> {
             p.module, p.name, T::MODULE, T::NAME,
         ));
     }
-    // Qualified on purpose. `#[derive(Payload)]` implements `ToPayload` *and*
-    // `ChoiceResult`, and both declare `from_leaves`, so a bare `T::from_leaves`
-    // is an E0034 ambiguity on every derived type. The same holds at each call below.
-    <T as ToPayload>::from_leaves(&p)
+    T::from_fields(p.fields)
 }
 pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<C::Result, String> {
-    let leaves = l.exercise(cid, <C as Choice>::NAME, &choice_payload(arg))?;
-    <C::Result as ChoiceResult>::from_leaves(&leaves)
+    let v = l.exercise(cid, <C as Choice>::NAME, &choice_payload(arg))?;
+    <C::Result as FromValue>::from_value(v)
 }
 
 /// The parts a client's `Command::Create` is built from, taken from the template type and
 /// handed to a constructor the caller supplies.
 ///
 /// ```ignore
-/// let cmd = altcanton_contract::create_args(&Token { .. }, |module, name, leaves| {
-///     Command::Create { code_ref: CodeRef::new(module, name), args: leaves.into() }
+/// let cmd = altcanton_contract::create_args(&Token { .. }, |module, name, fields| {
+///     Command::Create { code_ref: CodeRef::new(module, name), args: FieldMap::from_guest(fields)? }
 /// });
 /// ```
 ///
@@ -212,31 +217,31 @@ pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<C::Resu
 /// and an argument set separately, so it cannot pair one template's ref with another's values.
 /// That is what closes issue #44.
 ///
-/// It cannot fail. `leaves()` is total, because the payload traits reject at compile time
+/// It cannot fail. `to_fields()` is total, because the payload traits reject at compile time
 /// whatever `serde_json` used to reject at run time.
 pub fn create_args<T: Template, R>(
-    tpl: &T, make: impl FnOnce(&'static str, &'static str, Vec<Leaf>) -> R,
+    tpl: &T, make: impl FnOnce(&'static str, &'static str, BTreeMap<String, Value>) -> R,
 ) -> R {
-    make(T::MODULE, T::NAME, tpl.leaves())
+    make(T::MODULE, T::NAME, tpl.to_fields())
 }
 
 /// The same, for a choice. It passes the **template's** module and name beside the choice's
 /// own name, which is the pairing issue #40 says is missing.
 ///
 /// ```ignore
-/// let cmd = altcanton_contract::exercise_args(&Transfer { .. }, |module, name, choice, leaves| {
+/// let cmd = altcanton_contract::exercise_args(&Transfer { .. }, |module, name, choice, fields| {
 ///     Command::Exercise { target, code_ref: Some(CodeRef::new(module, name)),
-///                         choice: choice.into(), arg: leaves.into() }
+///                         choice: choice.into(), arg: FieldMap::from_guest(fields)? }
 /// });
 /// ```
 pub fn exercise_args<C: Choice, R>(
-    arg: &C, make: impl FnOnce(&'static str, &'static str, &'static str, Vec<Leaf>) -> R,
+    arg: &C, make: impl FnOnce(&'static str, &'static str, &'static str, BTreeMap<String, Value>) -> R,
 ) -> R {
     make(
         <C::Tpl as Template>::MODULE,
         <C::Tpl as Template>::NAME,
         <C as Choice>::NAME,
-        arg.leaves(),
+        arg.to_fields(),
     )
 }
 
@@ -259,69 +264,69 @@ pub fn archive<T: Template>(l: &dyn Ledger, cid: &str) -> Result<(), String> {
 /// The parts of a client's `Command::Exercise` of `T`'s implicit [`ARCHIVE`] choice, as
 /// [`exercise_args`] gives them for a declared choice.
 pub fn archive_args<T: Template, R>(
-    make: impl FnOnce(&'static str, &'static str, &'static str, Vec<Leaf>) -> R,
+    make: impl FnOnce(&'static str, &'static str, &'static str, BTreeMap<String, Value>) -> R,
 ) -> R {
-    make(T::MODULE, T::NAME, ARCHIVE, Vec::new())
+    make(T::MODULE, T::NAME, ARCHIVE, BTreeMap::new())
 }
 
 fn archive_payload<T: Template>() -> Payload {
-    Payload { module: T::MODULE.into(), name: T::NAME.into(), choice: Some(ARCHIVE.into()), leaves: Vec::new() }
+    Payload { module: T::MODULE.into(), name: T::NAME.into(), choice: Some(ARCHIVE.into()), fields: BTreeMap::new() }
 }
 
-/// `Archive` takes no argument, so a leaf is refused as an unknown field would be.
+/// `Archive` takes no argument, so a field is refused as an unknown field would be.
 fn no_archive_argument(a: &Payload) -> Result<(), String> {
-    match a.leaves.first() {
+    match a.fields.keys().next() {
         None => Ok(()),
-        Some(l) => Err(format!("Archive takes no argument, but got the field {}", l.path)),
+        Some(k) => Err(format!("Archive takes no argument, but got the field {k}")),
     }
 }
 
 // The contract argument decodes first in all three, as `run_choice` and its siblings do.
-pub fn archive_controllers<T: Template>(ca: &Payload, a: &Payload) -> Result<Vec<Party>, String> {
-    let tpl = <T as ToPayload>::from_leaves(ca)?;
-    no_archive_argument(a)?;
+pub fn archive_controllers<T: Template>(ca: Payload, a: Payload) -> Result<Vec<Party>, String> {
+    let tpl = T::from_fields(ca.fields)?;
+    no_archive_argument(&a)?;
     Ok(tpl.signatories())
 }
-pub fn archive_choice_observers<T: Template>(ca: &Payload, a: &Payload) -> Result<Vec<Party>, String> {
-    <T as ToPayload>::from_leaves(ca)?;
-    no_archive_argument(a)?;
+pub fn archive_choice_observers<T: Template>(ca: Payload, a: Payload) -> Result<Vec<Party>, String> {
+    T::from_fields(ca.fields)?;
+    no_archive_argument(&a)?;
     Ok(Vec::new())
 }
-pub fn run_archive<T: Template>(ca: &Payload, a: &Payload) -> Result<Vec<Leaf>, String> {
-    <T as ToPayload>::from_leaves(ca)?;
-    no_archive_argument(a)?;
-    Ok(Vec::new())
+pub fn run_archive<T: Template>(ca: Payload, a: Payload) -> Result<Value, String> {
+    T::from_fields(ca.fields)?;
+    no_archive_argument(&a)?;
+    Ok(Value::Unit)
 }
 
 // These propagate a decode failure rather than answering emptily. An undecodable
 // argument used to reach the host as an empty party set, which the host reported as
 // an author who computed no parties.
-pub fn tpl_signatories<T: Template>(ca: &Payload) -> Result<Vec<Party>, String> {
-    Ok(<T as ToPayload>::from_leaves(ca)?.signatories())
+pub fn tpl_signatories<T: Template>(ca: Payload) -> Result<Vec<Party>, String> {
+    Ok(T::from_fields(ca.fields)?.signatories())
 }
-pub fn tpl_observers<T: Template>(ca: &Payload) -> Result<Vec<Party>, String> {
-    Ok(<T as ToPayload>::from_leaves(ca)?.observers())
+pub fn tpl_observers<T: Template>(ca: Payload) -> Result<Vec<Party>, String> {
+    Ok(T::from_fields(ca.fields)?.observers())
 }
-pub fn tpl_precond<T: Template>(ca: &Payload) -> Result<(), String> {
-    <T as ToPayload>::from_leaves(ca)?.precond()
+pub fn tpl_precond<T: Template>(ca: Payload) -> Result<(), String> {
+    T::from_fields(ca.fields)?.precond()
 }
-pub fn tpl_agreement<T: Template>(ca: &Payload) -> Result<Option<String>, String> {
-    Ok(<T as ToPayload>::from_leaves(ca)?.agreement())
+pub fn tpl_agreement<T: Template>(ca: Payload) -> Result<Option<String>, String> {
+    Ok(T::from_fields(ca.fields)?.agreement())
 }
 // The contract argument decodes first in all three, matching `run_choice` below. When
 // both arguments are malformed, every export then reports the same one.
-pub fn choice_controllers<C: Choice>(ca: &Payload, a: &Payload) -> Result<Vec<Party>, String> {
-    let tpl = <C::Tpl as ToPayload>::from_leaves(ca)?;
-    Ok(<C as ToPayload>::from_leaves(a)?.controllers(&tpl))
+pub fn choice_controllers<C: Choice>(ca: Payload, a: Payload) -> Result<Vec<Party>, String> {
+    let tpl = <C::Tpl as PayloadRecord>::from_fields(ca.fields)?;
+    Ok(<C as PayloadRecord>::from_fields(a.fields)?.controllers(&tpl))
 }
-pub fn choice_observers_of<C: Choice>(ca: &Payload, a: &Payload) -> Result<Vec<Party>, String> {
-    let tpl = <C::Tpl as ToPayload>::from_leaves(ca)?;
-    Ok(<C as ToPayload>::from_leaves(a)?.choice_observers(&tpl))
+pub fn choice_observers_of<C: Choice>(ca: Payload, a: Payload) -> Result<Vec<Party>, String> {
+    let tpl = <C::Tpl as PayloadRecord>::from_fields(ca.fields)?;
+    Ok(<C as PayloadRecord>::from_fields(a.fields)?.choice_observers(&tpl))
 }
 pub fn choice_consuming<C: Choice>() -> bool { C::CONSUMING }
-pub fn run_choice<C: Choice>(l: &dyn Ledger, ca: &Payload, a: &Payload) -> Result<Vec<Leaf>, String> {
-    let tpl = <C::Tpl as ToPayload>::from_leaves(ca)?;
-    Ok(<C as ToPayload>::from_leaves(a)?.exercise(l, tpl)?.to_leaves())
+pub fn run_choice<C: Choice>(l: &dyn Ledger, ca: Payload, a: Payload) -> Result<Value, String> {
+    let tpl = <C::Tpl as PayloadRecord>::from_fields(ca.fields)?;
+    Ok(<C as PayloadRecord>::from_fields(a.fields)?.exercise(l, tpl)?.to_value())
 }
 
 #[cfg(test)]
@@ -333,7 +338,7 @@ mod tests {
 
     // Hand-written `Template`/`Choice` impls on purpose. A hand-written impl stays legal, and
     // this is the example that proves it: a crate carries one derived module name, and
-    // `guest.rs`'s test module already claims "demo". Only `ToPayload` is derived.
+    // `guest.rs`'s test module already claims "demo". Only the payload conversion is derived.
     #[derive(Payload)] struct Sample { owner: PartyId, count: Int }
     impl Template for Sample {
         const MODULE: &'static str = "sample";
@@ -351,7 +356,7 @@ mod tests {
         }
     }
 
-    // Carries a field, unlike `Bump`, so `exercise_args`' leaf half has something to pin.
+    // Carries a field, unlike `Bump`, so `exercise_args`' field half has something to pin.
     #[derive(Payload)] struct Rename { to: PartyId }
     impl Choice for Rename {
         type Tpl = Sample; type Result = ContractId;
@@ -388,9 +393,9 @@ mod tests {
             format!("local:{}", c.len() - 1)
         }
         fn fetch(&self, _cid: &str) -> Result<Payload, String> { Err("no fetch".into()) }
-        fn exercise(&self, cid: &str, ch: &str, a: &Payload) -> Result<Vec<Leaf>, String> {
+        fn exercise(&self, cid: &str, ch: &str, a: &Payload) -> Result<Value, String> {
             self.exercised.borrow_mut().push((cid.into(), ch.into(), a.clone()));
-            Ok(Vec::new())
+            Ok(Value::Unit)
         }
         fn log(&self, _msg: &str) {}
         fn time(&self) -> Timestamp { Timestamp::from_micros(1_700_000_000_000_000) }
@@ -412,7 +417,7 @@ mod tests {
         let (cid, ch, a) = &ex[0];
         assert_eq!((cid.as_str(), ch.as_str()), ("c7", ARCHIVE));
         assert_eq!((&a.module[..], &a.name[..], a.choice.as_deref()), ("sample", "Sample", Some(ARCHIVE)));
-        assert!(a.leaves.is_empty());
+        assert!(a.fields.is_empty());
     }
 
     #[test]
@@ -421,12 +426,13 @@ mod tests {
         let ca = sample("alice", 4);
         let a = choice_payload(&Bump);
         assert!(choice_consuming::<Bump>());
-        assert_eq!(choice_controllers::<Bump>(&ca, &a), Ok(vec![party("alice")]));
-        let out = run_choice::<Bump>(&l, &ca, &a).unwrap();
-        assert_eq!(out, vec![Leaf { path: RESULT_LEAF.into(), val: Scalar::Text("local:0".into()) }]);
+        assert_eq!(choice_controllers::<Bump>(ca.clone(), a.clone()), Ok(vec![party("alice")]));
+        let out = run_choice::<Bump>(&l, ca, a).unwrap();
+        // A result is one value, of the result type's own kind.
+        assert_eq!(out, Value::ContractId("local:0".into()));
         let created = l.created.borrow();
         assert_eq!((&created[0].module[..], &created[0].name[..]), ("sample", "Sample"));
-        assert_eq!(created[0].get("count"), Some(&Scalar::Num(5)));
+        assert_eq!(created[0].get("count"), Some(&Value::Int64(5)));
     }
 
     /// A template payload names itself and no choice; a choice payload names its
@@ -445,24 +451,22 @@ mod tests {
     // The caller passes the constructor and never orders the parts itself. That is what closes
     // the swap hazard: this crate cannot build a `CodeRef`, but it can call one.
     #[test]
-    fn create_args_hands_the_module_the_name_and_the_leaves_to_the_constructor_in_order() {
-        let (module, name, leaves) =
+    fn create_args_hands_the_module_the_name_and_the_fields_to_the_constructor_in_order() {
+        let (module, name, fields) =
             create_args(&Sample { owner: party("alice"), count: Int::new(4) }, |m, n, l| (m, n, l));
         assert_eq!((module, name), ("sample", "Sample"));
-        // Declaration order, not sorted. The host sorts into a `BTreeMap` at the
-        // boundary, so leaf order on the wire carries no meaning.
-        assert_eq!(leaves, vec![
-            Leaf { path: "owner".into(), val: Scalar::Text("alice".into()) },
-            Leaf { path: "count".into(), val: Scalar::Num(4) },
-        ]);
+        assert_eq!(fields, BTreeMap::from([
+            ("owner".to_string(), Value::Party("alice".into())),
+            ("count".to_string(), Value::Int64(4)),
+        ]));
     }
 
     #[test]
     fn exercise_args_passes_the_templates_key_beside_the_choices_own_name() {
-        let (module, name, choice, leaves) =
+        let (module, name, choice, fields) =
             exercise_args(&Rename { to: party("bob") }, |m, n, c, l| (m, n, c, l));
         assert_eq!((module, name, choice), ("sample", "Sample", "Rename"));
-        assert_eq!(leaves, vec![Leaf { path: "to".into(), val: Scalar::Text("bob".into()) }]);
+        assert_eq!(fields, BTreeMap::from([("to".to_string(), Value::Party("bob".into()))]));
     }
 
     // `Dual` implements `Template` and `Choice` with different `NAME`s, so this pins that each
@@ -476,24 +480,24 @@ mod tests {
         assert_eq!((tm, tn, choice), ("sample", "Sample", "DualChoice"));
     }
 
-    // `Bump` carries no field, so it cannot pin the leaf half at all: discarding the argument
+    // `Bump` carries no field, so it cannot pin the field half at all: discarding the argument
     // and answering an empty list left this crate's suite green. `Rename` exists to close that.
     #[test]
-    fn exercise_args_answers_no_leaf_for_a_fieldless_choice() {
-        let (_, _, choice, leaves) = exercise_args(&Bump, |m, n, c, l| (m, n, c, l));
+    fn exercise_args_answers_no_field_for_a_fieldless_choice() {
+        let (_, _, choice, fields) = exercise_args(&Bump, |m, n, c, l| (m, n, c, l));
         assert_eq!(choice, "Bump");
-        assert!(leaves.is_empty());
+        assert!(fields.is_empty());
     }
 
-    // A missing leaf is the decode failure the four dispatch helpers propagate. Answering
+    // A missing field is the decode failure the four dispatch helpers propagate. Answering
     // emptily instead would reach the host as an author who computed no parties.
     #[test]
     fn a_dispatch_helper_returns_the_decode_error_rather_than_an_empty_party_set() {
         let missing = Payload {
             module: "sample".into(), name: "Sample".into(), choice: None,
-            leaves: vec![Leaf { path: "count".into(), val: Scalar::Num(1) }],
+            fields: BTreeMap::from([("count".to_string(), Value::Int64(1))]),
         };
-        let err = tpl_signatories::<Sample>(&missing).unwrap_err();
+        let err = tpl_signatories::<Sample>(missing).unwrap_err();
         assert!(err.contains("owner"), "got: {err}");
     }
 

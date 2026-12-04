@@ -5,7 +5,7 @@ use crate::reader::{ContractReader, InMemoryContracts, Layered, ReadError};
 use crate::wire::{check_agreement, parse_ref, payload_to_wit, to_wit, Claim};
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::fieldmap::FieldMap;
-use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId};
+use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, Value};
 use altcanton_validation::view::InputContract;
 use anyhow::anyhow;
 use std::collections::BTreeMap;
@@ -196,12 +196,11 @@ impl InterpCtx {
 #[derive(Clone, Copy, Debug)]
 pub enum PartyExport { Signatories, Observers, Controllers, ChoiceObservers }
 
-/// A host payload for an export call. Fallible only on a host bug: a nested list has
-/// no WIT shape, so `ExErr::Trap` is right and `Reject` would blame the author.
+/// A host payload for an export call. Every value has a WIT form, so this cannot fail.
 fn out(code_ref: &CodeRef, choice: Option<&str>, fm: &FieldMap)
     -> Result<crate::host::ledger::Payload, ExErr>
 {
-    payload_to_wit(code_ref, choice, fm).map_err(|e| ExErr::Trap(anyhow!(e)))
+    Ok(payload_to_wit(code_ref, choice, fm))
 }
 
 pub async fn party_list_export(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, which: PartyExport,
@@ -391,7 +390,7 @@ pub fn fetch_actors(authorizers: &[PartyId], signatories: &[PartyId], observers:
 /// payload naming both the template and the choice. The host resolves the target
 /// independently, so the comparison has two real sources. That is what closes #40.
 pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, claim: &Claim, choice: &str, arg: FieldMap)
-    -> Result<FieldMap, ExErr>
+    -> Result<Value, ExErr>
 {
     let d = ctx.depth.load(Ordering::Relaxed);
     if d >= MAX_DEPTH { return Err(ExErr::Trap(anyhow!("max exercise depth {MAX_DEPTH} exceeded"))); }
@@ -399,7 +398,7 @@ pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, c
     ctx.depth.store(d + 1, Ordering::Relaxed);
     // Boxed: a nested exercise reaches this function again through the guest's `exercise` import,
     // so its future would otherwise contain itself.
-    let out: Result<FieldMap, ExErr> = Box::pin(async {
+    let out: Result<Value, ExErr> = Box::pin(async {
         let r = resolve(ctx, cid).await?;
         let code_ref = r.code_ref.clone();
         // Before any wasm call, so a wrong-target command never reaches contract code.
@@ -438,7 +437,7 @@ pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, c
 }
 
 async fn run_choice_body(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, contract_arg: &FieldMap,
-    choice: &str, choice_arg: &FieldMap, authorizers: Vec<PartyId>) -> Result<FieldMap, ExErr> {
+    choice: &str, choice_arg: &FieldMap, authorizers: Vec<PartyId>) -> Result<Value, ExErr> {
     let comp = component(ctx, package, code_ref)?;
     let ca = out(code_ref, None, contract_arg)?;
     let a = out(code_ref, Some(choice), choice_arg)?;
@@ -447,9 +446,8 @@ async fn run_choice_body(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRe
     let r = b.call_exercise_choice(&mut store, &to_wit(code_ref), &ca, choice, &a).await;
     match metered(&store, r)? {
         // A result comes from the same untrusted guest a payload does, so it gets the
-        // same checks: no duplicate or reserved name, and `value::validate`. The reserved-name rule reaches a result that
-        // never becomes a node property, which the uniform rule accepts on purpose.
-        Ok(leaves) => crate::wire::fieldmap_from_leaves(leaves)
+        // same checks: the arena's shape, and `value::validate`'s rules for one value.
+        Ok(v) => crate::wire::value_from_wit(v)
             .map_err(|e| ExErr::Reject(format!("Exercise on {code_ref} returned a bad result: {e}"))),
         Err(msg) => Err(ExErr::Reject(format!("Exercise on {code_ref} failed: {msg}"))),
     }
@@ -463,7 +461,7 @@ async fn run_choice_body(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRe
 /// `authorizers` is the root context: the submitters for a transaction, and a view
 /// core's recorded required authorizers for a core (design A1).
 async fn run_one(ctx: &InterpCtx, authorizers: &[PartyId], cmd: &Command) -> Result<(), ExErr> {
-    // A command's arguments never become leaves, so they miss the leaf path's
+    // A command's arguments never cross as a guest's arena, so they miss that path's
     // rules entirely. Without this a client submitting a field named `offset`
     // or `_lock` builds a transaction that only fails at commit, which is the
     // store error those rules exist to prevent.

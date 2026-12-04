@@ -116,8 +116,8 @@ async fn start_node_ranked(uri: &StoreConfig, map_a: Topology, map_b: Topology, 
     (reader, client)
 }
 
-fn entry(key: &str, v: tx::value::V) -> tx::FieldEntry {
-    tx::FieldEntry { key: key.into(), value: Some(tx::Value { v: Some(v) }) }
+fn entry(key: &str, v: altcanton_model::Value) -> tx::FieldEntry {
+    tx::FieldEntry { key: key.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) }
 }
 
 fn create(module: &str, name: &str, fields: Vec<tx::FieldEntry>) -> Command {
@@ -161,7 +161,7 @@ async fn a_contract_created_on_one_domain_is_exercised_on_the_other() {
     let (store, mut client) = start_node(&uri, "alice=alice-node", "alice=alice-node").await;
 
     let r = submit(&mut client, Some("a"), 1, create("counter", "Counter", vec![
-        entry("owner", tx::value::V::Str("alice".into())), entry("count", tx::value::V::Int(0))])).await;
+        entry("owner", altcanton_model::Value::Party("alice".into())), entry("count", altcanton_model::Value::Int64(0))])).await;
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let cid = only_contract(&store).await;
 
@@ -199,9 +199,9 @@ async fn an_observer_with_no_participant_on_the_target_makes_the_signatory_absta
         "alice=alice-node,bob=bob-node", "alice=alice-node").await;
 
     let r = submit(&mut client, Some("a"), 1, create("disclosure", "Shared", vec![
-        entry("owner", tx::value::V::Str("alice".into())),
-        entry("watcher", tx::value::V::Str("bob".into())),
-        entry("amount", tx::value::V::Int(5))])).await;
+        entry("owner", altcanton_model::Value::Party("alice".into())),
+        entry("watcher", altcanton_model::Value::Party("bob".into())),
+        entry("amount", altcanton_model::Value::Int64(5))])).await;
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let cid = only_contract(&store).await;
 
@@ -251,12 +251,12 @@ async fn an_external_party_reassigns_through_its_wallet() {
     // alice orders first on each domain, so carol is hosted on both.
     for (d, seed) in [("a", 10), ("b", 11)] {
         let r = submit(&mut client, Some(d), seed, create("counter", "Counter", vec![
-            entry("owner", tx::value::V::Str("alice".into())), entry("count", tx::value::V::Int(0))])).await;
+            entry("owner", altcanton_model::Value::Party("alice".into())), entry("count", altcanton_model::Value::Int64(0))])).await;
         assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     }
     let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(), domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
-        commands: vec![create("counter", "Counter", vec![entry("owner", tx::value::V::Str(carol().0)),
-            entry("count", tx::value::V::Int(0))])] };
+        commands: vec![create("counter", "Counter", vec![entry("owner", altcanton_model::Value::Party(carol().0)),
+            entry("count", altcanton_model::Value::Int64(0))])] };
     let (reviewed, r) = wallet::submit(&mut client, request, &carol(), &carol_key()).await.unwrap();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let altcanton_validation::CoreKind::Create(created) = &reviewed.views[0].core[0].kind else {
@@ -312,9 +312,9 @@ async fn a_signatory_with_too_few_hosts_on_both_domains_is_refused_before_submis
     let (store, mut client) = start_node_with(&uri, keyed(a), keyed(b)).await;
 
     let r = submit(&mut client, Some("a"), 1, create("disclosure", "Shared", vec![
-        entry("owner", tx::value::V::Str("alice".into())),
-        entry("watcher", tx::value::V::Str("bob".into())),
-        entry("amount", tx::value::V::Int(5))])).await;
+        entry("owner", altcanton_model::Value::Party("alice".into())),
+        entry("watcher", altcanton_model::Value::Party("bob".into())),
+        entry("amount", altcanton_model::Value::Int64(5))])).await;
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let cid = only_contract(&store).await;
 
@@ -334,7 +334,7 @@ async fn counter_on(store: &ParticipantStore, client: &mut SubmissionClient<Chan
     let before: std::collections::BTreeSet<String> =
         strings(&store.inner, "SELECT VALUE contract_id FROM created").await.into_iter().collect();
     let r = submit(client, Some(domain), seed, create("counter", "Counter", vec![
-        entry("owner", tx::value::V::Str("alice".into())), entry("count", tx::value::V::Int(0))])).await;
+        entry("owner", altcanton_model::Value::Party("alice".into())), entry("count", altcanton_model::Value::Int64(0))])).await;
     assert_eq!((Outcome::try_from(r.outcome).unwrap(), r.domain.as_str()), (Outcome::Applied, domain),
         "{}", r.reason);
     let after = strings(&store.inner, "SELECT VALUE contract_id FROM created").await;
@@ -346,7 +346,7 @@ async fn counter_on(store: &ParticipantStore, client: &mut SubmissionClient<Chan
 /// `IncrementOther` on `on`, which increments `other` in a nested exercise.
 fn increment_other(on: &altcanton_model::ContractId, other: &altcanton_model::ContractId) -> Command {
     Command { kind: Some(Kind::Exercise(ExerciseCommand { target: on.0.clone(), choice: "IncrementOther".into(),
-        argument: Some(Arguments { fields: vec![entry("other", tx::value::V::Str(other.0.clone()))] }),
+        argument: Some(Arguments { fields: vec![entry("other", altcanton_model::Value::ContractId(other.0.clone()))] }),
         code_ref: None })) }
 }
 
@@ -404,9 +404,9 @@ async fn a_failed_move_leaves_the_transaction_unordered() {
     let (store, mut client) = start_node(&uri,
         "alice=alice-node,bob=bob-node", "alice=alice-node,bob=bob-node-b").await;
     let r = submit(&mut client, Some("a"), 1, create("disclosure", "Shared", vec![
-        entry("owner", tx::value::V::Str("alice".into())),
-        entry("watcher", tx::value::V::Str("bob".into())),
-        entry("amount", tx::value::V::Int(5))])).await;
+        entry("owner", altcanton_model::Value::Party("alice".into())),
+        entry("watcher", altcanton_model::Value::Party("bob".into())),
+        entry("amount", altcanton_model::Value::Int64(5))])).await;
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let cid = only_contract(&store).await;
 
@@ -437,13 +437,13 @@ async fn an_external_submitters_input_is_not_moved_by_the_router() {
     let (store, mut client) = start_node_with(&uri, with_carol(), with_carol()).await;
     for (d, seed) in [("a", 10), ("b", 11)] {
         let r = submit(&mut client, Some(d), seed, create("counter", "Counter", vec![
-            entry("owner", tx::value::V::Str("alice".into())), entry("count", tx::value::V::Int(0))])).await;
+            entry("owner", altcanton_model::Value::Party("alice".into())), entry("count", altcanton_model::Value::Int64(0))])).await;
         assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     }
     let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
-        commands: vec![create("counter", "Counter", vec![entry("owner", tx::value::V::Str(carol().0)),
-            entry("count", tx::value::V::Int(0))])] };
+        commands: vec![create("counter", "Counter", vec![entry("owner", altcanton_model::Value::Party(carol().0)),
+            entry("count", altcanton_model::Value::Int64(0))])] };
     let (reviewed, r) = wallet::submit(&mut client, request, &carol(), &carol_key()).await.unwrap();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let altcanton_validation::CoreKind::Create(created) = &reviewed.views[0].core[0].kind else {

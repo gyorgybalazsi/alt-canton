@@ -64,13 +64,16 @@ impl Choice for Mute {
     fn exercise(self, _l: &dyn Ledger, _t: Ticker) -> Result<(), String> { Ok(()) }
 }
 
-/// Hands the host leaves `#[derive(Payload)]` cannot produce. The derive emits one
-/// leaf per field, named after the field, so it can make none of these four. The
-/// payload is therefore built by hand, which is the whole point of the probe.
+/// Hands the host value arenas `#[derive(Payload)]` and `guest!`'s bridge cannot produce. The
+/// bridge writes a well-formed arena from a `Value`, whose records are maps, so it can make none
+/// of these. The arena is therefore built by hand, as WIT nodes, which is the whole point of the
+/// probe.
 ///
 /// `Ledger::create` traps on a rejection rather than answering `Err`, so this guest
-/// cannot swallow the host's verdict. Each `which` selects one malformation, and
-/// `tests/hostile_payload.rs` asserts the message names the offending leaf.
+/// cannot swallow the host's verdict. Each `which` from 0 to 3 and from 10 to 13 selects one
+/// malformation, and `tests/hostile_payload.rs` asserts the message names it. Any other `which`,
+/// such as 4, builds a well-formed `Ticker` owned by alice, which
+/// `tests/authorization_as_it_goes.rs` uses.
 #[derive(Payload)]
 pub struct Malformed { pub which: Int }
 #[altcanton_contract::choice]
@@ -79,26 +82,43 @@ impl Choice for Malformed {
     type Result = ();
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, _t: Ticker) -> Result<(), String> {
-        // Each payload below is a valid `Ticker` apart from one leaf name. Without
-        // that single fault the create would succeed, so the host's rejection can
-        // only come from the name rule under test.
-        let num = |p: &str| ac::Leaf { path: p.into(), val: ac::Scalar::Num(1) };
-        let owner = ac::Leaf { path: "owner".into(), val: ac::Scalar::Text("alice".into()) };
-        let seq = ac::Leaf { path: "seq".into(), val: ac::Scalar::Num(0) };
-        let leaves = match self.which.get() {
-            // The same name twice. `seq` is present, so nothing else is missing.
-            0 => vec![owner.clone(), owner, seq],
-            1 => vec![owner, seq, num("")],             // no name at all
-            2 => vec![owner, seq, num("owner.inner")],  // a dot, so not flat
-            3 => vec![owner, seq, num("_lock")],        // a structural store property
-            // Well-formed, and the control for the four above. It shares every line of
-            // this hand-built path, so it is what says the host rejects one leaf name
-            // rather than rejecting whatever this guest sends.
-            _ => vec![owner, seq],
+    fn exercise(self, _l: &dyn Ledger, _t: Ticker) -> Result<(), String> {
+        use imports::Node as N;
+        // Each arena below is a valid `Ticker` (node 1 is its owner, node 2 its seq) apart
+        // from one fault. Without that fault the create would succeed, so the host's
+        // rejection can only come from the rule under test.
+        let fields = |extra: Vec<(&str, u32)>| {
+            let mut es: Vec<(String, u32)> = vec![("owner".into(), 1), ("seq".into(), 2)];
+            es.extend(extra.into_iter().map(|(k, c)| (String::from(k), c)));
+            N::Record(es)
         };
-        l.create(&Payload {
-            module: "probes".into(), name: "Ticker".into(), choice: None, leaves,
+        let base = |root: N| vec![root, N::Party("alice".into()), N::Int64(0)];
+        let mut nodes = match self.which.get() {
+            // The same name twice.
+            0 => { let mut n = base(fields(vec![("owner", 3)])); n.push(N::Party("bob".into())); n }
+            1 => { let mut n = base(fields(vec![("", 3)])); n.push(N::Int64(1)); n }            // no name at all
+            2 => { let mut n = base(fields(vec![("owner.inner", 3)])); n.push(N::Int64(1)); n } // not an identifier
+            3 => { let mut n = base(fields(vec![("_lock", 3)])); n.push(N::Int64(1)); n }       // a structural store property
+            10 => base(fields(vec![("me", 0)])),                                                 // a cycle through the root
+            11 => base(fields(vec![("again", 2)])),                                              // a node named twice
+            12 => {
+                // A chain of optionals whose unit sits at depth 102, past the limit of 100.
+                let mut n = base(fields(vec![("deep", 3)]));
+                for i in 3..104u32 { n.push(N::Optional(Some(i + 1))); }
+                n.push(N::Unit);
+                n
+            }
+            13 => { let mut n = base(fields(vec![])); n.push(N::Unit); n }                         // an orphan
+            // Well-formed, and the control for the faults above. It shares every line of
+            // this hand-built path, so it is what says the host rejects one fault rather
+            // than rejecting whatever this guest sends.
+            _ => base(fields(vec![])),
+        };
+        nodes.shrink_to_fit();
+        imports::create(&imports::Payload {
+            code: imports::CodeRef { module: "probes".into(), name: "Ticker".into() },
+            choice: None,
+            args: imports::Value { nodes },
         });
         Ok(())
     }
@@ -200,7 +220,7 @@ impl Choice for Swallow {
             l.fetch(&self.other.0).map(|_| ())
         } else {
             let arg = Payload { module: "counter".into(), name: "Counter".into(),
-                choice: Some("Increment".into()), leaves: Vec::new() };
+                choice: Some("Increment".into()), fields: BTreeMap::new() };
             l.exercise(&self.other.0, "Increment", &arg).map(|_| ())
         };
         Ok(())
@@ -215,13 +235,11 @@ impl Ledger for HostLedger {
         imports::create(&__altcanton_bridge::payload_out(args))
     }
     fn fetch(&self, cid: &str) -> Result<Payload, String> {
-        imports::fetch(cid).map(__altcanton_bridge::payload_in)
+        imports::fetch(cid).and_then(__altcanton_bridge::payload_in)
     }
-    fn exercise(&self, cid: &str, choice: &str, arg: &Payload)
-        -> Result<Vec<altcanton_contract::Leaf>, String>
-    {
+    fn exercise(&self, cid: &str, choice: &str, arg: &Payload) -> Result<altcanton_contract::Value, String> {
         imports::exercise(cid, choice, &__altcanton_bridge::payload_out(arg))
-            .map(__altcanton_bridge::leaves_in)
+            .and_then(__altcanton_bridge::value_in)
     }
     fn log(&self, msg: &str) { imports::log(msg) }
     fn time(&self) -> altcanton_contract::Timestamp {
@@ -233,35 +251,35 @@ impl Ledger for HostLedger {
 struct Component;
 impl Guest for Component {
     fn exercise_choice(code: bindings::CodeRef, ca: bindings::Payload, c: String, a: bindings::Payload)
-        -> Result<Vec<bindings::Leaf>, String>
+        -> Result<bindings::Value, String>
     {
-        let (ca, a) = (__altcanton_bridge::payload_in(ca), __altcanton_bridge::payload_in(a));
+        let (ca, a) = (__altcanton_bridge::payload_in(ca)?, __altcanton_bridge::payload_in(a)?);
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") =>
-                ac::run_choice::<Tick>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+                ac::run_choice::<Tick>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             ("probes", "Ticker", "Mute") =>
-                ac::run_choice::<Mute>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+                ac::run_choice::<Mute>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             ("probes", "Ticker", "Fanout") =>
-                ac::run_choice::<Fanout>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+                ac::run_choice::<Fanout>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             ("probes", "Ticker", "Burn") =>
-                ac::run_choice::<Burn>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+                ac::run_choice::<Burn>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             ("probes", "Ticker", "Dive") =>
-                ac::run_choice::<Dive>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+                ac::run_choice::<Dive>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             ("probes", "Ticker", "Stamp") =>
-                ac::run_choice::<Stamp>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+                ac::run_choice::<Stamp>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             ("probes", "Ticker", "Malformed") =>
-                ac::run_choice::<Malformed>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+                ac::run_choice::<Malformed>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             ("probes", "Ticker", "Swallow") =>
-                ac::run_choice::<Swallow>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+                ac::run_choice::<Swallow>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             _ => Err(format!("no choice {c}")),
         }
     }
     fn signatories(code: bindings::CodeRef, ca: bindings::Payload) -> Result<Vec<String>, String> {
-        let ca = __altcanton_bridge::payload_in(ca);
+        let ca = __altcanton_bridge::payload_in(ca)?;
         match (code.module.as_str(), code.name.as_str()) {
-            ("probes", "Ticker") => ac::tpl_signatories::<Ticker>(&ca).map(ac::party_strings),
-            ("probes", "Silent") => ac::tpl_signatories::<Silent>(&ca).map(ac::party_strings),
-            ("probes", "Burner") => ac::tpl_signatories::<Burner>(&ca).map(ac::party_strings),
+            ("probes", "Ticker") => ac::tpl_signatories::<Ticker>(ca).map(ac::party_strings),
+            ("probes", "Silent") => ac::tpl_signatories::<Silent>(ca).map(ac::party_strings),
+            ("probes", "Burner") => ac::tpl_signatories::<Burner>(ca).map(ac::party_strings),
             // Adversarial: bypass the trait and cause a ledger effect from a pure export. The host MUST trap this.
             // The module stays `probes`, because purity.rs reaches this arm as
             // `probes#Naughty` and the trap must fire before any registry lookup.
@@ -300,22 +318,22 @@ impl Guest for Component {
     fn controllers(code: bindings::CodeRef, ca: bindings::Payload, c: String, a: bindings::Payload)
         -> Result<Vec<String>, String>
     {
-        let (ca, a) = (__altcanton_bridge::payload_in(ca), __altcanton_bridge::payload_in(a));
+        let (ca, a) = (__altcanton_bridge::payload_in(ca)?, __altcanton_bridge::payload_in(a)?);
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") =>
-                ac::choice_controllers::<Tick>(&ca, &a).map(ac::party_strings),
+                ac::choice_controllers::<Tick>(ca, a).map(ac::party_strings),
             ("probes", "Ticker", "Fanout") =>
-                ac::choice_controllers::<Fanout>(&ca, &a).map(ac::party_strings),
+                ac::choice_controllers::<Fanout>(ca, a).map(ac::party_strings),
             ("probes", "Ticker", "Burn") =>
-                ac::choice_controllers::<Burn>(&ca, &a).map(ac::party_strings),
+                ac::choice_controllers::<Burn>(ca, a).map(ac::party_strings),
             ("probes", "Ticker", "Dive") =>
-                ac::choice_controllers::<Dive>(&ca, &a).map(ac::party_strings),
+                ac::choice_controllers::<Dive>(ca, a).map(ac::party_strings),
             ("probes", "Ticker", "Stamp") =>
-                ac::choice_controllers::<Stamp>(&ca, &a).map(ac::party_strings),
+                ac::choice_controllers::<Stamp>(ca, a).map(ac::party_strings),
             ("probes", "Ticker", "Malformed") =>
-                ac::choice_controllers::<Malformed>(&ca, &a).map(ac::party_strings),
+                ac::choice_controllers::<Malformed>(ca, a).map(ac::party_strings),
             ("probes", "Ticker", "Swallow") =>
-                ac::choice_controllers::<Swallow>(&ca, &a).map(ac::party_strings),
+                ac::choice_controllers::<Swallow>(ca, a).map(ac::party_strings),
             // `Ok(vec![])`, never `Err`. `Mute` must keep reaching the host as an
             // empty party set, because that is the fault this rig measures. An
             // error here would measure the new channel instead.
@@ -338,19 +356,19 @@ impl Guest for Component {
         }
     }
     fn precond(code: bindings::CodeRef, ca: bindings::Payload) -> Result<(), String> {
-        let ca = __altcanton_bridge::payload_in(ca);
+        let ca = __altcanton_bridge::payload_in(ca)?;
         match (code.module.as_str(), code.name.as_str()) {
-            ("probes", "Ticker") => ac::tpl_precond::<Ticker>(&ca),
-            ("probes", "Silent") => ac::tpl_precond::<Silent>(&ca),
-            ("probes", "Burner") => ac::tpl_precond::<Burner>(&ca),
+            ("probes", "Ticker") => ac::tpl_precond::<Ticker>(ca),
+            ("probes", "Silent") => ac::tpl_precond::<Silent>(ca),
+            ("probes", "Burner") => ac::tpl_precond::<Burner>(ca),
             _ => Ok(()),
         }
     }
     fn agreement(code: bindings::CodeRef, ca: bindings::Payload) -> Result<Option<String>, String> {
-        let ca = __altcanton_bridge::payload_in(ca);
+        let ca = __altcanton_bridge::payload_in(ca)?;
         match (code.module.as_str(), code.name.as_str()) {
-            ("probes", "Ticker") => ac::tpl_agreement::<Ticker>(&ca),
-            ("probes", "Silent") => ac::tpl_agreement::<Silent>(&ca),
+            ("probes", "Ticker") => ac::tpl_agreement::<Ticker>(ca),
+            ("probes", "Silent") => ac::tpl_agreement::<Silent>(ca),
             // Adversarial, like `signatories`' arm of the same name: a ledger effect from a
             // pure export. `do_create` calls `precond` first, which accepts this key, so a
             // create of `probes#Naughty` reaches this arm before `signatories`. The host must

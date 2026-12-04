@@ -38,42 +38,67 @@ pub fn canonical_bytes(fm: &FieldMap) -> Vec<u8> {
     out
 }
 
-/// The leaves a guest built, as the host's field map.
+/// The fields a guest type wrote, as the host's field map.
 ///
 /// **This is a client-side conversion, not the trust boundary.** A client holds both crates
-/// and calls `altcanton_contract::create_args`, which hands it `Vec<Leaf>`; a `Command` wants
-/// a `FieldMap`. The guest-to-host boundary is `altcanton_execution::wire`, which validates
-/// the leaf names a component sends. This does not, because a client's leaves came from its
-/// own derive.
+/// and calls `altcanton_contract::create_args`, which hands it the fields of
+/// `altcanton_contract::Value`s; a `Command` wants a `FieldMap`. The guest-to-host boundary is
+/// `altcanton_execution::wire`, which checks the arena a component sends. This checks only what
+/// a value of the host's kind must hold: a numeric's bounds, and a gen map's keys, which it
+/// sorts into canonical order. The command entry points run `validate` on the result.
 ///
 /// The edge runs this way round on purpose. `altcanton-contract` must never depend on
 /// `altcanton-model`, or every guest would compile `sha2` into wasm. Depending the other way
 /// costs the host a small crate and gives every client one conversion instead of a private
 /// copy each.
-impl From<Vec<altcanton_contract::Leaf>> for FieldMap {
-    fn from(leaves: Vec<altcanton_contract::Leaf>) -> Self {
-        FieldMap(leaves.into_iter().map(|l| (l.path, guest_scalar(l.val))).collect())
+impl FieldMap {
+    pub fn from_guest(
+        fields: BTreeMap<String, altcanton_contract::Value>,
+    ) -> Result<FieldMap, crate::value::ValueError> {
+        fields.into_iter()
+            .map(|(k, v)| Ok((k, Value::from_guest(v)?)))
+            .collect::<Result<_, _>>()
+            .map(FieldMap)
     }
 }
 
-fn guest_scalar(s: altcanton_contract::Scalar) -> Value {
-    use altcanton_contract::Scalar as G;
-    match s {
-        G::Boolean(b) => Value::Bool(b),
-        G::Num(n) => Value::Int64(n),
-        G::Text(t) => Value::Text(t),
-        G::Items(xs) => Value::List(xs.into_iter().map(guest_leaf_scalar).collect()),
-        G::Timestamp(t) => Value::Timestamp(t),
+impl TryFrom<BTreeMap<String, altcanton_contract::Value>> for FieldMap {
+    type Error = crate::value::ValueError;
+    fn try_from(fields: BTreeMap<String, altcanton_contract::Value>) -> Result<Self, Self::Error> {
+        FieldMap::from_guest(fields)
     }
 }
 
-fn guest_leaf_scalar(s: altcanton_contract::ScalarLeaf) -> Value {
-    use altcanton_contract::ScalarLeaf as G;
-    match s {
-        G::Boolean(b) => Value::Bool(b),
-        G::Num(n) => Value::Int64(n),
-        G::Text(t) => Value::Text(t),
-        G::Timestamp(t) => Value::Timestamp(t),
+impl Value {
+    /// A guest type's value as the host's, kind for kind. See [`FieldMap::from_guest`].
+    pub fn from_guest(v: altcanton_contract::Value) -> Result<Value, crate::value::ValueError> {
+        use altcanton_contract::Value as G;
+        let map = |m: BTreeMap<String, G>| -> Result<BTreeMap<String, Value>, crate::value::ValueError> {
+            m.into_iter().map(|(k, v)| Ok((k, Value::from_guest(v)?))).collect()
+        };
+        Ok(match v {
+            G::Unit => Value::Unit,
+            G::Bool(b) => Value::Bool(b),
+            G::Int64(x) => Value::Int64(x),
+            G::Numeric { mantissa, scale } => Value::Numeric(crate::value::Numeric::new(mantissa, scale)?),
+            G::Text(s) => Value::Text(s),
+            G::Timestamp(t) => Value::Timestamp(t),
+            G::Date(d) => Value::Date(d),
+            G::Party(s) => Value::Party(s),
+            G::ContractId(s) => Value::ContractId(s),
+            G::List(xs) => Value::List(xs.into_iter().map(Value::from_guest).collect::<Result<_, _>>()?),
+            G::Optional(x) => Value::Optional(match x {
+                None => None,
+                Some(x) => Some(Box::new(Value::from_guest(*x)?)),
+            }),
+            G::TextMap(m) => Value::TextMap(map(m)?),
+            G::Record(m) => Value::Record(map(m)?),
+            G::GenMap(es) => Value::gen_map(es.into_iter()
+                .map(|(k, v)| Ok((Value::from_guest(k)?, Value::from_guest(v)?)))
+                .collect::<Result<_, crate::value::ValueError>>()?)?,
+            G::Variant(c, x) => Value::Variant(c, Box::new(Value::from_guest(*x)?)),
+            G::Enum(c) => Value::Enum(c),
+        })
     }
 }
 
@@ -130,49 +155,58 @@ mod canon_tests {
 }
 
 #[cfg(test)]
-mod guest_leaves_tests {
+mod guest_value_tests {
     use super::*;
-    use altcanton_contract::{Leaf, Scalar as G, ScalarLeaf as GL};
+    use altcanton_contract::Value as G;
 
-    /// Every guest kind maps to its host twin, in one direction, arm by arm. The two
-    /// enums name their integer case differently — `Num` there, `Int` here — so a
-    /// swapped arm is a real hazard rather than a theoretical one.
+    /// Every guest kind maps to its host twin, arm by arm. A swapped arm, such as a party
+    /// landing as text, reddens here.
     #[test]
-    fn every_guest_scalar_kind_becomes_its_host_twin() {
-        let leaves = vec![
-            Leaf { path: "b".into(), val: G::Boolean(true) },
-            Leaf { path: "n".into(), val: G::Num(-7) },
-            Leaf { path: "t".into(), val: G::Text("x".into()) },
-            Leaf { path: "ts".into(), val: G::Timestamp(99) },
-            Leaf { path: "xs".into(), val: G::Items(vec![
-                GL::Boolean(false), GL::Num(1), GL::Text("y".into()), GL::Timestamp(2),
-            ]) },
-        ];
-        let fm: FieldMap = leaves.into();
+    fn every_guest_kind_becomes_its_host_twin() {
+        let fields = BTreeMap::from([
+            ("u".to_string(), G::Unit),
+            ("b".to_string(), G::Bool(true)),
+            ("n".to_string(), G::Int64(-7)),
+            ("d".to_string(), G::Numeric { mantissa: -5, scale: 2 }),
+            ("t".to_string(), G::Text("x".into())),
+            ("ts".to_string(), G::Timestamp(99)),
+            ("dt".to_string(), G::Date(3)),
+            ("p".to_string(), G::Party("alice".into())),
+            ("c".to_string(), G::ContractId("00ab".into())),
+            ("xs".to_string(), G::List(vec![G::List(vec![G::Int64(1)])])),
+            ("o".to_string(), G::Optional(Some(Box::new(G::Optional(None))))),
+            ("tm".to_string(), G::TextMap(BTreeMap::from([("k".to_string(), G::Unit)]))),
+            ("gm".to_string(), G::GenMap(vec![(G::Int64(2), G::Unit), (G::Int64(1), G::Unit)])),
+            ("r".to_string(), G::Record(BTreeMap::from([("a".to_string(), G::Enum("Red".into()))]))),
+            ("v".to_string(), G::Variant("K".into(), Box::new(G::Bool(false)))),
+        ]);
+        let fm = FieldMap::from_guest(fields).unwrap();
         assert_eq!(fm, FieldMap(BTreeMap::from([
+            ("u".to_string(), Value::Unit),
             ("b".to_string(), Value::Bool(true)),
             ("n".to_string(), Value::Int64(-7)),
+            ("d".to_string(), Value::Numeric(crate::value::Numeric::new(-5, 2).unwrap())),
             ("t".to_string(), Value::Text("x".into())),
             ("ts".to_string(), Value::Timestamp(99)),
-            ("xs".to_string(), Value::List(vec![
-                Value::Bool(false), Value::Int64(1), Value::Text("y".into()), Value::Timestamp(2),
-            ])),
+            ("dt".to_string(), Value::Date(3)),
+            ("p".to_string(), Value::Party("alice".into())),
+            ("c".to_string(), Value::ContractId("00ab".into())),
+            ("xs".to_string(), Value::List(vec![Value::List(vec![Value::Int64(1)])])),
+            ("o".to_string(), Value::Optional(Some(Box::new(Value::Optional(None))))),
+            ("tm".to_string(), Value::TextMap(BTreeMap::from([("k".to_string(), Value::Unit)]))),
+            // Sorted into canonical order on the way in.
+            ("gm".to_string(), Value::GenMap(vec![(Value::Int64(1), Value::Unit), (Value::Int64(2), Value::Unit)])),
+            ("r".to_string(), Value::Record(BTreeMap::from([("a".to_string(), Value::Enum("Red".into()))]))),
+            ("v".to_string(), Value::Variant("K".into(), Box::new(Value::Bool(false)))),
         ])));
+        fm.validate().unwrap();
     }
 
-    /// Leaves arrive in the guest's declaration order and land sorted, because the
-    /// field map is a `BTreeMap`. That is what makes `canonical_bytes` order-free.
     #[test]
-    fn leaf_order_does_not_reach_the_field_map() {
-        let a: FieldMap = vec![
-            Leaf { path: "z".into(), val: G::Num(1) },
-            Leaf { path: "a".into(), val: G::Num(2) },
-        ].into();
-        let b: FieldMap = vec![
-            Leaf { path: "a".into(), val: G::Num(2) },
-            Leaf { path: "z".into(), val: G::Num(1) },
-        ].into();
-        assert_eq!(a, b);
-        assert_eq!(canonical_bytes(&a), canonical_bytes(&b));
+    fn a_numeric_out_of_range_and_a_gen_map_key_twice_are_refused() {
+        let bad = BTreeMap::from([("d".to_string(), G::Numeric { mantissa: 1, scale: 38 })]);
+        assert!(FieldMap::from_guest(bad).is_err());
+        let twice = BTreeMap::from([("m".to_string(), G::GenMap(vec![(G::Unit, G::Unit), (G::Unit, G::Unit)]))]);
+        assert!(FieldMap::from_guest(twice).is_err());
     }
 }

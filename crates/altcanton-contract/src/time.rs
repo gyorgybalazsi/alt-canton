@@ -57,6 +57,42 @@ impl Timestamp {
     }
 }
 
+/// A calendar date: days since the Unix epoch, as Daml's `Date`. Its range is the dates whose
+/// midnight a store holds, so every `Date` is storable, as every [`Timestamp`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Date(i32);
+
+impl Date {
+    /// The earliest date whose midnight a SurrealDB datetime holds: [`Timestamp::MIN`]'s day.
+    /// `altcanton-model`'s tests pin both bounds against the store's own range.
+    pub const MIN: Date = Date(-96_465_292);
+    /// The latest date whose midnight a SurrealDB datetime holds.
+    pub const MAX: Date = Date(95_026_236);
+    /// 1970-01-01.
+    pub const EPOCH: Date = Date(0);
+
+    /// `days` since the epoch, or `None` outside [`Date::MIN`] to [`Date::MAX`].
+    pub const fn checked_from_days(days: i32) -> Option<Date> {
+        if days < Self::MIN.0 || days > Self::MAX.0 { None } else { Some(Date(days)) }
+    }
+    /// `days` since the epoch. Fails outside the range a store can hold.
+    pub fn from_days(days: i32) -> Date {
+        Self::checked_from_days(days).unwrap_or_else(|| panic!("Date out of range: {days} days"))
+    }
+    /// Days since the epoch.
+    pub const fn days(self) -> i32 { self.0 }
+    /// `n` days later, negative for earlier, or `None` outside the range.
+    pub fn checked_add_days(self, n: i32) -> Option<Date> {
+        self.0.checked_add(n).and_then(Self::checked_from_days)
+    }
+    /// `n` days later. Fails outside the range.
+    pub fn add_days(self, n: i32) -> Date {
+        self.checked_add_days(n).unwrap_or_else(|| panic!("Date out of range: {} plus {n} days", self.0))
+    }
+    /// Midnight UTC on this date.
+    pub fn midnight(self) -> Timestamp { Timestamp(self.0 as i64 * 86_400_000_000) }
+}
+
 impl Duration {
     pub const ZERO: Duration = Duration(0);
 

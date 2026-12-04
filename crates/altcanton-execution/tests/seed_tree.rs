@@ -7,7 +7,7 @@ use altcanton_model::{derive_contract_id, derive_node_seed, CodeRef, PartyId, Se
 use altcanton_model::fm;
 use std::sync::Arc;
 
-fn counter(count: i64) -> altcanton_model::FieldMap { fm!{"owner" => "alice", "count" => count} }
+fn counter(count: i64) -> altcanton_model::FieldMap { fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => count} }
 
 /// The two contracts `IncrementOther` needs: the one it is exercised on, and the
 /// one its body reaches.
@@ -33,7 +33,7 @@ fn interp() -> Interpreter {
 #[tokio::test]
 async fn a_nested_creates_id_walks_the_seed_tree() {
     let tx = interp()
-        .run_exercise_command(vec![PartyId("alice".into())], Seed::ZERO, "5#0", "IncrementOther", fm!{"other" => "6#0"}).await.unwrap();
+        .run_exercise_command(vec![PartyId("alice".into())], Seed::ZERO, "5#0", "IncrementOther", fm!{"other" => altcanton_model::Value::ContractId("6#0".into())}).await.unwrap();
 
     let outer = match &tx.roots[0] { Action::Exercise(e) => e, _ => panic!("expected outer exercise") };
     let inner = match &outer.consequences[0] { Action::Exercise(e) => e, _ => panic!("expected nested exercise") };
@@ -67,7 +67,7 @@ async fn every_id_re_derives_from_the_transaction_alone() {
         Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: counter(0) },
         Command::Create { code_ref: CodeRef::new("counter", "Counter"), args: counter(7) },
         Command::Exercise { target: "5#0".into(), code_ref: None,
-            choice: "IncrementOther".into(), arg: fm!{"other" => "6#0"} },
+            choice: "IncrementOther".into(), arg: fm!{"other" => altcanton_model::Value::ContractId("6#0".into())} },
     ]).await.unwrap();
 
     let mut seeds: Vec<Seed> = Vec::new();

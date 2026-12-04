@@ -365,11 +365,11 @@ fn create_counter(owner: &str, count: i64) -> altcanton_proto::participant::Comm
                 fields: vec![
                     tx::FieldEntry {
                         key: "owner".into(),
-                        value: Some(tx::Value { v: Some(tx::value::V::Str(owner.into())) }),
+                        value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Party(owner.into()))),
                     },
                     tx::FieldEntry {
                         key: "count".into(),
-                        value: Some(tx::Value { v: Some(tx::value::V::Int(count)) }),
+                        value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Int64(count))),
                     },
                 ],
             }),
@@ -771,11 +771,11 @@ fn create_with_a_reserved_field(owner: &str) -> altcanton_proto::participant::Co
                 fields: vec![
                     tx::FieldEntry {
                         key: "owner".into(),
-                        value: Some(tx::Value { v: Some(tx::value::V::Str(owner.into())) }),
+                        value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Party(owner.into()))),
                     },
                     tx::FieldEntry {
                         key: "_lock".into(),
-                        value: Some(tx::Value { v: Some(tx::value::V::Int(1)) }),
+                        value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Int64(1))),
                     },
                 ],
             }),
@@ -1830,7 +1830,7 @@ async fn p1_answers_a_create_vetted_as(built_with: &str, p1_components: &[&str],
     let p2 = Interpreter::new(vec![("counter".into(), fixture(built_with).into())]).unwrap()
         .with_packages([("counter".to_string(), package(built_with))].into());
     let mut tx = p2.run_create_command(vec![PartyId("alice".into())], Seed([21; 32]), &CodeRef::new("counter", "Counter"),
-        fm!{"owner" => "alice", "count" => 0i64}).await.unwrap();
+        fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}).await.unwrap();
     tx.submitters = vec![PartyId("bob".into())];
     let views = altcanton_validation::decompose(&tx, &altcanton_validation::ContractIndex::new()).unwrap();
     let (root, envelopes) = altcanton_participant::request::confirmation_request(&views, &tx.submitters, altcanton_chain::wall_clock_micros(),
@@ -1904,15 +1904,15 @@ async fn stamp_through(offsets: Vec<i64>) -> (i32, i64, i64, i64) {
         offsets: std::sync::Arc::new(offsets), reads: Default::default() };
     let responder = client::connect(addr.clone()).await.unwrap();
     let (mut client, _apply) = start_participant_with(&addr, store, components, responder, clock, false).await;
-    let field = |k: &str, v: tx::value::V| tx::FieldEntry { key: k.into(), value: Some(tx::Value { v: Some(v) }) };
+    let field = |k: &str, v: altcanton_model::Value| tx::FieldEntry { key: k.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) };
     let submit = |seed: u8, command: Command| SubmitCommandsRequest {
         command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
         act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command] };
 
     let ticker = Command { kind: Some(Kind::Create(CreateCommand {
         code_ref: Some(tx::CodeRef { module: "probes".into(), name: "Ticker".into() }),
-        arguments: Some(Arguments { fields: vec![field("owner", tx::value::V::Str("alice".into())),
-            field("seq", tx::value::V::Int(0))] }) })) };
+        arguments: Some(Arguments { fields: vec![field("owner", altcanton_model::Value::Party("alice".into())),
+            field("seq", altcanton_model::Value::Int64(0))] }) })) };
     let resp = client.submit_commands(submit(1, ticker)).await.unwrap().into_inner();
     assert_eq!(resp.outcome, Outcome::Applied as i32, "{resp:?}");
     let target = active_contract_id(&reader, "probes", "Ticker").await;
@@ -1920,7 +1920,7 @@ async fn stamp_through(offsets: Vec<i64>) -> (i32, i64, i64, i64) {
     let before = altcanton_chain::wall_clock_micros();
     // `Timestamp::MAX`: a deadline nothing reaches.
     let stamp = Command { kind: Some(Kind::Exercise(ExerciseCommand { target, choice: "Stamp".into(),
-        argument: Some(Arguments { fields: vec![field("deadline", tx::value::V::Int(8_210_266_876_799_999_999))] }),
+        argument: Some(Arguments { fields: vec![field("deadline", altcanton_model::Value::Int64(8_210_266_876_799_999_999))] }),
         code_ref: None })) };
     let resp = client.submit_commands(submit(2, stamp)).await.unwrap().into_inner();
     let after = altcanton_chain::wall_clock_micros();

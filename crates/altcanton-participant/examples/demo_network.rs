@@ -209,10 +209,10 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // template's ref with another's values.
     let create_shared = create_args(
         &Shared { owner: alice.into(), watcher: bob.into(), amount: altcanton_contract::Int::new(100) },
-        |module, name, leaves| Command {
+        |module, name, fields| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
             })),
         },
     );
@@ -227,10 +227,10 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
 
     let create_private = create_args(
         &Private { owner: alice.into(), amount: altcanton_contract::Int::new(7) },
-        |module, name, leaves| Command {
+        |module, name, fields| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
             })),
         },
     );
@@ -247,11 +247,11 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // can reject a command aimed at another package's contract. That is issue #40.
     let reveal = exercise_args(
         &Reveal { to: bob.into() },
-        |module, name, choice, leaves| Command {
+        |module, name, choice, fields| Command {
             kind: Some(Kind::Exercise(ExerciseCommand {
                 target: private.clone(),
                 choice: choice.into(),
-                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
+                argument: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
             })),
         },
@@ -271,11 +271,11 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     // claim is the same too. `Archive` is the implicit choice `guest!` gives every template, so
     // the template names it rather than a choice type.
     let archive = |target: String| {
-        altcanton_contract::archive_args::<Shared, _>(|module, name, choice, leaves| Command {
+        altcanton_contract::archive_args::<Shared, _>(|module, name, choice, fields| Command {
             kind: Some(Kind::Exercise(ExerciseCommand {
                 target,
                 choice: choice.into(),
-                argument: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
+                argument: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
             })),
         })
@@ -328,10 +328,10 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
     let (carol, carol_key) = carol;
     let create_carols = || create_args(
         &Private { owner: carol.0.as_str().into(), amount: altcanton_contract::Int::new(3) },
-        |module, name, leaves| Command {
+        |module, name, fields| Command {
             kind: Some(Kind::Create(CreateCommand {
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-                arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("a guest's leaves are flat") }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
             })),
         },
     );
@@ -770,7 +770,7 @@ async fn describe(
                 if row.active { "active  " } else { "archived" },
                 row.signatories,
                 row.observers,
-                // `FieldMap` has no `Display`; `Debug` prints the leaves readably.
+                // `FieldMap` has no `Display`; `Debug` prints the fields readably.
                 row.arguments.0,
             ),
             None => println!("  {label:<9} {short}…  not held — {name} never witnessed its creation"),

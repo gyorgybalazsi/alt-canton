@@ -159,11 +159,11 @@ fn create_counter(owner: &str, count: i64) -> altcanton_proto::participant::Comm
                 fields: vec![
                     tx::FieldEntry {
                         key: "owner".into(),
-                        value: Some(tx::Value { v: Some(tx::value::V::Str(owner.into())) }),
+                        value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Party(owner.into()))),
                     },
                     tx::FieldEntry {
                         key: "count".into(),
-                        value: Some(tx::Value { v: Some(tx::value::V::Int(count)) }),
+                        value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Int64(count))),
                     },
                 ],
             }),

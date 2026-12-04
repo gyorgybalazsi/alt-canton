@@ -312,6 +312,12 @@ pub fn validate(fields: &BTreeMap<String, Value>) -> Result<(), ValueError> {
     Ok(())
 }
 
+/// One value, such as a choice's result, held to the rules [`validate`] holds a payload's
+/// fields to. The value sits at depth 1, as a field's value does.
+pub fn validate_value(v: &Value) -> Result<(), ValueError> {
+    Walk { nodes: 0, size: 0 }.value(v, 1, None)
+}
+
 fn check_name(n: &str) -> Result<(), ValueError> {
     if is_name(n) { Ok(()) } else { Err(ValueError::BadName(n.to_string())) }
 }
@@ -1001,5 +1007,15 @@ mod tests {
         assert!(!timestamp_is_storable(Timestamp::MIN.micros() - 1));
         assert!(timestamp_is_storable(Timestamp::MAX.micros()));
         assert!(!timestamp_is_storable(Timestamp::MAX.micros() + 1));
+    }
+
+    /// The same for `Date`'s two constants against `date_is_storable`.
+    #[test]
+    fn the_contract_crates_date_bounds_are_the_stores() {
+        use altcanton_contract::Date;
+        assert!(date_is_storable(Date::MIN.days()));
+        assert!(!date_is_storable(Date::MIN.days() - 1));
+        assert!(date_is_storable(Date::MAX.days()));
+        assert!(!date_is_storable(Date::MAX.days() + 1));
     }
 }
