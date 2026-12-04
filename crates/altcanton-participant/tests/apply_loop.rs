@@ -1143,7 +1143,8 @@ fn delivered(sequence: u64, envelopes: Vec<Envelope>, cursor: &str) -> Delivery 
 /// [`delivered`] stamped with a named domain, as that domain's sequencer stamps it.
 fn delivered_on(domain: &str, sequence: u64, envelopes: Vec<Envelope>, cursor: &str) -> Delivery {
     Delivery { message: SequencedMessage { sequence, sender: "p2".into(), envelopes,
-        domain: domain.into(), nullifiers: vec![], release: None },
+        domain: domain.into(), nullifiers: vec![], release: None,
+            record_time: 0 },
         cursor: Some(cursor.to_string()) }
 }
 
@@ -1218,7 +1219,8 @@ async fn an_error_from_the_stream_stops_the_loop_with_it() {
 fn backlog(cursor: bool) -> Vec<Result<Delivery, tonic::Status>> {
     (0..4 * run::QUEUE as u64).map(|sequence| Ok(Delivery {
         message: SequencedMessage { sequence, sender: "p2".into(), envelopes: vec![],
-            domain: "default".into(), nullifiers: vec![], release: None },
+            domain: "default".into(), nullifiers: vec![], release: None,
+            record_time: 0 },
         cursor: cursor.then(|| format!("sig-{sequence}")),
     })).collect()
 }
