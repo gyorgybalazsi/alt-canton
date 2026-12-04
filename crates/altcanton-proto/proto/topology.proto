@@ -28,7 +28,10 @@ message Hosting { string party = 1; string participant = 2; }
 message PartyKey { string party = 1; bytes key = 2; }
 // Code identity C5: participant will run package (32 bytes, the SHA-256 of a
 // component) as module, and creates package for module from the next sequence.
-message VettedPackage { string participant = 1; string module = 2; bytes package = 3; }
+// package and source are 32 bytes each. source is the SHA-256 of the source bundle the
+// package was rebuilt from (the overflow guarantee design, O2); an absent one decodes to no
+// bytes and fails the length check.
+message VettedPackage { string participant = 1; string module = 2; bytes package = 3; bytes source = 4; }
 // key is 32 bytes and signature 64.
 message CoSignature { bytes key = 1; bytes signature = 2; }
 

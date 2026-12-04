@@ -155,7 +155,8 @@ impl Net {
             let hosting = Mapping::Hosting { party: alice.clone(), participant: NODE.to_string() };
             // Code identity C5: the node creates only under a build it vetted.
             let vetting = Mapping::VettedPackage { participant: NODE.to_string(), module: "counter".into(),
-                package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM).unwrap()) };
+                package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM).unwrap()),
+                source: altcanton_execution::testing::fixture_source("counter") };
             for mapping in [member, vetting, hosting] {
                 order_remote(&d.relay_url, Op::Replace, &mapping, &[&self.node_key]).await.unwrap();
             }

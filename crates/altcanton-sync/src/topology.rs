@@ -105,8 +105,8 @@ pub fn describe(m: &Mapping) -> String {
         Mapping::Member { id, key: None } => format!("member {id}"),
         Mapping::Hosting { party, participant } => format!("{} on {participant}", party.0),
         Mapping::PartyKey { party, .. } => format!("{}'s own key", party.0),
-        Mapping::VettedPackage { participant, module, package } =>
-            format!("{participant} vets {module} as package {package}"),
+        Mapping::VettedPackage { participant, module, package, source } =>
+            format!("{participant} vets {module} as package {package}, from source {source}"),
     }
 }
 
@@ -265,9 +265,9 @@ pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&K
         Mapping::PartyKey { party, key } =>
             (order_topology_request::Mapping::PartyKey(party_key_to_wire(party, key)),
              prepare_topology_request::Mapping::PartyKey(party_key_to_wire(party, key))),
-        Mapping::VettedPackage { participant, module, package } =>
-            (order_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package)),
-             prepare_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package))),
+        Mapping::VettedPackage { participant, module, package, source } =>
+            (order_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, source)),
+             prepare_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, source))),
     };
     let mut client = TopologyAdminClient::connect(url.to_string()).await?;
     let prepared = client.prepare(PrepareTopologyRequest { mapping: Some(prepare_wire) }).await?

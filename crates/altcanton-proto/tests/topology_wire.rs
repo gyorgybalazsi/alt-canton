@@ -8,7 +8,7 @@
 //! decodes empty.
 
 use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
-use altcanton_model::{PackageId, PartyId};
+use altcanton_model::{PackageId, PartyId, SourceId};
 use altcanton_proto::codec::CodecError;
 use altcanton_proto::confirmation::{decode_reassignment_envelope_bytes,
     decode_settlement_notice_bytes, decode_verdict_bytes, decode_view_envelope_bytes,
@@ -52,7 +52,7 @@ fn vetted_package() -> SignedTopologyTransaction {
     SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 6,
             mapping: Mapping::VettedPackage { participant: "p3".into(), module: "token".into(),
-                package: PackageId([29; 32]) } },
+                package: PackageId([29; 32]), source: SourceId([35; 32]) } },
         signature: [30; 64],
         co_signatures: vec![([31; 32], [32; 64]), ([33; 32], [34; 64])],
     }
@@ -132,6 +132,21 @@ fn a_vetting_whose_package_is_not_32_bytes_is_refused() {
         }
         assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
             Err(CodecError::BadLength { field: "VettedPackage.package", len }));
+    }
+}
+
+/// O2: a source is required on the wire, so a vetting sent without one fails to decode rather
+/// than reading as an empty source.
+#[test]
+fn a_vetting_whose_source_is_not_32_bytes_is_refused() {
+    for len in [0, 31, 33] {
+        let mut wire = topo::TopologyTransaction::decode(
+            encode_topology_transaction_bytes(&vetted_package()).as_slice()).unwrap();
+        if let Some(topo::topology_transaction::Mapping::VettedPackage(v)) = wire.mapping.as_mut() {
+            v.source = vec![35; len];
+        }
+        assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+            Err(CodecError::BadLength { field: "VettedPackage.source", len }));
     }
 }
 

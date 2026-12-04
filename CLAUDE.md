@@ -282,7 +282,16 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   must run only packages each informee's host vetted, or it is rejected as `unvetted_package`,
   and the submitter checks the same before ordering. A test that submits through a participant
   starts from `altcanton_execution::testing::vet_fixtures(topology)`, which vets every fixture for
-  every member; `just topology <url> add vet <participant> <module> <hex|file.wasm>` orders one.
+  every member; `just topology <url> add vet <participant> <module> <bundle-dir>` orders one.
+- **A vetting names the source bundle its package was rebuilt from** (the overflow guarantee
+  design, O2). `VettedPackage` carries `source`, a `SourceId`, which the topology key and the
+  participant sign, the wire requires at 32 bytes, and the store keeps. The fold refuses an
+  all-zero source (`MissingSource`, O-Q5), and a removal must name the active vetting's source.
+  `vet <participant> <module> <bundle-dir>` rebuilds the bundle through `altcanton_bundle::vetting`,
+  loads the result as the module, so admission and `module()` are checked, and orders nothing
+  on a failure. `vet <participant> <module> <hex|file.wasm> <source-hex>` is the bypass the design
+  accepts. Tests and demos vet the fixtures with `altcanton_execution::testing::fixture_source`, a
+  stand-in that names no real bundle.
 - **`altcanton-validation` carries the view tree.** A `View`'s `inputs` are the core's own.
   Its `inputs_deep` are the subtree's — its own `inputs` plus every subview's, deduplicated by
   contract id. Re-interpreting a core runs the whole subtree below it, so conformance uses

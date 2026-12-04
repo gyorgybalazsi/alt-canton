@@ -10,7 +10,7 @@
 //! again, so a fixture with made-up bytes would not rebuild.
 
 use altcanton_model::topology::{Mapping, Op, Topology, TopologyTransaction};
-use altcanton_model::{DomainId, PackageId, PartyId};
+use altcanton_model::{DomainId, PackageId, PartyId, SourceId};
 use altcanton_validation::topology::{co_sign, SignedTopologyTransaction, SigningKey};
 use altcanton_view::{apply_topology, rebuild_topology, stored_topology, ApplyOutcome,
     ParticipantStore};
@@ -61,7 +61,8 @@ fn hosting(name: &str, participant: &str) -> Mapping {
 
 /// Code identity C5: `participant` vets the package `[b; 32]` as `module`.
 fn vetting(participant: &str, module: &str, b: u8) -> Mapping {
-    Mapping::VettedPackage { participant: participant.into(), module: module.into(), package: PackageId([b; 32]) }
+    Mapping::VettedPackage { participant: participant.into(), module: module.into(), package: PackageId([b; 32]),
+        source: SourceId([b ^ 0x80; 32]) }
 }
 
 /// Sequence 0 admits two members, 1 gives bob his own key and p2 vets a package, 2 hosts alice and

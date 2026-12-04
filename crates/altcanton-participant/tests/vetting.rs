@@ -6,7 +6,7 @@
 //! nothing. Needs the `surreal` program, for the store the submission service reads. Run with
 //! `-- --test-threads=1`, as the rest of this crate.
 
-use altcanton_execution::testing::{fixture_package, fixture_path};
+use altcanton_execution::testing::{fixture_package, fixture_path, fixture_source};
 use altcanton_model::{DomainId, Topology};
 use altcanton_participant::submission::{SubmissionService, SubmitRoute};
 use altcanton_participant::topology::Topologies;
@@ -39,7 +39,7 @@ async fn p1_on(server: &TestServer, domains: &[DomainId], components: &[(&str, &
 {
     let mut t = keyed(Topology::parse("alice=p1,bob=p2").unwrap());
     for (node, vets) in [("p1", p1_vets), ("p2", p2_vets)] {
-        for (module, build) in vets { t = t.with_vetting(node, module, fixture_package(build)); }
+        for (module, build) in vets { t = t.with_vetting(node, module, fixture_package(build), fixture_source(build)); }
     }
     let store = ParticipantStore::connect("p1", &server.database("p1").await).await.unwrap();
     store.bootstrap().await.unwrap();

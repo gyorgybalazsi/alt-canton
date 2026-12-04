@@ -5,12 +5,19 @@
 //! altcanton-topology <synchronizer-url> add|remove member <id> [<base58-key>] [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove hosting <party> <participant> [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove party-key <party> <base58-key> [--sign <keypair>]...
-//! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> [--sign <keypair>]...
+//! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [--sign <keypair>]...
+//! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> [--sign <keypair>]...
 //! ```
 //!
-//! **Code identity C5: `vet` names the package a participant runs as a module.** The package is
-//! 64 hex digits, or a component file whose SHA-256 is taken here, so the operator can vet the
-//! very file the participant loads. The participant's own key co-signs it.
+//! **Code identity C5: `vet` names the package a participant runs as a module.** The participant's
+//! own key co-signs it.
+//!
+//! **The overflow guarantee design's O2: a vetting names the source it was rebuilt from.** Given a
+//! source bundle (`altcanton-bundle pack`), `vet` rebuilds it under the pinned recipe, checks the
+//! rebuilt component's admission and its `module()` against the module, and vets the package it
+//! rebuilt to, with the bundle's source id. It orders nothing when the rebuild fails. The second
+//! form, a package as 64 hex digits or a component file plus a source id, rebuilds nothing: it is
+//! the bypass the design accepts, for an operator who checked the source some other way.
 //!
 //! `just topology` runs it with the same arguments. The synchronizer fills the serial and
 //! signs with the domain's topology key, so this client holds no topology key of its own.
@@ -25,7 +32,7 @@
 //! for a local party. A name that already carries `::` is passed as given.
 
 use altcanton_model::topology::{Mapping, Op};
-use altcanton_model::{PackageId, PartyId};
+use altcanton_model::{PackageId, PartyId, SourceId};
 use solana_address::Address;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
@@ -36,7 +43,8 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove member <id> [<base58-key>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove hosting <party> <participant> [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove party-key <party> <base58-key> [--sign <keypair>]...\n       \
-    altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> [--sign <keypair>]...";
+    altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [--sign <keypair>]...\n       \
+    altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> [--sign <keypair>]...";
 
 fn key(s: &str, what: &str) -> Result<[u8; 32], String> {
     let key: Address = s.parse().map_err(|e| format!("{what}: not a public key: {e}"))?;
@@ -77,8 +85,20 @@ fn parse(args: &[String]) -> Result<(String, Op, Mapping, Vec<PathBuf>), String>
         ["hosting", party, participant] =>
             Mapping::Hosting { party: PartyId(party.to_string()), participant: participant.to_string() },
         ["party-key", party, k] => Mapping::PartyKey { party: PartyId(party.to_string()), key: key(k, "party key")? },
-        ["vet", participant, module, p] => Mapping::VettedPackage { participant: participant.to_string(),
-            module: module.to_string(), package: package(p)? },
+        ["vet", participant, module, dir] => {
+            if !std::path::Path::new(dir).is_dir() {
+                return Err(format!("vet: {dir} is no bundle directory; a package or component file needs its source id\n{USAGE}"));
+            }
+            let v = altcanton_bundle::vetting(std::path::Path::new(dir), module, &std::env::temp_dir())
+                .map_err(|e| format!("vet: {e:#}"))?;
+            eprintln!("rebuilt {dir} (source {}) to package {}, serving module {module}",
+                v.source.to_hex(), v.package.to_hex());
+            Mapping::VettedPackage { participant: participant.to_string(), module: module.to_string(),
+                package: v.package, source: v.source }
+        }
+        ["vet", participant, module, p, s] => Mapping::VettedPackage { participant: participant.to_string(),
+            module: module.to_string(), package: package(p)?,
+            source: SourceId::from_hex(s).ok_or_else(|| format!("source: {s} is not 64 hex digits"))? },
         _ => return Err(USAGE.into()),
     };
     Ok((url, op, mapping, signers))
@@ -146,20 +166,37 @@ mod tests {
             Mapping::PartyKey { party: PartyId::with_fingerprint("bob", &[6; 32]), key: [6; 32] });
     }
 
+    /// The bypass form: a hex package or a component file, with the source id the operator vouches
+    /// for. Without the source id a file is refused, because no vetting goes without one (O-Q5).
     #[test]
-    fn a_vetting_takes_a_hex_package_or_hashes_a_file() {
+    fn a_vetting_takes_a_hex_package_or_hashes_a_file_and_names_its_source() {
         let hex = PackageId([0xab; 32]).to_hex();
-        let (_, op, mapping, _) = parse(&args(&format!("http://x remove vet p1 token {hex}"))).unwrap();
+        let src = SourceId([0xcd; 32]).to_hex();
+        let (_, op, mapping, _) = parse(&args(&format!("http://x remove vet p1 token {hex} {src}"))).unwrap();
         assert_eq!(op, Op::Remove);
         assert_eq!(mapping, Mapping::VettedPackage { participant: "p1".into(), module: "token".into(),
-            package: PackageId([0xab; 32]) });
+            package: PackageId([0xab; 32]), source: SourceId([0xcd; 32]) });
         let file = std::env::temp_dir().join(format!("altcanton-vet-{}.wasm", std::process::id()));
         std::fs::write(&file, b"component bytes").unwrap();
-        let (_, _, mapping, _) = parse(&args(&format!("http://x add vet p1 token {}", file.display()))).unwrap();
+        let (_, _, mapping, _) = parse(&args(&format!("http://x add vet p1 token {} {src}", file.display()))).unwrap();
+        let without = parse(&args(&format!("http://x add vet p1 token {}", file.display()))).unwrap_err();
         std::fs::remove_file(&file).unwrap();
         assert_eq!(mapping, Mapping::VettedPackage { participant: "p1".into(), module: "token".into(),
-            package: PackageId::of_bytes(b"component bytes") });
-        assert!(parse(&args("http://x add vet p1 token /no/such/file.wasm")).unwrap_err().contains("neither"));
+            package: PackageId::of_bytes(b"component bytes"), source: SourceId([0xcd; 32]) });
+        assert!(without.contains("needs its source id"), "{without}");
+        assert!(parse(&args(&format!("http://x add vet p1 token /no/such/file.wasm {src}"))).unwrap_err().contains("neither"));
+        assert!(parse(&args(&format!("http://x add vet p1 token {hex} xyz"))).unwrap_err().contains("source: xyz"));
+    }
+
+    /// The bundle form rebuilds and checks the module before anything is ordered: a bundle
+    /// directory that is no bundle fails in `parse`.
+    #[test]
+    fn a_bundle_that_does_not_rebuild_orders_nothing() {
+        let dir = std::env::temp_dir().join(format!("altcanton-vet-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let err = parse(&args(&format!("http://x add vet p1 token {}", dir.display()))).unwrap_err();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(err.starts_with("vet: ") && err.contains("BUNDLE"), "{err}");
     }
 
     #[test]
