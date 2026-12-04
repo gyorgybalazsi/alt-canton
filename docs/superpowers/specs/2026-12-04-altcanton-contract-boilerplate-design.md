@@ -97,6 +97,14 @@ lands before N6, the same signatures use the untyped `ContractId`, and N6 adds t
 - The prelude gains `Party`, `ContractId`, `Ledger`, `Update`, `Template`, `Choice`, `Payload`,
   `template`, `choice` and `ensure`, so a guest needs one `use` line.
 
+**As built in S2, the trait keeps its name.** Renaming it `LedgerHost` and aliasing
+`Ledger = dyn LedgerHost` would have let a body write `l: &Ledger`, but it saves one word per body
+at the cost of an alias whose `dyn` is hidden, and every existing `impl Ledger for ...` would have
+moved too. So the trait stays `Ledger`, its payload-level methods are renamed `create_payload`,
+`fetch_payload` and `exercise_payload` as planned, the typed calls sit on `impl dyn Ledger + '_`,
+and a body takes `l: &dyn Ledger`, as before. Until N6, `create` returns `Update<ContractId>` and
+`exercise` takes `&ContractId`. `l.archive::<T>(&cid)` joins them, for the implicit `Archive`.
+
 ## B4. Parties and preconditions on the struct
 
 `#[template(..)]` on a **struct** generates its `#[derive(Payload)]` and its `impl Template`:

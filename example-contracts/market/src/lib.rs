@@ -90,16 +90,17 @@ mod tests {
     fn mint_and_resell_cross_into_the_token_package() {
         let l = MockLedger::new();
         let seller = p("sam");
-        let listing = l.create_as(&[seller.clone()], &Listing { seller: seller.clone() }).unwrap();
-        let t = l.exercise_as(&[seller.clone()], &listing, Mint { amount: Int::new(3) }).unwrap();
+        let by_seller = [seller.clone()];
+        let listing = l.create_as(&by_seller, &Listing { seller: seller.clone() }).unwrap();
+        let t = l.exercise_as(&by_seller, &listing, Mint { amount: Int::new(3) }).unwrap();
         assert_eq!(l.get::<Token>(&t).unwrap().owner, seller);
 
-        let sold = l.exercise_as(&[seller.clone()], &listing, Resell { token: t.clone(), to: p("bob") }).unwrap();
+        let sold = l.exercise_as(&by_seller, &listing, Resell { token: t.clone(), to: p("bob") }).unwrap();
         assert!(!l.is_active(&t));
         assert_eq!(l.get::<Token>(&sold).unwrap().owner, p("bob"));
         assert!(l.is_active(&listing), "both choices are nonconsuming");
 
-        assert_eq!(l.exercise_as(&[seller.clone()], &listing, Mint { amount: Int::new(0) }).unwrap_err(),
+        assert_eq!(l.exercise_as(&by_seller, &listing, Mint { amount: Int::new(0) }).unwrap_err(),
             "amount must be positive");
         assert!(l.exercise_as(&[p("bob")], &listing, Mint { amount: Int::new(1) }).is_err());
     }

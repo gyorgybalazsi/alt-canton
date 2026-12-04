@@ -65,9 +65,9 @@ mod tests {
     /// What `#[choice]` filled in from the signatures and the flags.
     #[test]
     fn the_choice_attribute_infers_consuming_and_the_flag_overrides_it() {
-        assert!(<Increment as Choice>::CONSUMING);
-        assert!(!<IncrementOther as Choice>::CONSUMING);
-        assert!(!<Recur as Choice>::CONSUMING);
+        let consuming = [<Increment as Choice>::CONSUMING, <IncrementOther as Choice>::CONSUMING,
+                         <Recur as Choice>::CONSUMING];
+        assert_eq!(consuming, [true, false, false]);
     }
 
     #[test]
@@ -100,6 +100,41 @@ mod tests {
         assert!(err.contains("controller alice not authorized"), "{err}");
         // The failed command left both counters as they were.
         assert!(l.is_active(&a) && l.is_active(&b));
+    }
+
+    /// Canton's one level: alice submits too, but her authority stops at the root. Inside
+    /// `IncrementOther` on bob's counter only bob authorizes, so the nested `Increment` on alice's
+    /// counter is refused. A mock that let the submitters reach down would accept it.
+    #[test]
+    fn a_submitters_authority_does_not_reach_into_a_body() {
+        let l = MockLedger::new();
+        let a = l.create_as(&[alice()], &Counter { owner: alice(), count: Int::new(0) }).unwrap();
+        let b = l.create_as(&[bob()], &Counter { owner: bob(), count: Int::new(0) }).unwrap();
+        let err = l.exercise_as(&[alice(), bob()], &b, IncrementOther { other: a.clone() }).unwrap_err();
+        assert!(err.contains("controller alice not authorized"), "{err}");
+    }
+
+    /// A body that creates and then fails. Not listed in `guest!`: it exists for the mock only.
+    #[derive(Payload)]
+    struct CreateThenFail;
+    #[choice(controller(owner))]
+    impl Choice for CreateThenFail {
+        fn exercise(self, l: &dyn Ledger, t: Counter) -> Update<()> {
+            l.create(&Counter { count: t.count + 1, ..t })?;
+            Err("failed after the create".into())
+        }
+    }
+
+    /// A rejected transaction leaves the ledger as it was: the consumed input is active again and
+    /// the create inside the body never happened.
+    #[test]
+    fn a_failed_command_leaves_the_mock_as_it_was() {
+        let l = MockLedger::new();
+        let a = l.create_as(&[alice()], &Counter { owner: alice(), count: Int::new(0) }).unwrap();
+        assert_eq!(l.exercise_as(&[alice()], &a, CreateThenFail).unwrap_err(), "failed after the create");
+        let all = l.active::<Counter>();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].0, a);
     }
 
     #[test]

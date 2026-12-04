@@ -34,42 +34,36 @@ The `altcanton-contract` vocabulary is shaped like Daml's:
 
 | Concept | What the author writes | What it decides |
 |---|---|---|
-| **Template** | A struct with `#[derive(Payload)]` and an `impl Template` marked `#[template]` | The contract's data, signatories, observers, a precondition checked on create, and an optional agreement text |
-| **Choice** | A struct with `#[derive(Payload)]` and an `impl Choice` marked `#[choice]` | Its template, whether it is consuming, its controllers and choice observers, its result, and its body |
-| **Ledger** | Nothing; the host provides it | What a body can do: `create`, `fetch`, `exercise`, `log`, and read the ledger time with `time` and `time_before` |
+| **Template** | A struct with one `#[template(signatory(..), observer(..), ensure(..), agreement(..))]` attribute | The contract's data, signatories, observers, a precondition checked on create, and an optional agreement text |
+| **Choice** | A struct with `#[derive(Payload)]`, and an `impl Choice` holding only its body, marked `#[choice(controller(..))]` | Its template and result (read from the body's signature), whether it is consuming (yes, unless marked `nonconsuming`), its controllers and choice observers, and its body |
+| **Ledger** | Nothing; the host provides it | What a body can do: `l.create`, `l.fetch`, `l.exercise`, `l.archive`, `log`, and read the ledger time with `time` and `time_before` |
 
-The party functions, the precondition and the agreement are **pure functions of the contract's data**. They get no ledger handle, and the host enforces that at run time. The agreement, after Daml's `agreement` clause, states in words what the signatories agree to. The host evaluates it on every create, so a body that panics aborts the create, but records nothing: any participant holding the contract can recompute it. A package names itself once with `module!`, and one `guest!` invocation lists everything a component serves; it rejects at compile time a table that could not dispatch.
+The party functions, the precondition and the agreement are **pure functions of the contract's data**. They get no ledger handle, and the host enforces that at run time. The agreement, after Daml's `agreement` clause, states in words what the signatories agree to. The host evaluates it on every create, so a body that panics aborts the create, but records nothing: any participant holding the contract can recompute it. A package names itself once, in `guest!`'s `module:` or with `module!`, and one `guest!` invocation lists everything a component serves; it rejects at compile time a table that could not dispatch.
 
 ```rust
-altcanton_contract::module!("counter");
+use altcanton_contract::prelude::*;
 
-#[derive(Payload)]
+#[template(signatory(owner), ensure(count >= 0, "count must be >= 0"))]
 pub struct Counter { pub owner: Party, pub count: Int }
-
-#[altcanton_contract::template]
-impl Template for Counter {
-    fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
-    fn precond(&self) -> Result<(), String> {
-        if self.count < 0 { Err("count must be >= 0".into()) } else { Ok(()) }
-    }
-}
 
 #[derive(Payload)]
 pub struct Increment;
 
-#[altcanton_contract::choice]
+#[choice(controller(owner))]
 impl Choice for Increment {
-    type Tpl = Counter;
-    type Result = ContractId;
-    const CONSUMING: bool = true;
-    fn controllers(&self, t: &Counter) -> Vec<Party> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, t: Counter) -> Result<ContractId, String> {
-        Ok(ContractId(ac::create(l, &Counter { owner: t.owner, count: t.count + 1 })))
+    fn exercise(self, l: &dyn Ledger, t: Counter) -> Update<ContractId> {
+        l.create(&Counter { count: t.count + 1, ..t })
     }
 }
 
-altcanton_contract::guest! { templates: [Counter], choices: [Increment, IncrementOther, Recur] }
+altcanton_contract::guest! {
+    module:    "counter",
+    templates: [Counter],
+    choices:   [Increment, IncrementOther, Recur],
+}
 ```
+
+A template must name a signatory, or it does not compile. `Update<T>` is `Result<T, String>`.
 
 Every template also gets an implicit consuming choice named `Archive`, controlled by its signatories, with no argument and an empty body, as Daml's compiler gives every template one; `guest!` refuses a choice of your own by that name. The other examples each show one idea: `iou` fetches a contract and branches on its value, `disclosure` shows observers and divulgence, `token` has a signatory (the issuer) who is not its controller (the owner), and `market` exercises another package's choice.
 
@@ -128,7 +122,7 @@ Every action on the ledger must be what the contract code produces. A validator 
 
 ## Building and testing
 
-A body depends only on the `Ledger` trait, so a contract can be unit-tested natively against a mock ledger, with no WASM and no database. A contract is a `no_std` crate: it opens with `#![cfg_attr(not(test), no_std)]` and `use altcanton_contract::prelude::*;`, `altcanton-contract` supplies the heap, and `guest!` defines the panic handler that sends a panic's message to the host. To run in the ledger it compiles for `wasm32-unknown-unknown` into a component with a plain `cargo build`; `just build-contracts` builds the examples, with overflow checks on, and CI checks that they rebuild to the committed bytes.
+A body depends only on the `Ledger` trait, so a contract can be unit-tested natively, with no WASM and no database. `altcanton_contract::testing::MockLedger` runs a contract's choice bodies, nested exercises included, and applies the interpreter's authorization and precondition rules at each step; a test in the execution crate runs the same scenarios through the mock and the real interpreter and requires the same outcome. A contract is a `no_std` crate: it opens with `#![cfg_attr(not(test), no_std)]` and `use altcanton_contract::prelude::*;`, `altcanton-contract` supplies the heap, and `guest!` defines the panic handler that sends a panic's message to the host. To run in the ledger it compiles for `wasm32-unknown-unknown` into a component with a plain `cargo build`; `just build-contracts` builds the examples, with overflow checks on, and CI checks that they rebuild to the committed bytes.
 
 ## Further reading
 

@@ -221,6 +221,17 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   rejection, all sharing one `#[test]`. Regenerate with `TRYBUILD=overwrite cargo test -p
   altcanton-contract --test compile_fail`, and **read the diff**. Expect line-number shifts only.
   A changed message, or a case with a second error, means a case no longer isolates its guard.
+  The `author_*` cases on an impl are the exception: their second error is rustc's E0046 for the
+  items the refused attribute did not add, and `compile_fail.rs` says why.
+- **A body calls the ledger through typed methods on `dyn Ledger`** (`l.create`, `l.fetch`,
+  `l.exercise`, `l.archive`). The trait's own methods are the raw `*_payload` calls the host
+  implements, named apart so method lookup always finds the typed one. A guest that implements
+  `Ledger` by hand, as `probes` does, implements those.
+- **`MockLedger` is a convenience, not the authority.** It lives behind `altcanton-contract`'s
+  `testing` feature, which a guest takes as a dev-dependency only, so no component carries it.
+  It applies the interpreter's authorization and precondition rules natively, and checks no
+  vetting, privacy or limits. `altcanton-execution/tests/mock_parity.rs` runs one set of
+  scenarios both ways; a rule changed in the interpreter changes there too.
 - **`#[derive(Payload)]` implements `ToValue`, `FromValue` and `MapKey`, and for a struct
   `PayloadRecord` too**, which `Template` and `Choice` require. A template or a choice is
   therefore a named struct, never an enum. Its generated code names `::altcanton_contract`

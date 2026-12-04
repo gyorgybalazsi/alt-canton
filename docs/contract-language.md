@@ -4,7 +4,8 @@
 > `altcanton-contract` crate (`crates/altcanton-contract/src/lib.rs`), plus the payload/identity rules
 > enforced by `altcanton-model` (`crates/altcanton-model/src/fieldmap.rs`, `src/ids.rs`) and
 > `altcanton-store` (`crates/altcanton-store/src/commit.rs`). Whenever the `Template`, `Choice`, or
-> `Ledger` traits, the typed helpers (`create`/`fetch`/`exercise`), the guest plumbing pattern, the
+> `Ledger` traits, the `#[template]`/`#[choice]` attributes, the typed calls on `dyn Ledger`
+(`l.create`/`l.fetch`/`l.exercise`/`l.archive`), `MockLedger`, the guest plumbing pattern, the
 > payload shape rules, or contract-id derivation change, update this doc to match. It is the
 > reference contract authors read.
 
@@ -31,10 +32,36 @@ pub trait Template: ToPayload {
     const NAME: &'static str;                  // derived by #[template] from the type, e.g. "Iou"
     fn signatories(&self) -> Vec<Party>;       // must authorize creation & consumption
     fn observers(&self) -> Vec<Party> { vec![] }   // may see it (default: none)
-    fn precond(&self) -> Result<(), String> { Ok(()) }  // must hold on create, else rejected
+    fn precond(&self) -> Update<()> { Ok(()) }  // must hold on create, else rejected
     fn agreement(&self) -> Option<String> { None }      // the contract's agreement text (default: none)
 }
 ```
+
+`Update<T>` is `Result<T, String>`: an `Err` rejects the whole transaction.
+
+**Write a template as one attribute on its struct** (the contract boilerplate design, B4):
+
+```rust
+#[template(signatory(owner), observer(watcher), ensure(owner != watcher, "owner and watcher must differ"))]
+pub struct Shared { pub owner: Party, pub watcher: Party, pub amount: Int }
+```
+
+The attribute derives `Payload` and writes the whole `impl Template`. Inside it a bare field name
+reads that field, so `ensure(count >= 0, "…")` means `self.count >= 0`.
+
+- `signatory(..)` is **required** and names at least one field. A template without one is a
+  compile error, because a contract nobody signs cannot be created.
+- `observer(..)` is optional. Each argument is a field, or an expression, of type `Party`,
+  `Vec<Party>`, `Option<Party>` or `BTreeSet<Party>`; the lists concatenate.
+- `ensure(cond)` or `ensure(cond, "message")` is the precondition. The message takes `format!`
+  arguments. Without one it reads `precondition failed: <cond>`. `ensure(Self::method)` calls a
+  method `fn(&self) -> Update<()>` for a rule that needs more than one expression.
+- `agreement(expr)` is the agreement text; `expr` is anything with `to_string()`.
+
+Leave `derive(Payload)` off: the attribute adds it, and a second one is refused with a message
+that names the line to remove. **The impl form below stays legal**, for a template whose party
+rules need code: write `#[derive(Payload)]` on the struct and `#[template]`, with no arguments, on
+`impl Template for T`.
 
 A template is a `#[derive(Payload)]` struct (the contract's fields) plus **pure functions** over those
 fields. `signatories`/`observers`/`precond`/`agreement` receive no `Ledger` — they cannot cause effects, so "who is
@@ -50,15 +77,12 @@ argument, so it moves no contract id, adds no node property, and any participant
 contract recomputes it with `Interpreter::agreement(package, code_ref, args)`.
 
 ```rust
-fn agreement(&self) -> Option<String> {
-    Some(format!("{} holds an IOU for {}", self.owner.0, self.amount))
-}
+#[template(signatory(owner), agreement(format!("{} holds an IOU for {}", owner.0, amount)))]
+pub struct Iou { pub owner: Party, pub amount: Int }
 ```
 
-**A field's type is checked at compile time.** A payload field is `bool`, `Int`, `String`, `PartyId`,
-`ContractId`, `Timestamp`, a `Vec` of those, or an `Option` of those. Anything else — a float, a
-`u64`, a map, a nested record, a `Vec<Vec<T>>` — is a compile error, with a message naming the rule.
-Payloads are flat: a field name is one identifier and carries no dot.
+**A field's type is checked at compile time.** [Payload rules](#payload-rules) lists the kinds a
+field may hold.
 
 ### `Choice` — an action on a contract
 
@@ -70,12 +94,36 @@ pub trait Choice: ToPayload {
     const CONSUMING: bool;                      // does exercising it archive the contract?
     fn controllers(&self, tpl: &Self::Tpl) -> Vec<Party>;       // who may exercise it
     fn choice_observers(&self, _tpl: &Self::Tpl) -> Vec<Party> { vec![] }
-    fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl) -> Result<Self::Result, String>;  // the body
+    fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl) -> Update<Self::Result>;  // the body
 }
 ```
 
 The choice's *arguments are its fields* (the `Choice` struct is the argument). `controllers` is a pure
 function. `exercise` is the body — it composes ledger effects and returns a typed result.
+
+**`#[choice(..)]` fills in everything but the body** (B1 to B3):
+
+```rust
+#[derive(Payload)]
+pub struct Reveal { pub to: Party }
+#[choice(controller(owner), observer(self.to))]
+impl Choice for Reveal {
+    fn exercise(self, l: &dyn Ledger, p: Private) -> Update<ContractId> {
+        l.create(&Revealed { owner: p.owner, amount: p.amount })
+    }
+}
+```
+
+- `type Tpl` comes from `exercise`'s third parameter, and `type Result` from its return type,
+  written `Update<R>` or `Result<R, String>`. Any other spelling, such as an alias, is refused
+  with the line to write instead; writing either item yourself still works.
+- `CONSUMING` defaults to `true`, as Daml's choices do. `nonconsuming` sets it to `false`, and
+  `consuming` says the default out loud. A flag beside a written `const CONSUMING` is refused.
+- `controller(..)` and `observer(..)` take the same party forms as the template's. A bare name is
+  a field of the **template**; `self.x` is a field of the choice's argument. Without
+  `controller(..)` the impl writes `fn controllers` itself, and writing both is refused.
+- A misspelt flag is refused, never ignored: an ignored `nonconsumming` would leave the choice
+  consuming.
 
 **`type Result` is the author's declaration of what the choice answers.** `()` emits no leaf, a single
 payload value emits one leaf named `result`, and a `#[derive(Payload)]` struct emits its own fields.
@@ -84,11 +132,25 @@ decode failure at run time.
 
 ### `Ledger` — the capability a body uses to act
 
+A choice body only gets a `&dyn Ledger`. That is the **sole** way it can affect the world — it cannot
+write to a database directly. It calls four typed methods on it:
+
+```rust
+impl dyn Ledger + '_ {
+    pub fn create<T: Template>(&self, tpl: &T) -> Update<ContractId>;
+    pub fn fetch<T: Template>(&self, cid: &ContractId) -> Update<T>;
+    pub fn exercise<C: Choice>(&self, cid: &ContractId, arg: C) -> Update<C::Result>;
+    pub fn archive<T: Template>(&self, cid: &ContractId) -> Update<()>;
+}
+```
+
+The trait itself carries the raw, untyped calls the host implements, and the rest:
+
 ```rust
 pub trait Ledger {
-    fn create(&self, args: &Payload) -> String;                           // -> new contract id
-    fn fetch(&self, cid: &str) -> Result<Payload, String>;                // read a contract
-    fn exercise(&self, cid: &str, choice: &str, arg: &Payload) -> Result<Vec<Leaf>, String>;
+    fn create_payload(&self, args: &Payload) -> String;
+    fn fetch_payload(&self, cid: &str) -> Result<Payload, String>;
+    fn exercise_payload(&self, cid: &str, choice: &str, arg: &Payload) -> Result<Value, String>;
     fn log(&self, msg: &str);
     fn time(&self) -> Timestamp;                                          // the ledger time
     fn time_before(&self, t: Timestamp) -> bool;                          // ledger time < t
@@ -96,14 +158,10 @@ pub trait Ledger {
 }
 ```
 
-A choice body only gets a `&dyn Ledger`. That is the **sole** way it can affect the world — it cannot
-write to a database directly. Use the typed wrappers rather than building payloads by hand:
-
-```rust
-pub fn create<T: Template>(l: &dyn Ledger, tpl: &T) -> String;            // by value
-pub fn fetch<T: Template>(l: &dyn Ledger, cid: &str) -> Result<T, String>;
-pub fn exercise<C: Choice>(l: &dyn Ledger, cid: &str, arg: &C) -> Result<C::Result, String>;
-```
+A body never needs the `*_payload` calls; they are named apart so that `l.create(&tpl)` always
+finds the typed method. `ensure!(cond, "message")` returns that message as an `Err` from a body
+when `cond` is false, with `format!` arguments allowed, and `ensure!(cond)` returns
+`precondition failed: <cond>`.
 
 **`fetch` checks that the contract is the template you asked for**, and fails with both names
 when it is not. That matters more than it sounds: `Iou { owner, amount }` decodes cleanly
@@ -121,31 +179,24 @@ aimed at another package's contract.
 `Counter` (`example-contracts/counter/src/lib.rs`):
 
 ```rust
-altcanton_contract::module!("counter");           // once, at the crate root
+use altcanton_contract::prelude::*;
 
-#[derive(Payload)]
+#[template(signatory(owner), ensure(count >= 0, "count must be >= 0"))]
 pub struct Counter { pub owner: Party, pub count: Int }
-
-#[altcanton_contract::template]
-impl Template for Counter {
-    fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
-    fn precond(&self) -> Result<(), String> {
-        if self.count < 0 { Err("count must be >= 0".into()) } else { Ok(()) }
-    }
-}
 
 #[derive(Payload)]
 pub struct Increment;                            // no arguments, and no dummy field
-#[altcanton_contract::choice]
+#[choice(controller(owner))]                     // consuming: archives the old Counter…
 impl Choice for Increment {
-    type Tpl = Counter;
-    type Result = ContractId;                    // the successor's id
-    const CONSUMING: bool = true;                // archive the old Counter…
-    fn controllers(&self, t: &Counter) -> Vec<Party> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, t: Counter) -> Result<ContractId, String> {
-        let next = Counter { owner: t.owner, count: t.count + 1 };
-        Ok(ContractId(ac::create(l, &next)))     // …and create the successor
+    fn exercise(self, l: &dyn Ledger, t: Counter) -> Update<ContractId> {
+        l.create(&Counter { count: t.count + 1, ..t })   // …and creates the successor
     }
+}
+
+altcanton_contract::guest! {
+    module:    "counter",
+    templates: [Counter],
+    choices:   [Increment, IncrementOther, Recur],
 }
 ```
 
@@ -157,16 +208,12 @@ state and branch on it**. `Iou::FetchAndFlag` (`example-contracts/iou/src/lib.rs
 ```rust
 #[derive(Payload)]
 pub struct FetchAndFlag { pub other: ContractId }  // another Iou's contract id, and the type says so
-#[altcanton_contract::choice]
+#[choice(nonconsuming, controller(owner))]
 impl Choice for FetchAndFlag {
-    type Tpl = Iou;
-    type Result = ContractId;
-    const CONSUMING: bool = false;
-    fn controllers(&self, t: &Iou) -> Vec<Party> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, me: Iou) -> Result<ContractId, String> {
-        let other: Iou = ac::fetch(l, &self.other.0)?;           // read another contract
-        let amount = if other.amount > me.amount { 999 } else { 0 };   // branch on what we read
-        Ok(ContractId(ac::create(l, &Iou { owner: me.owner, amount })))
+    fn exercise(self, l: &dyn Ledger, me: Iou) -> Update<ContractId> {
+        let other: Iou = l.fetch(&self.other)?;                  // read another contract
+        let amount = if other.amount > me.amount { Int::new(999) } else { Int::new(0) };
+        l.create(&Iou { owner: me.owner, amount })               // branch on what we read
     }
 }
 ```
@@ -179,8 +226,8 @@ that is value-dependent bind.
 A body is straight-line imperative Rust calling `ledger` methods; the composition has the properties of
 Daml's `Update` monad:
 
-- **Bind** — one operation's result feeds the next (`let cid = ac::create(...); ac::exercise(l, &cid, ...)`;
-  `let x = ac::fetch::<T>(l, cid)?; if x.field { … }`).
+- **Bind** — one operation's result feeds the next (`let cid = l.create(&tpl)?; l.exercise(&cid, Choice { .. })`;
+  `let x: T = l.fetch(&cid)?; if x.field { … }`).
 - **Nesting** — a body calling `exercise` on another contract produces a nested sub-transaction; the host
   assembles the full consequence tree.
 - **All-or-nothing** — return `Err(String)` (or propagate one with `?`) and the *entire* transaction is
@@ -189,7 +236,7 @@ Daml's `Update` monad:
 - **Every template has `Archive`** — `guest!` gives each listed template an implicit choice named
   `Archive`: consuming, controlled by the template's signatories, with no argument, no choice
   observers and an empty body, as Daml's compiler gives every template one. A client archives with
-  `altcanton_contract::archive_args::<T, _>(…)`, and a body with `ac::archive::<T>(l, &cid)`.
+  `altcanton_contract::archive_args::<T, _>(…)`, and a body with `l.archive::<T>(&cid)`.
   Declaring a choice of your own named `Archive` is refused at compile time (`guest!`'s guard 5).
   A guest that hand-writes its dispatch table, as `adversarial-guests/probes` does, gets no
   `Archive`.
@@ -246,12 +293,14 @@ which derives the seven dispatch exports from your types:
 
 ```rust
 altcanton_contract::guest! {
+    module:    "counter",
     templates: [Counter],
     choices:   [Increment, IncrementOther, Recur],
 }
 ```
 
-`templates` lists every template the package defines, including ones with no choices. `choices` needs
+`module:` declares the package, as `module!` does (below); it is optional, and a crate that
+declares `module!` itself leaves it out. `templates` lists every template the package defines, including ones with no choices. `choices` needs
 no template annotation, because `Choice::Tpl` carries the pairing. Listing every template is enforced,
 not asked for: a choice whose `Choice::Tpl` is absent from the list fails to compile with `the trait
 bound '_: ListedIn<AltcantonGuest>' is not satisfied`, which names the type to add.
@@ -330,14 +379,16 @@ own case red.
 
 ### Declaring the module, once
 
-A package declares its module name once, at its crate root:
+A package declares its module name once, at its crate root, either as `guest!`'s `module:` or,
+in a crate with no `guest!`, such as a library crate:
 
 ```rust
 altcanton_contract::module!("counter");
 ```
 
 `guest!` reads that declaration too, for guard 1, so **every crate invoking `guest!` declares it** —
-including a component crate whose templates all come from a library crate.
+including a component crate whose templates all come from a library crate. `module:` expands to
+the same `module!` call, so a crate writes one or the other, never both.
 
 `#[altcanton_contract::template]` then derives `Template::MODULE` from that declaration, and
 `Template::NAME` from the type's own name. `#[altcanton_contract::choice]` derives `Choice::NAME` the
@@ -354,10 +405,8 @@ That error means one of two things. Either you have not declared the module yet,
 inside a module. One crate carries one module name, which is the point: every template in a package
 shares it.
 
-Both attributes take the trait impl you would write anyway, so `impl Template for Counter` stays in
-your source and rustfmt still formats the body. Neither derives `type Tpl` or `const CONSUMING`,
-because both are your decisions. Writing `const NAME` or `const MODULE` by hand under an attribute is
-an error that says so, because two sources for one name is the defect these attributes remove.
+Writing `const NAME` or `const MODULE` by hand under an attribute is an error that says so,
+because two sources for one name is the defect these attributes remove.
 
 A hand-written `impl Template` with its own constants stays legal, and `guest!` accepts it. The
 attributes are the recommended surface, not the only one.
@@ -391,21 +440,18 @@ component crate lists them and defines nothing.
 // example-contracts/token-lib/src/lib.rs — the library crate
 altcanton_contract::module!("token");
 
-#[derive(Payload)]
+#[template(signatory(issuer), observer(owner), ensure(amount > 0, "amount must be positive"))]
 pub struct Token { pub issuer: Party, pub owner: Party, pub amount: Int }
-#[altcanton_contract::template]
-impl Template for Token { /* … */ }
 ```
 
 ```rust
 // example-contracts/token/src/lib.rs — the component crate
 use token_lib::{Token, Transfer};
 
-altcanton_contract::module!("token");   // guard 1 reads this; see below
-altcanton_contract::guest! { templates: [Token], choices: [Transfer] }
+altcanton_contract::guest! { module: "token", templates: [Token], choices: [Transfer] }
 ```
 
-**A component crate declares `module!` even when it defines no template.** Guard 1 compares every
+**A component crate declares its module even when it defines no template.** Guard 1 compares every
 listed template's `MODULE` against that declaration, so a crate cannot serve a package it does not
 name. Without the declaration you get `cannot find value '__ALTCANTON_MODULE' in the crate root`,
 the same error a misplaced `module!` already gives.
@@ -455,15 +501,14 @@ It depends on the library crate and uses the types directly:
 use token_lib::{Token, Transfer};
 
 // the create direction
-Ok(ContractId(ac::create(l,
-    &Token { issuer: t.seller.clone(), owner: t.seller, amount: self.amount })))
+l.create(&Token { issuer: t.seller.clone(), owner: t.seller, amount: self.amount })
 
 // the exercise direction
-ac::exercise::<Transfer>(l, &self.token.0, &Transfer { to: self.to })
+l.exercise(&self.token, Transfer { to: self.to })
 ```
 
-`ac::create` passes `Token::MODULE`, so the host routes the precondition and signatory calls to the
-`token` component rather than to this one. `ac::exercise` passes only a contract id and
+`l.create` passes `Token::MODULE`, so the host routes the precondition and signatory calls to the
+`token` component rather than to this one. `l.exercise` passes only a contract id and
 `Transfer::NAME`; the host resolves that id to its own code ref and routes by that.
 
 `example-contracts/market` is this shape, and
@@ -729,41 +774,45 @@ return `None` instead.
 
 ## Testing
 
-Because a body depends only on `&dyn Ledger`, test it natively with a mock — no WASM, no database:
+Because a body depends only on `&dyn Ledger`, test it natively, with no Wasm and no database.
+`altcanton_contract::testing::MockLedger`, behind the crate's `testing` feature, is a ledger in
+memory. Add the feature as a dev-dependency, so no component carries it:
+
+```toml
+[dev-dependencies]
+altcanton-contract = { path = "../../crates/altcanton-contract", features = ["testing"] }
+```
+
+A test submits commands as some parties, and the mock runs every choice body it reaches, nested
+exercises included:
 
 ```rust
-#[derive(Default)] struct MockLedger { created: RefCell<Vec<Payload>> }
-impl Ledger for MockLedger {
-    fn create(&self, args: &Payload) -> String {
-        let mut c = self.created.borrow_mut();
-        c.push(args.clone());                    // the payload names its own template
-        format!("local:{}", c.len() - 1)
-    }
-    fn fetch(&self, _: &str) -> Result<Payload, String> { Err("no fetch".into()) }
-    fn exercise(&self, _: &str, _: &str, _: &Payload) -> Result<Vec<Leaf>, String> {
-        Err("no exercise".into())
-    }
-    fn log(&self, _: &str) {}
-    fn time(&self) -> Timestamp { Timestamp::from_micros(1_700_000_000_000_000) }
-    fn time_before(&self, t: Timestamp) -> bool { self.time() < t }
-}
+use altcanton_contract::testing::MockLedger;
 
 #[test]
-fn bump_increments() {
-    let l = MockLedger::default();
-    let ca = ac::payload_of(&Counter { owner: "alice".into(), count: 4 });
-    let out = ac::run_choice::<Increment>(&l, &ca, &ac::choice_payload(&Increment)).unwrap();
-    assert_eq!(out, vec![ac::Leaf {
-        path: ac::RESULT_LEAF.into(), val: ac::Scalar::Text("local:0".into()),
-    }]);
-    let made = &l.created.borrow()[0];
-    assert_eq!((&made.module[..], &made.name[..]), ("counter", "Counter"));
-    assert_eq!(made.get("count"), Some(&ac::Scalar::Num(5)));
+fn increment_archives_the_old_counter_and_creates_the_next() {
+    let l = MockLedger::new();
+    let alice: Party = "alice".into();
+    let c = l.create_as(&[alice.clone()], &Counter { owner: alice.clone(), count: Int::new(4) }).unwrap();
+    let next = l.exercise_as(&[alice.clone()], &c, Increment).unwrap();
+    assert!(!l.is_active(&c));
+    assert_eq!(l.get::<Counter>(&next).unwrap().count, Int::new(5));
+    assert!(l.exercise_as(&["bob".into()], &next, Increment).is_err());   // bob controls nothing
 }
 ```
 
-This is the same `run_choice::<C>` the WASM host calls, so a green native test exercises the identical
-logic that runs in the sandbox. Run with `cargo test -p altcanton-contract` (or your guest's crate).
+**It applies the interpreter's rules at each step**: a create needs a non-empty signatory set, all
+of it authorized, and the precondition to hold; an exercise needs an active contract of the
+choice's template and every controller authorized, and a consuming choice archives before its body
+runs; a fetch needs an authorizer who is a stakeholder; an archive needs the signatories. The
+authorizers are Canton's one level: the submitters at the root, and inside a body the target's
+signatories and the choice's controllers. A command that fails leaves the mock as it was.
+`get`, `is_active`, `active`, `logs` and `set_time` read and set the rest.
+
+**The mock is a convenience, not the authority.** It checks no package vetting, no privacy and no
+limits. `crates/altcanton-execution/tests/mock_parity.rs` runs `token-lib`'s scenarios through
+the mock and through the real interpreter and requires the same outcome from both. Run a guest's
+tests with `cargo test -p <guest>`, or all of them with `just test-contracts`.
 
 ## Payload rules
 
