@@ -66,7 +66,13 @@ fn every_mapping_and_op_round_trips() {
         signature: [1; 64],
         co_signatures: vec![([25; 32], [26; 64]), ([27; 32], [28; 64])],
     };
-    for s in [member(), hosting(), party_key(), vetted_package(), keyless] {
+    let params = SignedTopologyTransaction {
+        tx: TopologyTransaction { op: Op::Replace, serial: 3,
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000 } },
+        signature: [35; 64],
+        co_signatures: vec![],
+    };
+    for s in [member(), hosting(), party_key(), vetted_package(), keyless, params] {
         assert_eq!(decode_topology_transaction_bytes(&encode_topology_transaction_bytes(&s)).unwrap(), s);
     }
 }
