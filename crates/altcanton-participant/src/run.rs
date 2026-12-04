@@ -623,8 +623,13 @@ where
                     let snapshot = snapshot_for_subtrees(&store, &subtrees)
                         .await
                         .map_err(|e| format!("[{id}] store error at seq {}: {e:?}", msg.sequence))?;
+                    // Code identity C4(b): a create in this request runs the build its
+                    // sender vetted last for the module, as of the request's sequence, so
+                    // this node re-derives the same package the sender recorded.
+                    let topology = topologies.snapshot(domain);
                     let interp = Interpreter::new(components.clone())
-                        .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?;
+                        .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?
+                        .with_packages(topology.vetted_modules(&msg.sender, msg.sequence));
                     // This node's own copies, for the input check (issue #71). Not
                     // the interpreter's reader, which reads the view's inputs alone.
                     let own = altcanton_execution::store_reader::StoreReader::new(
@@ -645,7 +650,7 @@ where
                     let hosted = Hosted { all: hosted.clone(), confirming: confirming.clone(), rules };
                     let answered = state
                         .on_envelope(&id, domain, &decoded, &interp, &own, &hosted, &snapshot,
-                            declared.as_deref())
+                            declared.as_deref(), Some((&topology, msg.sequence)))
                         .await
                         .map_err(|e| format!("[{id}] store error at seq {}: {e:?}",
                             msg.sequence))?;

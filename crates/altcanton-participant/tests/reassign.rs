@@ -61,8 +61,8 @@ async fn start_domain(domain: &str, mediator: &str, map: &Topology) -> String {
 async fn start_node(uri: &StoreConfig, map_a: &str, map_b: &str)
     -> (ParticipantStore, SubmissionClient<Channel>)
 {
-    let keyed = |m: &str| altcanton_validation::testing::keyed(Topology::parse(m).unwrap());
-    start_node_with(uri, keyed(map_a), keyed(map_b)).await
+    let keyed = |m: &str| altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse(m).unwrap()));
+    start_node_with(uri, altcanton_execution::testing::vet_fixtures(keyed(map_a)), altcanton_execution::testing::vet_fixtures(keyed(map_b))).await
 }
 
 /// [`start_node`], with each domain's map given whole.
@@ -224,7 +224,7 @@ fn carol() -> altcanton_model::PartyId {
 /// mappings fold at 0, so they take effect from 1 (T2).
 fn with_carol() -> Topology {
     use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
-    let mut t = altcanton_validation::testing::keyed(Topology::parse("alice=alice-node").unwrap());
+    let mut t = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=alice-node").unwrap()));
     for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
         Mapping::single_host(carol(), NODE)]
     {

@@ -10,7 +10,8 @@
 //! at threshold 2 (H1). A local party at threshold 2 has no submitting host (H5), so dave submits
 //! through his own wallet, which signs with his key, as an external party does in piece 5.
 //!
-//! **`p3` is configured without the contract's code**: it loads no guest component. It receives
+//! **`p3` is configured without the contract's code**: it vets the build in the topology, as every
+//! host of an informee must (code identity C5), but loads no guest component. It receives
 //! dave's view like every host (piece 6 addresses every host), cannot re-interpret it, and rejects.
 //! `p1` and `p2` approve, so the mediator settles dave at 2 approves out of 3 and the verdict
 //! approves (H4). `p1` and `p2` write the contract. `p3`, outvoted, drops the view it could not
@@ -103,17 +104,27 @@ async fn start_sequencer() -> Result<(String, [u8; 32]), BoxError> {
     Ok((format!("http://{addr}"), key))
 }
 
-/// The three members, dave's own key, and dave's hosting on all three at 2 of 3, each signed by
+/// The three members, their vettings of the contract's build, dave's own key, and dave's hosting on all three at 2 of 3, each signed by
 /// the topology key and co-signed by those whose consent it needs (K7, H7). Waits until every node
 /// has folded the hosting, and returns dave's id.
 async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, dave: &Keypair,
     nodes: &[&Topologies]) -> Result<PartyId, BoxError>
 {
-    println!("topology: three members, then dave, an external party, on all three at 2 of 3.");
+    println!("topology: three members, each vetting the contract's build, then dave, an external\n\
+              party, on all three at 2 of 3.");
     for (id, key) in members {
         let m = Mapping::Member { id: id.to_string(), key: Some(key.pubkey().to_bytes()) };
         let (seq, _) = order_remote(url, Op::Replace, &m, &[key.as_ref()]).await?;
         println!("  {} at sequence {seq}", topology_line(&m));
+    }
+    // Code identity C5: every host of an informee must vet the build a view runs, so all three
+    // vet it, each with its own key. p3 vets it too and still lacks the code, which is the
+    // dissent this demo stages; a host that never vetted it would make p1 and p2 reject as well.
+    let package = altcanton_model::PackageId::of_bytes(&std::fs::read(wasm_path())?);
+    for (id, key) in members {
+        let v = Mapping::VettedPackage { participant: id.to_string(), module: Private::MODULE.to_string(), package };
+        let (seq, _) = order_remote(url, Op::Replace, &v, &[key.as_ref()]).await?;
+        println!("  {} at sequence {seq}", topology_line(&v));
     }
     let party = PartyId::with_fingerprint("dave", &dave.pubkey().to_bytes());
     let key = Mapping::PartyKey { party: party.clone(), key: dave.pubkey().to_bytes() };

@@ -37,13 +37,15 @@ pub mod altcanton_ordering {
         counter.bump = ctx.bumps.counter;
         counter.mediator = mediator;
         counter.lock_ttl = lock_ttl;
+        counter.record_time = 0;
         Ok(())
     }
 
     /// The remaining accounts are the release's `(lock, payer)` pairs first, then one lock
     /// account per nullifier, in the order `nullifiers` lists them.
     pub fn order<'info>(ctx: Context<'info, Order<'info>>, batch_root: [u8; 32],
-        nullifiers: Vec<[u8; 32]>, release: Option<u64>) -> Result<u64>
+        nullifiers: Vec<[u8; 32]>, release: Option<u64>, max_record_time: Option<i64>)
+        -> Result<Ordered>
     {
         // Rule 3: at the transaction level, never through CPI.
         require!(get_stack_height() == TRANSACTION_LEVEL_STACK_HEIGHT, OrderingError::CalledThroughCpi);
@@ -68,6 +70,16 @@ pub mod altcanton_ordering {
             .ok_or(OrderingError::MissingReceipt)?;
         check_receipt(&receipt.data, &ctx.accounts.counter.relay, &batch_root,
             &ctx.accounts.submitter.key())?;
+
+        // The ledger time design's L1: the cluster's clock in microseconds, never below the
+        // counter's last stamp. L8: a request past its `max_record_time` takes no sequence and no
+        // lock. The mediator's release orders carry no ledger time, so theirs is `None`.
+        let now = Clock::get()?.unix_timestamp.checked_mul(1_000_000)
+            .ok_or(OrderingError::ClockOutOfRange)?;
+        let record_time = now.max(ctx.accounts.counter.record_time);
+        if let Some(latest) = max_record_time {
+            require!(record_time <= latest, OrderingError::OrderedTooLate);
+        }
 
         let remaining = ctx.remaining_accounts;
         let taken = nullifiers.len();
@@ -117,7 +129,8 @@ pub mod altcanton_ordering {
         let counter = &mut ctx.accounts.counter;
         let sequence = counter.next;
         counter.next = sequence.checked_add(1).ok_or(OrderingError::CounterExhausted)?;
-        Ok(sequence)
+        counter.record_time = record_time;
+        Ok(Ordered { sequence, record_time })
     }
 }
 
@@ -205,6 +218,17 @@ pub struct Counter {
     pub mediator: Pubkey,
     /// Piece 4, N9's `D`: a lock held this many sequences may be taken over.
     pub lock_ttl: u64,
+    /// The ledger time design's L1: the last record time stamped, in microseconds since the Unix
+    /// epoch. The next stamp is never below it, so record time never goes backwards.
+    pub record_time: i64,
+}
+
+/// What `order` returns, as its return data: the sequence it assigned and the record time it
+/// stamped, sixteen Borsh bytes.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ordered {
+    pub sequence: u64,
+    pub record_time: i64,
 }
 
 /// One held nullifier (piece 4, N10). Its address is `[b"lock", counter, nullifier]`, so the
@@ -281,4 +305,8 @@ pub enum OrderingError {
     StaleRelease,
     #[msg("a lock account is not at its nullifier's address, or names another payer")]
     WrongLockAccount,
+    #[msg("the cluster's clock does not fit in microseconds")]
+    ClockOutOfRange,
+    #[msg("the request reached the counter after its max_record_time")]
+    OrderedTooLate,
 }

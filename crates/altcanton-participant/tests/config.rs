@@ -95,16 +95,21 @@ fn a_component_without_an_equals_sign_is_rejected() {
     assert!(err.contains("--component"), "{err}");
 }
 
-/// ComponentRegistry::new rejects a duplicate module id too, but only once the
-/// participant is already connecting. Rejecting here names the flag, not the module.
+/// Code identity C4(b): a node loads every build it vets, so one module may name two
+/// files. The same file twice is still a typo, refused at the flag.
 #[test]
-fn one_package_named_twice_is_rejected() {
+fn one_module_may_name_two_builds_but_not_one_file_twice() {
     let err = parse_err(&[
         "--id", "p1", "--synchronizer", "http://x",
-        "--component", "counter=/a.wasm", "--component", "counter=/b.wasm",
+        "--component", "counter=/a.wasm", "--component", "counter=/a.wasm",
     ]);
-    assert!(err.contains("counter"), "{err}");
+    assert!(err.contains("counter=/a.wasm"), "{err}");
     assert!(err.contains("--component"), "{err}");
+    let ok = ParticipantConfig::parse([
+        "--id", "p1", "--synchronizer", "http://x",
+        "--component", "counter=/a.wasm", "--component", "counter=/b.wasm",
+    ].iter().map(|s| s.to_string())).unwrap();
+    assert_eq!(ok.components.len(), 2);
 }
 
 #[test]
