@@ -719,11 +719,14 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         .collect();
     // Code identity C5: each participant vets the component it runs, named by the hash of the
     // file it loads. A participant creates only under a build it vetted, and every recipient
-    // checks that each informee's host vetted every package a view runs.
+    // checks that each informee's host vetted every package a view runs. The demo vets the
+    // committed fixtures without rebuilding them, so each names a stand-in source;
+    // `altcanton-topology ... vet <participant> <module> <bundle>` vets from a real one.
     for id in &members {
         for (module, path) in components {
             let package = altcanton_model::PackageId::of_bytes(&std::fs::read(path)?);
-            mappings.push((Mapping::VettedPackage { participant: id.clone(), module: module.clone(), package },
+            let source = altcanton_execution::testing::fixture_source(module);
+            mappings.push((Mapping::VettedPackage { participant: id.clone(), module: module.clone(), package, source },
                 keys[id].as_ref()));
         }
     }

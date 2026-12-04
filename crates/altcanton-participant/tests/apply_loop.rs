@@ -1809,7 +1809,7 @@ async fn p1_answers_a_create_vetted_as(built_with: &str, p1_components: &[&str],
     let mut inbox = handle.subscribe("mediator".to_string()).await;
     let mut topo = altcanton_validation::testing::keyed(Topology::parse("alice=p1,bob=p2").unwrap());
     for (node, builds) in [("p1", p1_vets), ("p2", p2_vets)] {
-        for b in builds { topo = topo.with_vetting(node, "counter", package(b)); }
+        for b in builds { topo = topo.with_vetting(node, "counter", package(b), altcanton_execution::testing::fixture_source("counter")); }
     }
     let topologies = altcanton_participant::topology::Topologies::from_genesis([(dom(), topo.clone())]);
     let mut c = client::connect(addr.clone()).await.unwrap();

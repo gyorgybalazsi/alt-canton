@@ -2,7 +2,7 @@
 //! has to name the build that created it, because the interpreter runs an existing
 //! contract under its recorded package and refuses one the registry does not hold.
 
-use altcanton_model::PackageId;
+use altcanton_model::{PackageId, SourceId};
 
 /// The path of the committed fixture for `module`, under this crate.
 pub fn fixture_path(module: &str) -> String {
@@ -14,6 +14,14 @@ pub fn fixture_path(module: &str) -> String {
 pub fn fixture_package(module: &str) -> PackageId {
     let path = fixture_path(module);
     PackageId::of_bytes(&std::fs::read(&path).unwrap_or_else(|e| panic!("reading {path}: {e}")))
+}
+
+/// A stand-in source id for the committed fixture of `module`, distinct per module and never
+/// all zeros. It names no real bundle: a test vets a fixture without rebuilding it, which is the
+/// bypass the overflow guarantee design accepts, and the fold asks only that a source be named.
+/// `altcanton-bundle verify` and CI's `fixtures` job are what tie the fixtures to their source.
+pub fn fixture_source(module: &str) -> SourceId {
+    SourceId::of_files(&[("stand-in fixture source".to_string(), module.as_bytes().to_vec())])
 }
 
 /// The modules of the six committed component fixtures.
@@ -28,7 +36,7 @@ pub fn vet_fixtures(topology: altcanton_model::Topology) -> altcanton_model::Top
     let mut t = topology;
     for member in &members {
         for module in FIXTURE_MODULES {
-            t = t.with_vetting(member, module, fixture_package(module));
+            t = t.with_vetting(member, module, fixture_package(module), fixture_source(module));
         }
     }
     t

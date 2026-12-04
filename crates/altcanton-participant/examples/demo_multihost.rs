@@ -120,9 +120,12 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, dave:
     // Code identity C5: every host of an informee must vet the build a view runs, so all three
     // vet it, each with its own key. p3 vets it too and still lacks the code, which is the
     // dissent this demo stages; a host that never vetted it would make p1 and p2 reject as well.
+    // The demo vets without rebuilding, so it names a stand-in source (the overflow guarantee
+    // design's O2); `altcanton-topology ... vet <participant> <module> <bundle>` vets from a real one.
     let package = altcanton_model::PackageId::of_bytes(&std::fs::read(wasm_path())?);
+    let source = altcanton_execution::testing::fixture_source(Private::MODULE);
     for (id, key) in members {
-        let v = Mapping::VettedPackage { participant: id.to_string(), module: Private::MODULE.to_string(), package };
+        let v = Mapping::VettedPackage { participant: id.to_string(), module: Private::MODULE.to_string(), package, source };
         let (seq, _) = order_remote(url, Op::Replace, &v, &[key.as_ref()]).await?;
         println!("  {} at sequence {seq}", topology_line(&v));
     }
