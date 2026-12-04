@@ -82,8 +82,7 @@ impl ledger::Host for HostState {
         match interp::do_fetch(&self.ctx, &self.authorizers, &cid).await {
             // The payload names the contract's own template, so the guest decodes a
             // value that says what it is.
-            Ok((code_ref, fm)) => Ok(Ok(crate::wire::payload_to_wit(&code_ref, None, &fm)
-                .map_err(wasmtime::Error::msg)?)),
+            Ok((code_ref, fm)) => Ok(Ok(crate::wire::payload_to_wit(&code_ref, None, &fm))),
             // An authorization failure traps, so the body cannot catch it and carry on:
             // Speedy's `FailedAuthorization` aborts the whole transaction (design A1).
             Err(interp::ExErr::Reject(m)) if self.ctx.is_unauthorized() => Err(wasmtime::Error::msg(m)),
@@ -97,7 +96,7 @@ impl ledger::Host for HostState {
         }
     }
     async fn exercise(&mut self, cid: String, choice: String, arg: ledger::Payload)
-        -> wasmtime::Result<Result<Vec<ledger::Leaf>, String>>
+        -> wasmtime::Result<Result<ledger::Value, String>>
     {
         if self.mode == Mode::Pure {
             return Err(wasmtime::Error::msg("exercise() forbidden in pure/metadata context"));
@@ -109,7 +108,7 @@ impl ledger::Host for HostState {
             .map_err(wasmtime::Error::msg)?;
         let claim = crate::wire::Claim { code_ref: Some(code_ref), choice: payload_choice };
         match interp::run_exercise(&self.ctx, &self.authorizers, &cid, &claim, &choice, arg).await {
-            Ok(fm) => Ok(Ok(crate::wire::leaves_to_wit(&fm).map_err(wasmtime::Error::msg)?)),
+            Ok(v) => Ok(Ok(crate::wire::value_to_wit(&v))),
             // An authorization failure traps, so the body cannot catch it and carry on:
             // Speedy's `FailedAuthorization` aborts the whole transaction (design A1).
             Err(interp::ExErr::Reject(m)) if self.ctx.is_unauthorized() => Err(wasmtime::Error::msg(m)),

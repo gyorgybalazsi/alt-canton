@@ -56,7 +56,7 @@ const DISCLOSURE_WASM: &str =
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn hosted(names: &[&str]) -> BTreeSet<PartyId> { names.iter().map(|n| p(n)).collect() }
-fn private_args(owner: &str, amount: i64) -> FieldMap { fm! {"owner" => owner, "amount" => amount} }
+fn private_args(owner: &str, amount: i64) -> FieldMap { fm! {"owner" => altcanton_model::Value::Party(owner.into()), "amount" => amount} }
 
 fn interp() -> Interpreter {
     Interpreter::new(vec![("disclosure".into(), DISCLOSURE_WASM.into())]).unwrap().with_ledger_time(LT)
@@ -82,7 +82,7 @@ fn reveal(target: &str, to: &str) -> Command {
         target: target.to_string(),
         code_ref: None,
         choice: "Reveal".to_string(),
-        arg: fm! {"to" => to},
+        arg: fm! {"to" => altcanton_model::Value::Party(to.into())},
     }
 }
 
@@ -177,7 +177,7 @@ fn token_submitters() -> Vec<PartyId> { vec![p("acme"), p("alice")] }
 fn mint() -> Command {
     Command::Create {
         code_ref: CodeRef::new("token", "Token"),
-        args: fm! {"issuer" => "acme", "owner" => "alice", "amount" => 5i64},
+        args: fm! {"issuer" => altcanton_model::Value::Party("acme".into()), "owner" => altcanton_model::Value::Party("alice".into()), "amount" => 5i64},
     }
 }
 
@@ -219,7 +219,7 @@ async fn token_views() -> (Vec<View>, ContractId) {
                 target: minted.0.clone(),
                 code_ref: None,
                 choice: "Transfer".to_string(),
-                arg: fm! {"to" => "bob"},
+                arg: fm! {"to" => altcanton_model::Value::Party("bob".into())},
             },
         ]).await
         .expect("root 1 consumes what root 0 minted");

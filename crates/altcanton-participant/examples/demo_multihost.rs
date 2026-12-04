@@ -230,9 +230,9 @@ async fn main() -> Result<(), BoxError> {
 
     let create = create_args(
         &Private { owner: dave.0.as_str().into(), amount: altcanton_contract::Int::new(42) },
-        |module, name, leaves| Command { kind: Some(Kind::Create(CreateCommand {
+        |module, name, fields| Command { kind: Some(Kind::Create(CreateCommand {
             code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-            arguments: Some(Arguments { fields: codec::args_to_proto(&leaves.into()).expect("flat leaves") }),
+            arguments: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
         })) });
     let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None, act_as: vec![dave.0.clone()], seed: vec![1; 32], commands: vec![create] };

@@ -1,4 +1,4 @@
-error: a payload field name must be ASCII: a non-ASCII identifier can render identically to a different one, and the wire has no way to tell them apart
+error: a payload field or constructor name must be ASCII: a non-ASCII identifier can render identically to a different one, and the wire has no way to tell them apart
   --> tests/ui/payload_non_ascii_field.rs:16:9
    |
 16 |     pub аmount: altcanton_contract::Int,

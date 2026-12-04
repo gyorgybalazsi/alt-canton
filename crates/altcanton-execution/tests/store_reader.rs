@@ -16,7 +16,7 @@ async fn store_reader_resolve_round_trips_native_payload() {
     let store = Arc::new(_server.store("ledger").await);
     store.bootstrap().await.unwrap();
 
-    let args = fm!{"amount" => 42i64, "owner" => "alice", "meta_ref" => "r9", "tags" => vec!["x", "y"]};
+    let args = fm!{"amount" => 42i64, "owner" => altcanton_model::Value::Party("alice".into()), "meta_ref" => "r9", "tags" => vec!["x", "y"]};
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("cid-reader-rt".into()), code_ref: CodeRef::new("m", "Iou"),

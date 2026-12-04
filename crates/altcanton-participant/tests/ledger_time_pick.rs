@@ -82,14 +82,14 @@ async fn p1_on(server: &TestServer, clocks: Vec<(DomainId, Vec<i64>)>)
 }
 
 fn counter() -> SubmitCommandsRequest {
-    let field = |k: &str, v: tx::value::V| tx::FieldEntry { key: k.into(), value: Some(tx::Value { v: Some(v) }) };
+    let field = |k: &str, v: altcanton_model::Value| tx::FieldEntry { key: k.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) };
     SubmitCommandsRequest {
         command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
         act_as: vec!["alice".into()], seed: vec![5; 32],
         commands: vec![Command { kind: Some(Kind::Create(CreateCommand {
             code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
-            arguments: Some(Arguments { fields: vec![field("owner", tx::value::V::Str("alice".into())),
-                field("count", tx::value::V::Int(0))] }) })) }],
+            arguments: Some(Arguments { fields: vec![field("owner", altcanton_model::Value::Party("alice".into())),
+                field("count", altcanton_model::Value::Int64(0))] }) })) }],
     }
 }
 
@@ -172,7 +172,7 @@ async fn a_counter_created_at(store: &ParticipantStore, created_at: i64) -> Stri
         .with_ledger_time(created_at)
         .run_create_command(vec![altcanton_model::PartyId("alice".into())], altcanton_model::Seed([4; 32]),
             &altcanton_model::CodeRef::new("counter", "Counter"),
-            altcanton_model::fm!{"owner" => "alice", "count" => 0i64})
+            altcanton_model::fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64})
         .await.unwrap();
     altcanton_view::apply_sequenced(store, &DomainId::default_domain(), 0, &tx,
         &[altcanton_model::PartyId("alice".into())]).await.unwrap();

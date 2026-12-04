@@ -41,11 +41,11 @@ fn alice() -> Vec<PartyId> {
 /// authorized nothing at that point in the tree. See the note on `Token` in `token-lib`.
 fn facts() -> InMemoryContracts {
     let mut r = InMemoryContracts::new();
-    r.insert(fixture_package("market"), "1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
+    r.insert(fixture_package("market"), "1#0", CodeRef::new("market", "Listing"), fm!{"seller" => altcanton_model::Value::Party("alice".into())}, &["alice"], &[]);
     r.insert(
         fixture_package("token"), "2#0",
         CodeRef::new("token", "Token"),
-        fm!{"issuer" => "acme", "owner" => "alice", "amount" => 7i64},
+        fm!{"issuer" => altcanton_model::Value::Party("acme".into()), "owner" => altcanton_model::Value::Party("alice".into()), "amount" => 7i64},
         &["acme"],
         &["alice"],
     );
@@ -97,7 +97,7 @@ async fn a_package_creates_another_packages_template() {
 #[tokio::test]
 async fn a_call_into_an_unregistered_package_aborts_and_names_it() {
     let mut r = InMemoryContracts::new();
-    r.insert(fixture_package("market"), "1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
+    r.insert(fixture_package("market"), "1#0", CodeRef::new("market", "Listing"), fm!{"seller" => altcanton_model::Value::Party("alice".into())}, &["alice"], &[]);
 
     let err = Interpreter::new(vec![("market".into(), "tests/fixtures/market.wasm".into())])
         .unwrap()
@@ -122,7 +122,7 @@ async fn a_call_into_an_unregistered_package_aborts_and_names_it() {
 #[tokio::test]
 async fn the_defining_package_runs_the_precondition() {
     let mut r = InMemoryContracts::new();
-    r.insert(fixture_package("market"), "1#0", CodeRef::new("market", "Listing"), fm!{"seller" => "alice"}, &["alice"], &[]);
+    r.insert(fixture_package("market"), "1#0", CodeRef::new("market", "Listing"), fm!{"seller" => altcanton_model::Value::Party("alice".into())}, &["alice"], &[]);
 
     let err = Interpreter::new(both_components())
         .unwrap()
@@ -148,7 +148,7 @@ async fn a_package_exercises_another_packages_choice() {
             Seed::ZERO,
             "1#0",
             "Resell",
-            fm!{"token" => "2#0", "to" => "bob"},
+            fm!{"token" => altcanton_model::Value::ContractId("2#0".into()), "to" => altcanton_model::Value::Party("bob".into())},
         ).await
         .unwrap();
 
@@ -170,7 +170,7 @@ async fn a_package_exercises_another_packages_choice() {
         panic!("expected Transfer to create, got {:?}", transfer.consequences[0])
     };
     assert_eq!(moved.code_ref, CodeRef::new("token", "Token"));
-    assert_eq!(moved.arguments.0["owner"], altcanton_model::Value::Text("bob".into()));
+    assert_eq!(moved.arguments.0["owner"], altcanton_model::Value::Party("bob".into()));
     assert_eq!(moved.arguments.0["amount"], altcanton_model::Value::Int64(7));
 
     // The issuer carries over and still signs; only the holder changed, and a holder is an observer.
@@ -203,9 +203,9 @@ async fn a_package_exercises_another_packages_choice() {
 async fn a_client_builds_a_create_command_from_the_template_type() {
     let cmd = create_args(
         &Token { issuer: "alice".into(), owner: "alice".into(), amount: altcanton_contract::Int::new(3) },
-        |module, name, leaves| Command::Create {
+        |module, name, fields| Command::Create {
             code_ref: CodeRef::new(module, name),
-            args: leaves.into(),
+            args: altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values"),
         },
     );
 
@@ -233,11 +233,11 @@ async fn a_client_builds_an_exercise_command_from_the_choice_type() {
     // host compares against the target's own code ref, which is what closes #40.
     let cmd = exercise_args(
         &Transfer { to: "bob".into() },
-        |module, name, choice, leaves| Command::Exercise {
+        |module, name, choice, fields| Command::Exercise {
             target: "2#0".into(),
             code_ref: Some(CodeRef::new(module, name)),
             choice: choice.into(),
-            arg: leaves.into(),
+            arg: altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values"),
         },
     );
     let Command::Exercise { choice, code_ref, .. } = &cmd else { panic!("expected an exercise command") };
@@ -255,7 +255,7 @@ async fn a_client_builds_an_exercise_command_from_the_choice_type() {
     assert!(ex.consuming);
     let Action::Create(moved) = &ex.consequences[0] else { panic!("expected Transfer to create") };
     assert_eq!(moved.code_ref, CodeRef::new("token", "Token"));
-    assert_eq!(moved.arguments.0["owner"], altcanton_model::Value::Text("bob".into()));
+    assert_eq!(moved.arguments.0["owner"], altcanton_model::Value::Party("bob".into()));
 }
 
 /// The claim `exercise_args` supplies is not decoration. A target of the wrong template
@@ -267,11 +267,11 @@ async fn a_client_builds_an_exercise_command_from_the_choice_type() {
 async fn a_choice_aimed_at_another_packages_contract_is_rejected() {
     let cmd = exercise_args(
         &Transfer { to: "bob".into() },
-        |module, name, choice, leaves| Command::Exercise {
+        |module, name, choice, fields| Command::Exercise {
             target: "1#0".into(),
             code_ref: Some(CodeRef::new(module, name)),
             choice: choice.into(),
-            arg: leaves.into(),
+            arg: altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values"),
         },
     );
     let err = Interpreter::new(both_components())

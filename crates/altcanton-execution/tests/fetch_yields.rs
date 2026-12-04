@@ -57,9 +57,9 @@ fn a_guests_fetch_gives_the_thread_back_while_the_store_answers() {
 
 async fn run_one_thread() {
     let mut inner = InMemoryContracts::new();
-    inner.insert(fixture_package("iou"), "i0", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 5i64},
+    inner.insert(fixture_package("iou"), "i0", CodeRef::new("iou", "Iou"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "amount" => 5i64},
                  &["alice"], &[]);
-    inner.insert(fixture_package("iou"), "i1", CodeRef::new("iou", "Iou"), fm!{"owner" => "alice", "amount" => 999i64},
+    inner.insert(fixture_package("iou"), "i1", CodeRef::new("iou", "Iou"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "amount" => 999i64},
                  &["alice"], &[]);
     let (waiting_tx, waiting_rx) = oneshot::channel();
     let (release_tx, release_rx) = oneshot::channel();
@@ -74,7 +74,7 @@ async fn run_one_thread() {
         target: "i0".into(),
         code_ref: Some(CodeRef::new("iou", "Iou")),
         choice: "FetchAndFlag".into(),
-        arg: fm!{"other" => "i1"},
+        arg: fm!{"other" => altcanton_model::Value::ContractId("i1".into())},
     }];
     let run = interp.run_commands(vec![PartyId("alice".into())], Seed::ZERO, &commands);
     // Runs on the same thread, and only once the guest's fetch has handed it back.

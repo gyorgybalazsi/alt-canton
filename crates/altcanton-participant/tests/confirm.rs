@@ -38,7 +38,7 @@ const COUNTER_WASM: &str =
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn hosted(names: &[&str]) -> BTreeSet<PartyId> { names.iter().map(|n| p(n)).collect() }
-fn counter_args(owner: &str, count: i64) -> FieldMap { fm!{"owner" => owner, "count" => count} }
+fn counter_args(owner: &str, count: i64) -> FieldMap { fm!{"owner" => altcanton_model::Value::Party(owner.into()), "count" => count} }
 
 fn interp() -> Interpreter {
     Interpreter::new(vec![("counter".into(), COUNTER_WASM.into())]).unwrap().with_ledger_time(LT)
@@ -115,7 +115,7 @@ async fn two_views_signed_at(sigs_5: &[&str], ledger_time: i64) -> Vec<View> {
     own.insert(fixture_package("counter"), &c6(), CodeRef::new("counter", "Counter"), counter_args("bob", 40), &["bob"], &[]);
     let tx = interp().with_ledger_time(ledger_time).with_reader(Arc::new(own))
         .run_exercise_command(vec![p("alice")], Seed([7u8; 32]), &five, "IncrementOther",
-            fm!{"other" => c6()}).await.unwrap();
+            fm!{"other" => altcanton_model::Value::ContractId(c6())}).await.unwrap();
     let mut ix = ContractIndex::new();
     ix.insert(input_signed("alice", 0, sigs_5));
     ix.insert(input("bob", 40));

@@ -19,7 +19,7 @@ const NEVER: i64 = 8_210_266_876_799_999_999;
 
 fn interp() -> Interpreter {
     let mut r = InMemoryContracts::new();
-    r.insert(fixture_package("probes"), "c0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("probes"), "c0", CodeRef::new("probes", "Ticker"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "seq" => 0i64}, &["alice"], &[]);
     Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap()
         .with_reader(Arc::new(r))
 }

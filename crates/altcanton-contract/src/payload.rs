@@ -1,42 +1,85 @@
-//! The guest-side payload value, and the sealed traits that restrict what a
-//! payload field may be.
+//! The guest-side payload value, and the traits that say which Rust types a payload may hold.
 //!
 //! `altcanton-contract` cannot name `crate::bindings`, because that module belongs
 //! to the guest crate. So it owns these types and `guest!` converts at the
 //! boundary, the same reason `CodeRef` is built inside that expansion.
+//!
+//! [`Value`] is the twin of `altcanton_model::value::Value`, kind for kind. This crate must
+//! never depend on `altcanton-model`, or every guest would compile `sha2` into wasm, so the
+//! model converts from this one (the nested payload values design, V6).
 
 use crate::prelude::*;
 
+/// One payload value: the sixteen kinds of the host's value, in the same order.
+///
+/// A record's fields and a text map's keys are `BTreeMap`s, so a name cannot appear twice. A
+/// gen map's entries are in whatever order the guest built them; the host sorts them into
+/// canonical order at the boundary.
 #[derive(Clone, Debug, PartialEq)]
-pub enum ScalarLeaf { Boolean(bool), Num(i64), Text(String), Timestamp(i64) }
+pub enum Value {
+    Unit,
+    Bool(bool),
+    Int64(i64),
+    /// `mantissa × 10^-scale`.
+    Numeric { mantissa: i128, scale: u8 },
+    Text(String),
+    /// Microseconds since the Unix epoch, UTC.
+    Timestamp(i64),
+    /// Days since the Unix epoch.
+    Date(i32),
+    Party(String),
+    ContractId(String),
+    List(Vec<Value>),
+    Optional(Option<Box<Value>>),
+    TextMap(BTreeMap<String, Value>),
+    GenMap(Vec<(Value, Value)>),
+    Record(BTreeMap<String, Value>),
+    Variant(String, Box<Value>),
+    Enum(String),
+}
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Scalar { Boolean(bool), Num(i64), Text(String), Items(Vec<ScalarLeaf>), Timestamp(i64) }
+impl Value {
+    /// The kind's name, for an error message.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Value::Unit => "unit", Value::Bool(_) => "bool", Value::Int64(_) => "int64",
+            Value::Numeric { .. } => "numeric", Value::Text(_) => "text",
+            Value::Timestamp(_) => "timestamp", Value::Date(_) => "date", Value::Party(_) => "party",
+            Value::ContractId(_) => "contract id", Value::List(_) => "list",
+            Value::Optional(_) => "optional", Value::TextMap(_) => "text map",
+            Value::GenMap(_) => "gen map", Value::Record(_) => "record",
+            Value::Variant(..) => "variant", Value::Enum(_) => "enum",
+        }
+    }
+}
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Leaf { pub path: String, pub val: Scalar }
+/// The error a `from_value` answers when the value is of another kind.
+pub fn expected(want: &str, got: &Value) -> String {
+    format!("expected {want}, found {}", got.kind())
+}
 
+/// A template's or a choice argument's payload: the fields of one record, named by the type
+/// it was built from. A choice payload carries its template's code ref and sets `choice`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Payload {
     pub module: String,
     pub name: String,
     pub choice: Option<String>,
-    pub leaves: Vec<Leaf>,
+    pub fields: BTreeMap<String, Value>,
 }
 
 impl Payload {
-    pub fn get(&self, path: &str) -> Option<&Scalar> {
-        self.leaves.iter().find(|l| l.path == path).map(|l| &l.val)
-    }
+    pub fn get(&self, name: &str) -> Option<&Value> { self.fields.get(name) }
 }
 
 /// A party, distinct from `String` so an author cannot pass one for the other.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PartyId(pub String);
 /// A contract id, distinct from `String` for the same reason.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ContractId(pub String);
-pub use crate::time::Timestamp;
+pub use crate::time::{Date, Timestamp};
+pub use crate::numeric::Numeric;
 
 // `"alice".into()` is how an author writes a party, and the newtype should not make
 // that harder than the `String` field it replaced. The conversion only wraps: it is
@@ -46,328 +89,309 @@ impl From<String> for PartyId { fn from(s: String) -> Self { PartyId(s) } }
 impl From<&str> for ContractId { fn from(s: &str) -> Self { ContractId(s.to_string()) } }
 impl From<String> for ContractId { fn from(s: String) -> Self { ContractId(s) } }
 
-mod sealed {
-    pub trait Scalar {}
-    pub trait Inner {}
-    pub trait Field {}
-}
-
-/// One leaf value. No struct implements it, which is what makes a nested record
-/// a compile error.
+/// A Rust type a payload may hold, written out as a [`Value`].
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot appear in a contract payload",
     label = "not a payload type",
-    note = "a payload field is bool, Int, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those; an integer field is `Int`, not `i64`, because `Int` fails on overflow whatever the build"
+    note = "a payload holds (), bool, Int, Numeric<S>, String, Timestamp, Date, PartyId, ContractId, \
+            Vec, Option, BTreeMap, Box, tuples, and types with #[derive(Payload)]; an integer is `Int`, \
+            not `i64` or an unsigned type, because `Int` fails on overflow whatever the build; a map is \
+            `BTreeMap`, not `HashMap`, because a payload's order must not depend on a hash seed"
 )]
-pub trait PayloadScalar: sealed::Scalar + Sized {
-    fn to_scalar(&self) -> Scalar;
-    fn from_scalar(s: &Scalar) -> Result<Self, String>;
-    fn to_leaf_scalar(&self) -> ScalarLeaf;
-    fn from_leaf_scalar(s: &ScalarLeaf) -> Result<Self, String>;
+pub trait ToValue {
+    fn to_value(&self) -> Value;
 }
 
-/// May sit inside an `Option`.
-#[diagnostic::on_unimplemented(
-    message = "`{Self}` cannot be nested inside Option or Vec in a payload",
-    note = "a payload list cannot hold an absent element, and Some(None) is indistinguishable from None"
-)]
-pub trait PayloadInner: sealed::Inner + Sized {
-    fn to_scalar(&self) -> Scalar;
-    fn from_scalar(s: &Scalar) -> Result<Self, String>;
-}
-
-/// May be a payload field.
+/// A Rust type a payload may hold, read back from a [`Value`]. Strict: a value of another
+/// kind, a record with a field missing or a field the type lacks, and an unknown constructor
+/// are all refused (the nested payload values design, V6a).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot appear in a contract payload",
     label = "not a payload type",
-    note = "a payload field is bool, Int, String, PartyId, ContractId, Timestamp, Vec of those, or Option of those; an integer field is `Int`, not `i64`, because `Int` fails on overflow whatever the build"
+    note = "a payload holds (), bool, Int, Numeric<S>, String, Timestamp, Date, PartyId, ContractId, \
+            Vec, Option, BTreeMap, Box, tuples, and types with #[derive(Payload)]; an integer is `Int`, \
+            not `i64` or an unsigned type, because `Int` fails on overflow whatever the build; a map is \
+            `BTreeMap`, not `HashMap`, because a payload's order must not depend on a hash seed"
 )]
-pub trait PayloadField: sealed::Field + Sized {
-    /// `None` writes no leaf. Absence is how an optional field says `None`.
-    fn to_leaf(&self) -> Option<Scalar>;
-    fn from_leaf(s: Option<&Scalar>) -> Result<Self, String>;
+pub trait FromValue: Sized {
+    fn from_value(v: Value) -> Result<Self, String>;
 }
 
-macro_rules! scalar_kind {
-    ($t:ty, $var:ident, $to:expr, $from:expr) => {
-        impl sealed::Scalar for $t {}
-        impl PayloadScalar for $t {
-            fn to_scalar(&self) -> Scalar { let f: fn(&$t) -> Scalar = $to; f(self) }
-            fn from_scalar(s: &Scalar) -> Result<Self, String> {
-                match s {
-                    Scalar::$var(v) => { let g: fn(&_) -> $t = $from; Ok(g(v)) }
-                    other => Err(format!("expected {}, found {:?}", stringify!($var), other)),
+/// A type that crosses as a record: a struct with `#[derive(Payload)]`. Templates and choice
+/// arguments are records, because a payload is the fields of one.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a payload record",
+    label = "a template or a choice argument must be a struct with #[derive(Payload)]"
+)]
+pub trait PayloadRecord: ToValue + FromValue {
+    fn to_fields(&self) -> BTreeMap<String, Value>;
+    /// Rebuilds `Self` from `fields`, by name, refusing a missing field and an unknown one.
+    ///
+    /// **This does not check a payload's module, name or choice against `Self`.** Identity is
+    /// checked at the host boundary instead, where the host resolves a code ref independently
+    /// of the payload it received, so the two can genuinely disagree. A guest-side check here
+    /// has no independent second source to compare against. See
+    /// `docs/superpowers/specs/2026-08-22-altcanton-payload-encoding-design.md` §7.
+    fn from_fields(fields: BTreeMap<String, Value>) -> Result<Self, String>;
+}
+
+/// Reads one record field for a derived `from_fields`, naming the field in any error.
+#[doc(hidden)]
+pub fn take_field<T: FromValue>(fields: &mut BTreeMap<String, Value>, name: &str) -> Result<T, String> {
+    let v = fields.remove(name).ok_or_else(|| format!("missing field `{name}`"))?;
+    T::from_value(v).map_err(|e| format!("field `{name}`: {e}"))
+}
+
+/// Refuses whatever a derived `from_fields` left unread: a field the type does not have.
+/// Daml type-checks a value against its template; without this a contract could carry data no
+/// template ever saw, and that data would reach the contract id and the store (safety report,
+/// finding 4).
+#[doc(hidden)]
+pub fn no_unknown_field(fields: &BTreeMap<String, Value>) -> Result<(), String> {
+    match fields.keys().next() {
+        None => Ok(()),
+        Some(k) => Err(format!("unknown field `{k}`: the type has no field of that name")),
+    }
+}
+
+/// A record's fields, for a derived `from_value`.
+#[doc(hidden)]
+pub fn record_fields(v: Value) -> Result<BTreeMap<String, Value>, String> {
+    match v {
+        Value::Record(m) => Ok(m),
+        other => Err(expected("record", &other)),
+    }
+}
+
+/// A map key. A `BTreeMap` whose key is text crosses as a text map, and any other as a gen map,
+/// as in Daml. A derived type is a key too.
+pub trait MapKey: ToValue + FromValue {
+    /// Whether the key crosses as text. Only `String` says yes.
+    const TEXT: bool = false;
+}
+
+macro_rules! leaf_kind {
+    ($t:ty, $var:ident, $kind:literal, |$s:ident| $to:expr, |$v:ident| $from:expr) => {
+        impl ToValue for $t {
+            fn to_value(&self) -> Value { let $s = self; Value::$var($to) }
+        }
+        impl FromValue for $t {
+            fn from_value(v: Value) -> Result<Self, String> {
+                match v {
+                    Value::$var($v) => $from,
+                    other => Err(expected($kind, &other)),
                 }
             }
-            fn to_leaf_scalar(&self) -> ScalarLeaf {
-                match <$t as PayloadScalar>::to_scalar(self) {
-                    Scalar::Boolean(b) => ScalarLeaf::Boolean(b),
-                    Scalar::Num(n) => ScalarLeaf::Num(n),
-                    Scalar::Text(t) => ScalarLeaf::Text(t),
-                    Scalar::Timestamp(t) => ScalarLeaf::Timestamp(t),
-                    Scalar::Items(_) => unreachable!("a PayloadScalar never lowers to Items"),
-                }
-            }
-            fn from_leaf_scalar(s: &ScalarLeaf) -> Result<Self, String> {
-                let widened = match s {
-                    ScalarLeaf::Boolean(b) => Scalar::Boolean(*b),
-                    ScalarLeaf::Num(n) => Scalar::Num(*n),
-                    ScalarLeaf::Text(t) => Scalar::Text(t.clone()),
-                    ScalarLeaf::Timestamp(t) => Scalar::Timestamp(*t),
-                };
-                <$t as PayloadScalar>::from_scalar(&widened)
-            }
         }
-        // A scalar is also an inner type and a field type.
-        impl sealed::Inner for $t {}
-        impl PayloadInner for $t {
-            fn to_scalar(&self) -> Scalar { <$t as PayloadScalar>::to_scalar(self) }
-            fn from_scalar(s: &Scalar) -> Result<Self, String> { <$t as PayloadScalar>::from_scalar(s) }
-        }
-        impl sealed::Field for $t {}
-        impl PayloadField for $t {
-            fn to_leaf(&self) -> Option<Scalar> { Some(<$t as PayloadScalar>::to_scalar(self)) }
-            fn from_leaf(s: Option<&Scalar>) -> Result<Self, String> {
-                match s {
-                    Some(v) => <$t as PayloadScalar>::from_scalar(v),
-                    None => Err("missing field".to_string()),
-                }
-            }
-        }
+        impl MapKey for $t {}
     };
 }
 
-scalar_kind!(bool, Boolean, |v| Scalar::Boolean(*v), |v: &bool| *v);
+leaf_kind!(bool, Bool, "bool", |s| *s, |v| Ok(v));
 // `Int`, not `i64`: a ledger integer fails on overflow whatever the build profile says.
-scalar_kind!(crate::Int, Num, |v: &crate::Int| Scalar::Num(v.get()), |v: &i64| crate::Int::new(*v));
-scalar_kind!(String, Text, |v: &String| Scalar::Text(v.clone()), |v: &String| v.clone());
+leaf_kind!(crate::Int, Int64, "int64", |s| s.get(), |v| Ok(crate::Int::new(v)));
+leaf_kind!(PartyId, Party, "party", |s| s.0.clone(), |v| Ok(PartyId(v)));
+leaf_kind!(ContractId, ContractId, "contract id", |s| s.0.clone(), |v| Ok(ContractId(v)));
+leaf_kind!(Timestamp, Timestamp, "timestamp", |s| s.micros(), |v| Timestamp::checked_from_micros(v)
+    .ok_or_else(|| format!("timestamp {v} µs is outside the storable range")));
+leaf_kind!(Date, Date, "date", |s| s.days(), |v| Date::checked_from_days(v)
+    .ok_or_else(|| format!("date {v} is outside the storable range")));
 
-impl sealed::Scalar for PartyId {}
-impl PayloadScalar for PartyId {
-    fn to_scalar(&self) -> Scalar { Scalar::Text(self.0.clone()) }
-    fn from_scalar(s: &Scalar) -> Result<Self, String> {
-        match s { Scalar::Text(t) => Ok(PartyId(t.clone())), other => Err(format!("expected Text, found {other:?}")) }
-    }
-    fn to_leaf_scalar(&self) -> ScalarLeaf { ScalarLeaf::Text(self.0.clone()) }
-    fn from_leaf_scalar(s: &ScalarLeaf) -> Result<Self, String> {
-        match s { ScalarLeaf::Text(t) => Ok(PartyId(t.clone())), other => Err(format!("expected Text, found {other:?}")) }
+impl ToValue for String { fn to_value(&self) -> Value { Value::Text(self.clone()) } }
+impl FromValue for String {
+    fn from_value(v: Value) -> Result<Self, String> {
+        match v { Value::Text(t) => Ok(t), other => Err(expected("text", &other)) }
     }
 }
-impl sealed::Inner for PartyId {}
-impl PayloadInner for PartyId {
-    fn to_scalar(&self) -> Scalar { <PartyId as PayloadScalar>::to_scalar(self) }
-    fn from_scalar(s: &Scalar) -> Result<Self, String> { <PartyId as PayloadScalar>::from_scalar(s) }
-}
-impl sealed::Field for PartyId {}
-impl PayloadField for PartyId {
-    fn to_leaf(&self) -> Option<Scalar> { Some(<PartyId as PayloadScalar>::to_scalar(self)) }
-    fn from_leaf(s: Option<&Scalar>) -> Result<Self, String> {
-        match s { Some(v) => <PartyId as PayloadScalar>::from_scalar(v), None => Err("missing field".to_string()) }
-    }
-}
+impl MapKey for String { const TEXT: bool = true; }
 
-impl sealed::Scalar for ContractId {}
-impl PayloadScalar for ContractId {
-    fn to_scalar(&self) -> Scalar { Scalar::Text(self.0.clone()) }
-    fn from_scalar(s: &Scalar) -> Result<Self, String> {
-        match s { Scalar::Text(t) => Ok(ContractId(t.clone())), other => Err(format!("expected Text, found {other:?}")) }
-    }
-    fn to_leaf_scalar(&self) -> ScalarLeaf { ScalarLeaf::Text(self.0.clone()) }
-    fn from_leaf_scalar(s: &ScalarLeaf) -> Result<Self, String> {
-        match s { ScalarLeaf::Text(t) => Ok(ContractId(t.clone())), other => Err(format!("expected Text, found {other:?}")) }
+impl ToValue for () { fn to_value(&self) -> Value { Value::Unit } }
+impl FromValue for () {
+    fn from_value(v: Value) -> Result<Self, String> {
+        match v { Value::Unit => Ok(()), other => Err(expected("unit", &other)) }
     }
 }
-impl sealed::Inner for ContractId {}
-impl PayloadInner for ContractId {
-    fn to_scalar(&self) -> Scalar { <ContractId as PayloadScalar>::to_scalar(self) }
-    fn from_scalar(s: &Scalar) -> Result<Self, String> { <ContractId as PayloadScalar>::from_scalar(s) }
-}
-impl sealed::Field for ContractId {}
-impl PayloadField for ContractId {
-    fn to_leaf(&self) -> Option<Scalar> { Some(<ContractId as PayloadScalar>::to_scalar(self)) }
-    fn from_leaf(s: Option<&Scalar>) -> Result<Self, String> {
-        match s { Some(v) => <ContractId as PayloadScalar>::from_scalar(v), None => Err("missing field".to_string()) }
-    }
-}
+impl MapKey for () {}
 
-/// A decoded `Timestamp`, held to the storable range every `Timestamp` keeps, so a value a
-/// mock ledger or a hand-built payload carries cannot later panic in arithmetic.
-fn checked_timestamp(micros: i64) -> Result<Timestamp, String> {
-    Timestamp::checked_from_micros(micros)
-        .ok_or_else(|| format!("timestamp {micros} µs is outside the storable range"))
+impl<const S: u8> ToValue for Numeric<S> {
+    fn to_value(&self) -> Value { Value::Numeric { mantissa: self.mantissa(), scale: S } }
 }
-
-impl sealed::Scalar for Timestamp {}
-impl PayloadScalar for Timestamp {
-    fn to_scalar(&self) -> Scalar { Scalar::Timestamp(self.0) }
-    fn from_scalar(s: &Scalar) -> Result<Self, String> {
-        match s { Scalar::Timestamp(t) => checked_timestamp(*t), other => Err(format!("expected Timestamp, found {other:?}")) }
-    }
-    fn to_leaf_scalar(&self) -> ScalarLeaf { ScalarLeaf::Timestamp(self.0) }
-    fn from_leaf_scalar(s: &ScalarLeaf) -> Result<Self, String> {
-        match s { ScalarLeaf::Timestamp(t) => checked_timestamp(*t), other => Err(format!("expected Timestamp, found {other:?}")) }
-    }
-}
-impl sealed::Inner for Timestamp {}
-impl PayloadInner for Timestamp {
-    fn to_scalar(&self) -> Scalar { <Timestamp as PayloadScalar>::to_scalar(self) }
-    fn from_scalar(s: &Scalar) -> Result<Self, String> { <Timestamp as PayloadScalar>::from_scalar(s) }
-}
-impl sealed::Field for Timestamp {}
-impl PayloadField for Timestamp {
-    fn to_leaf(&self) -> Option<Scalar> { Some(<Timestamp as PayloadScalar>::to_scalar(self)) }
-    fn from_leaf(s: Option<&Scalar>) -> Result<Self, String> {
-        match s { Some(v) => <Timestamp as PayloadScalar>::from_scalar(v), None => Err("missing field".to_string()) }
-    }
-}
-
-// A `Vec` of scalars is one `items` leaf. Its element must be a `PayloadScalar`,
-// which is what makes `Vec<Vec<T>>` and `Vec<Option<T>>` compile errors.
-impl<T: PayloadScalar> sealed::Inner for Vec<T> {}
-impl<T: PayloadScalar> PayloadInner for Vec<T> {
-    fn to_scalar(&self) -> Scalar { Scalar::Items(self.iter().map(|v| v.to_leaf_scalar()).collect()) }
-    fn from_scalar(s: &Scalar) -> Result<Self, String> {
-        match s {
-            Scalar::Items(xs) => xs.iter().map(T::from_leaf_scalar).collect(),
-            other => Err(format!("expected Items, found {other:?}")),
+impl<const S: u8> FromValue for Numeric<S> {
+    fn from_value(v: Value) -> Result<Self, String> {
+        match v {
+            Value::Numeric { mantissa, scale } if scale == S => Numeric::checked_from_mantissa(mantissa)
+                .ok_or_else(|| format!("numeric mantissa {mantissa} has more than 38 digits")),
+            Value::Numeric { scale, .. } => Err(format!("expected a numeric at scale {S}, found scale {scale}")),
+            other => Err(expected("numeric", &other)),
         }
     }
 }
-impl<T: PayloadScalar> sealed::Field for Vec<T> {}
-impl<T: PayloadScalar> PayloadField for Vec<T> {
-    fn to_leaf(&self) -> Option<Scalar> { Some(<Vec<T> as PayloadInner>::to_scalar(self)) }
-    fn from_leaf(s: Option<&Scalar>) -> Result<Self, String> {
-        match s { Some(v) => <Vec<T> as PayloadInner>::from_scalar(v), None => Err("missing field".to_string()) }
+impl<const S: u8> MapKey for Numeric<S> {}
+
+impl<T: ToValue> ToValue for Vec<T> {
+    fn to_value(&self) -> Value { Value::List(self.iter().map(ToValue::to_value).collect()) }
+}
+impl<T: FromValue> FromValue for Vec<T> {
+    fn from_value(v: Value) -> Result<Self, String> {
+        match v {
+            Value::List(xs) => xs.into_iter().enumerate()
+                .map(|(i, x)| T::from_value(x).map_err(|e| format!("element {i}: {e}")))
+                .collect(),
+            other => Err(expected("list", &other)),
+        }
     }
 }
+impl<T: MapKey> MapKey for Vec<T> {}
 
-// `Option` is a field type only, never an inner one. That is what makes
-// `Option<Option<T>>` and `Vec<Option<T>>` compile errors.
-impl<T: PayloadInner> sealed::Field for Option<T> {}
-impl<T: PayloadInner> PayloadField for Option<T> {
-    fn to_leaf(&self) -> Option<Scalar> { self.as_ref().map(|v| v.to_scalar()) }
-    fn from_leaf(s: Option<&Scalar>) -> Result<Self, String> {
-        match s { Some(v) => T::from_scalar(v).map(Some), None => Ok(None) }
+// Explicit, so `Some(None)` and `None` stay apart at any depth.
+impl<T: ToValue> ToValue for Option<T> {
+    fn to_value(&self) -> Value { Value::Optional(self.as_ref().map(|x| Box::new(x.to_value()))) }
+}
+impl<T: FromValue> FromValue for Option<T> {
+    fn from_value(v: Value) -> Result<Self, String> {
+        match v {
+            Value::Optional(None) => Ok(None),
+            Value::Optional(Some(x)) => T::from_value(*x).map(Some),
+            other => Err(expected("optional", &other)),
+        }
     }
 }
+impl<T: MapKey> MapKey for Option<T> {}
 
-/// A struct the derive has processed.
-pub trait ToPayload: Sized {
-    fn leaves(&self) -> Vec<Leaf>;
-    /// Rebuilds `Self` from `p.leaves`, by field name. **This does not check `p.module`,
-    /// `p.name` or `p.choice` against `Self`.** Identity is checked at the host boundary
-    /// instead, where the host resolves a code ref independently of the payload it received,
-    /// so the two can genuinely disagree — that disagreement is what the check catches. A
-    /// guest-side check here has no independent second source to compare against: it could
-    /// only compare a payload against itself, which always agrees, while costing code in every
-    /// WebAssembly binary. See
-    /// `docs/superpowers/specs/2026-08-22-altcanton-payload-encoding-design.md` §7.
-    fn from_leaves(p: &Payload) -> Result<Self, String>;
+// A `Box` is how a recursive type is written, and it crosses as what it holds.
+impl<T: ToValue> ToValue for Box<T> { fn to_value(&self) -> Value { (**self).to_value() } }
+impl<T: FromValue> FromValue for Box<T> {
+    fn from_value(v: Value) -> Result<Self, String> { T::from_value(v).map(Box::new) }
 }
+impl<T: MapKey> MapKey for Box<T> {}
 
-/// What a choice returns. `()` emits nothing; any payload field emits one leaf
-/// named `result`.
-pub trait ChoiceResult: Sized {
-    fn to_leaves(&self) -> Vec<Leaf>;
-    fn from_leaves(leaves: &[Leaf]) -> Result<Self, String>;
+impl<K: MapKey + Ord, V: ToValue> ToValue for BTreeMap<K, V> {
+    fn to_value(&self) -> Value {
+        if K::TEXT {
+            Value::TextMap(self.iter().map(|(k, v)| match k.to_value() {
+                Value::Text(t) => (t, v.to_value()),
+                other => unreachable!("a text key wrote a {}", other.kind()),
+            }).collect())
+        } else {
+            Value::GenMap(self.iter().map(|(k, v)| (k.to_value(), v.to_value())).collect())
+        }
+    }
 }
-
-/// The single leaf name a bare (non-struct) choice result uses. Fixed here so two
-/// implementations cannot disagree.
-pub const RESULT_LEAF: &str = "result";
-
-impl ChoiceResult for () {
-    fn to_leaves(&self) -> Vec<Leaf> { Vec::new() }
-    fn from_leaves(_: &[Leaf]) -> Result<Self, String> { Ok(()) }
-}
-
-// Explicit impls, not a blanket `impl<T: PayloadField> ChoiceResult for T`.
-// A blanket would overlap the `()` impl, because coherence cannot prove that
-// `()` is not a `PayloadField`. The spike hit this shape of problem once with
-// PayloadField itself.
-macro_rules! choice_result {
-    ($($t:ty),*) => { $(
-        impl ChoiceResult for $t {
-            fn to_leaves(&self) -> Vec<Leaf> {
-                match <$t as PayloadField>::to_leaf(self) {
-                    Some(v) => vec![Leaf { path: RESULT_LEAF.to_string(), val: v }],
-                    None => Vec::new(),
-                }
-            }
-            fn from_leaves(leaves: &[Leaf]) -> Result<Self, String> {
-                <$t as PayloadField>::from_leaf(
-                    leaves.iter().find(|l| l.path == RESULT_LEAF).map(|l| &l.val))
+impl<K: MapKey + Ord, V: FromValue> FromValue for BTreeMap<K, V> {
+    fn from_value(v: Value) -> Result<Self, String> {
+        let entries: Vec<(Value, Value)> = match v {
+            Value::TextMap(m) if K::TEXT => m.into_iter().map(|(k, v)| (Value::Text(k), v)).collect(),
+            Value::GenMap(es) if !K::TEXT => es,
+            other => return Err(expected(if K::TEXT { "text map" } else { "gen map" }, &other)),
+        };
+        let mut out = BTreeMap::new();
+        for (k, v) in entries {
+            let k = K::from_value(k).map_err(|e| format!("map key: {e}"))?;
+            let v = V::from_value(v).map_err(|e| format!("map value: {e}"))?;
+            if out.insert(k, v).is_some() {
+                return Err("a map holds one key twice".into());
             }
         }
-    )* };
+        Ok(out)
+    }
 }
 
-choice_result!(bool, crate::Int, String, PartyId, ContractId, Timestamp);
-choice_result!(Option<bool>, Option<crate::Int>, Option<String>, Option<PartyId>, Option<ContractId>, Option<Timestamp>);
-choice_result!(Vec<bool>, Vec<crate::Int>, Vec<String>, Vec<PartyId>, Vec<ContractId>, Vec<Timestamp>);
-// `None` and `Some(vec![])` must stay distinguishable: an absent leaf and an empty list
-// leaf are different things, so `Option<Vec<T>>` gets its own impls
-// rather than falling out of the two families above.
-choice_result!(
-    Option<Vec<bool>>, Option<Vec<crate::Int>>, Option<Vec<String>>,
-    Option<Vec<PartyId>>, Option<Vec<ContractId>>, Option<Vec<Timestamp>>
-);
+// A tuple is a record `{_1, _2, …}`, as Daml's tuples are.
+macro_rules! tuple {
+    ($($t:ident $n:literal $i:tt),+) => {
+        impl<$($t: ToValue),+> ToValue for ($($t,)+) {
+            fn to_value(&self) -> Value {
+                Value::Record([$(($n.to_string(), self.$i.to_value())),+].into_iter().collect())
+            }
+        }
+        impl<$($t: FromValue),+> FromValue for ($($t,)+) {
+            fn from_value(v: Value) -> Result<Self, String> {
+                let mut m = record_fields(v)?;
+                let out = ($(take_field::<$t>(&mut m, $n)?,)+);
+                no_unknown_field(&m)?;
+                Ok(out)
+            }
+        }
+        impl<$($t: MapKey),+> MapKey for ($($t,)+) {}
+    };
+}
+tuple!(A "_1" 0, B "_2" 1);
+tuple!(A "_1" 0, B "_2" 1, C "_3" 2);
+tuple!(A "_1" 0, B "_2" 1, C "_3" 2, D "_4" 3);
+tuple!(A "_1" 0, B "_2" 1, C "_3" 2, D "_4" 3, E "_5" 4);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Int;
 
+    fn round<T: ToValue + FromValue + PartialEq + core::fmt::Debug>(x: T) -> Value {
+        let v = x.to_value();
+        assert_eq!(T::from_value(v.clone()).unwrap(), x);
+        v
+    }
+
+    /// Each kind writes its own value kind: a copy-paste from one impl to another, such as a
+    /// party written as text, reddens here.
     #[test]
-    fn a_none_field_writes_no_leaf_and_reads_back_as_none() {
-        let some: Option<crate::Int> = Some(crate::Int::new(7));
-        let none: Option<crate::Int> = None;
-        assert_eq!(some.to_leaf(), Some(Scalar::Num(7)));
-        assert_eq!(none.to_leaf(), None);
-        assert_eq!(<Option<crate::Int> as PayloadField>::from_leaf(None).unwrap(), None);
+    fn every_leaf_type_writes_its_own_kind() {
+        assert_eq!(round(()), Value::Unit);
+        assert_eq!(round(true), Value::Bool(true));
+        assert_eq!(round(Int::new(-7)), Value::Int64(-7));
+        assert_eq!(round(String::from("x")), Value::Text("x".into()));
+        assert_eq!(round(PartyId::from("alice")), Value::Party("alice".into()));
+        assert_eq!(round(ContractId::from("00ab")), Value::ContractId("00ab".into()));
+        assert_eq!(round(Timestamp::from_micros(5)), Value::Timestamp(5));
+        assert_eq!(round(Date::from_days(-3)), Value::Date(-3));
+        assert_eq!(round(Numeric::<2>::from_mantissa(-12345)), Value::Numeric { mantissa: -12345, scale: 2 });
     }
 
     #[test]
-    fn an_empty_vec_is_a_present_leaf_and_none_is_not() {
-        let empty: Option<Vec<crate::Int>> = Some(vec![]);
-        assert_eq!(empty.to_leaf(), Some(Scalar::Items(vec![])));
-        let absent: Option<Vec<crate::Int>> = None;
-        assert_eq!(absent.to_leaf(), None);
+    fn a_value_of_another_kind_is_refused() {
+        assert_eq!(PartyId::from_value(Value::Text("alice".into())).unwrap_err(), "expected party, found text");
+        assert!(Numeric::<2>::from_value(Value::Numeric { mantissa: 1, scale: 3 }).is_err());
+        assert!(Timestamp::from_value(Value::Timestamp(i64::MAX)).is_err());
     }
 
-    // `choice_result!` needs its own impl for `Option<Vec<T>>`, distinct from its
-    // `Option<T>` and `Vec<T>` impls: a bare choice returning it must keep `None`
-    // and `Some(vec![])` distinguishable through `to_leaves`/`from_leaves`, the same
-    // property `an_empty_vec_is_a_present_leaf_and_none_is_not` pins at the field
-    // level.
+    /// `Some(None)` and `None` differ, and so do `None` and `Some(vec![])`.
     #[test]
-    fn a_bare_choice_result_keeps_none_and_an_empty_vec_apart() {
-        let absent: Option<Vec<crate::Int>> = None;
-        assert_eq!(ChoiceResult::to_leaves(&absent), Vec::new());
-        assert_eq!(<Option<Vec<crate::Int>> as ChoiceResult>::from_leaves(&[]).unwrap(), None);
-
-        let empty: Option<Vec<crate::Int>> = Some(vec![]);
-        let leaves = ChoiceResult::to_leaves(&empty);
-        assert_eq!(leaves, vec![Leaf { path: RESULT_LEAF.to_string(), val: Scalar::Items(vec![]) }]);
-        assert_eq!(<Option<Vec<crate::Int>> as ChoiceResult>::from_leaves(&leaves).unwrap(), empty);
+    fn optionals_nest_and_stay_apart() {
+        let a: Option<Option<Int>> = None;
+        let b: Option<Option<Int>> = Some(None);
+        assert_ne!(round(a), round(b));
+        let c: Option<Vec<Int>> = Some(vec![]);
+        assert_ne!(round(c), round(None::<Vec<Int>>));
     }
 
     #[test]
-    fn a_missing_leaf_for_a_required_field_is_an_error() {
-        let got = <crate::Int as PayloadField>::from_leaf(None);
-        assert_eq!(got.unwrap_err(), "missing field");
+    fn lists_nest() {
+        let v = round(vec![vec![Int::new(1)], vec![]]);
+        assert_eq!(v, Value::List(vec![Value::List(vec![Value::Int64(1)]), Value::List(vec![])]));
     }
 
-    // Pins that `Timestamp` maps to `Scalar::Timestamp`, not `Scalar::Text` — the
-    // one place a copy-paste from `PartyId`/`ContractId` goes wrong, and none of
-    // the other tests here would catch it.
     #[test]
-    fn a_timestamp_field_round_trips_through_scalar_timestamp_not_text() {
-        let ts = Timestamp::from_micros(1_700_000_000_000_000);
-        assert_eq!(ts.to_leaf(), Some(Scalar::Timestamp(1_700_000_000_000_000)));
-        let back = <Timestamp as PayloadField>::from_leaf(Some(&Scalar::Timestamp(1_700_000_000_000_000))).unwrap();
-        assert_eq!(back, ts);
-        // A Text scalar must not satisfy a Timestamp field.
-        let err = <Timestamp as PayloadField>::from_leaf(Some(&Scalar::Text("nope".to_string())));
-        assert!(err.is_err());
+    fn a_text_keyed_map_is_a_text_map_and_any_other_a_gen_map() {
+        let tm: BTreeMap<String, Int> = [("a".to_string(), Int::new(1))].into();
+        assert!(matches!(round(tm), Value::TextMap(_)));
+        let gm: BTreeMap<PartyId, bool> = [(PartyId::from("p"), true)].into();
+        assert_eq!(round(gm), Value::GenMap(vec![(Value::Party("p".into()), Value::Bool(true))]));
+        let wrong = BTreeMap::<PartyId, bool>::from_value(Value::TextMap(BTreeMap::new()));
+        assert!(wrong.is_err());
+    }
+
+    #[test]
+    fn a_map_key_twice_is_refused() {
+        let twice = Value::GenMap(vec![(Value::Int64(1), Value::Unit), (Value::Int64(1), Value::Unit)]);
+        assert!(BTreeMap::<Int, ()>::from_value(twice).is_err());
+    }
+
+    #[test]
+    fn a_tuple_is_a_record_of_numbered_fields_and_refuses_extras() {
+        let v = round((Int::new(1), String::from("x")));
+        let Value::Record(mut m) = v else { panic!() };
+        assert_eq!(m.keys().collect::<Vec<_>>(), ["_1", "_2"]);
+        m.insert("_3".into(), Value::Unit);
+        let err = <(Int, String)>::from_value(Value::Record(m)).unwrap_err();
+        assert!(err.contains("unknown field `_3`"), "{err}");
     }
 }

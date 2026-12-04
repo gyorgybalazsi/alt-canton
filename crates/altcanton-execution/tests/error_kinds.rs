@@ -10,7 +10,7 @@ async fn unknown_module_is_missing_module() {
     // registry has no "counter" component registered
     let interp = Interpreter::new(vec![]).unwrap();
     let err = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
-        &CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}).await.unwrap_err();
+        &CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}).await.unwrap_err();
     assert!(matches!(&err, ExErr::MissingModule(m) if m == "counter"), "got {err:?}");
 }
 
@@ -24,7 +24,7 @@ async fn a_template_computing_no_signatory_is_rejected() {
             vec![PartyId("alice".into())],
             altcanton_model::Seed::ZERO,
             &CodeRef::new("probes", "Silent"),
-            fm!{"owner" => "alice"},
+            fm!{"owner" => altcanton_model::Value::Party("alice".into())},
         ).await
         .unwrap_err();
     match err {
@@ -48,7 +48,7 @@ async fn a_guest_omitting_its_controllers_arm_is_rejected() {
     // fault now, so this asserts the host still rejects a guest that declines
     // to, and answers an empty party set instead.
     let mut r = InMemoryContracts::new();
-    r.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "seq" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
         .unwrap()
         .with_reader(Arc::new(r))
@@ -77,7 +77,7 @@ async fn a_fetch_by_a_non_stakeholder_is_rejected() {
     // A target the reader can resolve, so the rejection under test is the
     // authorization check, not an unresolvable target.
     let mut r = InMemoryContracts::new();
-    r.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "seq" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![])
         .unwrap()
         .with_reader(Arc::new(r))
@@ -105,7 +105,7 @@ async fn a_fetch_by_a_non_stakeholder_is_rejected() {
 async fn an_unknown_template_names_the_export_and_the_code_ref() {
     let interp = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
     let err = interp.run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-        &CodeRef::new("counter", "Nope"), fm!{"owner" => "alice"}).await.unwrap_err();
+        &CodeRef::new("counter", "Nope"), fm!{"owner" => altcanton_model::Value::Party("alice".into())}).await.unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg, "Precondition on counter#Nope failed: unknown template"),
         other => panic!("expected Reject, got {other:?}"),
@@ -118,7 +118,7 @@ async fn an_unknown_template_names_the_export_and_the_code_ref() {
 async fn an_author_precondition_failure_names_the_export_and_the_code_ref() {
     let interp = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
     let err = interp.run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-        &CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => -1i64}).await.unwrap_err();
+        &CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => -1i64}).await.unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg, "Precondition on counter#Counter failed: count must be >= 0"),
         other => panic!("expected Reject, got {other:?}"),
@@ -133,7 +133,7 @@ async fn an_author_precondition_failure_names_the_export_and_the_code_ref() {
 #[tokio::test]
 async fn an_unknown_choice_names_its_own_cause_rather_than_an_empty_party_set() {
     let mut r = InMemoryContracts::new();
-    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())])
         .unwrap()
         .with_reader(Arc::new(r))
@@ -153,7 +153,7 @@ async fn an_unknown_choice_names_its_own_cause_rather_than_an_empty_party_set() 
 #[tokio::test]
 async fn an_undecodable_choice_argument_names_the_decode_fault() {
     let mut r = InMemoryContracts::new();
-    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())])
         .unwrap()
         .with_reader(Arc::new(r))
@@ -192,9 +192,9 @@ async fn an_undecodable_choice_argument_names_the_decode_fault() {
 #[tokio::test]
 async fn a_nested_exercise_composes_one_prefix_per_level() {
     let mut r = InMemoryContracts::new();
-    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}, &["alice"], &[]);
     r.insert(fixture_package("disclosure"), "t1", CodeRef::new("disclosure", "Shared"),
-        fm!{"amount" => 100i64, "owner" => "alice", "watcher" => "bob"}, &["alice"], &["bob"]);
+        fm!{"amount" => 100i64, "owner" => altcanton_model::Value::Party("alice".into()), "watcher" => altcanton_model::Value::Party("bob".into())}, &["alice"], &["bob"]);
     let err = Interpreter::new(vec![
             ("counter".into(), "tests/fixtures/counter.wasm".into()),
             ("disclosure".into(), "tests/fixtures/disclosure.wasm".into()),
@@ -202,7 +202,7 @@ async fn a_nested_exercise_composes_one_prefix_per_level() {
         .unwrap()
         .with_reader(Arc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-            "t0", "IncrementOther", fm!{"other" => "t1"}).await
+            "t0", "IncrementOther", fm!{"other" => altcanton_model::Value::ContractId("t1".into())}).await
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg,
@@ -218,12 +218,12 @@ async fn a_nested_exercise_composes_one_prefix_per_level() {
 #[tokio::test]
 async fn an_unresolvable_nested_target_reads_as_a_sentence() {
     let mut r = InMemoryContracts::new();
-    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    r.insert(fixture_package("counter"), "t0", CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())])
         .unwrap()
         .with_reader(Arc::new(r))
         .run_exercise_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-            "t0", "IncrementOther", fm!{"other" => "ghost"}).await
+            "t0", "IncrementOther", fm!{"other" => altcanton_model::Value::ContractId("ghost".into())}).await
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg,
@@ -242,7 +242,7 @@ async fn a_guest_refusing_to_compute_signatories_names_the_export() {
     let err = Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())])
         .unwrap()
         .run_create_command(vec![PartyId("alice".into())], altcanton_model::Seed::ZERO,
-            &CodeRef::new("probes", "Refuses"), fm!{"owner" => "alice"}).await
+            &CodeRef::new("probes", "Refuses"), fm!{"owner" => altcanton_model::Value::Party("alice".into())}).await
         .unwrap_err();
     match err {
         ExErr::Reject(msg) => assert_eq!(msg,

@@ -220,8 +220,13 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   rejection, all sharing one `#[test]`. Regenerate with `TRYBUILD=overwrite cargo test -p
   altcanton-contract --test compile_fail`, and **read the diff**. Expect line-number shifts only.
   A changed message, or a case with a second error, means a case no longer isolates its guard.
-- **`#[derive(Payload)]` implements `ToPayload` *and* `ChoiceResult`**, and both declare
-  `from_leaves`. A bare `T::from_leaves` is an E0034 ambiguity on every derived type. Qualify it.
+- **`#[derive(Payload)]` implements `ToValue`, `FromValue` and `MapKey`, and for a struct
+  `PayloadRecord` too**, which `Template` and `Choice` require. A template or a choice is
+  therefore a named struct, never an enum. Its generated code names `::altcanton_contract`
+  absolutely, so a guest cannot shadow it. `tests/derive_roundtrip.rs` runs the generated code.
+- **A guest's kinds are strict, so a host test's fixture must match them.** A `Party` field
+  reads only `Value::Party` and a `ContractId` field only `Value::ContractId`, never
+  `Value::Text`. An `fm!` literal such as `"owner" => "alice"` is text, and a guest refuses it.
 - **One projection serves both writers.** `altcanton-store::script` holds `fieldmap_to_value`,
   and `altcanton-view` calls it, so a new kind's
   projection goes in one place. `fieldmap_canon` validates before it encodes, so no writer stores
@@ -447,14 +452,18 @@ the wire types. The codec imports the model's names bare and reaches the wire's 
 `use crate::confirmation_proto as conf;`. A bare-imported wire type is the mistake this convention
 prevents.
 
-**The payload boundary.** A payload is a code ref, an optional choice name, and a flat list of
-named scalar leaves. A guest builds its own leaves, so the host validates what arrives:
-`crates/altcanton-execution/src/wire.rs` rejects a duplicate and a reserved name, runs
+**The payload boundary.** A payload is a code ref, an optional choice name, and its fields as
+one value, whose root is a record. A choice's result is one value too. WIT has no recursive
+types, so a value crosses as an arena: a list of nodes, root first, each child after its parent.
+`altcanton_model::arena` holds the one shape check (a child after its parent, every node named
+exactly once, depth 100, keys once) and builds the value without recursion, and both `wire.rs`
+and the client codec map their node types onto it. `altcanton-contract` keeps a copy for the
+guest side, because it must never depend on the model. After the shape, `wire.rs` runs
 `altcanton_model::value::validate` (every name an identifier, depth 100, 1 MiB, 100,000 nodes,
-storable timestamps and dates), and compares the code ref a caller claims against the one it
-resolved. The host's `Value` nests (the nested payload values design), but a guest's WIT leaves
-and a client's `FieldEntry` are still flat until that design's stages N4 and N5. A peer's
-payload is canonical bytes, run through the strict decoder (`value::decode_fields`).
+storable timestamps and dates), rejects a reserved top-level name, and compares the code ref a
+caller claims against the one it resolved. The client's protobuf `Value` is the same arena, not
+a recursive message, because prost's decoder stops at a recursion limit of 100. A peer's payload
+is canonical bytes, run through the strict decoder (`value::decode_fields`).
 
 **A stored payload is its canonical bytes, with a projection beside them.** `created` holds
 `create_arguments_canon` and `exercised` holds `choice_argument_canon`, and every read decodes

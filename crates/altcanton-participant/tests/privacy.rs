@@ -36,7 +36,7 @@ const PARTY_MAP: &str = "alice=alice-node,bob=bob-node";
 const MEDIATOR: &str = "mediator";
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
-fn private_args(owner: &str, amount: i64) -> FieldMap { fm! {"owner" => owner, "amount" => amount} }
+fn private_args(owner: &str, amount: i64) -> FieldMap { fm! {"owner" => altcanton_model::Value::Party(owner.into()), "amount" => amount} }
 
 fn interp() -> Interpreter {
     Interpreter::new(vec![("disclosure".into(), DISCLOSURE_WASM.into())]).unwrap()
@@ -57,7 +57,7 @@ fn reveal(target: &str, to: &str) -> Command {
         target: target.to_string(),
         code_ref: None,
         choice: "Reveal".to_string(),
-        arg: fm! {"to" => to},
+        arg: fm! {"to" => altcanton_model::Value::Party(to.into())},
     }
 }
 

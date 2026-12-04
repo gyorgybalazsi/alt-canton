@@ -22,7 +22,7 @@ async fn created_counter() -> Create {
     let tx = interp(InMemoryContracts::new())
         .run_commands(vec![party("alice")], Seed::ZERO, &[Command::Create {
             code_ref: CodeRef::new("counter", "Counter"),
-            args: fm!{"owner" => "alice", "count" => 0i64},
+            args: fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64},
         }]).await
         .unwrap();
     let Action::Create(c) = &tx.roots[0] else { panic!("expected a create") };

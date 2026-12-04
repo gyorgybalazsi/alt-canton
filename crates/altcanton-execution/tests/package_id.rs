@@ -23,7 +23,7 @@ fn interp() -> Interpreter {
 
 async fn create_counter() -> altcanton_model::transaction::Transaction {
     interp().run_commands(vec![PartyId("alice".into())], Seed([3u8; 32]), &[Command::Create {
-        code_ref: CodeRef::new("counter", "Counter"), args: fm!{"owner" => "alice", "count" => 0i64},
+        code_ref: CodeRef::new("counter", "Counter"), args: fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64},
     }]).await.unwrap()
 }
 
@@ -88,7 +88,7 @@ async fn an_existing_contract_runs_its_recorded_package_and_no_other() {
     use std::sync::Arc;
     let other = PackageId([8; 32]);
     let mut reader = InMemoryContracts::new();
-    reader.insert(other, "c0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    reader.insert(other, "c0", CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}, &["alice"], &[]);
     let err = interp().with_reader(Arc::new(reader))
         .run_exercise_command(vec![PartyId("alice".into())], Seed([3u8; 32]), "c0", "Increment", fm!{})
         .await.unwrap_err();
@@ -97,7 +97,7 @@ async fn an_existing_contract_runs_its_recorded_package_and_no_other() {
 
     // The control: the same contract under the registered build runs.
     let mut reader = InMemoryContracts::new();
-    reader.insert(counter_package(), "c0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    reader.insert(counter_package(), "c0", CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}, &["alice"], &[]);
     interp().with_reader(Arc::new(reader))
         .run_exercise_command(vec![PartyId("alice".into())], Seed([3u8; 32]), "c0", "Increment", fm!{})
         .await.expect("the recorded build is registered");
@@ -116,7 +116,7 @@ fn two_builds() -> Interpreter {
 
 async fn create_under(interp: &Interpreter) -> Result<PackageId, altcanton_execution::interp::ExErr> {
     let tx = interp.run_commands(vec![PartyId("alice".into())], Seed([3u8; 32]), &[Command::Create {
-        code_ref: CodeRef::new("counter", "Counter"), args: fm!{"owner" => "alice", "count" => 0i64},
+        code_ref: CodeRef::new("counter", "Counter"), args: fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64},
     }]).await?;
     let Action::Create(c) = &tx.roots[0] else { panic!("expected a create") };
     Ok(c.package)
@@ -177,7 +177,7 @@ async fn an_existing_contract_keeps_its_build_under_any_vetting() {
     use altcanton_execution::reader::InMemoryContracts;
     use std::sync::Arc;
     let mut reader = InMemoryContracts::new();
-    reader.insert(unchecked_package(), "c0", CodeRef::new("counter", "Counter"), fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    reader.insert(unchecked_package(), "c0", CodeRef::new("counter", "Counter"), fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}, &["alice"], &[]);
     let tx = two_builds().with_packages([("counter".to_string(), counter_package())].into())
         .with_reader(Arc::new(reader))
         .run_commands(vec![PartyId("alice".into())], Seed([3u8; 32]), &[

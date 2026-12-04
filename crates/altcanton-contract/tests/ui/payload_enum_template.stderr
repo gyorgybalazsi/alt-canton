@@ -1,0 +1,16 @@
+error[E0277]: `Bad` is not a payload record
+  --> tests/ui/payload_enum_template.rs:16:19
+   |
+16 | impl Template for Bad {
+   |                   ^^^ a template or a choice argument must be a struct with #[derive(Payload)]
+   |
+help: the trait `PayloadRecord` is not implemented for `Bad`
+  --> tests/ui/payload_enum_template.rs:13:1
+   |
+13 | pub enum Bad { A, B }
+   | ^^^^^^^^^^^^
+note: required by a bound in `Template`
+  --> src/lib.rs
+   |
+   | pub trait Template: PayloadRecord {
+   |                     ^^^^^^^^^^^^^ required by this bound in `Template`
