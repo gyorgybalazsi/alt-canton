@@ -371,6 +371,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "disclosure-lib",
+ "futures-util",
  "getrandom 0.3.4",
  "serde_json",
  "solana-address 2.6.1",

@@ -159,6 +159,12 @@ pub async fn consumed_nullifiers(
     tx: &Transaction,
     domain: &DomainId,
 ) -> Result<Vec<Hash>, IndexError> {
+    nullifiers_of(store, &consumed_inputs(tx), domain).await
+}
+
+/// The input contracts `tx` consumes, each once, in the order it first
+/// consumes them. A target `tx` itself creates is not an input.
+pub fn consumed_inputs(tx: &Transaction) -> Vec<ContractId> {
     let created: BTreeSet<&ContractId> = tx
         .preorder()
         .into_iter()
@@ -174,8 +180,23 @@ pub async fn consumed_nullifiers(
         if !ex.consuming || created.contains(&ex.target) || !seen.insert(&ex.target) {
             continue;
         }
-        let info = store.contract_info_async(&ex.target).await.map_err(IndexError::Store)?;
-        out.push(altcanton_validation::nullifier(domain, &ex.target, info.counter));
+        out.push(ex.target.clone());
+    }
+    out
+}
+
+/// One nullifier per contract in `consumed`, on `domain` at the counter this
+/// store holds now. **Read when the request is ordered**, after the router's
+/// moves: a move changes both the domain and the counter.
+pub async fn nullifiers_of(
+    store: &SurrealStore,
+    consumed: &[ContractId],
+    domain: &DomainId,
+) -> Result<Vec<Hash>, IndexError> {
+    let mut out = Vec::with_capacity(consumed.len());
+    for id in consumed {
+        let info = store.contract_info_async(id).await.map_err(IndexError::Store)?;
+        out.push(altcanton_validation::nullifier(domain, id, info.counter));
     }
     Ok(out)
 }
