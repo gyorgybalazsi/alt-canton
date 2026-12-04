@@ -219,6 +219,49 @@ mod tests {
         assert_eq!(l.active::<Counter>().len(), 2);
     }
 
+    /// Increments `other`, then exercises `CreateThenFail` on it, which this command consumed, and
+    /// catches the failure.
+    #[derive(Payload)]
+    struct IncrementThenTryFail { other: ContractId }
+    #[choice(nonconsuming, controller(owner))]
+    impl Choice for IncrementThenTryFail {
+        fn exercise(self, l: &dyn Ledger, _t: Counter) -> Update<bool> {
+            l.exercise(&self.other, Increment)?;
+            Ok(l.exercise(&self.other, CreateThenFail).is_err())
+        }
+    }
+
+    /// A reuse the transaction never records is no reuse: the interpreter records an exercise only
+    /// once its body returns, and discards a failed one, so Layer 1 sees one consumption and the
+    /// command commits.
+    #[test]
+    fn a_reuse_inside_a_failed_exercise_leaves_the_command_standing() {
+        let l = MockLedger::new();
+        let a = l.create_as(&[alice()], &Counter { owner: alice(), count: Int::new(0) }).unwrap();
+        let a2 = l.create_as(&[alice()], &Counter { owner: alice(), count: Int::new(0) }).unwrap();
+        assert!(l.exercise_as(&[alice()], &a, IncrementThenTryFail { other: a2.clone() }).unwrap());
+        assert!(!l.is_active(&a2));
+        assert_eq!(l.active::<Counter>().len(), 2);
+    }
+
+    fn refuse_if(no: bool) -> &'static str {
+        assert!(!no, "the agreement refused");
+        "agreed"
+    }
+
+    /// The interpreter evaluates the agreement text on every create, so a panic in it fails the
+    /// create, in the mock as in a guest.
+    #[template(signatory(owner), agreement(refuse_if(no)))]
+    struct Picky { owner: Party, no: bool }
+
+    #[test]
+    #[should_panic(expected = "the agreement refused")]
+    fn a_create_evaluates_its_agreement() {
+        let l = MockLedger::new();
+        l.create_as(&[alice()], &Picky { owner: alice(), no: false }).unwrap();
+        let _ = l.create_as(&[alice()], &Picky { owner: alice(), no: true });
+    }
+
     /// Fetches `other` as a `Facility` and carries on whatever the fetch answers.
     #[derive(Payload)]
     struct TryFetchFacility { other: ContractId }

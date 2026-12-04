@@ -824,8 +824,10 @@ effect behind, neither its consumption nor its creates.
 **The mock is a convenience, not the authority.** It checks no package vetting, no privacy and no
 limits, and it never encodes a payload, so the value rules (size, depth, storable timestamps,
 reserved names) are not applied. A contract consumed earlier in the same command fails the whole
-command when used again, as Layer 1's consistency check makes it; the interpreter lets that check
-find it, so the message differs. Nested exercises stop at the interpreter's depth of 100, and the
+command when the transaction records it again: a fetch, an archive, or an exercise whose body
+succeeded, as Layer 1's consistency check rejects it. A use inside a failed sub-tree is discarded
+with it, so a body that catches that failure commits. The interpreter leaves the check to Layer 1,
+so the message differs. Nested exercises stop at the interpreter's depth of 100, and the
 agreement text is evaluated on every create. `crates/altcanton-execution/tests/mock_parity.rs` runs `token-lib`'s scenarios through
 the mock and through the real interpreter and requires the same outcome from both. Run a guest's
 tests with `cargo test -p <guest>`, or all of them with `just test-contracts`.

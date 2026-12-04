@@ -86,7 +86,8 @@ pub fn rewrite_fields(tokens: TokenStream, fields: &[String], base: &TokenStream
     out
 }
 
-/// A party list's body: each item a bare field name of `base`, or `self.field` when `allow_self`.
+/// A party list's body: each item a field of `base` or a path into one (`terms.issuer`), or, when
+/// `allow_self`, a path into the choice argument (`self.field`).
 fn party_list(body: &TokenStream, base: &TokenStream, allow_self: bool, what: &str)
     -> syn::Result<TokenStream>
 {
