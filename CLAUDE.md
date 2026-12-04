@@ -54,6 +54,10 @@ from the repository root.
   by hand, then exercised where it arrived. Its step 7 is the router's: one command whose inputs
   sit on both domains, which moves one input before ordering on the other domain. It opens an
   explorer on alice's database. Stop it with `just demo-stop`.
+- Piece 6 demo: `just demo-multihost-up`, gRPC only. One external party on three participants
+  (`p1`, `p2`, `p3`, each with its own database) at 2 of 3. `p3` loads no guest component, so it
+  rejects dave's view and is outvoted: the contract commits on `p1` and `p2`, and `p3` logs a
+  `discarded a view` warning. It opens an explorer on each of the three databases.
 - Explorer: `just explorer <database>` opens SurrealDB Explorer's Canton view on one demo
   database. It installs the release `explorer_tag` in `scripts/tasks.nu` pins into `.demo/`
   (gitignored), and writes each window's `config.toml` under `.demo/explorer/<database>/`.
