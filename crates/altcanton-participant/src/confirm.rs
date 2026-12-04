@@ -256,8 +256,8 @@ async fn whole_subtree_checks(
     // answer, and this check's own case — a replay holding only fetches and
     // non-consuming exercises, which check 4 passes — gets `wrong_domain`.
     if let Err(r) = check_view_domain(&subtree, store, domain)? { return Ok(Err(r)); }
-    // 5. Authorization, at a root view only. §9 makes this the base case and
-    //    check 6 the inductive one, so a non-root view skips it.
+    // 5. Authorization, at a root view only. A nested action's authority is
+    //    judged by conformance (check 3), so a non-root view skips it.
     if is_root && let Err(r) = check_view_root_authorization(&subtree, &env.submitters) {
         return Ok(Err(r));
     }

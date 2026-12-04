@@ -8,7 +8,11 @@
 //! `altcanton-participant/tests/confirm.rs`'s: a nested create or exercise
 //! without its parent's authority, a submitter's authority not reaching a
 //! nested action, a grandparent's context not reaching a grandchild, and a
-//! party this participant does not host.
+//! party this participant does not host. The positive case, a nested action
+//! authorized by its parent's target signatory who is no actor, is
+//! `altcanton-execution/tests/cross_package.rs`'s
+//! `a_package_exercises_another_packages_choice`: acme signs the target, alice
+//! controls `Transfer`, and its body creates a contract acme signs.
 
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch};
 use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed};

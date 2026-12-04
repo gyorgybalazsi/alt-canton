@@ -98,11 +98,20 @@ pub(crate) fn action_confirmers(
 ) -> Result<Vec<PartyId>, StoreError> {
     Ok(match action {
         Action::Create(c) => dedup(c.signatories.to_vec()),
-        Action::Exercise(ex) =>
-            dedup([target_signatories(&ex.target, store, local_sigs)?, ex.actors.to_vec()].concat()),
+        Action::Exercise(ex) => exercise_authority(&target_signatories(&ex.target, store, local_sigs)?, &ex.actors),
         Action::Fetch(f) =>
             dedup([target_signatories(&f.target, store, local_sigs)?, f.actors.to_vec()].concat()),
     })
+}
+
+/// The authority an exercise carries: its target's signatories and its actors,
+/// in that order, without repeats. It is an exercise's confirmers here, and the
+/// interpreter gives a choice body exactly this as its context. One function,
+/// because check 6's gap rule rests on their agreement: a hosted authorizer of
+/// a child sits in its parent's context, so it confirms the parent. A party
+/// added to one and not the other would break that premise with no test red.
+pub fn exercise_authority(signatories: &[PartyId], actors: &[PartyId]) -> Vec<PartyId> {
+    dedup([signatories, actors].concat())
 }
 
 /// One action's informees, each with its role (§6.2). `BTreeMap` so two actions'
