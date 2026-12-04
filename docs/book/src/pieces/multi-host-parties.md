@@ -1,6 +1,6 @@
 # Multi-host parties
 
-A party can be hosted by several participants on one domain, each with a **permission**, and confirm at a **threshold**: it approves a view when that many of its confirming hosts approve. One dishonest host can then neither approve nor block on the party's behalf. This is Canton's rule, and alt-canton adopts it.
+A party can be hosted by several participants on one domain, each with a **permission**, and confirm at a **threshold**: it approves a view when that many of its confirming hosts approve. At 2 of 3, one dishonest host can then neither approve nor block on the party's behalf. This is Canton's rule, and alt-canton adopts it.
 
 ## The problem
 
@@ -16,7 +16,7 @@ Until this piece a party had exactly one host. That host answered for the party 
 | `confirm` | votes for the party |
 | `submit` | votes, and submits for the party while `t` is 1 |
 
-The [topology](topology.md) fold refuses an empty host list, `t` of 0, a host named twice, a submitting host above `t = 1`, and a `t` its confirming hosts cannot reach, unless the change only removes or downgrades hosts. **The hosts are fixed by the party's first hosting**: a later one may change `t` and the permissions, or remove hosts, but never add one. A party with no confirming host only observes. **A party with one submitting host at `t = 1` behaves exactly as before.**
+The [topology](topology.md) fold refuses an empty host list, `t` of 0, a submitting host above `t = 1`, and a `t` its confirming hosts cannot reach, unless the change only removes or downgrades hosts. A host named twice is refused before the fold, by the wire codec and the `just topology` parser. **The hosts are fixed by the party's first hosting**: a later one may change `t` and the permissions, or remove hosts, but never add one. A party with no confirming host only observes. **A party with one submitting host at `t = 1` behaves exactly as before.**
 
 **Every host is informed.** Every host of an informee, observers included, receives the informee's views and the verdict, so all of them hold the same contracts.
 

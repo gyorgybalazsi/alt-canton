@@ -50,7 +50,7 @@ The participant also picks the transaction's **ledger time**, the only time a co
 It is the domain's current time: the wall clock on a gRPC domain, as in Canton, and the latest
 finalized block's time on a Solana domain. If routing (step 3) lands on a domain whose time has
 moved more than half the tolerance away, the participant interprets again at that domain's time, up
-to three times ([How contracts tell the time](../theory/ledger-time.md)).
+to three interpretations in all ([How contracts tell the time](../theory/ledger-time.md)).
 
 The participant derives the transaction seed, which every contract id derives from, by hashing
 32 bytes of fresh randomness from the operating system with its own id and the client's seed. A client that reuses a seed still gets new contract ids, and nobody
@@ -136,12 +136,13 @@ sequence. A local submitter's host must hold submission permission; an external 
 sent by any of its hosts, since its own signature authorizes it. After it, the submitter list on
 the envelope is the sender's own authenticated claim.
 
-Next comes the **ledger time check**, after Canton's: the request's ledger time must lie within the
+Next, after check 1 (the root hash is what binds the ledger time to the views), comes the
+**ledger time check**, after Canton's: the request's ledger time must lie within the
 domain's tolerance of its record time, either side. The tolerance is a parameter on the domain's
 topology ledger, 60 seconds by default as in Canton. A request that fails it fails every view, with
 `ledger_time`.
 
-It then runs [3d §9][3d]'s eight checks on every view it received. **A recipient always sees a
+It then runs the rest of [3d §9][3d]'s eight checks on every view it received. **A recipient always sees a
 whole subtree, never a fragment**, so it can always compare a core against everything that core
 produced.
 
