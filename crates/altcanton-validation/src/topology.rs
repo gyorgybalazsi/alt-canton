@@ -74,6 +74,10 @@ pub fn signing_hash(domain: &DomainId, tx: &TopologyTransaction) -> Hash {
             out.extend_from_slice(&package.0);
             out.extend_from_slice(&source.0);
         }
+        Mapping::DomainParameters { ledger_time_tolerance_micros } => {
+            out.push(0x05);
+            out.extend_from_slice(&ledger_time_tolerance_micros.to_be_bytes());
+        }
     }
     hash_with(TOPOLOGY_DS, &out)
 }
@@ -325,6 +329,9 @@ mod tests {
             assert!(!verify(&pubkey(), &d, &SignedTopologyTransaction { tx: tx.clone(), ..s.clone() }),
                 "{tx:?} verified under the base transaction's signature");
         }
+        let params = |micros| TopologyTransaction {
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: micros }, ..base.clone() };
+        assert_ne!(signing_hash(&d, &params(1)), signing_hash(&d, &params(2)));
         let pk = |key| TopologyTransaction { mapping: Mapping::PartyKey { party: p("bob"), key }, ..base.clone() };
         assert_ne!(signing_hash(&d, &pk([1; 32])), signing_hash(&d, &pk([2; 32])));
         let vet = |participant: &str, module: &str, b, s| TopologyTransaction { mapping: Mapping::VettedPackage {

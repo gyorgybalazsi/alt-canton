@@ -51,6 +51,16 @@ interface ledger {
   /// `panic!` or an overflow reaches the host as a reason rather than a bare `unreachable`.
   /// It never returns: the host traps.
   abort: func(msg: string);
+  /// The transaction's ledger time, microseconds since the epoch: the time its submitter chose
+  /// before running it, which every confirmer re-runs it at (the ledger time design, L2 and L6).
+  /// Daml's `getTime`. Allowed only while a transaction runs, never in a party-set or
+  /// precondition function.
+  ledger-time: func() -> s64;
+  /// Whether the ledger time is before `t`, microseconds since the epoch. Daml 3's
+  /// `isLedgerTimeLT`. Under a ledger time fixed before the run it answers as reading the time
+  /// would; it exists so a contract written now keeps working if a later design lets the ledger
+  /// time be chosen inside bounds.
+  ledger-time-before: func(t: s64) -> bool;
 }
 
 world contract {

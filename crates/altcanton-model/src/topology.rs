@@ -50,13 +50,27 @@ use std::fmt;
 /// package whose bytes it reproduced, so anyone can see which source a participant
 /// checked and check the same bundle. The fold refuses a vetting whose source is
 /// all zeros, the value an absent one would take (O-Q5).
+///
+/// **`DomainParameters` holds the domain's dynamic parameters** (the ledger time
+/// design, L7): today only the ledger-time/record-time tolerance, in microseconds.
+/// One entry per domain, under the topology key alone. Every confirmer reads it as
+/// of the request's sequence, so all of them judge one view by one tolerance.
+/// With no entry, [`DEFAULT_LEDGER_TIME_TOLERANCE_MICROS`] holds, as genesis.
+/// Canton's `DynamicSynchronizerParameters.ledgerTimeRecordTimeTolerance`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Mapping {
     Member { id: String, key: Option<[u8; 32]> },
     Hosting { party: PartyId, participant: String },
     PartyKey { party: PartyId, key: [u8; 32] },
     VettedPackage { participant: String, module: String, package: PackageId, source: SourceId },
+    DomainParameters { ledger_time_tolerance_micros: i64 },
 }
+
+/// The ledger-time/record-time tolerance a domain has before any
+/// `DomainParameters`: 60 s, Canton's default (`SynchronizerParameters.scala`,
+/// `DynamicSynchronizerParameters.defaultLedgerTimeRecordTimeTolerance`, read 2026-12-03
+/// at `3694e3f`).
+pub const DEFAULT_LEDGER_TIME_TOLERANCE_MICROS: i64 = 60_000_000;
 
 /// The unique key of a mapping. At most one transaction per key is active.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -65,6 +79,7 @@ pub enum MappingKey {
     Hosting(PartyId),
     PartyKey(PartyId),
     VettedPackage(String, PackageId),
+    DomainParameters,
 }
 
 impl Mapping {
@@ -75,6 +90,7 @@ impl Mapping {
             Mapping::PartyKey { party, .. } => MappingKey::PartyKey(party.clone()),
             Mapping::VettedPackage { participant, package, .. } =>
                 MappingKey::VettedPackage(participant.clone(), *package),
+            Mapping::DomainParameters { .. } => MappingKey::DomainParameters,
         }
     }
 }
@@ -169,6 +185,10 @@ pub enum TopologyRejection {
     PackageModuleChanged { package: PackageId, module: String },
     /// A `VettedPackage` whose source is all zeros: no bundle was named (O-Q5).
     MissingSource { package: PackageId },
+    /// A `DomainParameters` whose tolerance is not positive. A zero tolerance
+    /// would reject every request whose ledger time is not its record time to
+    /// the microsecond, and a negative one every request.
+    BadTolerance { micros: i64 },
 }
 
 impl fmt::Display for TopologyRejection {
@@ -201,6 +221,8 @@ impl fmt::Display for TopologyRejection {
             PackageModuleChanged { package, module } =>
                 write!(f, "package {package} was vetted for module {module}, and a package's module never changes"),
             MissingSource { package } => write!(f, "package {package} is vetted with no source bundle"),
+            BadTolerance { micros } =>
+                write!(f, "a ledger time tolerance of {micros} µs, and it must be positive"),
         }
     }
 }
@@ -409,6 +431,16 @@ impl Topology {
         newest.into_iter().map(|(m, (_, _, p))| (m, p)).collect()
     }
 
+    /// The ledger-time/record-time tolerance as of `seq`, in microseconds
+    /// (the ledger time design, L5 and L7). The default until a
+    /// `DomainParameters` takes effect, and again after one is removed.
+    pub fn ledger_time_tolerance(&self, seq: u64) -> i64 {
+        match self.active_at(&MappingKey::DomainParameters, seq).map(|t| &t.mapping) {
+            Some(Mapping::DomainParameters { ledger_time_tolerance_micros }) => *ledger_time_tolerance_micros,
+            _ => DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
+        }
+    }
+
     /// Whether no party has ever been hosted here, as of any sequence.
     pub fn is_empty(&self) -> bool {
         !self.history.keys().any(|k| matches!(k, MappingKey::Hosting(_)))
@@ -484,6 +516,9 @@ impl Topology {
             (Mapping::VettedPackage { participant, .. }, _) => {
                 c.all.insert(self.consenting_member(participant)?);
             }
+            // The domain's own parameters: the topology key alone, as Canton's
+            // synchronizer owners set them.
+            (Mapping::DomainParameters { .. }, _) => {}
         }
         Ok(c)
     }
@@ -520,6 +555,7 @@ impl Topology {
             Mapping::Hosting { party, participant } => party.0.is_empty() || participant.is_empty(),
             Mapping::PartyKey { party, .. } => party.0.is_empty(),
             Mapping::VettedPackage { participant, module, .. } => participant.is_empty() || module.is_empty(),
+            Mapping::DomainParameters { .. } => false,
         };
         if empty { return Err(EmptyName); }
         if let Some(last) = self.last
@@ -600,6 +636,11 @@ impl Topology {
                         });
                     if let Some(m) = earlier {
                         return Err(PackageModuleChanged { package: *package, module: m.clone() });
+                    }
+                }
+                Mapping::DomainParameters { ledger_time_tolerance_micros } => {
+                    if *ledger_time_tolerance_micros <= 0 {
+                        return Err(BadTolerance { micros: *ledger_time_tolerance_micros });
                     }
                 }
                 Mapping::Member { id, key: member_key } => {
@@ -1203,5 +1244,46 @@ mod tests {
         t.fold(4, remove(vet(1, "p1", "token", 1), 2)).unwrap();
         t.fold(5, remove(member(1, "p1", k("p1")), 2)).unwrap();
         assert!(t.members(6).is_empty());
+    }
+
+    fn params(serial: u32, micros: i64) -> TopologyTransaction {
+        TopologyTransaction { op: Op::Replace, serial,
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: micros } }
+    }
+
+    /// L7: 60 s until a `DomainParameters` takes effect, from the sequence after
+    /// its own, and again once it is removed.
+    #[test]
+    fn the_tolerance_is_sixty_seconds_until_a_domain_parameters_takes_effect() {
+        let mut t = ledger();
+        assert_eq!(t.ledger_time_tolerance(0), DEFAULT_LEDGER_TIME_TOLERANCE_MICROS);
+        assert_eq!(DEFAULT_LEDGER_TIME_TOLERANCE_MICROS, 60_000_000);
+        t.fold(6, params(1, 5_000_000)).unwrap();
+        assert_eq!(t.ledger_time_tolerance(6), 60_000_000);
+        assert_eq!(t.ledger_time_tolerance(7), 5_000_000);
+        t.fold(8, params(2, 9_000_000)).unwrap();
+        assert_eq!(t.ledger_time_tolerance(8), 5_000_000, "a request is judged as of its own sequence");
+        assert_eq!(t.ledger_time_tolerance(9), 9_000_000);
+        t.fold(10, remove(params(2, 9_000_000), 3)).unwrap();
+        assert_eq!(t.ledger_time_tolerance(11), 60_000_000);
+    }
+
+    /// A tolerance must be positive. One microsecond is the boundary.
+    #[test]
+    fn a_tolerance_that_is_not_positive_is_refused() {
+        let mut t = ledger();
+        assert_eq!(t.fold(6, params(1, 0)), Err(TopologyRejection::BadTolerance { micros: 0 }));
+        assert_eq!(t.fold(6, params(1, -1)), Err(TopologyRejection::BadTolerance { micros: -1 }));
+        t.fold(6, params(1, 1)).unwrap();
+        assert_eq!(t.ledger_time_tolerance(7), 1);
+    }
+
+    /// The domain's parameters are the topology key's alone: no member co-signs.
+    #[test]
+    fn domain_parameters_need_no_consent_beyond_the_topology_key() {
+        let mut t = ledger();
+        assert_eq!(t.consent(&params(1, 5)), Ok(consent(&[], &[])));
+        t.fold(6, params(1, 5)).unwrap();
+        assert_eq!(t.consent(&remove(params(1, 5), 2)), Ok(consent(&[], &[])));
     }
 }

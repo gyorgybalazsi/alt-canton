@@ -407,6 +407,7 @@ dependencies = [
  "altcanton-store",
  "altcanton-validation",
  "chrono",
+ "serde_json",
  "surrealdb",
  "tokio",
 ]

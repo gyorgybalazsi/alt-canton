@@ -140,7 +140,7 @@ fn sound_store() -> FakeStore {
 }
 
 fn envelope(views: &[View], who: &[&str]) -> ViewEnvelope {
-    envelope_for(views, &submitters(), &hosted(who))
+    envelope_for(views, &submitters(), LT, &hosted(who))
 }
 
 /// Break the contract id the create in `top`'s subview declares, so it no
@@ -953,7 +953,7 @@ async fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for(
     // The other half: the mediator, over the same transaction, addresses this
     // node nothing. alice and bob are hosted, so `check_tree` would accept the
     // tree and the aggregation would run normally for p1 and p2.
-    let tree = informee_tree(&views, &submitters());
+    let tree = informee_tree(&views, &submitters(), LT);
     let topo = Topology::from_pairs([
         (p("alice"), "p1".to_string()),
         (p("bob"), "p2".to_string()),
@@ -1057,7 +1057,7 @@ async fn a_notice_after_its_verdict_changes_nothing() {
 async fn a_top_the_verdict_drops_leaves_its_create_named_as_tolerated() {
     let (views, minted) = token_views().await;
     let who = hosted(&["alice"]);
-    let env = envelope_for(&views, &token_submitters(), &who);
+    let env = envelope_for(&views, &token_submitters(), LT, &who);
     assert_eq!(env.tops.len(), 2, "alice holds the mint and the transfer as two tops");
 
     let mut state = ApplyState::new();
@@ -1105,7 +1105,7 @@ async fn a_top_the_verdict_drops_leaves_its_create_named_as_tolerated() {
 async fn a_reject_verdict_tolerates_nothing_because_it_writes_nothing() {
     let (views, _minted) = token_views_with_a_locally_failing_top().await;
     let who = hosted(&["alice"]);
-    let env = envelope_for(&views, &token_submitters(), &who);
+    let env = envelope_for(&views, &token_submitters(), LT, &who);
     let mut state = ApplyState::new();
     state
         .on_envelope("alice-node", &dom(), &env, &token_interp(), &InMemoryContracts::new(), &who, &FakeStore::new(), None, None).await
@@ -1142,7 +1142,7 @@ async fn a_reject_verdict_tolerates_nothing_because_it_writes_nothing() {
 async fn a_top_this_node_dropped_leaves_its_create_named_as_tolerated() {
     let (views, minted) = token_views_with_a_locally_failing_top().await;
     let who = hosted(&["alice"]);
-    let env = envelope_for(&views, &token_submitters(), &who);
+    let env = envelope_for(&views, &token_submitters(), LT, &who);
     let mut state = ApplyState::new();
     state
         .on_envelope("alice-node", &dom(), &env, &token_interp(), &InMemoryContracts::new(), &who, &FakeStore::new(), None, None).await
@@ -1249,3 +1249,7 @@ async fn a_request_naming_a_contract_held_on_another_domain_is_refused() {
     let pending = state.pending(&named("domain-b"), &env.root_hash).expect("phase one recorded it");
     assert!(pending.passed.is_empty(), "no top passed, so nothing is held for the verdict");
 }
+
+/// A ledger time for a request built by hand (the ledger time design, L2). The mediator
+/// checks no time, and a test that runs the recipient tolerance check says so.
+const LT: i64 = 1_764_000_000_000_000;

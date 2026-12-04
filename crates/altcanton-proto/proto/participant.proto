@@ -36,14 +36,17 @@ message PrepareReassignResponse {
   bytes envelope = 3;
 }
 
-// The prepared request. root_hash is H(root views, submitters) (spec 6.6), and a
-// wallet recomputes it from views and submitters before it signs
-// H(party-sig || domain || root_hash).
+// The prepared request. root_hash is H(root views, submitters, ledger time)
+// (spec 6.6, and the ledger time design, L2), and a wallet recomputes it from views,
+// submitters and ledger_time before it signs H(party-sig || domain || root_hash).
+// ledger_time is microseconds since the epoch, and optional so that a dropped field
+// is refused rather than read as 1970.
 message PrepareResponse {
   bytes root_hash = 1;
   string domain = 2;
   repeated string submitters = 3;
   repeated altcanton.confirmation.FullView views = 4;   // the root views, subviews inside
+  optional int64 ledger_time = 5;
 }
 
 // One prepared request, named by its domain and root hash, with one signature
@@ -122,7 +125,11 @@ message ExerciseCommand {
 
 message FetchCommand {
   string target = 1;
-  repeated string actors = 2;
+  // Was `actors`. A fetch's actors are the submitters who are stakeholders of the
+  // target, which the participant derives (design 2026-12-04, A2). An older client
+  // that still sends field 2 has it dropped as an unknown field, without an error.
+  reserved 2;
+  reserved "actors";
 }
 
 // No message field may need Rust code to construct. That rule keeps a client in

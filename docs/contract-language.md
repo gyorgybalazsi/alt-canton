@@ -76,6 +76,9 @@ pub trait Ledger {
     fn fetch(&self, cid: &str) -> Result<Payload, String>;                // read a contract
     fn exercise(&self, cid: &str, choice: &str, arg: &Payload) -> Result<Vec<Leaf>, String>;
     fn log(&self, msg: &str);
+    fn time(&self) -> Timestamp;                                          // the ledger time
+    fn time_before(&self, t: Timestamp) -> bool;                          // ledger time < t
+    // Provided: require_before(deadline) and require_not_before(t), each an Err when it fails.
 }
 ```
 
@@ -169,6 +172,13 @@ Daml's `Update` monad:
 - **All-or-nothing** — return `Err(String)` (or propagate one with `?`) and the *entire* transaction is
   discarded. No partial effects.
 - **Consuming vs. not** — `CONSUMING = true` archives the target when exercised; `false` leaves it active.
+- **Every template has `Archive`** — `guest!` gives each listed template an implicit choice named
+  `Archive`: consuming, controlled by the template's signatories, with no argument, no choice
+  observers and an empty body, as Daml's compiler gives every template one. A client archives with
+  `altcanton_contract::archive_args::<T, _>(…)`, and a body with `ac::archive::<T>(l, &cid)`.
+  Declaring a choice of your own named `Archive` is refused at compile time (`guest!`'s guard 5).
+  A guest that hand-writes its dispatch table, as `adversarial-guests/probes` does, gets no
+  `Archive`.
 - **Describe, don't mutate** — `create`/`exercise`/`fetch` *record* effects into a transaction the host is
   building; the body never writes to storage. The host hands the finished transaction to Layer 1 to
   validate and commit.
@@ -179,7 +189,11 @@ Party roles are computed by the (pure) template/choice functions and recorded on
 trusts them and checks authorization against them:
 
 - **Create** requires the new contract's `signatories`.
-- **Exercise**/**Fetch** requires the choice's `controllers` (the acting parties).
+- **Exercise** requires the choice's `controllers` (the acting parties).
+- **Fetch** requires one stakeholder's authority. Its actors are the parties of the current
+  authorization context who are signatories or observers of the fetched contract, and there must be
+  at least one. A body cannot read a contract none of whose stakeholders gave it authority. This is
+  Canton's `insertFetch` and `authorizeFetch`, adopted on 2026-12-04.
 - A submitted command carries its **submitters** (requesters). A root action is well-authorized iff
   its required authorizers are submitters. A consequence of an exercise is well-authorized iff its
   required authorizers are among **that exercise's** target signatories ∪ actors. Authority goes
@@ -190,6 +204,13 @@ trusts them and checks authorization against them:
   exercised or control the choice, the way Daml's propose-accept pattern collects signatures.
 
 `observers`/`choice_observers` widen disclosure (who can see an action) without granting authority.
+
+**The interpreter checks as it goes**, as Canton's does. A create is checked once its signatories
+are known, an exercise once its controllers are known and **before its body runs**, and a fetch
+when it reads. A command without the authority fails there, so a party without it never sees what
+the body's asserts would say. Layer 1 and the confirmation checks still judge the finished
+transaction. `docs/superpowers/specs/2026-12-04-altcanton-daml-lf-authorization-gaps-design.md`
+has the reasons.
 
 ## The guest crate (fixed plumbing you do *not* hand-tune)
 
@@ -262,7 +283,7 @@ Exercise on counter#Counter failed: Consuming on disclosure#Shared failed: no ch
 
 The depth is bounded by `MAX_DEPTH`.
 
-Five guards reject a table that cannot dispatch.
+Six guards reject a table that cannot dispatch, or one that would override the implicit `Archive`.
 
 - **Listing a template from another package** is a compile error. Guard 1 compares every listed
   template's `MODULE` against this crate's `module!` declaration, so the rule holds wherever the
@@ -270,8 +291,12 @@ Five guards reject a table that cannot dispatch.
 - **A choice whose template has no row in `templates:`** is one too, by guard 1b.
 - **A second template with the same `MODULE` and `NAME`** as one already listed, by guard 2, and **a
   second choice with the same template and `NAME`**, by guard 3.
+- **A choice whose template type is not itself listed**, even when a twin with the same key is, by
+  guard 4.
+- **A listed choice named `Archive`** is refused by guard 5, because `guest!` generates that choice
+  for every template and a listed one would override it.
 
-Four of those are `const`-evaluated assertions, and the fifth is the `ListedIn` trait bound described
+Five of those are `const`-evaluated assertions, and guard 4 is the `ListedIn` trait bound described
 above. Each message names the offending type. A dispatch table written by hand gets none of that,
 which is why `adversarial-guests/` writes one on purpose.
 
@@ -280,7 +305,7 @@ because a package with no template exports nothing a host can reach. A missing `
 too: write `choices: []` to say this package declares none, so a forgotten list cannot pass as a
 deliberate one.
 
-**Every rejection `guest!` makes is a test** — the five guards, the two `compile_error!` arms, and
+**Every rejection `guest!` makes is a test** — the six guards, the two `compile_error!` arms, and
 the missing `module!` declaration. `crates/altcanton-contract/tests/ui/` holds one program per case,
 beside the exact error it must produce, and several rejections need more than one case to pin.
 `tests/compile_fail.rs` runs them through `trybuild`. Removing a rejection makes its program compile, and the suite goes red.
@@ -662,6 +687,28 @@ The demo (`crates/altcanton-execution/examples/demo.rs`) registers guests with t
 create/exercise commands, and commits to SurrealDB. See `docs/demo-surrealql.md` for queries to explore
 the resulting graph.
 
+### Time: `Ledger::time` and deadlines
+
+A transaction has one **ledger time**, Canton's: the submitting participant picks it before it
+interprets the commands, binds it into the root hash, and every confirmer re-runs the body at the
+same time, so every body reads the same value. `time()` is Daml's `getTime`; `time_before(t)` is
+Daml 3's `isLedgerTimeLT`, and `require_before` and `require_not_before` are `assertWithinDeadline`
+and `assertDeadlineExceeded`. Prefer `time_before` and the two `require_` forms for a deadline: they
+answer the same today, and a contract written with them keeps working if a later design lets the
+ledger time be chosen inside bounds.
+
+**A deadline is soft by the domain's tolerance.** The ledger time is not the time the transaction
+was ordered (its record time). A confirmer accepts it when it lies within the tolerance of the record
+time, either side, 60 s unless the domain's topology sets another. So a transaction whose body checks
+`require_before(deadline)` can commit up to the tolerance after the deadline by the domain's clock,
+and one checking `require_not_before(t)` up to the tolerance before. Canton behaves the same way.
+A contract that needs a harder edge leaves a margin of the tolerance.
+
+`time()` is an update, as `getTime` is: a signatories, observers, controllers or precondition
+function that calls it traps. `Timestamp` and `Duration` are checked microsecond types: `+` and `-`
+panic past the storable range (about 262,000 years either side of 1970), and the `checked_` forms
+return `None` instead.
+
 ## Testing
 
 Because a body depends only on `&dyn Ledger`, test it natively with a mock — no WASM, no database:
@@ -679,6 +726,8 @@ impl Ledger for MockLedger {
         Err("no exercise".into())
     }
     fn log(&self, _: &str) {}
+    fn time(&self) -> Timestamp { Timestamp::from_micros(1_700_000_000_000_000) }
+    fn time_before(&self, t: Timestamp) -> bool { self.time() < t }
 }
 
 #[test]

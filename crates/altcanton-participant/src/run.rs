@@ -617,14 +617,18 @@ where
                     let topology = topologies.snapshot(domain);
                     let interp = Interpreter::new(components.clone())
                         .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?
-                        .with_packages(topology.vetted_modules(&msg.sender, msg.sequence));
+                        .with_packages(topology.vetted_modules(&msg.sender, msg.sequence))
+                        // The ledger time design, L2: every view re-runs at the time the
+                        // submitter chose, which the root hash binds and check 1 verifies.
+                        .with_ledger_time(decoded.ledger_time);
                     // This node's own copies, for the input check (issue #71). Not
                     // the interpreter's reader, which reads the view's inputs alone.
                     let own = altcanton_execution::store_reader::StoreReader::new(
                         std::sync::Arc::new(store.inner.clone()));
                     let answered = state
                         .on_envelope(&id, domain, &decoded, &interp, &own, &hosted, &snapshot,
-                            declared.as_deref(), Some((&topology, msg.sequence)))
+                            declared.as_deref(), Some(crate::confirm::Ordered { topology: &topology,
+                                sequence: msg.sequence, record_time: msg.record_time }))
                         .await
                         .map_err(|e| format!("[{id}] store error at seq {}: {e:?}",
                             msg.sequence))?;

@@ -166,6 +166,47 @@ impl Choice for Dive {
     }
 }
 
+/// The ledger time design (T2). Refuses once the ledger time reaches `deadline`, through
+/// `require_before`, and otherwise creates a `Ticker` whose `seq` is the ledger time it
+/// read, so a test sees both the time a guest reads and a deadline it enforces.
+#[derive(Payload)]
+pub struct Stamp { pub deadline: Int }
+#[altcanton_contract::choice]
+impl Choice for Stamp {
+    type Tpl = Ticker;
+    type Result = ContractId;
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<ContractId, String> {
+        l.require_before(altcanton_contract::Timestamp::from_micros(self.deadline.get()))?;
+        Ok(ContractId(ac::create(l, &Ticker { owner: t.owner, seq: Int::new(l.time().micros()) })))
+    }
+}
+
+/// Calls `fetch` (`how` 0) or exercises `Increment` (`how` 1) on `other`, ignores the answer, and
+/// succeeds. An authorization failure in either call must abort the whole transaction, as
+/// Speedy's `FailedAuthorization` does, so the host traps rather than letting this body carry on.
+/// `tests/authorization_as_it_goes.rs` drives it.
+#[derive(Payload)]
+pub struct Swallow { pub other: ContractId, pub how: Int }
+#[altcanton_contract::choice]
+impl Choice for Swallow {
+    type Tpl = Ticker;
+    type Result = ();
+    const CONSUMING: bool = false;
+    fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
+    fn exercise(self, l: &dyn Ledger, _t: Ticker) -> Result<(), String> {
+        let _ignored = if self.how.get() == 0 {
+            l.fetch(&self.other.0).map(|_| ())
+        } else {
+            let arg = Payload { module: "counter".into(), name: "Counter".into(),
+                choice: Some("Increment".into()), leaves: Vec::new() };
+            l.exercise(&self.other.0, "Increment", &arg).map(|_| ())
+        };
+        Ok(())
+    }
+}
+
 struct HostLedger;
 impl Ledger for HostLedger {
     // No macro generates this one, so it converts by hand, through the bridge.
@@ -183,6 +224,10 @@ impl Ledger for HostLedger {
             .map(__altcanton_bridge::leaves_in)
     }
     fn log(&self, msg: &str) { imports::log(msg) }
+    fn time(&self) -> altcanton_contract::Timestamp {
+        altcanton_contract::Timestamp::from_micros(imports::ledger_time())
+    }
+    fn time_before(&self, t: altcanton_contract::Timestamp) -> bool { imports::ledger_time_before(t.micros()) }
 }
 
 struct Component;
@@ -202,8 +247,12 @@ impl Guest for Component {
                 ac::run_choice::<Burn>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             ("probes", "Ticker", "Dive") =>
                 ac::run_choice::<Dive>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+            ("probes", "Ticker", "Stamp") =>
+                ac::run_choice::<Stamp>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             ("probes", "Ticker", "Malformed") =>
                 ac::run_choice::<Malformed>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
+            ("probes", "Ticker", "Swallow") =>
+                ac::run_choice::<Swallow>(&HostLedger, &ca, &a).map(__altcanton_bridge::leaves_out),
             _ => Err(format!("no choice {c}")),
         }
     }
@@ -261,8 +310,12 @@ impl Guest for Component {
                 ac::choice_controllers::<Burn>(&ca, &a).map(ac::party_strings),
             ("probes", "Ticker", "Dive") =>
                 ac::choice_controllers::<Dive>(&ca, &a).map(ac::party_strings),
+            ("probes", "Ticker", "Stamp") =>
+                ac::choice_controllers::<Stamp>(&ca, &a).map(ac::party_strings),
             ("probes", "Ticker", "Malformed") =>
                 ac::choice_controllers::<Malformed>(&ca, &a).map(ac::party_strings),
+            ("probes", "Ticker", "Swallow") =>
+                ac::choice_controllers::<Swallow>(&ca, &a).map(ac::party_strings),
             // `Ok(vec![])`, never `Err`. `Mute` must keep reaching the host as an
             // empty party set, because that is the fault this rig measures. An
             // error here would measure the new channel instead.
@@ -278,7 +331,9 @@ impl Guest for Component {
             ("probes", "Ticker", "Fanout") => Ok(ac::choice_consuming::<Fanout>()),
             ("probes", "Ticker", "Burn") => Ok(ac::choice_consuming::<Burn>()),
             ("probes", "Ticker", "Dive") => Ok(ac::choice_consuming::<Dive>()),
+            ("probes", "Ticker", "Stamp") => Ok(ac::choice_consuming::<Stamp>()),
             ("probes", "Ticker", "Malformed") => Ok(ac::choice_consuming::<Malformed>()),
+            ("probes", "Ticker", "Swallow") => Ok(ac::choice_consuming::<Swallow>()),
             _ => Ok(false),
         }
     }
