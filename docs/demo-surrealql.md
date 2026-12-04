@@ -259,15 +259,16 @@ FROM created
 ORDER BY offset
 ```
 
-Alice holds `Shared` archived, `Private` archived, and `Revealed` active. Bob agrees that
-`Shared` is archived: he watches it, and a consuming exercise informs the target's stakeholders —
+Alice holds the first `Shared` archived, `Private` archived, and `Revealed` and the second
+`Shared` active. Bob agrees that the first `Shared` is archived, and holds the second, which the
+demo creates last so the ACS commitment check has a contract to compare: he watches it, and a consuming exercise informs the target's stakeholders —
 signatories and observers alike — so he sees the whole life of a contract he is a stakeholder of. He
 has no `Private` at all, and that is where the two stores differ. Both hold `Revealed`: alice signs
 it, and bob gets it by divulgence, because he witnessed the exercise that created it. Bob therefore
 holds a contract he is not a stakeholder of, which is what divulgence means.
 
 Contract ids are content-addressed, so they are 64 hex characters rather than names. Query by
-template when you want a specific contract:
+template when you want a specific contract (two rows for `Shared`):
 `` SELECT * FROM created WHERE template_module = 'disclosure' AND template_name = 'Shared' ``.
 
 ```sql

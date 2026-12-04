@@ -29,7 +29,9 @@
 //! The five transactions below make the whole of 3b visible in the browser:
 //! the two stores hold different graphs, bob ends up holding an event node that
 //! points at no contract, and both participants reject a double spend with no
-//! coordinator between them.
+//! coordinator between them. A sixth, after them, leaves one contract both
+//! participants hold as stakeholders, so the ACS commitment check has something
+//! to compare.
 //! Each participant groups its own slice under a Transaction node of its own,
 //! so bob witnesses fewer transactions than alice and the graph says so.
 //!
@@ -445,7 +447,7 @@ fn guide() -> String {
 ///
 /// **Without the mediator the demo commits nothing.** Under B2 a submitter
 /// addresses an informee tree to `MEDIATOR` and then waits for the verdict that
-/// tree draws. Nothing else produces one, so every one of the five transactions
+/// tree draws. Nothing else produces one, so every transaction
 /// below would wait for ever.
 ///
 /// **It starts with an empty topology** (piece 3). It serves the admin call beside the
@@ -774,6 +776,11 @@ async fn agree<O: Orderer + Clone + Send + Sync + 'static>(client: &mut Submissi
     assert_eq!(resp.outcome, Outcome::Applied as i32, "create the kept Shared: {}", resp.reason);
     println!("seq {}: create a second Shared contract, which stays active, so the two share a contract \
         again. The mediator approved it at seq {}", resp.sequence, resp.verdict_sequence);
+    // **Only a period ending after the create counts.** The scenario ran on the same 5 s grid,
+    // and under the Solana ordering it spans several ticks while the first `Shared` is active,
+    // so an earlier period may already be matched. The create has been applied by now, so its
+    // stamp is behind the domain's time.
+    let kept_at = orderer.domain_time().await?;
     let ticker = tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -797,10 +804,11 @@ async fn agree<O: Orderer + Clone + Send + Sync + 'static>(client: &mut Submissi
         if state(&a, PeriodState::Mismatched) || state(&b, PeriodState::Mismatched) {
             break Err("the participants disagree: an ACS commitment mismatch, which their logs name".to_string());
         }
-        if let (Some(pa), Some(pb)) = (a.iter().find(|p| p.state == PeriodState::Matched),
-            b.iter().find(|p| p.state == PeriodState::Matched))
+        let fresh = |ps: &[altcanton_validation::commitment::Period]| ps.iter()
+            .find(|p| p.state == PeriodState::Matched && p.to_inclusive >= kept_at).cloned();
+        if let (Some(pa), Some(pb)) = (fresh(&a), fresh(&b))
         {
-            break Ok((pa.clone(), pb.clone()));
+            break Ok((pa, pb));
         }
         if std::time::Instant::now() > deadline {
             break Err(format!("no commitment matched within {} s; the logs say why",
@@ -1155,6 +1163,15 @@ where
     describe(&bob_store, "bob", &scenario.contracts).await?;
     agree(&mut alice_submitter, &alice_store, &bob_store, &parties["alice"].0, &parties["bob"].0,
         alice_orderer_tick).await?;
+    // **Back to the default interval while the demo parks.** Each commitment is itself a tick,
+    // and on the chain one can land past the next 5 s grid point, which starts another round
+    // that pays fees and logs for as long as the demo runs.
+    let parameters = Mapping::DomainParameters {
+        ledger_time_tolerance_micros: altcanton_model::topology::DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
+        reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS };
+    let (seq, _) = order_remote(&admin.url, Op::Replace, &parameters, &[]).await?;
+    println!("seq {seq}: the reconciliation interval goes back to {} s while the demo waits.",
+        altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS);
 
     println!();
     println!("The two stores hold different graphs, and neither holds the whole ledger.");
