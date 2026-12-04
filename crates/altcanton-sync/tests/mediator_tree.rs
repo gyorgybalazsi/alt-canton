@@ -59,7 +59,7 @@ fn tree_views() -> Vec<View> {
 
 #[test]
 fn a_well_formed_tree_passes_every_check() {
-    assert_eq!(check_tree(&informee_tree(&tree_views(), &[p("alice")]), &topo(), 7), Ok(()));
+    assert_eq!(check_tree(&informee_tree(&tree_views(), &[p("alice")], LT), &topo(), 7), Ok(()));
 }
 
 /// §16's test for §18.2's unanimity. The tree declares a smaller confirming set
@@ -70,7 +70,7 @@ fn a_well_formed_tree_passes_every_check() {
 /// proves the redesign did something.
 #[test]
 fn a_tree_declaring_a_smaller_confirming_set_than_its_view_is_rejected() {
-    let mut tree = informee_tree(&tree_views(), &[p("alice")]);
+    let mut tree = informee_tree(&tree_views(), &[p("alice")], LT);
     tree.views[0].informees[0].role = Role::Plain;
     let err = check_tree(&tree, &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::MalformedTree);
@@ -80,7 +80,7 @@ fn a_tree_declaring_a_smaller_confirming_set_than_its_view_is_rejected() {
 /// §10's first check, and it gates every later one.
 #[test]
 fn a_parent_that_does_not_commit_to_its_child_is_rejected() {
-    let mut tree = informee_tree(&tree_views(), &[p("alice")]);
+    let mut tree = informee_tree(&tree_views(), &[p("alice")], LT);
     tree.views[0].subview_hashes = vec![Hash([9u8; 32])];
     // Rebuild this view's own hash from its six fields, the bogus
     // subview_hashes included. Without this, check 1's per-view recomputation
@@ -103,7 +103,7 @@ fn a_parent_that_does_not_commit_to_its_child_is_rejected() {
 /// §16: a tree whose declared `root_hash` does not match the hashes below it.
 #[test]
 fn a_declared_root_hash_that_does_not_match_its_tree_is_rejected() {
-    let mut tree = informee_tree(&tree_views(), &[p("alice")]);
+    let mut tree = informee_tree(&tree_views(), &[p("alice")], LT);
     tree.root_hash = Hash([9u8; 32]);
     let err = check_tree(&tree, &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::MalformedTree);
@@ -114,13 +114,13 @@ fn a_declared_root_hash_that_does_not_match_its_tree_is_rejected() {
 /// name a view the mediator placed twice.
 #[test]
 fn a_declared_root_that_a_parent_claims_is_rejected() {
-    let mut tree = informee_tree(&tree_views(), &[p("alice")]);
+    let mut tree = informee_tree(&tree_views(), &[p("alice")], LT);
     let child = tree.views[1].view_hash;
     tree.root_view_hashes.push(child);
     // Recompute the declared root hash from the amended list. Without this,
     // check 3b's root-hash comparison catches the tampering first, and check
     // 3a's set-equality guard — the one this test names — is never reached.
-    tree.root_hash = root_hash_from_parts(&tree.root_view_hashes, tree.submitters_hash);
+    tree.root_hash = root_hash_from_parts(&tree.root_view_hashes, tree.submitters_hash, LT);
     let err = check_tree(&tree, &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::MalformedTree);
     assert!(err.detail.contains("the declared root views are not the views nobody claims"),
@@ -138,7 +138,7 @@ fn a_view_claimed_by_two_parents_is_rejected() {
     let mut second = views[0].clone();
     second.core[0].node_seed = seed(7);
     views.push(second);
-    let mut tree = informee_tree(&views, &[p("alice")]);
+    let mut tree = informee_tree(&views, &[p("alice")], LT);
     // The builder walks each parent and so emits the shared child twice. Remove
     // the later entry: a repeated entry is a different fault with its own guard,
     // and it fires first.
@@ -156,7 +156,7 @@ fn a_view_claimed_by_two_parents_is_rejected() {
 /// `return Err` no test reaches is the defect branch one met five times.
 #[test]
 fn a_tree_listing_one_view_twice_is_rejected() {
-    let mut tree = informee_tree(&tree_views(), &[p("alice")]);
+    let mut tree = informee_tree(&tree_views(), &[p("alice")], LT);
     let child = tree.views[1].clone();
     tree.views.push(child);
     let err = check_tree(&tree, &topo(), 7).unwrap_err();
@@ -171,7 +171,7 @@ fn a_view_with_no_confirming_party_is_rejected() {
     let mut views = tree_views();
     views[0].informees[0].role = Role::Plain;
     views[0].threshold = 0;
-    let err = check_tree(&informee_tree(&views, &[p("alice")]), &topo(), 7).unwrap_err();
+    let err = check_tree(&informee_tree(&views, &[p("alice")], LT), &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::UnanswerableView);
 }
 
@@ -182,7 +182,7 @@ fn a_view_with_no_confirming_party_is_rejected() {
 fn a_threshold_that_is_not_the_confirmer_count_is_rejected() {
     let mut views = tree_views();
     views[0].threshold = 2;
-    let err = check_tree(&informee_tree(&views, &[p("alice")]), &topo(), 7).unwrap_err();
+    let err = check_tree(&informee_tree(&views, &[p("alice")], LT), &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::UnanswerableView);
 }
 
@@ -191,12 +191,12 @@ fn a_threshold_that_is_not_the_confirmer_count_is_rejected() {
 /// responses.
 #[test]
 fn a_malformed_tree_and_an_unanswerable_view_report_different_codes() {
-    let mut shape = informee_tree(&tree_views(), &[p("alice")]);
+    let mut shape = informee_tree(&tree_views(), &[p("alice")], LT);
     shape.root_hash = Hash([9u8; 32]);
     let mut views = tree_views();
     views[0].threshold = 2;
     assert_ne!(check_tree(&shape, &topo(), 7).unwrap_err().code,
-               check_tree(&informee_tree(&views, &[p("alice")]), &topo(), 7).unwrap_err().code);
+               check_tree(&informee_tree(&views, &[p("alice")], LT), &topo(), 7).unwrap_err().code);
 }
 
 /// A tree with no views has nothing to confirm. Without this guard, `declared`
@@ -207,7 +207,7 @@ fn a_malformed_tree_and_an_unanswerable_view_report_different_codes() {
 /// `Aggregator`'s own copy of this defense; this pins `check_tree`'s.
 #[test]
 fn a_tree_with_no_views_is_rejected() {
-    let tree = informee_tree(&[], &[p("alice")]);
+    let tree = informee_tree(&[], &[p("alice")], LT);
     let err = check_tree(&tree, &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::MalformedTree);
     assert!(err.detail.contains("nothing to confirm"), "got: {}", err.detail);
@@ -228,7 +228,7 @@ fn a_confirming_party_no_participant_hosts_is_rejected() {
     let mut views = tree_views();
     views[0].subviews[0].view.informees =
         vec![Informee { party: p("carol"), role: Role::Confirming }];
-    let tree = informee_tree(&views, &[p("alice")]);
+    let tree = informee_tree(&views, &[p("alice")], LT);
     let err = check_tree(&tree, &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::UnanswerableView);
     assert!(err.detail.contains("view 1"), "got: {}", err.detail);
@@ -257,7 +257,7 @@ fn no_check_tree_rejection_names_a_party() {
         let mut views = tree_views();
         views[0].subviews[0].view.informees =
             vec![Informee { party: p("carol"), role: Role::Confirming }];
-        informee_tree(&views, &[p("alice")])
+        informee_tree(&views, &[p("alice")], LT)
     };
     let duplicated = {
         let mut views = tree_views();
@@ -266,18 +266,18 @@ fn no_check_tree_rejection_names_a_party() {
             Informee { party: p("alice"), role: Role::Confirming },
         ];
         views[0].threshold = 2;
-        informee_tree(&views, &[p("alice")])
+        informee_tree(&views, &[p("alice")], LT)
     };
     let no_confirmer = {
         let mut views = tree_views();
         views[0].informees = vec![Informee { party: p("alice"), role: Role::Plain }];
         views[0].threshold = 0;
-        informee_tree(&views, &[p("alice")])
+        informee_tree(&views, &[p("alice")], LT)
     };
     let bad_threshold = {
         let mut views = tree_views();
         views[0].threshold = 2;
-        informee_tree(&views, &[p("alice")])
+        informee_tree(&views, &[p("alice")], LT)
     };
 
     for (name, tree) in [("unhosted", unhosted), ("duplicated", duplicated),
@@ -306,14 +306,14 @@ fn no_check_tree_rejection_names_a_party() {
 /// test to write then.
 #[test]
 fn a_hosted_confirming_party_passes_at_the_requests_own_sequence() {
-    let tree = informee_tree(&tree_views(), &[p("alice")]);
+    let tree = informee_tree(&tree_views(), &[p("alice")], LT);
     assert_eq!(check_tree(&tree, &topo(), 7), Ok(()));
     assert_eq!(check_tree(&tree, &topo(), 9_001), Ok(()));
 
     let mut views = tree_views();
     views[0].subviews[0].view.informees =
         vec![Informee { party: p("carol"), role: Role::Confirming }];
-    let unhosted = informee_tree(&views, &[p("alice")]);
+    let unhosted = informee_tree(&views, &[p("alice")], LT);
     let err = check_tree(&unhosted, &topo(), 9_001).unwrap_err();
     assert!(err.detail.contains("sequence 9001"), "got: {}", err.detail);
 }
@@ -337,7 +337,33 @@ fn a_view_naming_one_confirming_party_twice_is_rejected() {
         Informee { party: p("alice"), role: Role::Confirming },
     ];
     views[0].threshold = 2;
-    let err = check_tree(&informee_tree(&views, &[p("alice")]), &topo(), 7).unwrap_err();
+    let err = check_tree(&informee_tree(&views, &[p("alice")], LT), &topo(), 7).unwrap_err();
     assert_eq!(err.code, ReasonCode::MalformedTree, "got: {}", err.detail);
     assert!(err.detail.contains("twice"), "got: {}", err.detail);
+}
+
+/// A ledger time for a request built by hand (the ledger time design, L2). The mediator
+/// checks no time, and a test that runs the recipient tolerance check says so.
+const LT: i64 = 1_764_000_000_000_000;
+
+/// The ledger time design, L2. A transaction tree's root hash covers its ledger time, so
+/// a tree that changes the time, or drops it and so asks for the reassignment form,
+/// computes another root and is malformed. The control: a reassignment-form root under
+/// a tree with no time passes the root check.
+#[test]
+fn a_tree_whose_ledger_time_is_not_the_one_its_root_covers_is_rejected() {
+    let tree = informee_tree(&tree_views(), &[p("alice")], LT);
+    for ledger_time in [Some(LT + 1), None] {
+        let changed = altcanton_validation::informee::InformeeTree { ledger_time, ..tree.clone() };
+        let err = check_tree(&changed, &topo(), 7).unwrap_err();
+        assert_eq!(err.code, ReasonCode::MalformedTree, "{ledger_time:?}");
+        assert!(err.detail.contains("computes"), "{ledger_time:?}: {}", err.detail);
+    }
+    let reassignment = altcanton_validation::informee::InformeeTree {
+        ledger_time: None,
+        root_hash: altcanton_validation::reassignment_root_hash_from_parts(
+            &tree.root_view_hashes, tree.submitters_hash),
+        ..tree
+    };
+    assert_eq!(check_tree(&reassignment, &topo(), 7), Ok(()));
 }

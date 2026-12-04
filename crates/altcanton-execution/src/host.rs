@@ -140,6 +140,28 @@ impl ledger::Host for HostState {
     async fn abort(&mut self, msg: String) -> wasmtime::Result<()> {
         Err(wasmtime::Error::msg(format!("contract aborted: {}", bounded(&msg))))
     }
+    /// The ledger time design, L6: the transaction's ledger time. A trap in a party-set or
+    /// precondition function, as `create` is, because Daml's `getTime` is an `Update` and
+    /// those functions are pure; and a trap when the caller gave no time.
+    async fn ledger_time(&mut self) -> wasmtime::Result<i64> {
+        self.time("ledger_time")
+    }
+    /// The ledger time design, L6: whether the ledger time is before `t`. Under a time
+    /// fixed before the run this is `ledger_time < t`, and at `t = i64::MIN` it is
+    /// `false` without computing `t − 1µs`.
+    async fn ledger_time_before(&mut self, t: i64) -> wasmtime::Result<bool> {
+        Ok(self.time("ledger_time_before")? < t)
+    }
+}
+
+impl HostState {
+    fn time(&self, call: &str) -> wasmtime::Result<i64> {
+        if self.mode == Mode::Pure {
+            return Err(wasmtime::Error::msg(format!("{call}() forbidden in pure/metadata context")));
+        }
+        self.ctx.ledger_time.ok_or_else(|| wasmtime::Error::msg(format!(
+            "{call}(): this transaction runs with no ledger time")))
+    }
 }
 
 /// A guest's text, escaped and cut to [`MAX_LOG_CHARS`].

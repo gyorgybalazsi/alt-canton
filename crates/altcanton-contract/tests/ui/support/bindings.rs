@@ -43,6 +43,8 @@ pub mod alt { pub mod contract { pub mod ledger {
 
     pub fn create(_args: &Payload) -> String { String::new() }
     pub fn fetch(_cid: &str) -> Result<Payload, String> { Err(String::new()) }
+    pub fn ledger_time() -> i64 { 0 }
+    pub fn ledger_time_before(_t: i64) -> bool { false }
     pub fn exercise(_cid: &str, _c: &str, _a: &Payload) -> Result<Vec<Leaf>, String> { Err(String::new()) }
     pub fn log(_msg: &str) {}
 }}}

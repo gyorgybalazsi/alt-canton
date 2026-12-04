@@ -268,6 +268,22 @@ impl Orderer for SolanaOrderer {
             inner.order(envelopes, nullifiers, release, deadline).await
         }
     }
+
+    /// The latest finalized slot's block time (the ledger time design, L2 and
+    /// Q11): a fresh reading of the cluster's own clock, which the program
+    /// stamps as the record time. **A departure from Canton**, which reads the
+    /// participant's clock: the cluster's `Clock` is a stake-weighted estimate
+    /// that may sit further from any machine's than the tolerance. Slots advance
+    /// with no traffic, so the reading moves on a quiet domain too.
+    fn domain_time(&self) -> impl Future<Output = Result<i64, OrderError>> + Send {
+        let inner = self.inner.clone();
+        async move {
+            let slot = inner.rpc.get_slot_with_commitment(CommitmentConfig::finalized()).await.map_err(chain)?;
+            let seconds = inner.rpc.get_block_time(slot).await.map_err(chain)?;
+            seconds.checked_mul(1_000_000)
+                .ok_or_else(|| OrderError::Chain(format!("slot {slot}'s block time {seconds} s overflows µs")))
+        }
+    }
 }
 
 /// The first nullifier a list repeats, in list order.

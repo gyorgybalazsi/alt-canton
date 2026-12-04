@@ -199,6 +199,7 @@ fn prepare_response(p: &Prepared) -> PrepareResponse {
         domain: p.domain.as_str().to_string(),
         submitters: p.submitters.iter().map(|s| s.0.clone()).collect(),
         views: p.views.iter().map(altcanton_proto::confirmation::encode_full_view).collect(),
+        ledger_time: Some(p.ledger_time),
     }
 }
 
@@ -622,9 +623,25 @@ struct Prepared {
     request: Option<SubmitCommandsRequest>,
     domain: DomainId,
     root_hash: Hash,
+    /// The ledger time design, L2: the time this request was interpreted at,
+    /// which its root hash covers.
+    ledger_time: i64,
     views: Vec<altcanton_validation::View>,
     submitters: Vec<PartyId>,
     nullifiers: Vec<Hash>,
+}
+
+/// How many times `prepare` re-interprets one request to settle its ledger time
+/// against the routed domain's (the ledger time design, L2).
+const LEDGER_TIME_ATTEMPTS: u32 = 3;
+
+/// Whether a provisional ledger time stands against the routed domain's current
+/// time (the ledger time design, L2): within half the tolerance of it, so the
+/// record time the request gets a little later is still within the whole
+/// tolerance. Saturating, so no time near `i64`'s ends overflows.
+pub fn provisional_time_stands(provisional: i64, domain_time: i64, tolerance: i64) -> bool {
+    let half = tolerance / 2;
+    provisional >= domain_time.saturating_sub(half) && provisional <= domain_time.saturating_add(half)
 }
 
 /// How many prepared requests a node keeps for `Execute`. A full table refuses
@@ -638,7 +655,7 @@ where
     /// One interpretation of the commands, creating under `packages`, this node's vettings
     /// on one domain, and the domain its inputs route it to.
     async fn interpret(&self, submitters: &[PartyId], seed: Seed, commands: &[Command],
-        packages: BTreeMap<String, altcanton_model::PackageId>, named: Option<&DomainId>)
+        packages: BTreeMap<String, altcanton_model::PackageId>, named: Option<&DomainId>, ledger_time: i64)
         -> Result<(altcanton_model::transaction::Transaction, DomainId), Status>
     {
         // The interpreter awaits: a guest's `fetch` reads the store through
@@ -647,7 +664,8 @@ where
         let interp = Interpreter::new(self.components.clone())
             .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
             .with_reader(reader)
-            .with_packages(packages);
+            .with_packages(packages)
+            .with_ledger_time(ledger_time);
         let txn = interp.run_commands(submitters.to_vec(), seed, commands).await.map_err(status_of)?;
         // Piece 2a: the domain every input sits on is where this request orders.
         let inputs = crate::request::input_domains(&self.store, &txn)
@@ -681,18 +699,22 @@ where
         let vetted = |d: &DomainId| self.topologies.snapshot(d).vetted_modules(&self.id, LATEST);
         let guess = named.clone()
             .or_else(|| (self.routes.len() == 1).then(|| self.routes.keys().next().expect("one route").clone()));
-        let (txn, domain) = match guess {
+        //
+        // The ledger time design, L2: each pass runs at a provisional ledger time, the
+        // guessed domain's current time, or this node's clock when there is no guess.
+        let (mut txn, domain, mut ledger_time) = match guess {
             Some(guess) => {
                 // One pass when the inputs route where the guess said, a second when they
                 // route elsewhere.
                 let mut packages = vetted(&guess);
+                let ledger_time = self.domain_time(&guess).await?;
                 let mut passes = 0;
                 loop {
                     passes += 1;
-                    let (txn, domain) =
-                        self.interpret(&submitters, seed, &commands, packages.clone(), named.as_ref()).await?;
+                    let (txn, domain) = self.interpret(&submitters, seed, &commands, packages.clone(),
+                        named.as_ref(), ledger_time).await?;
                     let resolved = vetted(&domain);
-                    if resolved == packages { break (txn, domain); }
+                    if resolved == packages { break (txn, domain, ledger_time); }
                     if passes == 2 {
                         return Err(Status::failed_precondition(format!(
                             "the request's inputs route it to {domain} only under another domain's \
@@ -709,8 +731,15 @@ where
                 let mut found = None;
                 let mut last = None;
                 for d in self.routes.keys() {
-                    match self.interpret(&submitters, seed, &commands, vetted(d), named.as_ref()).await {
-                        Ok((txn, domain)) if &domain == d => { found = Some((txn, domain)); break; }
+                    // A domain whose time cannot be read is skipped like one whose
+                    // interpretation fails, so one unreachable domain does not refuse a
+                    // request another would carry (found by independent review).
+                    let ledger_time = match self.domain_time(d).await {
+                        Ok(t) => t,
+                        Err(e) => { last = Some(e); continue; }
+                    };
+                    match self.interpret(&submitters, seed, &commands, vetted(d), named.as_ref(), ledger_time).await {
+                        Ok((txn, domain)) if &domain == d => { found = Some((txn, domain, ledger_time)); break; }
                         Ok(_) => {}
                         Err(e) => last = Some(e),
                     }
@@ -723,6 +752,33 @@ where
                 }
             }
         };
+        // The ledger time design, L2: the routed domain's time settles the provisional one.
+        // It stands within half the tolerance; otherwise the request runs again at the
+        // domain's time, because the time may change what the contracts do and, from T3,
+        // every contract id.
+        let mut attempts = 1;
+        loop {
+            let now = self.domain_time(&domain).await?;
+            let tolerance = self.topologies.snapshot(&domain).ledger_time_tolerance(LATEST);
+            if provisional_time_stands(ledger_time, now, tolerance) { break; }
+            if attempts >= LEDGER_TIME_ATTEMPTS {
+                return Err(Status::unavailable(format!(
+                    "domain {domain}'s time stayed more than half the tolerance from the ledger time \
+                     over {LEDGER_TIME_ATTEMPTS} settling interpretations; submit the request again")));
+            }
+            attempts += 1;
+            tracing::info!(node = %self.id, %domain, provisional = ledger_time, domain_time = now,
+                "the routed domain's time is far from the provisional ledger time; interpreting again");
+            ledger_time = now;
+            let (again, routed) = self.interpret(&submitters, seed, &commands, vetted(&domain),
+                named.as_ref(), ledger_time).await?;
+            if routed != domain {
+                return Err(Status::failed_precondition(format!(
+                    "at the ledger time of domain {domain} the request's inputs route it to {routed}; \
+                     name the domain")));
+            }
+            txn = again;
+        }
         hosted_on(&self.id, &domain, &self.topologies, &act_as)?;
         // §8's third step: build the index this decomposition needs.
         let index = crate::request::contract_index(&self.store, &txn)
@@ -748,8 +804,19 @@ where
         let nullifiers = crate::request::consumed_nullifiers(&self.store, &txn, &domain)
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
-        let root_hash = altcanton_validation::informee_tree(&views, &txn.submitters).root_hash;
-        Ok(Prepared { change, request: None, domain, root_hash, views, submitters: txn.submitters, nullifiers })
+        let root_hash = altcanton_validation::informee_tree(&views, &txn.submitters, ledger_time).root_hash;
+        Ok(Prepared { change, request: None, domain, root_hash, ledger_time, views, submitters: txn.submitters,
+            nullifiers })
+    }
+
+    /// `domain`'s current time, read fresh from its orderer (the ledger time
+    /// design, L2). A domain this node cannot read refuses the request before
+    /// anything is ordered.
+    async fn domain_time(&self, domain: &DomainId) -> Result<i64, Status> {
+        let route = self.routes.get(domain).ok_or_else(|| Status::failed_precondition(format!(
+            "this participant does not order on domain {domain}")))?;
+        route.orderer.domain_time().await.map_err(|e| Status::unavailable(format!(
+            "cannot read domain {domain}'s time: {e}")))
     }
 
     /// The prepared request's external submitters and their keys, on its domain
@@ -774,6 +841,7 @@ where
         let (root_hash, envelopes) = crate::request::confirmation_request_signed(
             &p.views,
             &p.submitters,
+            p.ledger_time,
             &self.topologies.snapshot(&p.domain),
             LATEST,
             &route.mediator,
@@ -812,6 +880,7 @@ where
         let change = change_of(&request)?;
         // A change already accepted, or in flight, is refused before any work.
         self.dedup.check(&change).await?;
+        self.forget_stale_prepared(&change).await?;
         // A change already prepared answers with what was prepared, so a wallet
         // that asks again signs the same root hash, and the table gains no entry.
         if let Some(answer) = self.already_prepared(&change, &original) {
@@ -838,6 +907,31 @@ where
             external = self.external(&p).len(), "prepared");
         prepared.insert((p.domain.clone(), p.root_hash), p);
         Ok(response)
+    }
+
+    /// The ledger time design, L2 and L5. A prepared request whose ledger time its domain
+    /// has left more than half the tolerance behind would soon be rejected by every
+    /// confirmer, so it is dropped, and a repeated `Prepare` of its change prepares it
+    /// again at the domain's time rather than answer with a doomed one (found by
+    /// independent review). An `Execute` of the dropped root fails as not prepared.
+    async fn forget_stale_prepared(&self, change: &crate::dedup::ChangeId) -> Result<(), Status> {
+        let held = {
+            let prepared = self.prepared.lock().expect("not poisoned");
+            prepared.iter().find(|(_, p)| &p.change == change)
+                .map(|(key, p)| (key.clone(), p.ledger_time))
+        };
+        let Some((key, ledger_time)) = held else { return Ok(()) };
+        let now = self.domain_time(&key.0).await?;
+        let tolerance = self.topologies.snapshot(&key.0).ledger_time_tolerance(LATEST);
+        if !provisional_time_stands(ledger_time, now, tolerance) {
+            let mut prepared = self.prepared.lock().expect("not poisoned");
+            if prepared.get(&key).is_some_and(|p| p.ledger_time == ledger_time) {
+                prepared.remove(&key);
+                tracing::info!(node = %self.id, domain = %key.0, root_hash = %key.1, ledger_time,
+                    domain_time = now, "a prepared request's ledger time went stale; preparing it again");
+            }
+        }
+        Ok(())
     }
 
     /// The answer to a `Prepare` of a change already prepared: what was prepared,
@@ -1150,6 +1244,23 @@ fn order_status(e: OrderError) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A provisional ledger time stands within half the tolerance of the domain's time,
+    /// inclusive on both sides, so the recipients' full-tolerance check keeps a margin of
+    /// half the tolerance for the time ordering takes. Saturation keeps an extreme
+    /// domain time from wrapping.
+    #[test]
+    fn a_provisional_time_stands_within_half_the_tolerance() {
+        let (now, tol) = (1_000_000_000, 60_000_000);
+        for t in [now - 30_000_000, now, now + 30_000_000] {
+            assert!(provisional_time_stands(t, now, tol), "{t}");
+        }
+        for t in [now - 30_000_001, now + 30_000_001] {
+            assert!(!provisional_time_stands(t, now, tol), "{t}");
+        }
+        assert!(provisional_time_stands(i64::MAX, i64::MAX, tol));
+        assert!(provisional_time_stands(i64::MIN, i64::MIN, tol));
+    }
 
     /// Only a rejection frees a change. `Skipped` is a request the network
     /// approved and this node wrote nothing of, so it may have committed.

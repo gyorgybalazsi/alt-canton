@@ -124,6 +124,18 @@ impl Orderer for AnyOrderer {
             }
         }
     }
+
+    fn domain_time(&self)
+        -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send
+    {
+        let this = self.clone();
+        async move {
+            match this {
+                AnyOrderer::Grpc(c) => Orderer::domain_time(&c).await,
+                AnyOrderer::Chain(o) => Orderer::domain_time(&o).await,
+            }
+        }
+    }
 }
 
 /// One domain, prepared but not yet subscribed on the gRPC path.

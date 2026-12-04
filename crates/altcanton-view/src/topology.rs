@@ -76,6 +76,11 @@ pub async fn apply_topology(
                 ("party_key", None, None, Some(party.0.clone()), None, Some(key.to_vec())),
             Mapping::VettedPackage { .. } =>
                 ("vetted_package", None, None, None, None, None),
+            Mapping::DomainParameters { .. } => ("domain_parameters", None, None, None, None, None),
+        };
+        let tolerance = match &signed.tx.mapping {
+            Mapping::DomainParameters { ledger_time_tolerance_micros } => Some(*ledger_time_tolerance_micros),
+            _ => None,
         };
         let (participant, module, package) = match &signed.tx.mapping {
             Mapping::VettedPackage { participant, module, package } =>
@@ -98,6 +103,7 @@ pub async fn apply_topology(
         let ptc = sc.bind(opt(participant.map(string)));
         let md = sc.bind(opt(module.map(string)));
         let pkg = sc.bind(opt(package.map(bytes)));
+        let tol = sc.bind(opt(tolerance.map(int)));
         let sig = sc.bind(bytes(signed.signature.to_vec()));
         let co = sc.bind(bytes(co_signatures_bytes(&signed.co_signatures)));
         let t = sc.let_var(format!("type::record('topology_transaction', [{d}, {off}, {pos}])"));
@@ -105,7 +111,8 @@ pub async fn apply_topology(
             "CREATE {t} CONTENT {{ domain: {d}, offset: {off}, position: {pos}, op: {op}, \
              serial: {serial}, mapping: {k}, member_id: {mid}, member_key: {mkey}, party: {pty}, \
              threshold: {thr}, hosts: {hps}, permissions: {hpm}, participant: {ptc}, party_key: {pkey}, \
-             module: {md}, package: {pkg}, signature: {sig}, co_signatures: {co} }} RETURN NONE"));
+             module: {md}, package: {pkg}, ledger_time_tolerance_micros: {tol}, signature: {sig}, \
+             co_signatures: {co} }} RETURN NONE"));
         // The edge's table depends on the mapping: a hosting `hosts` its party, a party
         // key `keys` it, and a member names no party.
         let rel = match kind { "hosting" => Some("hosts"), "party_key" => Some("keys"), _ => None };
@@ -178,6 +185,9 @@ pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
                         .map_err(|_| backend("a stored vetted package is not 32 bytes"))?),
                 }
             }
+            "domain_parameters" => Mapping::DomainParameters {
+                ledger_time_tolerance_micros: r.i64("ledger_time_tolerance_micros")?,
+            },
             other => return Err(backend(format!("a stored topology mapping is {other:?}"))),
         };
         let sig = r.bytes("signature")?;

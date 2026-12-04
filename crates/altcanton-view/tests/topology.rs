@@ -73,7 +73,8 @@ fn vetting(participant: &str, module: &str, b: u8) -> Mapping {
 
 /// Sequence 0 admits three members, 1 gives bob his own key and p2 vets a
 /// package, 2 hosts alice and bob on one participant each and carol on all
-/// three, 3 removes bob, with his own consent alone.
+/// three and sets the ledger time tolerance, 3 removes bob, with his own
+/// consent alone.
 ///
 /// **Carol's hosting carries every value piece 6 stores**: threshold 2, which
 /// a dropped column would not read back as, and two permissions, so a list
@@ -87,7 +88,8 @@ fn history() -> Vec<(u64, Vec<SignedTopologyTransaction>)> {
                  signed(Op::Replace, 1, vetting("p2", "token", 5), 19, &[8])]),
         (2, vec![signed(Op::Replace, 1, hosting("alice", "p1"), 13, &[7]),
                  signed(Op::Replace, 1, hosting("bob", "p2"), 14, &[8, 9]),
-                 signed(Op::Replace, 1, carol(), 17, &[7, 8, 10])]),
+                 signed(Op::Replace, 1, carol(), 17, &[7, 8, 10]),
+                 signed(Op::Replace, 1, Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000 }, 20, &[])]),
         (3, vec![signed(Op::Remove, 2, hosting("bob", "p2"), 15, &[9])]),
     ]
 }
@@ -130,6 +132,7 @@ async fn a_restarted_participant_rebuilds_the_same_topology_from_its_store() {
             assert_eq!(rebuilt.party_key(&p, seq), live.party_key(&p, seq), "{name}'s key at {seq}");
         }
         assert_eq!(rebuilt.members(seq), live.members(seq), "members at {seq}");
+        assert_eq!(rebuilt.ledger_time_tolerance(seq), live.ledger_time_tolerance(seq), "tolerance at {seq}");
         for node in ["p1", "p2"] {
             assert_eq!(rebuilt.vetted_modules(node, seq), live.vetted_modules(node, seq), "{node}'s vettings at {seq}");
         }
@@ -139,6 +142,7 @@ async fn a_restarted_participant_rebuilds_the_same_topology_from_its_store() {
     assert_eq!(rebuilt.hosts(&party("bob"), 4), None);
     assert_eq!(rebuilt.threshold_of(&party("carol"), 3), Some(2));
     assert_eq!(rebuilt.party_key(&party("bob"), 2), Some(own(9).verifying_key().to_bytes()));
+    assert_eq!(rebuilt.ledger_time_tolerance(3), 45_000_000);
     assert_eq!(rebuilt.head(), Some(3));
 }
 
