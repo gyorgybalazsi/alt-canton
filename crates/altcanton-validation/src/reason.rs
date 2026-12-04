@@ -64,7 +64,8 @@ pub enum ReasonCode {
     UnvettedPackage,
     /// The ledger time design, L5. The request's ledger time is more than the
     /// domain's tolerance from the record time it was ordered at. Canton's
-    /// `LedgerTimeRecordTimeDeltaTooLargeError`.
+    /// `LedgerTimeRecordTimeDeltaTooLargeError` (`participant/protocol/validation/TimeValidator.scala`,
+    /// read 2026-12-03 at `3694e3f`).
     LedgerTime,
 }
 

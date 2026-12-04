@@ -94,6 +94,8 @@ async fn the_domain_time_is_the_latest_finalized_block_time() {
     let wall = altcanton_chain::wall_clock_micros();
     assert_eq!(first % 1_000_000, 0, "a block time is whole seconds: {first}");
     assert!((first - wall).abs() < 30_000_000, "domain time {first} µs, wall clock {wall} µs");
+    // A measurement, not an assertion: how far the finalized block time trails this clock.
+    eprintln!("MEASURED domain time minus wall clock: {} ms", (first - wall) / 1000);
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let second = p1.domain_time().await.unwrap();
     assert!(second >= first, "{second} after {first}");

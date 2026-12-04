@@ -29,7 +29,7 @@ const ROOT_DS: &[u8] = b"altcanton-root-v2";
 // was `ROOT_DS` v1's body until transactions moved to v2.
 const REASSIGN_ROOT_DS: &[u8] = b"altcanton-reassign-root-v1";
 // The batch commitment's three, which `batch.rs` uses. They live here beside the other seven so
-// that one test checks all seventeen against each other.
+// that one test checks all nineteen against each other.
 pub(crate) const BATCH_LEAF_DS: &[u8] = b"altcanton-batch-leaf-v1";
 pub(crate) const BATCH_NODE_DS: &[u8] = b"altcanton-batch-node-v1";
 pub(crate) const BATCH_DS: &[u8] = b"altcanton-batch-v1";

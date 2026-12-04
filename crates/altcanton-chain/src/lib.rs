@@ -185,13 +185,16 @@ pub trait Orderer {
     /// ledger time from it, so a quiet domain, whose last record time stands
     /// still, does not hold the ledger time back.
     ///
-    /// **The default is this machine's clock**, which is what Canton reads on
-    /// every path (`currentLedgerTime`). A gRPC domain's sequencer stamps its own
-    /// machine clock, so the two agree to within the machines' skew. A Solana
-    /// domain overrides it, because the cluster's `Clock` is no machine's.
-    fn domain_time(&self) -> impl Future<Output = Result<i64, OrderError>> + Send {
-        std::future::ready(Ok(wall_clock_micros()))
-    }
+    /// **A gRPC domain answers this machine's clock**, [`wall_clock_micros`], which is
+    /// what Canton reads on every path (`ApiInteractiveSubmissionService`,
+    /// `currentLedgerTime`, read 2026-12-03 at `3694e3f`). Its sequencer stamps its own
+    /// machine clock, so the two agree to within the machines' skew. A Solana domain
+    /// answers its cluster's time, because the cluster's `Clock` is no machine's.
+    ///
+    /// **No default, on purpose** (found by independent review): a wrapper that forgot to
+    /// forward this would quietly answer the wall clock, which on a Solana domain fails
+    /// every request.
+    fn domain_time(&self) -> impl Future<Output = Result<i64, OrderError>> + Send;
 }
 
 /// This machine's clock in microseconds since the epoch: the default
@@ -203,6 +206,11 @@ pub fn wall_clock_micros() -> i64 {
 }
 
 impl Orderer for SequencerClient<Channel> {
+    /// A gRPC domain: this machine's clock.
+    fn domain_time(&self) -> impl Future<Output = Result<i64, OrderError>> + Send {
+        std::future::ready(Ok(wall_clock_micros()))
+    }
+
     fn order(&self, item: OrderItem) -> impl Future<Output = Result<u64, OrderError>> + Send {
         // tonic's generated client takes `&mut self`, and a clone is a second handle onto the same
         // channel.

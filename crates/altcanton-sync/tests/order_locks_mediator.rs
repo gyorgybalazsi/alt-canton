@@ -162,6 +162,10 @@ async fn an_approve_whose_locks_expired_goes_out_as_a_timeout_reject() {
 struct Recording { handle: SequencerHandle, items: std::sync::Arc<std::sync::Mutex<Vec<OrderItem>>> }
 
 impl altcanton_chain::Orderer for Recording {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     fn order(&self, item: OrderItem) -> impl Future<Output = Result<u64, OrderError>> + Send {
         self.items.lock().unwrap().push(item.clone());
         let handle = self.handle.clone();

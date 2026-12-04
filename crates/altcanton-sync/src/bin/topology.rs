@@ -37,7 +37,10 @@ const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove mem
     altcanton-topology <synchronizer-url> add|remove hosting <party> <participant> [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove party-key <party> <base58-key> [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> [--sign <keypair>]...\n       \
-    altcanton-topology <synchronizer-url> add|remove ledger-time-tolerance <seconds>";
+    altcanton-topology <synchronizer-url> add|remove ledger-time-tolerance <seconds>\n\n\
+    A ledger time tolerance must cover how far a domain's record time trails the time its\n\
+    participants read: on Solana a finalized block time trails the cluster by seconds, and\n\
+    its record times are whole seconds, so keep it well above 10 s there. 60 s is the default.";
 
 fn key(s: &str, what: &str) -> Result<[u8; 32], String> {
     let key: Address = s.parse().map_err(|e| format!("{what}: not a public key: {e}"))?;

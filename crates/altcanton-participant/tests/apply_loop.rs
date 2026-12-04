@@ -595,6 +595,10 @@ async fn a_consume_of_a_contract_another_request_holds_is_refused_as_a_conflict(
 struct Undeclaring(altcanton_proto::SequencerClient<tonic::transport::Channel>);
 
 impl altcanton_chain::Orderer for Undeclaring {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     fn order(&self, mut item: altcanton_chain::OrderItem)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
@@ -639,6 +643,10 @@ async fn a_consume_ordered_without_its_nullifier_is_rejected_by_the_holder() {
 struct Rerecording(altcanton_proto::SequencerClient<tonic::transport::Channel>, altcanton_store::SurrealStore);
 
 impl altcanton_chain::Orderer for Rerecording {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     fn order(&self, item: altcanton_chain::OrderItem)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
@@ -1013,6 +1021,10 @@ struct NeverFinal {
 }
 
 impl altcanton_chain::Orderer for NeverFinal {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     fn order(&self, item: altcanton_chain::OrderItem)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
@@ -1847,15 +1859,32 @@ async fn the_apply_loop_resolves_a_create_through_its_senders_vettings() {
         &["counter_unchecked", "counter"], &["counter_unchecked"]).await, Some(RootAuthorization));
 }
 
-/// The ledger time design, T2, through the whole loop. `probes#Ticker.Stamp` creates a
-/// `Ticker` whose `seq` is the ledger time its body reads. p1 prepares at its domain's time,
-/// and its own apply loop re-runs the body at the time the envelope carries, so the request
-/// is applied only if both runs read one time, and the stored `seq` is that time.
-///
-/// **This is what catches a confirmer that re-runs with no ledger time**: the probe traps
-/// there, check 3 rejects the view as `conformance`, and the request comes back rejected.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_contract_reads_the_ledger_time_its_submitter_chose() {
+/// A gRPC domain whose clock reads the wall clock plus `offsets[n]` at its `n`th read, and
+/// plus the last entry after: a domain's time that jumps between two reads of one request.
+#[derive(Clone)]
+struct JumpingClock {
+    inner: altcanton_proto::SequencerClient<tonic::transport::Channel>,
+    offsets: std::sync::Arc<Vec<i64>>,
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl altcanton_chain::Orderer for JumpingClock {
+    fn order(&self, item: altcanton_chain::OrderItem)
+        -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send {
+        let inner = self.inner.clone();
+        async move { altcanton_chain::Orderer::order(&inner, item).await }
+    }
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        let n = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let offset = *self.offsets.get(n).unwrap_or_else(|| self.offsets.last().expect("an offset"));
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros() + offset))
+    }
+}
+
+/// `probes#Ticker.Stamp` submitted by p1, whose domain clock reads the wall clock plus
+/// `offsets[n]` at its `n`th read: the outcome, the `seq` the stored `Ticker` holds, and the
+/// wall clock before and after the `Stamp`.
+async fn stamp_through(offsets: Vec<i64>) -> (i32, i64, i64, i64) {
     use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand, ExerciseCommand,
         Outcome, SubmitCommandsRequest};
     use altcanton_proto::transaction as tx;
@@ -1863,7 +1892,10 @@ async fn a_contract_reads_the_ledger_time_its_submitter_chose() {
     let (_container, store) = start_store().await;
     let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
     let components = vec![("probes".to_string(), "../altcanton-execution/tests/fixtures/probes.wasm".into())];
-    let (mut client, _apply) = start_participant(&addr, store, components).await;
+    let clock = JumpingClock { inner: client::connect(addr.clone()).await.unwrap(),
+        offsets: std::sync::Arc::new(offsets), reads: Default::default() };
+    let responder = client::connect(addr.clone()).await.unwrap();
+    let (mut client, _apply) = start_participant_with(&addr, store, components, responder, clock, false).await;
     let field = |k: &str, v: tx::value::V| tx::FieldEntry { key: k.into(), value: Some(tx::Value { v: Some(v) }) };
     let submit = |seed: u8, command: Command| SubmitCommandsRequest {
         command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
@@ -1878,17 +1910,42 @@ async fn a_contract_reads_the_ledger_time_its_submitter_chose() {
     let target = active_contract_id(&reader, "probes", "Ticker").await;
 
     let before = altcanton_chain::wall_clock_micros();
+    // `Timestamp::MAX`: a deadline nothing reaches.
     let stamp = Command { kind: Some(Kind::Exercise(ExerciseCommand { target, choice: "Stamp".into(),
         argument: Some(Arguments { fields: vec![field("deadline", tx::value::V::Int(8_210_266_876_799_999_999))] }),
         code_ref: None })) };
     let resp = client.submit_commands(submit(2, stamp)).await.unwrap().into_inner();
     let after = altcanton_chain::wall_clock_micros();
-    assert_eq!(resp.outcome, Outcome::Applied as i32, "{resp:?}");
-
     let seqs = strings(&reader.inner, "SELECT VALUE <string> create_arguments.seq FROM created \
         WHERE template_module = 'probes' AND create_arguments.seq != 0").await;
-    assert_eq!(seqs.len(), 1, "{seqs:?}");
-    let read: i64 = seqs[0].parse().unwrap();
+    let read = seqs.first().map_or(0, |s| s.parse().unwrap());
+    (resp.outcome, read, before, after)
+}
+
+/// The ledger time design, T2, through the whole loop. `probes#Ticker.Stamp` creates a
+/// `Ticker` whose `seq` is the ledger time its body reads. p1 prepares at its domain's time,
+/// and its own apply loop re-runs the body at the time the envelope carries, so the request
+/// is applied only if both runs read one time, and the stored `seq` is that time.
+///
+/// **This is what catches a confirmer that re-runs with no ledger time**: the probe traps
+/// there, check 3 rejects the view as `conformance`, and the request comes back rejected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contract_reads_the_ledger_time_its_submitter_chose() {
+    let (outcome, read, before, after) = stamp_through(vec![0]).await;
+    assert_eq!(outcome, altcanton_proto::participant::Outcome::Applied as i32);
     assert!((before..=after).contains(&read), "the ledger time {read} is the domain's time, \
+        between {before} and {after}");
+}
+
+/// The domain's clock reads 40 s behind for the `Stamp`'s provisional read and on time for
+/// its settling read, so p1 interprets it twice. The request it orders must be the second
+/// interpretation, under the time it carries: a transaction kept from the first run would
+/// hold a `seq` 40 s behind its ledger time, which no confirmer reproduces.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_settled_at_the_domains_time_carries_the_run_at_that_time() {
+    // The `Ticker`'s create reads twice; the `Stamp`'s provisional read is the third.
+    let (outcome, read, before, after) = stamp_through(vec![0, 0, -40_000_000, 0]).await;
+    assert_eq!(outcome, altcanton_proto::participant::Outcome::Applied as i32);
+    assert!((before..=after).contains(&read), "the ledger time {read} is the settled one, \
         between {before} and {after}");
 }

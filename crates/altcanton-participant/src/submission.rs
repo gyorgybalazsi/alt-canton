@@ -712,7 +712,13 @@ where
                 let mut found = None;
                 let mut last = None;
                 for d in self.routes.keys() {
-                    let ledger_time = self.domain_time(d).await?;
+                    // A domain whose time cannot be read is skipped like one whose
+                    // interpretation fails, so one unreachable domain does not refuse a
+                    // request another would carry (found by independent review).
+                    let ledger_time = match self.domain_time(d).await {
+                        Ok(t) => t,
+                        Err(e) => { last = Some(e); continue; }
+                    };
                     match self.interpret(&submitters, seed, &commands, vetted(d), named.as_ref(), ledger_time).await {
                         Ok((txn, domain)) if &domain == d => { found = Some((txn, domain, ledger_time)); break; }
                         Ok(_) => {}
@@ -739,7 +745,7 @@ where
             if attempts >= LEDGER_TIME_ATTEMPTS {
                 return Err(Status::unavailable(format!(
                     "domain {domain}'s time stayed more than half the tolerance from the ledger time \
-                     over {LEDGER_TIME_ATTEMPTS} interpretations; submit the request again")));
+                     over {LEDGER_TIME_ATTEMPTS} settling interpretations; submit the request again")));
             }
             attempts += 1;
             tracing::info!(node = %self.id, %domain, provisional = ledger_time, domain_time = now,
@@ -855,6 +861,7 @@ where
         let change = change_of(&request)?;
         // A change already accepted, or in flight, is refused before any work.
         self.dedup.check(&change).await?;
+        self.forget_stale_prepared(&change).await?;
         // A change already prepared answers with what was prepared, so a wallet
         // that asks again signs the same root hash, and the table gains no entry.
         if let Some(answer) = self.already_prepared(&change, &original) {
@@ -881,6 +888,31 @@ where
             external = self.external(&p).len(), "prepared");
         prepared.insert((p.domain.clone(), p.root_hash), p);
         Ok(response)
+    }
+
+    /// The ledger time design, L2 and L5. A prepared request whose ledger time its domain
+    /// has left more than half the tolerance behind would soon be rejected by every
+    /// confirmer, so it is dropped, and a repeated `Prepare` of its change prepares it
+    /// again at the domain's time rather than answer with a doomed one (found by
+    /// independent review). An `Execute` of the dropped root fails as not prepared.
+    async fn forget_stale_prepared(&self, change: &crate::dedup::ChangeId) -> Result<(), Status> {
+        let held = {
+            let prepared = self.prepared.lock().expect("not poisoned");
+            prepared.iter().find(|(_, p)| &p.change == change)
+                .map(|(key, p)| (key.clone(), p.ledger_time))
+        };
+        let Some((key, ledger_time)) = held else { return Ok(()) };
+        let now = self.domain_time(&key.0).await?;
+        let tolerance = self.topologies.snapshot(&key.0).ledger_time_tolerance(LATEST);
+        if !provisional_time_stands(ledger_time, now, tolerance) {
+            let mut prepared = self.prepared.lock().expect("not poisoned");
+            if prepared.get(&key).is_some_and(|p| p.ledger_time == ledger_time) {
+                prepared.remove(&key);
+                tracing::info!(node = %self.id, domain = %key.0, root_hash = %key.1, ledger_time,
+                    domain_time = now, "a prepared request's ledger time went stale; preparing it again");
+            }
+        }
+        Ok(())
     }
 
     /// The answer to a `Prepare` of a change already prepared: what was prepared,

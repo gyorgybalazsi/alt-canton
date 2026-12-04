@@ -1008,6 +1008,10 @@ fn assert_is_chain_refusal(error: &altcanton_chain::OrderError) {
 struct Refusing;
 
 impl altcanton_chain::Orderer for Refusing {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     fn order(&self, _item: altcanton_chain::OrderItem)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
@@ -1024,6 +1028,10 @@ struct NeverFinal {
 }
 
 impl altcanton_chain::Orderer for NeverFinal {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     fn order(&self, item: altcanton_chain::OrderItem)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {
@@ -1102,6 +1110,10 @@ async fn the_mediator_keeps_its_loop_while_a_verdict_is_ordering() {
 struct Panicking;
 
 impl altcanton_chain::Orderer for Panicking {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     // An `async fn` in the impl satisfies the trait's `impl Future + Send`, because
     // this future holds nothing that is not `Send`. Clippy's `manual_async_fn`
     // asks for this form over a body that is only an `async` block.
@@ -1122,6 +1134,10 @@ struct Gated {
 }
 
 impl altcanton_chain::Orderer for Gated {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     fn order(&self, _item: altcanton_chain::OrderItem)
         -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
     {

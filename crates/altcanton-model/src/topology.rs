@@ -62,7 +62,8 @@ pub enum Mapping {
 
 /// The ledger-time/record-time tolerance a domain has before any
 /// `DomainParameters`: 60 s, Canton's default (`SynchronizerParameters.scala`,
-/// read 2026-12-03 at `3694e3f`).
+/// `DynamicSynchronizerParameters.defaultLedgerTimeRecordTimeTolerance`, read 2026-12-03
+/// at `3694e3f`).
 pub const DEFAULT_LEDGER_TIME_TOLERANCE_MICROS: i64 = 60_000_000;
 
 /// The unique key of a mapping. At most one transaction per key is active.

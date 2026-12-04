@@ -190,15 +190,22 @@ impl PayloadField for ContractId {
     }
 }
 
+/// A decoded `Timestamp`, held to the storable range every `Timestamp` keeps, so a value a
+/// mock ledger or a hand-built payload carries cannot later panic in arithmetic.
+fn checked_timestamp(micros: i64) -> Result<Timestamp, String> {
+    Timestamp::checked_from_micros(micros)
+        .ok_or_else(|| format!("timestamp {micros} µs is outside the storable range"))
+}
+
 impl sealed::Scalar for Timestamp {}
 impl PayloadScalar for Timestamp {
     fn to_scalar(&self) -> Scalar { Scalar::Timestamp(self.0) }
     fn from_scalar(s: &Scalar) -> Result<Self, String> {
-        match s { Scalar::Timestamp(t) => Ok(Timestamp(*t)), other => Err(format!("expected Timestamp, found {other:?}")) }
+        match s { Scalar::Timestamp(t) => checked_timestamp(*t), other => Err(format!("expected Timestamp, found {other:?}")) }
     }
     fn to_leaf_scalar(&self) -> ScalarLeaf { ScalarLeaf::Timestamp(self.0) }
     fn from_leaf_scalar(s: &ScalarLeaf) -> Result<Self, String> {
-        match s { ScalarLeaf::Timestamp(t) => Ok(Timestamp(*t)), other => Err(format!("expected Timestamp, found {other:?}")) }
+        match s { ScalarLeaf::Timestamp(t) => checked_timestamp(*t), other => Err(format!("expected Timestamp, found {other:?}")) }
     }
 }
 impl sealed::Inner for Timestamp {}
