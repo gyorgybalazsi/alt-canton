@@ -1,6 +1,6 @@
 # ACS commitments — design
 
-**Status: proposed, not approved.** Section 6 lists the choices that wait for György.
+**Status: proposed, not approved. Revised 2026-12-04 against `main` at `b0a28c7`.** Section 6 lists the choices that wait for György.
 
 **Goal.** Two participants that share active contracts on a domain periodically exchange a signed
 hash of exactly those contracts, and each flags a mismatch. This is Canton's fork detection
@@ -78,46 +78,55 @@ redesign keeps. Where the two differ, the difference is noted.
 
 ## 2. The shape here
 
-The design keeps Canton's hash and its comparison, and changes the clock.
+**Revised 2026-12-04 against `main` at `b0a28c7`.** The first draft used the sequence number as
+its clock, because the repository had no sequencer time. Ledger time T1 (#242) stamps a
+`record_time` on every `SequencedMessage`. The gRPC sequencer stamps it strictly increasing, and
+the Solana program never stamps it below the counter's last stamp. `DomainParameters` (#249)
+gives a domain topology-ledger parameters. Together they make Canton's own clock possible, so
+this design now follows Canton's clock.
 
-**A1. A commitment is "as of a sequence", not a time period.** This repository has no sequencer
-time. Every subscriber of a domain receives every sequence, with an empty envelope list when
-nothing is addressed to it (`altcanton-sync/src/sequencer.rs`, the fan-out comment). The domain's
-sequence number is therefore a clock that every participant on the domain reads identically. A
-commitment says: "after applying every sequence up to and including `as_of`, my digest for you
-was `d`."
+**A1. Periods are record time, on a grid.** The grid is spaced by `reconciliation_interval`, a
+new field of `DomainParameters` in whole seconds, and starts at the Unix epoch, as Canton's
+(`PB:11-15`). Without a `DomainParameters` it is 60 s, Canton's
+`defaultReconciliationInterval` (`community/base/src/main/scala/com/digitalasset/canton/protocol/SynchronizerParameters.scala:976`).
+A change takes effect at its sequence, as Canton's does (`PR:333-335`).
 
-**A2. The receiver can always check, with no buffering.** A sender computes its commitment after
-it has applied `as_of`, so the domain orders the commitment at some `s > as_of`. The receiver
-applies in order, so it has applied `as_of` by the time it reads the commitment. Canton needs a
-buffer for a commitment that arrives before the receiver has reached the period end
-(`ACP` `checkCommitment`). This design does not.
+**A2. A tick is a sequenced message.** A participant applies a domain's messages in order. When
+the next message's `record_time` passes one or more grid points, the participant computes its
+commitments at the last grid point passed, `E`, before it applies that message. They cover the
+state after every message with `record_time ≤ E`. It sends one to every counter-participant
+(H4), for the period `(E_prev, E]`, where `E_prev` is the last grid point it sent one at. The send
+is delayed by a uniform random fraction of up to 2/3 of the interval, as Canton's (`PR:482-484`).
+It is not skipped when nothing changed, which is also Canton's behaviour (`PR:474-478`).
 
-**A3. The receiver keeps a short history of its own digests.** For each counter-participant, the
-receiver keeps the list of `(sequence, digest)` points where its digest for that counter-participant
-changed. To check a commitment as of `a`, it takes the last point at or below `a`. The history
-before the newest `as_of` received from a counter-participant is dropped, because a participant's
-watermark only moves forward, so its next `as_of` cannot be smaller.
+**A3. Every participant on a domain sees the same ticks.** Every subscriber receives every
+sequence, with an empty envelope list when nothing is addressed to it
+(`altcanton-sync/src/sequencer.rs`, the fan-out comment), and with the same `record_time`. Two
+participants on a domain therefore compute at exactly the same grid points. Canton cannot assume
+this, because a participant there sees only the messages addressed to it (`PR:374-387`).
 
-**A4. The sender decides when to send, and the rate is local.** Because the receiver can evaluate
-any `as_of`, no shared grid exists, and no domain parameter has to agree between participants. A
-participant sends on a timer (default 2 s, `--commitment-interval`). On each tick, it sends to
-every counter-participant whose digest changed since the last commitment it sent them. The
-commitment's `as_of` is the domain watermark at that moment. On a quiet ledger nothing changes,
-so nothing is sent. A commitment changes no contract, so commitments do not trigger more
-commitments.
+**A4. The receiver never buffers.** A sender computes at `E` only after it has seen a message
+stamped past `E`, so the domain orders its commitment after every message stamped `≤ E`. The
+receiver applies in order, so it has computed its own commitments at `E` by the time it reads the
+remote one. Canton buffers a commitment that arrives before its processor reaches the period end
+(`ACP` `checkCommitment`, `:1736-1765`), because its commitment processor runs behind its event
+processing. Here the check runs inline in the apply loop.
 
-**A5. Canton's range is dropped.** A commitment names one sequence, not `(from, to]`. Canton's range
-lets one message stand for many grid points when a participant saw no ticks between them. With no
-grid, there is nothing to stand for. The cost is Canton's limitation 8 in a different form: a
-divergence that opens and closes between two of a sender's commitments is not seen.
+**A5. Comparison is Canton's.** The receiver compares the remote digest with each of its own
+computed commitments for the sender whose period overlaps the remote period. Every one must be
+equal (`ACP` `checkMatchAndMarkSafe`, `:1863-1890`, and `matches`).
+
+**A6. Two Canton features are left out.** Catch-up mode skips periods for a participant that lags
+behind its peers (`PR:512-518`). The threshold rule lets a multi-hosted party's contracts be
+pruned once threshold-many hosts match (`PR:520-525`). Catch-up is an optimization for load this
+repository does not carry. The threshold rule gates pruning, which this repository does not have.
 
 ---
 
 ## 3. What is hashed
 
-**H1. The ACS of a commitment.** It is the set of contracts active on the domain, after applying
-`as_of`, with at least one stakeholder (signatory or observer) hosted on this participant. A
+**H1. The ACS of a commitment.** It is the set of contracts active on the domain at the period end
+`E`, with at least one stakeholder (signatory or observer) hosted on this participant. A
 contract this participant only witnessed through divulgence is not in it, because the
 counter-participant has no reason to hold it.
 
@@ -134,8 +143,10 @@ XOF is BLAKE3's, as in Canton's redesign, which adds the `blake3` crate. The wor
 
 **H4. Two levels, as Canton.** One running hash per stakeholder group, keyed by the sorted
 stakeholder set. A counter-participant's digest is the `LtHash16` sum of the group hashes whose
-group holds a party that the counter-participant hosts, read from the topology ledger as of
-`as_of`. The wire carries `sha256(DS ‖ sum)`, under a second separator `altcanton-acs-digest-v1`.
+group holds a party that the counter-participant hosts, with any permission, read from the
+topology ledger at the last sequence stamped `≤ E`. Canton counts every active host of a
+stakeholder, whatever its permission (`ACP` `stakeholderCommitmentsPerParticipant`). Piece 6
+(#235, open) gives a party several hosts, and each of them is a counter-participant. The wire carries `sha256(DS ‖ sum)`, under a second separator `altcanton-acs-digest-v1`.
 An empty sum is sent as 32 zero bytes, which marks "nothing shared". Both new separators go into
 `hash.rs`, and `no_domain_separator_is_a_prefix_of_another` covers them.
 
@@ -149,14 +160,16 @@ message AcsCommitment { string kind = 1;            // "acs-commitment"
                         string domain = 2;
                         string sender = 3;
                         string counter_participant = 4;
-                        uint64 as_of = 5;
-                        bytes digest = 6;           // 32 bytes
-                        bytes signature = 7; }      // ed25519, the sender's member key
+                        int64 from_exclusive = 5;   // record time, microseconds
+                        int64 to_inclusive = 6;
+                        bytes digest = 7;           // 32 bytes
+                        bytes signature = 8; }      // ed25519, the sender's member key
 ```
 
-- The signature covers `domain ‖ sender ‖ counter_participant ‖ as_of ‖ digest` under a third
-  separator, `altcanton-acs-commitment-sig-v1`, in `altcanton_validation::signature`, as piece 5's
-  signatures are built. The receiver checks it against the sender's member key as of `as_of`.
+- The signature covers every other field under a third separator,
+  `altcanton-acs-commitment-sig-v1`, in `altcanton_validation::signature`, as piece 5's signatures
+  are built. The receiver checks it against the sender's member key at the period end, as Canton
+  does (`ACP` `checkCommitmentSignature`).
 - One send round is one `OrderItem` on the domain, with one envelope per counter-participant,
   each addressed to that participant only. It works on both the gRPC and the Solana orderer,
   because both take an `OrderItem`. On Solana a round costs one transaction.
@@ -166,13 +179,15 @@ message AcsCommitment { string kind = 1;            // "acs-commitment"
 1. The envelope's sender, the message's `sender` and the signature agree. Otherwise WARN
    `commitment refused` and drop it.
 2. `counter_participant` is this node. Otherwise drop it.
-3. Look up the local digest as of `as_of` (A3). If `as_of` predates the history, which only
-   happens just after a restart, log INFO `commitment too old to check`.
+3. Store the signed commitment (S1), then compare it with the local commitments whose periods
+   overlap (A5). If none is stored, because the period predates this node's store, log INFO
+   `commitment too old to check`.
 4. Equal: INFO `commitment matched`. Different: WARN `ACS commitment mismatch`, with both digests,
-   `as_of` and the peer. If the local digest is empty and the remote one is not, the event says
+   the period and the peer. If the local digest is empty and the remote one is not, the event says
    `no shared contracts`, as Canton's.
-5. On a mismatch, reply once with this node's own commitment as of the same `as_of`, so that the
-   peer reports it too. A reply is never sent for a reply, so two nodes cannot loop.
+5. When the local state is empty and the remote one is not, reply with an empty commitment for
+   the same period, so that the sender reports the mismatch too, as Canton does. An empty
+   commitment is never answered, so two nodes cannot loop.
 
 Nothing is applied, rejected or halted. A mismatch is an alarm, as in Canton.
 
@@ -182,18 +197,22 @@ Nothing is applied, rejected or halted. A mismatch is an alarm, as in Canton.
 
 | Where | What |
 |---|---|
-| `altcanton-validation::commitment` (new) | `LtHash16`, the stakeholder-group map, the per-counter-participant digest, the A3 history. Pure, no I/O, and tested with proptest: order independence, and that archive cancels create. |
+| `altcanton-validation::commitment` (new) | `LtHash16`, the stakeholder-group map, the per-counter-participant digest, the grid and the period overlap. Pure, no I/O, and tested with proptest: order independence, and that archive cancels create. |
 | `altcanton-validation::signature`, `hash.rs` | The three separators and the signing hash. |
 | `altcanton-proto` | `AcsCommitment` and its codec. |
-| `altcanton-participant::commitment` (new) | The timer, sending, and receiving. The apply loop hands it an `AcsDelta` (activations and deactivations) for every sequence it applies, built from what it applied, including a partial apply's kept views and reassignments. |
-| `altcanton-view::ParticipantStore` | **One new read**: `active_contracts(domain)`, returning each active contract's id, stakeholders and reassignment counter. |
+| `altcanton-participant::commitment` (new) | The tick, the jittered send, and receiving. The apply loop hands it an `AcsDelta` (activations and deactivations) for every sequence it applies, built from what it applied, including a partial apply's kept views and reassignments. |
+| `altcanton-model::topology` | `reconciliation_interval` in `DomainParameters`. |
+| `altcanton-view::ParticipantStore` | **One read**: `active_contracts(domain)`, returning each active contract's id, stakeholders and reassignment counter. **Two writes**: a commitment this node computed, and a signed commitment it received, each keyed by domain, peer and period. |
 
-**S1. Nothing is persisted.** At startup, the participant reads `active_contracts` once per domain
-and rebuilds its running hashes, and the history starts at the restart watermark. It then keeps,
-in memory, a map from contract id to its group and counter, so that a deactivation needs no store
-read. That is the whole storage coupling: one read, which the SurrealDB migration has to carry. A
-commitment sequenced before a restart and read after it is reported as too old (step 3). It is not
-a mismatch.
+**S1. What is stored, as Canton.** The running hashes are not stored. At startup, the participant
+reads `active_contracts` once per domain and rebuilds them, as Canton's
+`computeRunningCommitmentsFromAcs` can. It then keeps, in memory, a map from contract id to its
+group and counter, so that a deactivation needs no store read. The commitments it computes, and
+every signed commitment it receives, are stored, as Canton's `AcsCommitmentStore` stores them
+(`ACP` `checkSignedMessage` stores before it compares). The received ones are the
+non-repudiation evidence, and the computed ones let a commitment that arrives after a restart
+still be checked. The store has been SurrealDB since #208. The write goes in the same script
+that applies the sequence, so a computed commitment and the watermark move together.
 
 **S2. A self-check, as Canton's.** In Canton, `checkRunningCommitmentsAgainstACS` recomputes the
 hashes from the store and compares them with the running ones. A debug-build assertion does the
@@ -203,14 +222,13 @@ same here after every apply in the integration tests, which catches a delta that
 
 ## 6. Choices for György
 
-1. **C1 — clock (A1–A5).** As of one sequence, sent on a local timer, with no shared interval.
-   The alternative is Canton's grid: a fixed interval of sequences as a domain parameter, and
-   commitments over ranges. **Recommended: as of one sequence.** It needs no parameter to agree on,
-   and no buffering.
-2. **C2 — persistence (S1).** Keep nothing, and report received commitments only in the event
-   stream, versus storing each received signed commitment, as Canton does for non-repudiation.
-   **Recommended: keep nothing until the SurrealDB migration lands, then add the store.** Storing
-   them now writes a new node type into a schema that is being replaced.
+1. **C1 — clock (A1–A4). Revised.** Canton's record-time grid, with `reconciliation_interval`
+   in `DomainParameters` (default 60 s), and commitments over periods. The alternative is the first
+   draft's "as of one sequence", sent on a local timer. **Recommended: Canton's grid.** #242 makes
+   it possible, it follows Canton, and A3 keeps the first draft's advantage: no buffering.
+2. **C2 — persistence (S1). Revised.** Store every received signed commitment and every computed
+   one, as Canton does, versus reporting them only in the event stream. **Recommended: store
+   them.** The first draft deferred this until the SurrealDB migration landed, and #208 has landed.
 3. **C3 — on a mismatch.** Alarm only, as in Canton, versus stopping the participant.
    **Recommended: alarm only.** A stop lets any counter-participant halt this one by sending a
    wrong digest.
@@ -243,7 +261,7 @@ Two PRs after this one:
 - **ACS-2.** The participant runtime, the store read, the demo narration ("alice's and bob's
   participants agree on 2 shared contracts"), and the integration tests.
 
-**Integration tests**, in `altcanton-participant/tests/commitments.rs`, Docker group:
+**Integration tests**, in `altcanton-participant/tests/commitments.rs`, in the participant group, which starts `surreal` servers:
 
 - Two participants share a contract, and each reports `commitment matched` for the other.
 - A contract deleted from one store by hand makes both report `ACS commitment mismatch` at the next
@@ -254,8 +272,9 @@ Two PRs after this one:
 
 **Sabotage rows**, run and listed in ACS-2's PR body: drop the counter from H2 (the reassignment
 test must redden), exclude observers from H1 (a test with an observer-only host must redden),
-and flip the `<=` in A3's history lookup to `<`.
+and flip the `≤ E` in A2's period cut to `< E` (a message stamped exactly at a grid point must
+redden a test).
 
-**Follow-ups, not in this design.** Persist received commitments (C2). A `commitments inspect`
+**Follow-ups, not in this design.** Catch-up mode (A6). A `commitments inspect`
 command that exchanges the group hashes of a mismatching pair, to find the stakeholder group that
 differs. Pruning, which would use matching commitments as its gate.
