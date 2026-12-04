@@ -61,6 +61,13 @@ from the repository root.
 - Explorer: `just explorer <database>` opens SurrealDB Explorer's Canton view on one demo
   database. It installs the release `explorer_tag` in `scripts/tasks.nu` pins into `.demo/`
   (gitignored), and writes each window's `config.toml` under `.demo/explorer/<database>/`.
+- Docs: `just docs` builds the mdBook under `docs/book/` into `docs/book/book/`, and
+  `just docs serve` previews it at http://localhost:3000. Both need `mdbook` 0.4 on PATH.
+  `.github/workflows/docs.yml` builds it on a pull request and publishes it to GitHub Pages from
+  `main`. A chapter describes the system as it behaves; change it in the PR that changes the behaviour.
+  Link between chapters with plain relative Markdown links (`[Topology](../pieces/topology.md)`),
+  never `[[wikilinks]]`: the same folder opens as an Obsidian vault, and only plain links work in
+  mdBook, on GitHub and in Obsidian at once. Link to source with absolute GitHub URLs.
 - Source bundles: `cargo run -p altcanton-bundle -- pack <guest-crate> <out-dir>` writes a guest's
   bundle and prints its source id, and `verify <bundle> <component.wasm>` rebuilds it and fails
   unless the bytes match. `verify` fetches the vendored crates again, from cargo's cache or the
@@ -150,7 +157,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   if a committed fixture comes back different or not at all, if a new one appears, if anything
   else in the tree changed, or if a crate in `components` never compiled. `hostile/` is never
   rebuilt, so the job does not check it. The two Solana groups stay
-  manual. **Copilot review is unavailable** on this repo. A claim about the Solana groups still
+  manual. `.github/workflows/docs.yml` builds the book on a pull request and publishes it from
+  `main`. **Copilot review is unavailable** on this repo. A claim about the Solana groups still
   rests on a local run whose output you paste.
 - **The global Branch Protection rules cannot hold here.** GitHub refuses branch protection and
   rulesets on this free private repo, with a 403 for both. The only gate is a local `pre-push`
@@ -264,6 +272,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   uses floats, SIMD, threads, GC or the component model's async builtins. `wasm32-wasip3` cannot link a
   `no_std` guest, because its startup object needs wasi-libc. `tests/fixtures/hostile/std_counter.wasm`
   is `counter` built with std at e74638b, kept as the real-world refusal; never rebuild it.
+  `hostile/counter_without_agreement.wasm` is `counter` as main built it at e064c5d, before the
+  `agreement` export, kept as the component an older WIT produced; never rebuild it either.
 - **A guest's limits are per transaction.** `altcanton-execution::limits` holds the transaction's
   shared fuel, node, memory and deadline budget; a store charges its fuel after every call.
   `tests/guest_limits.rs` drives each through a probe choice, so a regression fails a test.
@@ -423,7 +433,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 | `altcanton-view` | Layer 3: a participant's project → validate → apply pipeline, and piece 3's topology store: a `TopologyTransaction` node per accepted transaction, written with the watermark, and `rebuild_topology`. |
 | `altcanton-proto` | The protobuf wire and its codec. Decoding is the untrusted path. This crate depends on `altcanton-validation`, because its confirmation codec maps that crate's types. |
 | `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It holds the ordering program's address and the program's LiteSVM tests, which load the committed `.so`. `altcanton_chain::relay` holds what the Solana ordering design's relay and its members agree on: the bytes each one signs, the member-key map, and the wire's conversions to the batch commitment. `altcanton_chain::solana` holds the Solana submitter, `SolanaOrderer`, and `initialize`. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
-| `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-participant::wallet` and the `altcanton-wallet` binary are an external party's wallet: it recomputes the root hash `Prepare` answers with and signs it for `Execute`. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, and serves a member its own leaf and the broadcast leaf. |
+| `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-participant::wallet` and the `altcanton-wallet` binary are an external party's wallet: it recomputes the root hash `Prepare` answers with and signs it for `Execute`. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, and serves a member its own leaf and the broadcast leaf. `altcanton-sync::on_chain::start` starts a chain domain: the counter, the mediator reading the chain, and the relay. The binary's `--ordering solana` and `altcanton_sync::testing::ChainDomain` both call it. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
 | `altcanton-bundle` | The overflow guarantee design's O2: a guest's source bundle (its path crates, the WIT, a pruned lockfile, vendored registry sources, the toolchain pin), its `SourceId`, and the offline rebuild that must reproduce the published component byte for byte. The `altcanton-bundle` binary packs, builds and verifies one. |
 
