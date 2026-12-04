@@ -323,27 +323,42 @@ impl Digests {
         }
     }
 
-    /// H4, both cases, for one topology transaction that changes `party`'s
-    /// hosts from `before` to `after`. `me` is this participant, and
-    /// `peers_after` reads the hosting after the change. The remote case runs
-    /// first, so every participant digest already follows the new hosting when
-    /// the local case moves the party digests through `peers_after`.
+    /// H4, both cases, for every hosting change one topology delivery folds.
+    /// `me` is this participant, and `peers_after` reads the hosting after the
+    /// whole delivery. **Every remote case runs before any local case**, so
+    /// every participant digest already follows the new hosting when a local
+    /// case moves party digests through `peers_after`; interleaved per party,
+    /// a later party's remote case would add a contract the local case had
+    /// already added through `peers_after` a second time.
+    pub fn hosting_changes<F>(&mut self, me: &str, moves: &[HostingMove], peers_after: F, at: i64)
+    where F: Fn(&PartyId) -> BTreeSet<String>
+    {
+        for m in moves {
+            for q in m.before.difference(&m.after).filter(|q| *q != me) {
+                self.peer_hosting_change(q, &m.party, false, at);
+            }
+            for q in m.after.difference(&m.before).filter(|q| *q != me) {
+                self.peer_hosting_change(q, &m.party, true, at);
+            }
+        }
+        for m in moves {
+            let (was, is) = (m.before.contains(me), m.after.contains(me));
+            if was != is {
+                self.local_hosting_change(&m.party, is, &m.contracts, &peers_after, at);
+            }
+        }
+    }
+
+    /// [`Digests::hosting_changes`] for a delivery that changes one party's hosts.
     #[allow(clippy::too_many_arguments)]
     pub fn hosting_change<F>(&mut self, me: &str, party: &PartyId,
         before: &BTreeSet<String>, after: &BTreeSet<String>,
         contracts: &[ActiveContract], peers_after: F, at: i64)
     where F: Fn(&PartyId) -> BTreeSet<String>
     {
-        for q in before.difference(after).filter(|q| *q != me) {
-            self.peer_hosting_change(q, party, false, at);
-        }
-        for q in after.difference(before).filter(|q| *q != me) {
-            self.peer_hosting_change(q, party, true, at);
-        }
-        let (was, is) = (before.contains(me), after.contains(me));
-        if was != is {
-            self.local_hosting_change(party, is, contracts, peers_after, at);
-        }
+        let m = HostingMove { party: party.clone(), before: before.clone(), after: after.clone(),
+            contracts: contracts.to_vec() };
+        self.hosting_changes(me, std::slice::from_ref(&m), peers_after, at);
     }
 
     /// The digests rebuilt from scratch from the active contracts, for S2's
@@ -532,6 +547,17 @@ pub fn match_commitment(periods: &[Period], from: i64, to: i64, digest: &Hash) -
     }
     out.sort_by_key(|p| (p.from_exclusive, p.to_inclusive));
     MatchOutcome { periods: out, matched, mismatched, unexpected: !touched }
+}
+
+/// One party's hosting change within a topology delivery, for
+/// [`Digests::hosting_changes`]: its hosts before and after, and, when this
+/// participant gains or loses it, its active contracts on the domain.
+#[derive(Clone, Debug)]
+pub struct HostingMove {
+    pub party: PartyId,
+    pub before: BTreeSet<String>,
+    pub after: BTreeSet<String>,
+    pub contracts: Vec<ActiveContract>,
 }
 
 /// Drop the matched periods nothing can change any more, so a peer's periods
@@ -921,6 +947,49 @@ mod tests {
         /// case and the local case in one call). Folded on every participant,
         /// it leaves every pair agreeing and every participant equal to its
         /// fresh build under the new hosting.
+        /// Several parties' hosts change in one delivery: every pair still
+        /// agrees and every participant equals its rebuild. Run per party,
+        /// remote and local interleaved, this fails.
+        #[test]
+        fn hosting_changes_in_one_delivery_keep_every_pair_agreeing(
+            hosting in prop::collection::vec(prop::collection::btree_set(0usize..3, 1..3), 4),
+            contracts in prop::collection::vec(prop::collection::btree_set(0usize..4, 1..4), 0..6),
+            new_hosting in prop::collection::vec(prop::collection::btree_set(0usize..3, 0..3), 4),
+        ) {
+            let names = ["a", "b", "c", "d"];
+            let parts = ["P", "Q", "R"];
+            let mk = |h: &Vec<BTreeSet<usize>>| Net { hosts: names.iter().zip(h)
+                .map(|(n, hs)| (p(n), hs.iter().map(|i| parts[*i].to_string()).collect())).collect() };
+            let before = mk(&hosting);
+            let after = mk(&new_hosting);
+            let mut ds: BTreeMap<&str, Digests> = parts.iter().map(|q| (*q, Digests::new())).collect();
+            let mut alive = Vec::new();
+            for (i, stake) in contracts.iter().enumerate() {
+                let c = format!("c{i}");
+                let stake: Vec<&str> = stake.iter().map(|j| names[*j]).collect();
+                for q in parts {
+                    before.apply(ds.get_mut(q).unwrap(), q, &c, ContractEvent::Create, &stake, 1);
+                }
+                alive.push(ActiveContract { contract: cid(&c), counter: 0, stakeholders: ps(&stake) });
+            }
+            let moves: Vec<HostingMove> = names.iter().map(|n| p(n))
+                .filter(|x| before.hosts[x] != after.hosts[x])
+                .map(|x| HostingMove { contracts: alive.iter().filter(|c| c.stakeholders.contains(&x)).cloned().collect(),
+                    before: before.hosts[&x].clone(), after: after.hosts[&x].clone(), party: x })
+                .collect();
+            for q in parts {
+                ds.get_mut(q).unwrap().hosting_changes(q, &moves, after.peers(q), 2);
+            }
+            for a in parts {
+                for b in parts {
+                    if a != b {
+                        prop_assert_eq!(digest_for(&ds[a], b), digest_for(&ds[b], a));
+                    }
+                }
+                prop_assert!(ds[a].same_digests(&Digests::rebuild(&alive, after.local(a), after.peers(a))));
+            }
+        }
+
         #[test]
         fn a_hosting_change_keeps_every_pair_agreeing(
             hosting in prop::collection::vec(prop::collection::btree_set(0usize..3, 1..3), 4),

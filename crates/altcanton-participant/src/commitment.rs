@@ -31,6 +31,7 @@ use altcanton_proto::commitment::encode_acs_commitment_bytes;
 use altcanton_proto::Envelope;
 use altcanton_store::SurrealStore;
 use altcanton_validation::commitment::{check_received, checkpoint_before, compact_periods, match_commitment,
+    HostingMove,
     AcsCommitment, ContractChange, ContractEvent, Digests, Period, PeriodState};
 use altcanton_validation::reassignment::ReassignmentEnvelope;
 use altcanton_validation::signature::sign_commitment;
@@ -360,34 +361,27 @@ impl Commitments {
         };
         let peers_after = peers_of(topologies, domain, &id, seq + 1);
         let (mut parties, mut participants) = (BTreeSet::new(), BTreeSet::new());
-        let moves: Vec<(&PartyId, BTreeSet<String>, BTreeSet<String>)> = changed.iter()
-            .map(|p| (p, hosts(p, seq), hosts(p, seq + 1))).filter(|(_, b, a)| b != a).collect();
-        let d = self.domains.entry(domain.clone()).or_default();
-        for (party, before, after) in &moves {
-            for q in before.difference(after).filter(|q| **q != id) {
-                d.digests.peer_hosting_change(q, party, false, record_time);
-            }
-            for q in after.difference(before).filter(|q| **q != id) {
-                d.digests.peer_hosting_change(q, party, true, record_time);
-            }
-            parties.insert((*party).clone());
-            participants.extend(before.union(after).filter(|q| **q != id).cloned());
-        }
-        for (party, before, after) in &moves {
-            let (was, is) = (before.contains(&id), after.contains(&id));
-            let contracts = if was != is {
-                let contracts = store_c::active_contracts(store, domain, Some(party)).await
-                    .map_err(|e| store_err(&id, domain, e))?;
-                let d = self.domains.entry(domain.clone()).or_default();
-                d.digests.local_hosting_change(party, is, &contracts, &peers_after, record_time);
-                for c in &contracts { touched(&c.stakeholders, &peers_after, &mut parties, &mut participants); }
-                contracts.len()
+        let mut moves = Vec::new();
+        for party in changed {
+            let (before, after) = (hosts(party, seq), hosts(party, seq + 1));
+            if before == after { continue; }
+            // The store's contracts do not move with hosting, so they are read
+            // before any digest changes.
+            let contracts = if before.contains(&id) != after.contains(&id) {
+                store_c::active_contracts(store, domain, Some(party)).await
+                    .map_err(|e| store_err(&id, domain, e))?
             } else {
-                0
+                Vec::new()
             };
+            parties.insert(party.clone());
+            participants.extend(before.union(&after).filter(|q| **q != id).cloned());
+            for c in &contracts { touched(&c.stakeholders, &peers_after, &mut parties, &mut participants); }
             tracing::info!(node = %id, %domain, seq, party = %party.0, before = ?before, after = ?after,
-                local_contracts = contracts, "folded a hosting change into the ACS digests");
+                local_contracts = contracts.len(), "folding a hosting change into the ACS digests");
+            moves.push(HostingMove { party: party.clone(), before, after, contracts });
         }
+        self.domains.entry(domain.clone()).or_default().digests
+            .hosting_changes(&id, &moves, &peers_after, record_time);
         self.save(store, domain, seq, parties, participants).await
     }
 
