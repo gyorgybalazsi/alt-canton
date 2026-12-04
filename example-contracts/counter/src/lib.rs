@@ -125,6 +125,30 @@ mod tests {
         }
     }
 
+    /// A nested record, as N5 allows: the struct form reads parties through it, and the mock
+    /// round-trips it. Test-only, so no fixture carries it.
+    #[derive(Payload, Clone, Debug, PartialEq)]
+    struct Terms { issuer: Party, holders: Vec<Party>, limit: Option<Int> }
+    #[template(signatory(terms.issuer), observer(terms.holders),
+               ensure(terms.limit.is_none_or(|l| l > Int::new(0)), "limit must be positive"))]
+    struct Facility { terms: Terms, tags: BTreeMap<String, Vec<Int>> }
+
+    #[test]
+    fn a_template_reads_its_parties_through_a_nested_struct() {
+        let l = MockLedger::new();
+        let terms = Terms { issuer: alice(), holders: vec![bob()], limit: Some(Int::new(3)) };
+        let mut tags = BTreeMap::new();
+        tags.insert("a".to_string(), vec![Int::new(1), Int::new(2)]);
+        let f = Facility { terms: terms.clone(), tags: tags.clone() };
+        assert_eq!((f.signatories(), f.observers()), (vec![alice()], vec![bob()]));
+        assert!(l.create_as(&[bob()], &f).unwrap_err().contains("signatory alice not authorized"));
+        let cid = l.create_as(&[alice()], &f).unwrap();
+        let got = l.get::<Facility>(&cid).unwrap();
+        assert_eq!((got.terms, got.tags), (terms, tags));
+        let bad = Facility { terms: Terms { limit: Some(Int::new(0)), ..f.terms.clone() }, tags: BTreeMap::new() };
+        assert_eq!(l.create_as(&[alice()], &bad).unwrap_err(), "limit must be positive");
+    }
+
     /// Exercises `CreateThenFail` on `other` and answers whether it failed, carrying on either way.
     #[derive(Payload)]
     struct TryNested { other: ContractId }

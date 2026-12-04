@@ -92,17 +92,18 @@ fn party_list(body: &TokenStream, base: &TokenStream, allow_self: bool, what: &s
 {
     let mut pushes = Vec::new();
     for e in items(body)? {
-        let access = match &e {
-            Expr::Path(p) if p.qself.is_none() && p.path.get_ident().is_some() => {
-                let id = p.path.get_ident().unwrap();
-                quote!(#base.#id)
-            }
-            Expr::Field(f) if allow_self && matches!(&*f.base, Expr::Path(p) if p.path.is_ident("self")) => {
-                quote!(#e)
+        // A field, or a path into a nested record (`terms.issuer`). The root names the template's
+        // field; for a choice, `self.x...` names the argument's instead.
+        let mut root = &e;
+        while let Expr::Field(f) = root { root = &f.base; }
+        let access = match root {
+            Expr::Path(p) if p.qself.is_none() && p.path.is_ident("self") && allow_self && !std::ptr::eq(root, &e) => quote!(#e),
+            Expr::Path(p) if p.qself.is_none() && p.path.get_ident().is_some() && !p.path.is_ident("self") => {
+                quote!(#base.#e)
             }
             _ => return Err(Error::new(e.span(), format!(
-                "a {what} is a field name{}",
-                if allow_self { " of the template, or `self.field` of the choice argument" } else { "" },
+                "a {what} is a field name or a path into one, such as `terms.issuer`{}",
+                if allow_self { ", of the template, or `self.field` of the choice argument" } else { "" },
             ))),
         };
         pushes.push(quote_spanned!(e.span()=>

@@ -55,8 +55,10 @@ not by scope**: it knows no closure parameter or `let` binding, so a closure suc
 
 - `signatory(..)` is **required** and names at least one field. A template without one is a
   compile error, because a contract nobody signs cannot be created.
-- `observer(..)` is optional. Each argument is a field, or an expression, of type `Party`,
-  `Vec<Party>`, `Option<Party>` or `BTreeSet<Party>`; the lists concatenate.
+- `observer(..)` is optional. Each argument of either is a field, or a path into a nested record
+  such as `terms.issuer`, of type `Party`, `Vec<Party>`, `Option<Party>` or `BTreeSet<Party>`; the
+  lists concatenate. A party list that needs computing, such as the parties of a list of records,
+  belongs in the impl form.
 - `ensure(cond)` or `ensure(cond, "message")` is the precondition. The message takes `format!`
   arguments. Without one it reads `precondition failed: <cond>`. `ensure(Self::method)` calls a
   method `fn(&self) -> Update<()>` for a rule that needs more than one expression.
