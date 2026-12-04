@@ -1,11 +1,11 @@
 //! Generates a guest's WIT exports from its `Template` and `Choice` types.
 //!
-//! A guest must answer seven exported functions, each of which receives a code ref and has to
-//! recover the Rust type it names. Writing that by hand means writing the same name up to seven
+//! A guest must answer eight exported functions, each of which receives a code ref and has to
+//! recover the Rust type it names. Writing that by hand means writing the same name up to eight
 //! times, and an omission used to be silent in five of the seven. See
 //! `docs/superpowers/specs/2026-08-20-altcanton-guest-dispatch-codegen-design.md` §2.
 //!
-//! All seven now carry an error channel, so a derived table reports the key it does not know. A
+//! All eight carry an error channel, so a derived table reports the key it does not know. A
 //! hand-written table can still answer emptily, because its author chooses what each fall-through
 //! returns. `adversarial-guests/probes` does exactly that, on purpose.
 
@@ -194,7 +194,7 @@ macro_rules! payload_bridge {
 
 /// Generates a guest's `HostLedger`, its `impl Guest` dispatch, and its `export!` call.
 ///
-/// The four per-choice exports iterate `choices`; the three per-template exports iterate
+/// The four per-choice exports iterate `choices`; the four per-template exports iterate
 /// `templates`. Five guards keep the two lists honest: every listed template belongs to the package
 /// this crate's `module!` declares, every listed choice's template has a row in `templates:`, no two
 /// templates share a dispatch key, no two choices share one, and every listed choice's template is
@@ -533,6 +533,18 @@ macro_rules! guest {
                     _ => ::core::result::Result::Err($crate::__private::ToString::to_string("unknown template")),
                 }
             }
+            fn agreement(code: crate::bindings::CodeRef, ca: crate::bindings::Payload)
+                -> ::core::result::Result<::core::option::Option<$crate::__private::String>, $crate::__private::String>
+            {
+                let ca = __altcanton_bridge::payload_in(ca);
+                match (code.module.as_str(), code.name.as_str()) {
+                    (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME)
+                        => $crate::tpl_agreement::<$first>(&ca),
+                    $((<$tpl as $crate::Template>::MODULE, <$tpl as $crate::Template>::NAME)
+                        => $crate::tpl_agreement::<$tpl>(&ca),)*
+                    _ => ::core::result::Result::Err($crate::__private::ToString::to_string("unknown template")),
+                }
+            }
         }
 
         crate::bindings::export!(Component with_types_in crate::bindings);
@@ -555,6 +567,9 @@ mod tests {
         fn observers(&self) -> Vec<Party> { vec![party("watcher")] }
         fn precond(&self) -> Result<(), String> {
             if self.count < 0 { Err("count must be >= 0".into()) } else { Ok(()) }
+        }
+        fn agreement(&self) -> Option<String> {
+            Some(format!("{} keeps count {}", self.owner.0, self.count))
         }
     }
 
@@ -768,10 +783,14 @@ mod tests {
         assert_eq!(Component::signatories(demo("Counter"), counter_args()), Ok(vec!["alice".to_string()]));
         assert_eq!(Component::observers(demo("Counter"), counter_args()), Ok(vec!["watcher".to_string()]));
         assert_eq!(Component::precond(demo("Counter"), counter_args()), Ok(()));
+        assert_eq!(
+            Component::agreement(demo("Counter"), counter_args()),
+            Ok(Some("alice keeps count 1".to_string()))
+        );
     }
 
     /// A template a choice reaches through `Choice::Tpl` is now also listed, and it
-    /// answers on all three per-template exports. Guard 4 is what forces the listing.
+    /// answers on the per-template exports. Guard 4 is what forces the listing.
     #[test]
     fn a_choices_template_is_listed_and_answers() {
         let pa = || wit(&crate::payload_of(&Ping { owner: party("carol") }));
@@ -786,6 +805,29 @@ mod tests {
         assert_eq!(Component::signatories(demo("Note"), ca()), Ok(vec!["bob".to_string()]));
         assert_eq!(Component::observers(demo("Note"), ca()), Ok(Vec::<String>::new()));
         assert_eq!(Component::precond(demo("Note"), ca()), Ok(()));
+        // `Note` declares no agreement, so the default answers `None` rather than an empty text.
+        assert_eq!(Component::agreement(demo("Note"), ca()), Ok(None));
+    }
+
+    /// The text is computed from the argument the host passes, not fixed per template.
+    #[test]
+    fn agreement_reads_the_contract_argument() {
+        let ca = wit(&crate::payload_of(&Counter { owner: party("bob"), count: crate::Int::new(7) }));
+        assert_eq!(Component::agreement(demo("Counter"), ca), Ok(Some("bob keeps count 7".to_string())));
+    }
+
+    #[test]
+    fn an_unknown_or_foreign_template_is_rejected_by_agreement() {
+        assert_eq!(Component::agreement(demo("Nope"), counter_args()), Err("unknown template".into()));
+        assert_eq!(Component::agreement(foreign("Counter"), counter_args()), Err("unknown template".into()));
+    }
+
+    /// A malformed argument is reported, not answered as "no agreement". `None` means the
+    /// template declares none, and a decode failure must not be mistaken for that.
+    #[test]
+    fn agreement_reports_an_undecodable_argument() {
+        let ca = wit(&crate::payload_of(&Note { owner: party("bob") }));
+        assert!(Component::agreement(demo("Counter"), ca).is_err());
     }
 
     #[test]

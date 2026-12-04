@@ -11,6 +11,7 @@ use tokio_stream::{Stream, StreamExt};
 
 pub mod config;
 pub mod mediator;
+pub mod on_chain;
 pub mod order_locks;
 pub mod relay;
 pub mod sequencer;
@@ -27,6 +28,10 @@ pub use mediator::{check_tree, Aggregator, ConfirmationResponse, CountedResponse
 pub use sequencer::{SequencerHandle, SYNCHRONIZER};
 pub use service::SequencerService;
 pub use topology::{SharedTopology, TopologyAdminService, TopologyKey};
+
+/// How many deliveries wait for the mediator before the chain reader waits for it. It matches the
+/// depth `SequencerHandle::spawn` gives the mediator's subscription on the gRPC path.
+pub const INBOX: usize = 1024;
 
 /// Feed a mediator from a stream of chain deliveries.
 ///

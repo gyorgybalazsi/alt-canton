@@ -115,6 +115,10 @@ build-contracts:
 build-program:
     @{{tasks}} build-program
 
+# Build the documentation book into docs/book/book, or `just docs serve` to preview it at http://localhost:3000 (needs `mdbook` 0.4 on PATH)
+docs mode="build":
+    mdbook {{mode}} docs/book
+
 # Check the scripts' own helpers (the loopback-listener parser behind `surreal`)
 self-test:
     @{{tasks}} self-test

@@ -267,7 +267,13 @@ impl ComponentRegistry {
         // template" on every later call. The participant builds one registry at startup for
         // exactly this, before its apply loop and submission service build their own.
         for (id, path, package) in paths {
-            let served = crate::interp::module_of(&registry, package)?;
+            // A component built against an earlier `contract.wit` lacks an export this host
+            // calls, `agreement` the latest of them, and fails to instantiate here. The error
+            // says so, rather than leaving wasmtime's missing-export message to explain it.
+            let served = crate::interp::module_of(&registry, package).map_err(|e| anyhow!(
+                "{} could not be instantiated as a contract component: {e:#}; a component built \
+                 against an earlier contract.wit, such as one without the `agreement` export, must be \
+                 rebuilt", path.display()))?;
             if served != id {
                 return Err(anyhow!("{} is configured as module {id}, but the component serves module {served}",
                     path.display()));
