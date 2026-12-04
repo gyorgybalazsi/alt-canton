@@ -71,6 +71,50 @@ impl std::fmt::Debug for PackageId {
     }
 }
 
+pub const SOURCE_DS: &[u8] = b"altcanton-source-bundle-v1";
+
+/// The source a package was built from: the hash of its source bundle (the overflow guarantee
+/// design, O2). An operator vets a package after rebuilding it from that bundle, and the vetting
+/// names the bundle, so a second operator can check the same source.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SourceId(pub [u8; 32]);
+
+impl SourceId {
+    /// `SHA-256(DS ‖ n ‖ (path ‖ contents)…)` over a bundle's files, each part length-prefixed and
+    /// the files in byte order of their paths, so neither the order the files were read in nor a
+    /// boundary between a path and its contents can change the hash. A path is relative, with `/`
+    /// between its parts, whatever the host's separator.
+    pub fn of_files(files: &[(String, Vec<u8>)]) -> Self {
+        let mut sorted: Vec<&(String, Vec<u8>)> = files.iter().collect();
+        sorted.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        let mut h = Sha256::new();
+        h.update(SOURCE_DS);
+        h.update((sorted.len() as u32).to_be_bytes());
+        for (path, contents) in sorted {
+            put_lp(&mut h, path.as_bytes());
+            put_lp(&mut h, contents);
+        }
+        SourceId(h.finalize().into())
+    }
+
+    /// Lowercase hex, 64 characters.
+    pub fn to_hex(&self) -> String { hex(&self.0) }
+
+    /// The inverse of [`SourceId::to_hex`]. `None` unless exactly 64 hex characters.
+    pub fn from_hex(s: &str) -> Option<Self> { PackageId::from_hex(s).map(|p| SourceId(p.0)) }
+}
+
+impl std::fmt::Display for SourceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", &self.to_hex()[..12])
+    }
+}
+impl std::fmt::Debug for SourceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SourceId({})", self.to_hex())
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Offset(pub i64);
@@ -211,6 +255,22 @@ mod tests {
     use crate::fm;
 
     fn canon(fm: FieldMap) -> Vec<u8> { canonical_bytes(&fm) }
+
+    /// O2: a bundle's hash ignores the order its files were read in, and moves when a path, a
+    /// file's contents, or the split between the two moves.
+    #[test]
+    fn a_source_id_hashes_paths_and_contents_in_path_order() {
+        let f = |p: &str, c: &[u8]| (p.to_string(), c.to_vec());
+        let base = SourceId::of_files(&[f("a/x.rs", b"one"), f("b.toml", b"two")]);
+        assert_eq!(base, SourceId::of_files(&[f("b.toml", b"two"), f("a/x.rs", b"one")]));
+        assert_ne!(base, SourceId::of_files(&[f("a/y.rs", b"one"), f("b.toml", b"two")]));
+        assert_ne!(base, SourceId::of_files(&[f("a/x.rs", b"One"), f("b.toml", b"two")]));
+        assert_ne!(base, SourceId::of_files(&[f("a/x.rs", b"one"), f("b.toml", b"two"), f("c", b"")]));
+        assert_ne!(SourceId::of_files(&[f("ab", b"c")]), SourceId::of_files(&[f("a", b"bc")]));
+        assert_eq!(SourceId::from_hex(&base.to_hex()), Some(base));
+        assert_eq!(hex(&SourceId::of_files(&[]).0),
+            hex(&Sha256::digest([SOURCE_DS, &0u32.to_be_bytes()[..]].concat())));
+    }
 
     /// K12: the id splits back into the name and the key's fingerprint, and
     /// every malformed shape is refused.
