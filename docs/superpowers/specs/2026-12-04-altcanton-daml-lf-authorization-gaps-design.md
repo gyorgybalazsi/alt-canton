@@ -31,7 +31,7 @@ could run a body and read what its asserts say about contracts it may not see.
 parties. `insertCreate` checks the signatories, `beginExercises` checks the actors before the body
 runs, and `insertFetch` checks the fetch, each failing at once with `FailedAuthorization`.
 
-**Here.** `InterpCtx` carries the root context, and each body's `HostState` carries its own:
+**Here.** `run_one` takes the root context as a parameter, the submitters for a command, and each body's `HostState` carries its own:
 the target's signatories and the exercise's actors. `do_create` checks after the precondition and
 the party exports, as `insertCreate` runs after Speedy evaluated them. `run_exercise` checks after
 the controller and choice-observer exports and before the body. Layer 1 and check 6 stay as the

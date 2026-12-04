@@ -37,6 +37,9 @@ async fn transaction_and_views() -> (altcanton_model::transaction::Transaction, 
     let mut own = InMemoryContracts::new();
     // bob co-signs 5#0, so the body's context holds bob's authority for the inner
     // exercise of his counter (design 2026-12-04 A1: the interpreter checks as it goes).
+    // No real create makes this contract: a counter's signatories export answers its owner
+    // alone. The body's context comes from the signatories the reader records, which is
+    // why the fixture can say so. A check that recomputes them would refuse this fixture.
     own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice", "bob"], &[]);
     own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"), counter_args("bob", 40), &["bob"], &[]);
     let tx = interp().with_reader(Arc::new(own))

@@ -89,8 +89,8 @@ async fn a_create_inside_a_body_without_the_authority_is_rejected() {
         fm!{"owner" => "bob", "seq" => 0i64}, &["bob"], &[]);
     let r = interp(own).run_commands(vec![p("bob")], Seed::ZERO, &[Command::Exercise {
         target: "t0".into(), code_ref: None, choice: "Malformed".into(), arg: fm!{"which" => 4i64} }]).await;
-    let text = format!("{:?}", r.unwrap_err());
-    assert!(text.contains("Create of probes#Ticker is not authorized"), "{text}");
+    let m = reject_text(r);
+    assert!(m.contains("Create of probes#Ticker is not authorized"), "{m}");
 }
 
 /// A nested exercise needs its controllers in the body's context too. Alice's counter
@@ -148,4 +148,60 @@ async fn a_root_fetch_records_only_the_submitters_who_are_stakeholders() {
         &[Command::Fetch { target: "i1".into() }]).await.unwrap();
     let Action::Fetch(f) = &tx.roots[0] else { panic!("expected the fetch") };
     assert_eq!(f.actors.to_vec(), vec![p("carol")]);
+}
+
+/// Several actors come out sorted, whatever order the context holds them in. Conformance
+/// compares recorded and produced actors in order, and a store answers parties in the order
+/// of its own edges, so one canonical order is what lets every participant agree.
+#[tokio::test]
+async fn a_fetchs_actors_are_sorted_whatever_the_contexts_order() {
+    let tx = interp(ious("carol", Some("alice"))).run_commands(vec![p("carol"), p("bob"), p("alice")],
+        Seed::ZERO, &[Command::Fetch { target: "i1".into() }]).await.unwrap();
+    let Action::Fetch(f) = &tx.roots[0] else { panic!("expected the fetch") };
+    assert_eq!(f.actors.to_vec(), vec![p("alice"), p("carol")]);
+}
+
+/// Alice's `Ticker`, alice's counter `5#0` and carol's counter `6#0`.
+fn swallow_ledger() -> InMemoryContracts {
+    let mut own = InMemoryContracts::new();
+    own.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"),
+        fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
+    own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"),
+        fm!{"owner" => "alice", "count" => 0i64}, &["alice"], &[]);
+    own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"),
+        fm!{"owner" => "carol", "count" => 0i64}, &["carol"], &[]);
+    own
+}
+
+async fn swallow(other: &str, how: i64) -> Result<altcanton_model::transaction::Transaction, ExErr> {
+    interp(swallow_ledger()).run_commands(vec![p("alice")], Seed::ZERO, &[Command::Exercise {
+        target: "t0".into(), code_ref: None, choice: "Swallow".into(),
+        arg: fm!{"other" => other, "how" => how} }]).await
+}
+
+/// `Swallow` ignores what its `fetch` answers. An unauthorized fetch still aborts the
+/// transaction, as Speedy's `FailedAuthorization` does, because the host traps rather than
+/// handing the body an error it could step past.
+#[tokio::test]
+async fn a_body_cannot_swallow_an_unauthorized_fetch() {
+    let m = reject_text(swallow("6#0", 0).await);
+    assert!(m.contains("Fetch of 6#0 is not authorized"), "{m}");
+}
+
+/// The same for a nested exercise: carol's counter needs carol to increment it.
+#[tokio::test]
+async fn a_body_cannot_swallow_an_unauthorized_exercise() {
+    let m = reject_text(swallow("6#0", 1).await);
+    assert!(m.contains("Exercise of Increment on counter#Counter is not authorized"), "{m}");
+}
+
+/// The control for both: on alice's own counter each call is authorized, so `Swallow`
+/// commits, with the fetch or the exercise in its consequences.
+#[tokio::test]
+async fn the_same_calls_with_the_authority_commit() {
+    for how in [0, 1] {
+        let tx = swallow("5#0", how).await.unwrap_or_else(|e| panic!("how {how}: {e:?}"));
+        let Action::Exercise(e) = &tx.roots[0] else { panic!("expected an exercise") };
+        assert_eq!(e.consequences.len(), 1, "how {how}");
+    }
 }

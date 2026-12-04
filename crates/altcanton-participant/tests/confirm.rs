@@ -93,6 +93,8 @@ async fn two_views_signed(sigs_5: &[&str]) -> Vec<View> {
     // so it would refuse to build the unauthorized fixture. It reads 5#0 signed by
     // SIGNS_5, and only the views declare `sigs_5`: an exercise node records no target
     // signatories, so the tree is the same either way.
+    // No real create makes 5#0 signed by SIGNS_5: a counter's signatories export answers
+    // its owner alone. A check that recomputes them would refuse this fixture.
     let mut own = InMemoryContracts::new();
     own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), SIGNS_5, &[]);
     own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"), counter_args("bob", 40), &["bob"], &[]);
@@ -565,6 +567,15 @@ async fn a_whole_valid_envelope_passes_every_check() {
 /// **What the gate costs, stated rather than hidden.** The top really is
 /// ungrounded, and this envelope reports only its informee fault. One rejection
 /// settles a verdict, so the loss is diagnosis.
+///
+/// **This top has one view, so the test no longer isolates the gate.** Delete
+/// `passing &&` in `confirm.rs` and it stays green: check 6 runs, and the
+/// `is_ok()` guard beside it keeps check 7's answer. The old fixture failed
+/// that way because its top held a passing parent beside a failing child.
+/// Isolating the gate again needs a top of two views below the root, where
+/// the gap rule rejects the top and only the child fails check 7, and no
+/// fixture builds three levels yet. A named accept, recorded in the PR that
+/// moved this test.
 #[tokio::test]
 async fn a_top_failing_check_seven_does_not_run_check_six() {
     let mut views = two_views_unauthorized().await;

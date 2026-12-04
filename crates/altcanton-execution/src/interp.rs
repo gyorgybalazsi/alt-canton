@@ -107,6 +107,11 @@ pub struct InterpCtx {
     /// failure reaches the guest as a trap and comes back up as one, so this is what
     /// lets the top level report it as `ExErr::Store` rather than a contract trap.
     pub store_failure: Arc<Mutex<Option<String>>>,
+    /// Set by the first authorization failure under any call of this transaction. Speedy's
+    /// `FailedAuthorization` is an interpreter error, not a Daml exception, so no body can
+    /// recover from it. The host traps on it, and the top level reports this message as
+    /// `ExErr::Reject` whatever the guest made of the trap.
+    pub auth_failure: Arc<Mutex<Option<String>>>,
 }
 
 impl InterpCtx {
@@ -122,15 +127,30 @@ impl InterpCtx {
         builder: Arc<Mutex<PartialTx>>, budget: Arc<Budget>) -> Self
     {
         Self { registry, reader, builder, depth: Arc::new(AtomicU32::new(0)),
-            budget, store_failure: Arc::default() }
+            budget, store_failure: Arc::default(), auth_failure: Arc::default() }
     }
 
-    /// `r`, or `ExErr::Store` when the store failed anywhere under it.
+    /// `r`, or `ExErr::Store` when the store failed anywhere under it, or else `ExErr::Reject`
+    /// when an authorization check failed anywhere under it.
     fn surface_store_failure<T>(&self, r: Result<T, ExErr>) -> Result<T, ExErr> {
-        match self.store_failure.lock().expect("store failure lock poisoned").take() {
-            Some(m) => Err(ExErr::Store(m)),
+        if let Some(m) = self.store_failure.lock().expect("store failure lock poisoned").take() {
+            return Err(ExErr::Store(m));
+        }
+        match self.auth_failure.lock().expect("auth failure lock poisoned").take() {
+            Some(m) => Err(ExErr::Reject(m)),
             None => r,
         }
+    }
+
+    /// Records an authorization failure, the first one only, and returns it as a rejection.
+    fn unauthorized(&self, m: String) -> ExErr {
+        self.auth_failure.lock().expect("auth failure lock poisoned").get_or_insert_with(|| m.clone());
+        ExErr::Reject(m)
+    }
+
+    /// Whether an authorization check has failed under this transaction.
+    pub fn is_unauthorized(&self) -> bool {
+        self.auth_failure.lock().expect("auth failure lock poisoned").is_some()
     }
 
     fn count_node(&self) -> Result<(), ExErr> {
@@ -279,8 +299,8 @@ pub async fn do_create(ctx: &InterpCtx, authorizers: &[PartyId], code_ref: &Code
     precond(ctx, &package, code_ref, &args).await?;
     let sigs = required_parties(ctx, &package, code_ref, PartyExport::Signatories, &args, "", &empty).await?;
     let obs = party_list_export(ctx, &package, code_ref, PartyExport::Observers, &args, "", &empty).await?;
-    if let Some(m) = missing(&sigs.to_vec(), authorizers) {
-        return Err(ExErr::Reject(format!(
+    if let Some(m) = missing(&sigs, authorizers) {
+        return Err(ctx.unauthorized(format!(
             "Create of {code_ref} is not authorized: its signatories need the authority of {}, which this context lacks",
             names(&m))));
     }
@@ -296,7 +316,7 @@ pub async fn do_fetch(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str) -> Re
     ctx.count_node()?;
     let r = resolve(ctx, cid).await?;
     let actors = fetch_actors(authorizers, &r.signatories, &r.observers);
-    let actors = NonEmpty::new(actors).map_err(|_| ExErr::Reject(format!(
+    let actors = NonEmpty::new(actors).map_err(|_| ctx.unauthorized(format!(
         "Fetch of {cid} is not authorized: none of {} is a stakeholder of it",
         names(authorizers))))?;
     ctx.builder().record_fetch(r.target, actors);
@@ -341,8 +361,8 @@ pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, c
         let cobs = party_list_export(ctx, &package, &code_ref, PartyExport::ChoiceObservers, &contract_args, choice, &arg).await?;
         // Before the body, as Canton's `beginExercises` checks before Speedy runs it, so
         // a party without the authority never sees what the body would say (design A1).
-        if let Some(m) = missing(&actors.to_vec(), authorizers) {
-            return Err(ExErr::Reject(format!(
+        if let Some(m) = missing(&actors, authorizers) {
+            return Err(ctx.unauthorized(format!(
                 "Exercise of {choice} on {code_ref} is not authorized: its controllers need the authority of {}, which this context lacks",
                 names(&m))));
         }

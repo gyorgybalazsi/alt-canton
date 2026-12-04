@@ -84,6 +84,9 @@ impl ledger::Host for HostState {
             // value that says what it is.
             Ok((code_ref, fm)) => Ok(Ok(crate::wire::payload_to_wit(&code_ref, None, &fm)
                 .map_err(wasmtime::Error::msg)?)),
+            // An authorization failure traps, so the body cannot catch it and carry on:
+            // Speedy's `FailedAuthorization` aborts the whole transaction (design A1).
+            Err(interp::ExErr::Reject(m)) if self.ctx.is_unauthorized() => Err(wasmtime::Error::msg(m)),
             Err(interp::ExErr::Reject(m)) => Ok(Err(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
             Err(interp::ExErr::NotFound(m)) => Ok(Err(m)),
@@ -107,6 +110,9 @@ impl ledger::Host for HostState {
         let claim = crate::wire::Claim { code_ref: Some(code_ref), choice: payload_choice };
         match interp::run_exercise(&self.ctx, &self.authorizers, &cid, &claim, &choice, arg).await {
             Ok(fm) => Ok(Ok(crate::wire::leaves_to_wit(&fm).map_err(wasmtime::Error::msg)?)),
+            // An authorization failure traps, so the body cannot catch it and carry on:
+            // Speedy's `FailedAuthorization` aborts the whole transaction (design A1).
+            Err(interp::ExErr::Reject(m)) if self.ctx.is_unauthorized() => Err(wasmtime::Error::msg(m)),
             Err(interp::ExErr::Reject(m)) => Ok(Err(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
             Err(interp::ExErr::NotFound(m)) => Ok(Err(m)),
