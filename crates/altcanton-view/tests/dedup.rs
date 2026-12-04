@@ -124,18 +124,46 @@ async fn watermark_record_time(store: &ParticipantStore) -> surrealdb::types::Va
 async fn an_unsequenced_request_is_settled_once_the_domain_passes_its_max_record_time() {
     let (_s, store) = start().await;
     let alice = parties(&["alice"]);
+    record_skipped(&store, &dom(), 0, None, Some(500)).await.unwrap();
     dedup::record_pending(&store.inner, "c1", &alice, "default", &[1u8; 32], Some(1000), 1).await.unwrap();
     assert_eq!(dedup::lookup(&store.inner, "c1", &alice, 0).await.unwrap(), Some(Recorded::Pending));
 
-    record_skipped(&store, &dom(), 0, None, Some(1000)).await.unwrap();
+    record_skipped(&store, &dom(), 1, None, Some(1000)).await.unwrap();
     assert_eq!(dedup::lookup(&store.inner, "c1", &alice, 0).await.unwrap(), Some(Recorded::Pending),
         "a sequence stamped at the maximum itself");
 
-    record_skipped(&store, &dom(), 1, None, Some(1001)).await.unwrap();
+    record_skipped(&store, &dom(), 2, None, Some(1001)).await.unwrap();
     assert_eq!(dedup::lookup(&store.inner, "c1", &alice, 0).await.unwrap(), None);
     // And the change takes a fresh `pending` record, which nothing has passed.
     dedup::record_pending(&store.inner, "c1", &alice, "default", &[2u8; 32], Some(5000), 2).await.unwrap();
     assert_eq!(dedup::lookup(&store.inner, "c1", &alice, 0).await.unwrap(), Some(Recorded::Pending));
+}
+
+/// A record written before this node applied anything on its domain never settles: a fresh
+/// store may start part-way through, so the domain could have sequenced the request before
+/// the first sequence this node applies (found by independent review).
+#[tokio::test]
+async fn a_record_written_before_the_domains_first_apply_never_settles() {
+    let (_s, store) = start().await;
+    let alice = parties(&["alice"]);
+    dedup::record_pending(&store.inner, "c1", &alice, "default", &[1u8; 32], Some(1000), 1).await.unwrap();
+    record_skipped(&store, &dom(), 5, None, Some(2000)).await.unwrap();
+    record_skipped(&store, &dom(), 6, None, Some(3000)).await.unwrap();
+    assert_eq!(dedup::lookup(&store.inner, "c1", &alice, 0).await.unwrap(), Some(Recorded::Pending));
+}
+
+/// A watermark whose record time already passes the maximum when the record is written,
+/// as one a renumbered sequencer's sequences never move would keep, settles nothing until
+/// the watermark itself moves on.
+#[tokio::test]
+async fn a_record_settles_only_once_the_watermark_moves_past_it() {
+    let (_s, store) = start().await;
+    let alice = parties(&["alice"]);
+    record_skipped(&store, &dom(), 0, None, Some(5000)).await.unwrap();
+    dedup::record_pending(&store.inner, "c1", &alice, "default", &[1u8; 32], Some(1000), 1).await.unwrap();
+    assert_eq!(dedup::lookup(&store.inner, "c1", &alice, 0).await.unwrap(), Some(Recorded::Pending));
+    record_skipped(&store, &dom(), 1, None, Some(5001)).await.unwrap();
+    assert_eq!(dedup::lookup(&store.inner, "c1", &alice, 0).await.unwrap(), None);
 }
 
 /// An `unknown` record settles as a `pending` one does when its submitter heard no
@@ -145,14 +173,15 @@ async fn an_unsequenced_request_is_settled_once_the_domain_passes_its_max_record
 async fn an_unknown_request_is_settled_only_if_no_sequence_came_back() {
     let (_s, store) = start().await;
     let alice = parties(&["alice"]);
+    record_skipped(&store, &dom(), 0, None, Some(500)).await.unwrap();
     for id in ["sequenced", "unsequenced"] {
         dedup::record_pending(&store.inner, id, &alice, "default", &[1u8; 32], Some(1000), 1).await.unwrap();
     }
-    dedup::record_unknown(&store.inner, "sequenced", &alice, Some(0)).await.unwrap();
+    dedup::record_unknown(&store.inner, "sequenced", &alice, Some(1)).await.unwrap();
     dedup::record_unknown(&store.inner, "unsequenced", &alice, None).await.unwrap();
-    record_skipped(&store, &dom(), 0, None, Some(2000)).await.unwrap();
+    record_skipped(&store, &dom(), 1, None, Some(2000)).await.unwrap();
     assert_eq!(dedup::lookup(&store.inner, "sequenced", &alice, 0).await.unwrap(),
-        Some(Recorded::Unknown { sequence: Some(0) }));
+        Some(Recorded::Unknown { sequence: Some(1) }));
     assert_eq!(dedup::lookup(&store.inner, "unsequenced", &alice, 0).await.unwrap(), None);
 }
 
@@ -163,11 +192,12 @@ async fn an_unknown_request_is_settled_only_if_no_sequence_came_back() {
 async fn a_request_seen_sequenced_is_never_settled() {
     let (_s, store) = start().await;
     let alice = parties(&["alice"]);
+    record_skipped(&store, &dom(), 0, None, Some(500)).await.unwrap();
     dedup::record_pending(&store.inner, "seen", &alice, "default", &[1u8; 32], Some(1000), 1).await.unwrap();
     dedup::record_pending(&store.inner, "other-root", &alice, "default", &[2u8; 32], Some(1000), 1).await.unwrap();
-    dedup::record_seen(&store.inner, "default", &[1u8; 32], 0).await.unwrap();
-    dedup::record_seen(&store.inner, "elsewhere", &[2u8; 32], 0).await.unwrap();
-    record_skipped(&store, &dom(), 0, None, Some(2000)).await.unwrap();
+    dedup::record_seen(&store.inner, "default", &[1u8; 32], 1).await.unwrap();
+    dedup::record_seen(&store.inner, "elsewhere", &[2u8; 32], 1).await.unwrap();
+    record_skipped(&store, &dom(), 1, None, Some(2000)).await.unwrap();
     assert_eq!(dedup::lookup(&store.inner, "seen", &alice, 0).await.unwrap(), Some(Recorded::Pending));
     assert_eq!(dedup::lookup(&store.inner, "other-root", &alice, 0).await.unwrap(), None);
 }
@@ -179,13 +209,16 @@ async fn a_request_seen_sequenced_is_never_settled() {
 async fn only_the_records_own_domain_passing_its_maximum_settles_it() {
     let (_s, store) = start().await;
     let alice = parties(&["alice"]);
+    let other = altcanton_model::DomainId::new("other").unwrap();
+    record_skipped(&store, &dom(), 0, None, Some(500)).await.unwrap();
+    record_skipped(&store, &other, 0, None, Some(500)).await.unwrap();
     dedup::record_pending(&store.inner, "no-max", &alice, "default", &[1u8; 32], None, 1).await.unwrap();
     dedup::record_pending(&store.inner, "elsewhere", &alice, "other", &[2u8; 32], Some(1000), 1).await.unwrap();
     dedup::record_pending(&store.inner, "here", &alice, "default", &[3u8; 32], Some(1000), 1).await.unwrap();
-    record_skipped(&store, &dom(), 0, None, None).await.unwrap();
+    record_skipped(&store, &dom(), 1, None, None).await.unwrap();
     assert_eq!(dedup::lookup(&store.inner, "here", &alice, 0).await.unwrap(), Some(Recorded::Pending),
         "a watermark without a record time");
-    record_skipped(&store, &dom(), 1, None, Some(2000)).await.unwrap();
+    record_skipped(&store, &dom(), 2, None, Some(2000)).await.unwrap();
     assert_eq!(dedup::lookup(&store.inner, "no-max", &alice, 0).await.unwrap(), Some(Recorded::Pending));
     assert_eq!(dedup::lookup(&store.inner, "elsewhere", &alice, 0).await.unwrap(), Some(Recorded::Pending));
     assert_eq!(dedup::lookup(&store.inner, "here", &alice, 0).await.unwrap(), None);

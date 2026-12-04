@@ -2058,6 +2058,8 @@ fn create_request(command_id: &str) -> altcanton_proto::participant::SubmitComma
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_that_never_landed_frees_its_change_once_the_domain_passes_its_maximum() {
     let (mut client, reader, handle, _server, _apply) = start_losing_answers(70_000_000, false).await;
+    // A first sequence, so that the record is written on a domain p1 has applied on.
+    applied_through(&reader, advance_the_domain(&handle).await as i64).await;
     let first = client.submit_commands(create_request("lost")).await.unwrap_err();
     assert_eq!(first.code(), tonic::Code::Unavailable, "{}", first.message());
     let held = resend_once_settled(&mut client, "lost").await;
@@ -2074,17 +2076,23 @@ async fn a_request_that_never_landed_frees_its_change_once_the_domain_passes_its
 /// sequenced, so however far the domain moves past its `max_record_time` the change stays
 /// refused, because only the request's verdict, which no mediator here gives, could say
 /// what became of it. Its domain time reads 58 s behind, so the request is in time when
-/// ordered and passed two seconds later.
+/// ordered and passed two seconds later. One sequence before it, in both tests, puts the
+/// record on a domain p1 has applied on, which settlement needs.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_that_landed_keeps_its_change_however_far_the_domain_moves() {
     let (mut client, reader, handle, _server, _apply) = start_losing_answers(58_000_000, true).await;
+    applied_through(&reader, advance_the_domain(&handle).await as i64).await;
     let first = client.submit_commands(create_request("landed")).await.unwrap_err();
     assert_eq!(first.code(), tonic::Code::Unavailable, "{}", first.message());
-    applied_through(&reader, 0).await;
+    applied_through(&reader, 1).await;
 
     tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
     let seq = advance_the_domain(&handle).await;
     applied_through(&reader, seq as i64).await;
-    let held = client.submit_commands(create_request("landed")).await.unwrap_err();
+    // Bounded: a change wrongly freed is ordered in time again, and waits for ever on a
+    // verdict no mediator here gives (found by independent review).
+    let held = tokio::time::timeout(std::time::Duration::from_secs(30),
+        resend_once_settled(&mut client, "landed")).await
+        .expect("the resend was ordered: the change was freed");
     assert_eq!(held.code(), tonic::Code::AlreadyExists, "{}", held.message());
 }

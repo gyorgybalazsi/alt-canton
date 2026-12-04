@@ -13,6 +13,7 @@
 //! | `at` | microseconds since the Unix epoch, on this node's clock: when the record was written, and for `accepted`, when the acceptance was |
 //! | `max_record_time` | the request's `max_record_time` (the ledger time design, L8): no orderer stamps it later |
 //! | `seen` | the sequence this node's apply loop saw its own request at, whatever became of it |
+//! | `watermark` | the domain's watermark when `pending` was written: the next sequence this node expected, or none on a domain it had applied nothing on |
 //!
 //! **The acceptance is written with the transaction.** `write_projection` marks the
 //! record whose `domain` and `root_hash` match `accepted` in the same script that
@@ -30,7 +31,17 @@
 //! record times never decrease, and the apply loop marks its own request `seen` before
 //! the watermark passes it. A `pending` or `unknown` record that no sequence was ever
 //! seen for, nor any came back to the submitter, then names a request no orderer
-//! will ever sequence, and [`lookup`] lets the change through. Canton does the same:
+//! will ever sequence, and [`lookup`] lets the change through.
+//!
+//! **Only if the watermark has moved past where it stood when the record was written.**
+//! The watermark's gap check makes every sequence after the first one this node applied
+//! on a domain pass through the apply loop, so a request ordered after the record was
+//! written was seen, unless the store had applied nothing on the domain yet: a fresh
+//! store may start part-way through, and a node that stopped before its first apply could
+//! then resume past its own request unseen. A record written then never settles (found
+//! by independent review). Requiring the watermark to have moved also keeps a
+//! renumbered sequencer, whose sequences the watermark reads as already applied, from
+//! settling anything on a record time the watermark kept from before. Canton does the same:
 //! `InFlightSubmissionTracker` schedules `pullTimelyRejectEvent` for the record time of
 //! a submission's sequencing timeout, and `observeSequencedRootHash` takes the
 //! submission out of the unsequenced map, by root hash as here, once its request is
@@ -79,7 +90,8 @@ pub async fn lookup(store: &SurrealStore, command_id: &str, act_as: &[String], c
     let w = s.let_var(format!("type::record('counter', ['applied_seq', {r}.domain])"));
     let i = s.stmt(format!(
         "RETURN {{ state: {r}.state, domain: {r}.domain, sequence: {r}.sequence, at: {r}.at, \
-         max_record_time: {r}.max_record_time, seen: {r}.seen, applied_record_time: {w}.record_time }}"));
+         max_record_time: {r}.max_record_time, seen: {r}.seen, watermark: {r}.watermark, \
+         applied_record_time: {w}.record_time, applied: {w}.value }}"));
     let mut resp = store.run(s).await?;
     let v = script::take(&mut resp, i)?;
     let row = Row::of(&v)?;
@@ -91,6 +103,7 @@ pub async fn lookup(store: &SurrealStore, command_id: &str, act_as: &[String], c
     if matches!(state.as_deref(), Some("pending" | "unknown")) && sequence.is_none()
         && row.opt_i64("seen")?.is_none()
         && passed(row.opt_i64("max_record_time")?, row.opt_i64("applied_record_time")?)
+        && moved(row.opt_i64("watermark")?, row.opt_i64("applied")?)
     {
         return Ok(None);
     }
@@ -112,6 +125,12 @@ pub async fn lookup(store: &SurrealStore, command_id: &str, act_as: &[String], c
 /// record without one, or a domain whose watermark carries no record time.
 fn passed(max_record_time: Option<i64>, applied_record_time: Option<i64>) -> bool {
     matches!((max_record_time, applied_record_time), (Some(max), Some(applied)) if applied > max)
+}
+
+/// Whether the watermark has moved past where it stood when the record was written: never
+/// for a record written before this node applied anything on the domain.
+fn moved(at_write: Option<i64>, now: Option<i64>) -> bool {
+    matches!((at_write, now), (Some(then), Some(now)) if now > then)
 }
 
 /// Deletes every record written at or before `cutoff`: housekeeping only, since
@@ -139,7 +158,7 @@ pub async fn record_pending(store: &SurrealStore, command_id: &str, act_as: &[St
     let at = s.bind(int(at));
     s.stmt(format!(
         "UPSERT {r} CONTENT {{ state: 'pending', domain: {d}, root_hash: {h}, max_record_time: {m}, \
-         at: {at} }} RETURN NONE"));
+         watermark: type::record('counter', ['applied_seq', {d}]).value, at: {at} }} RETURN NONE"));
     store.run(s).await.map(|_| ())
 }
 

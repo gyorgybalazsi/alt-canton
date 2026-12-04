@@ -520,7 +520,19 @@ T4b, as built:
   watermark has passed, so the change takes a fresh `pending` record on its next submission.
   Canton publishes a rejection event at the timeout instead; alt-canton has no command
   completion stream to publish one on, and the next submission is the only reader.
-- **Named accepts.** A request whose own envelope this node cannot decode is never marked
+- **A record also keeps the watermark it was written under, and settles only once the
+  watermark has moved past it** (found by independent review). The gap check makes every
+  sequence after a domain's first applied one pass through the apply loop, but a fresh store
+  may start part-way through: a node that stopped before its first apply on a domain could
+  resume past its own request without seeing it, and a multi-hosted submitter's other hosts
+  could still commit that request. A record written before the domain's first apply never
+  settles. The same rule keeps a renumbered gRPC sequencer, whose sequences the watermark
+  reads as already applied and whose record time it therefore never updates, from settling
+  anything against the stale time.
+- **Named accepts.** No Solana-group test checks that the reader delivers this node's own
+  order to it so that it is marked `seen`; the mark is the apply loop's, which both orderings
+  share. `record_seen` scans `dedup` by domain and root hash with no index, as the acceptance
+  `write_projection` writes already does. A request whose own envelope this node cannot decode is never marked
   seen; this node then cannot confirm it either, and a submitter it hosts is a confirming
   party, so the request commits only if another host confirms for that party. A record from
   before T4b has no maximum and stays refused for the window.
