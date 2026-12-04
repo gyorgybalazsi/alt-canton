@@ -13,7 +13,7 @@ just demo-network-up solana     # Solana ordering
 
 Two participants, `alice-node` and `bob-node`, each own a database (`alice` and `bob`) on one SurrealDB server. Their submission services, apply loops, the synchronizer and the mediator share one process, but they talk over real gRPC on localhost and run the real contract interpreter, so only the process boundary is simulated.
 
-**Setup.** The domain starts empty. The demo orders each participant's admission, its vetting of the contract code it runs, and each party's hosting as topology transactions, each signed by the domain's topology key and co-signed by the participant it names. Party ids appear in full, as `name::fingerprint`. Then **carol**, an external party, is registered under her own key.
+**Setup.** The domain starts empty. The demo orders each participant's admission, its vetting of the contract code it runs, and each party's hosting as topology transactions, each signed by the domain's topology key and co-signed by the participant it names. It also sets the domain's reconciliation interval to 5 s, so the ACS commitment check runs within seconds rather than once a minute. Party ids appear in full, as `name::fingerprint`. Then **carol**, an external party, is registered under her own key.
 
 Every command then runs through alice's submission service and the `disclosure` example contracts:
 
@@ -26,7 +26,9 @@ Every command then runs through alice's submission service and the `disclosure` 
 | Archive `Shared` again | Ordered, then rejected at confirmation | A participant refuses an archived contract |
 | carol creates a `Private` | Her wallet calls `Prepare`, checks the root hash, signs it and calls `Execute` | [External parties](../pieces/party-keys.md): nothing is submitted in carol's name without her key |
 
-Each line prints the sequence the request was ordered at and the sequence of its verdict. At the end the demo describes both stores, and prints the SurrealQL queries that show how they differ. **Neither store holds the whole ledger.**
+Each line prints the sequence the request was ordered at and the sequence of its verdict. The demo then describes both stores. **Neither store holds the whole ledger.**
+
+Last, the ACS commitment check. alice creates a second `Shared` contract and leaves it active, because the scenario archived the only contract both participants held as stakeholders, and two participants that share nothing send each other nothing. Each participant then sends the other a signed digest of their shared contracts at the next tick of the 5 s grid, and checks the one it receives against its own. A tick is any sequenced message, so while it waits alice's participant orders an empty batch each second, as a Canton participant requests a time proof. The demo prints the period each side matched, and that alice's and bob's participants agree on their shared contracts. Finally it prints the SurrealQL queries that show how the two stores differ.
 
 ## The multi-domain demo
 

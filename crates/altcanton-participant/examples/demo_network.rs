@@ -395,8 +395,9 @@ fn guide() -> String {
         (
             "Contracts held",
             "Every contract this participant stores, and whether it is still active. Compare the \
-             answer with the other participant's. Both agree the Shared contract is archived: \
-             bob watches it, and a consuming exercise informs the target's stakeholders. They \
+             answer with the other participant's. Both agree the first Shared contract is archived: \
+             bob watches it, and a consuming exercise informs the target's stakeholders. Both \
+             hold the second one, still active, which the ACS commitments compare. They \
              differ on the Private contract, which bob never saw at all. Both hold the Revealed \
              one, which the Reveal exercise created — bob only through divulgence. The ids are \
              content-addressed, so they are SHA-256 of what the contract holds.",
@@ -705,6 +706,14 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
             mappings.push((Mapping::single_host(party, id.clone()), keys[id].as_ref()));
         }
     }
+    // The ACS commitments design, section 7: a short reconciliation interval, so the demo sees
+    // the participants compare their shared contracts within seconds rather than a minute.
+    // The topology key alone sets a domain's parameters.
+    let parameters = Mapping::DomainParameters {
+        ledger_time_tolerance_micros: altcanton_model::topology::DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
+        reconciliation_interval_secs: RECONCILIATION_INTERVAL_SECS };
+    let (seq, serial) = order_remote(url, Op::Replace, &parameters, &[]).await?;
+    println!("  {} at sequence {seq}, serial {serial}", topology_line(&parameters));
     for (mapping, consent) in &mappings {
         let (seq, serial) = order_remote(url, Op::Replace, mapping, &[*consent]).await?;
         println!("  {} at sequence {seq}, serial {serial}", topology_line(mapping));
@@ -729,6 +738,94 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
     }
     println!();
     Ok(parties)
+}
+
+/// The reconciliation interval the demo orders: 5 s, the ACS commitments design's section 7.
+const RECONCILIATION_INTERVAL_SECS: u64 = 5;
+
+/// The ACS commitments design's narration: alice's and bob's participants compare digests of
+/// the contracts they share, each at every tick of the domain's 5 s grid, and each reports the
+/// other's commitment matched. **A tick is any sequenced message**, and once the scenario stops
+/// the domain is quiet, so alice's participant orders an empty batch each second until both
+/// have matched, as a Canton participant requests a time proof to see time move. Each empty
+/// batch reaches every member, which moves its watermark and nothing else.
+///
+/// The scenario archived the one contract both hold as stakeholders, so this first creates one
+/// more `Shared` contract and leaves it active: two participants that share nothing have nothing
+/// to compare, and send nothing.
+async fn agree<O: Orderer + Clone + Send + Sync + 'static>(client: &mut SubmissionClient<Channel>,
+    alice: &ParticipantStore, bob: &ParticipantStore, alice_party: &str, bob_party: &str, orderer: O)
+    -> Result<(), BoxError>
+{
+    use altcanton_validation::commitment::PeriodState;
+    println!("\nACS commitments: every {RECONCILIATION_INTERVAL_SECS} s of record time, each participant sends \
+        the other a signed digest");
+    println!("of the contracts they share, and checks the one it receives against its own.");
+    let create_kept = create_args(
+        &Shared { owner: alice_party.into(), watcher: bob_party.into(), amount: altcanton_contract::Int::new(25) },
+        |module, name, fields| Command {
+            kind: Some(Kind::Create(CreateCommand {
+                code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
+                arguments: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
+            })),
+        },
+    );
+    let resp = submit(client, alice_party, 9, vec![create_kept]).await?;
+    assert_eq!(resp.outcome, Outcome::Applied as i32, "create the kept Shared: {}", resp.reason);
+    println!("seq {}: create a second Shared contract, which stays active, so the two share a contract \
+        again. The mediator approved it at seq {}", resp.sequence, resp.verdict_sequence);
+    let ticker = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if let Err(e) = orderer.submit("alice-node".to_string(), Vec::new()).await {
+                tracing::warn!(node = "alice-node", error = %e, "the demo's tick was not ordered");
+            }
+        }
+    });
+    let domain = DomainId::default_domain();
+    let periods = |store: &ParticipantStore, peer: &'static str| {
+        let (store, domain) = (store.inner.clone(), domain.clone());
+        async move {
+            altcanton_view::commitment::load_commitments(&store, &domain).await
+                .map(|c| c.periods.get(peer).cloned().unwrap_or_default())
+        }
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(6 * RECONCILIATION_INTERVAL_SECS);
+    let outcome = loop {
+        let (a, b) = (periods(alice, "bob-node").await?, periods(bob, "alice-node").await?);
+        let state = |ps: &[altcanton_validation::commitment::Period], s| ps.iter().any(|p| p.state == s);
+        if state(&a, PeriodState::Mismatched) || state(&b, PeriodState::Mismatched) {
+            break Err("the participants disagree: an ACS commitment mismatch, which their logs name".to_string());
+        }
+        if let (Some(pa), Some(pb)) = (a.iter().find(|p| p.state == PeriodState::Matched),
+            b.iter().find(|p| p.state == PeriodState::Matched))
+        {
+            break Ok((pa.clone(), pb.clone()));
+        }
+        if std::time::Instant::now() > deadline {
+            break Err(format!("no commitment matched within {} s; the logs say why",
+                6 * RECONCILIATION_INTERVAL_SECS));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    ticker.abort();
+    // A record time as UTC wall-clock time, to the second.
+    let secs = |micros: i64| {
+        let t = micros.div_euclid(1_000_000).rem_euclid(86_400);
+        format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)
+    };
+    match outcome {
+        Ok((a, b)) => {
+            println!("  alice's participant: bob's commitment for record time ({}, {}] UTC matched, digest {}…",
+                secs(a.from_exclusive), secs(a.to_inclusive), &a.digest.to_string()[..12]);
+            println!("  bob's participant:   alice's commitment for record time ({}, {}] UTC matched, digest {}…",
+                secs(b.from_exclusive), secs(b.to_inclusive), &b.digest.to_string()[..12]);
+            println!("alice's and bob's participants agree on their shared contracts. Neither sent the other a");
+            println!("contract: a digest names their whole shared set, and a contract one side lacks would differ.");
+        }
+        Err(why) => println!("  {why}"),
+    }
+    Ok(())
 }
 
 /// Wait until the participant has worked through the stream. A demo can poll;
@@ -1017,6 +1114,7 @@ where
     let parties = order_topology(&admin, &map, &[&alice_topologies, &bob_topologies], &carol_key,
         &components).await?;
 
+    let alice_orderer_tick = alice_orderer.clone();
     let alice_submission_addr = start_submission(
         "alice-node".to_string(),
         alice_topologies,
@@ -1055,6 +1153,8 @@ where
 
     describe(&alice_store, "alice", &scenario.contracts).await?;
     describe(&bob_store, "bob", &scenario.contracts).await?;
+    agree(&mut alice_submitter, &alice_store, &bob_store, &parties["alice"].0, &parties["bob"].0,
+        alice_orderer_tick).await?;
 
     println!();
     println!("The two stores hold different graphs, and neither holds the whole ledger.");
