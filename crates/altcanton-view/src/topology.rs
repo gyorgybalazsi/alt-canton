@@ -59,6 +59,7 @@ pub async fn apply_topology(
     seq: u64,
     accepted: &[SignedTopologyTransaction],
     cursor: Option<&str>,
+    record_time: Option<i64>,
 ) -> Result<ApplyOutcome, StoreError> {
     if let Position::AlreadyPassed = check_watermark(store, domain, seq).await? {
         return Ok(ApplyOutcome::Skipped);
@@ -122,7 +123,7 @@ pub async fn apply_topology(
             sc.relate(rel, &t, &p, &[]);
         }
     }
-    advance_watermark(&mut sc, domain, seq, cursor);
+    advance_watermark(&mut sc, domain, seq, cursor, record_time);
     store.inner.run(sc).await?;
     Ok(ApplyOutcome::Applied)
 }

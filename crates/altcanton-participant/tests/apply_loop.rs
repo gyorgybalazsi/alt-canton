@@ -1959,3 +1959,132 @@ async fn a_request_settled_at_the_domains_time_carries_the_run_at_that_time() {
     assert!((before..=after).contains(&read), "the ledger time {read} is the settled one, \
         between {before} and {after}");
 }
+
+/// The synchronizer's client for this node's client requests, as the ledger time design's
+/// T4b tests need it. Its domain time reads `behind` µs behind the wall clock, so a
+/// request's `max_record_time` lies `60 s - behind` from now. Its first `order` fails as a
+/// timed-out call does, with nothing to say whether the item landed: after handing the
+/// item on when `lands`, without it when not. Every later `order` goes through.
+#[derive(Clone)]
+struct LostAnswer {
+    inner: altcanton_proto::SequencerClient<tonic::transport::Channel>,
+    behind: i64,
+    lands: bool,
+    failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl altcanton_chain::Orderer for LostAnswer {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros() - self.behind))
+    }
+
+    fn order(&self, item: altcanton_chain::OrderItem)
+        -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
+    {
+        let this = self.clone();
+        async move {
+            if this.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return altcanton_chain::Orderer::order(&this.inner, item).await;
+            }
+            if this.lands {
+                altcanton_chain::Orderer::order(&this.inner, item).await?;
+            }
+            Err(altcanton_chain::OrderError::Rpc(tonic::Status::deadline_exceeded("the order call timed out")))
+        }
+    }
+}
+
+/// p1 against a sequencer with no mediator, its client requests ordered through
+/// [`LostAnswer`]. Returns the client, a reader of p1's store, and the sequencer's handle.
+async fn start_losing_answers(behind: i64, lands: bool) -> (
+    altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel>,
+    ParticipantStore, SequencerHandle, TestServer,
+    tokio::task::JoinHandle<Result<(), Box<dyn std::error::Error + Send + Sync>>>,
+) {
+    let (addr, handle) = start_sequencer_without_mediator().await;
+    let (server, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let submitter = LostAnswer { inner: client::connect(addr.clone()).await.unwrap(), behind, lands,
+        failed: Default::default() };
+    let responder = client::connect(addr.clone()).await.unwrap();
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let (client, apply) = start_participant_with(&addr, store, components, responder, submitter, false).await;
+    (client, reader, handle, server, apply)
+}
+
+/// Waits until p1 has applied through `seq`.
+async fn applied_through(reader: &ParticipantStore, seq: i64) {
+    for _ in 0..500 {
+        if reader.applied_seq(&dom()).await.unwrap() >= seq { return; }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("p1 never applied through {seq}");
+}
+
+/// Orders an empty item from another member, which moves p1's watermark, and its
+/// record time, to the sequencer's clock now.
+async fn advance_the_domain(handle: &SequencerHandle) -> u64 {
+    handle.order(altcanton_chain::OrderItem { sender: "rival".into(), envelopes: vec![],
+        nullifiers: vec![], release: None, max_record_time: None }).await.unwrap()
+}
+
+/// Resends `command_id` until the dropped guard of the last submission has written its
+/// record, which it does on a spawned task, and returns the first other answer.
+async fn resend_once_settled(
+    client: &mut altcanton_proto::participant::submission_client::SubmissionClient<tonic::transport::Channel>,
+    command_id: &str,
+) -> tonic::Status {
+    for _ in 0..200 {
+        let e = client.submit_commands(create_request(command_id)).await.unwrap_err();
+        if !e.message().contains("already in flight") { return e; }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("command {command_id} stayed in flight");
+}
+
+fn create_request(command_id: &str) -> altcanton_proto::participant::SubmitCommandsRequest {
+    altcanton_proto::participant::SubmitCommandsRequest {
+        command_id: command_id.into(), domain: None, act_as: vec!["alice".into()],
+        seed: vec![3u8; 32], commands: vec![create_counter("alice", 0)],
+    }
+}
+
+/// The ledger time design, T4b. An order call times out before its request reaches the
+/// sequencer, so the change stays refused: the request may have landed. Once p1 has
+/// applied a sequence stamped after the request's `max_record_time`, it cannot have, and
+/// the same command goes through to the sequencer again. Its domain time still reads 70 s
+/// behind, so the sequencer refuses it as too late, which is the measurement: a change
+/// still held would be refused as a duplicate before it was ordered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_never_landed_frees_its_change_once_the_domain_passes_its_maximum() {
+    let (mut client, reader, handle, _server, _apply) = start_losing_answers(70_000_000, false).await;
+    let first = client.submit_commands(create_request("lost")).await.unwrap_err();
+    assert_eq!(first.code(), tonic::Code::Unavailable, "{}", first.message());
+    let held = resend_once_settled(&mut client, "lost").await;
+    assert_eq!(held.code(), tonic::Code::AlreadyExists, "{}", held.message());
+
+    let seq = advance_the_domain(&handle).await;
+    applied_through(&reader, seq as i64).await;
+    let again = client.submit_commands(create_request("lost")).await.unwrap_err();
+    assert_eq!(again.code(), tonic::Code::Aborted, "{}", again.message());
+    assert!(again.message().contains("not sequenced in time"), "{}", again.message());
+}
+
+/// The control. The same lost answer, but the request did land: p1's apply loop saw it
+/// sequenced, so however far the domain moves past its `max_record_time` the change stays
+/// refused, because only the request's verdict, which no mediator here gives, could say
+/// what became of it. Its domain time reads 58 s behind, so the request is in time when
+/// ordered and passed two seconds later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_landed_keeps_its_change_however_far_the_domain_moves() {
+    let (mut client, reader, handle, _server, _apply) = start_losing_answers(58_000_000, true).await;
+    let first = client.submit_commands(create_request("landed")).await.unwrap_err();
+    assert_eq!(first.code(), tonic::Code::Unavailable, "{}", first.message());
+    applied_through(&reader, 0).await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+    let seq = advance_the_domain(&handle).await;
+    applied_through(&reader, seq as i64).await;
+    let held = client.submit_commands(create_request("landed")).await.unwrap_err();
+    assert_eq!(held.code(), tonic::Code::AlreadyExists, "{}", held.message());
+}
