@@ -15,8 +15,8 @@
 //! towards its party's threshold becoming unreachable (H4), and H11 makes sure
 //! each signatory has enough reassigning hosts to reach it.
 
-use crate::hash::{anchors_hash, hash_with, informee_hash, inputs_hash, root_hash,
-    root_hash_from_parts, submitters_hash, view_hash_from_parts, FieldHashes, Hash,
+use crate::hash::{anchors_hash, hash_with, informee_hash, inputs_hash, reassignment_root_hash,
+    reassignment_root_hash_from_parts, submitters_hash, view_hash_from_parts, FieldHashes, Hash,
     REASSIGNMENT_ID_DS, REASSIGN_CORE_DS};
 use crate::informee::{InformeeTree, InformeeView};
 use crate::locks::LockRegistry;
@@ -137,7 +137,7 @@ pub fn view_hash(v: &ReassignmentView) -> Hash { view_hash_from_parts(&field_has
 
 /// The request's identity, over its one view and its one submitter.
 pub fn root_hash_of(env: &ReassignmentEnvelope) -> Hash {
-    root_hash(&[view_hash(&env.view)], std::slice::from_ref(&env.submitter))
+    reassignment_root_hash(&[view_hash(&env.view)], std::slice::from_ref(&env.submitter))
 }
 
 /// The tree the mediator receives: one view, no subviews.
@@ -146,7 +146,8 @@ pub fn informee_tree(env: &ReassignmentEnvelope) -> InformeeTree {
     let vh = view_hash_from_parts(&f, &[]);
     let subs = submitters_hash(std::slice::from_ref(&env.submitter));
     InformeeTree {
-        root_hash: root_hash_from_parts(&[vh], subs),
+        root_hash: reassignment_root_hash_from_parts(&[vh], subs),
+        ledger_time: None,
         submitters_hash: subs,
         root_view_hashes: vec![vh],
         views: vec![InformeeView {

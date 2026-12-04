@@ -54,6 +54,9 @@ pub enum CodecError {
     UnknownPermission(u32),
     /// Piece 6: a hosting that names one participant twice. Carries the name.
     DuplicateHost(String),
+    /// A ledger time outside SurrealDB's datetime range (the ledger time design,
+    /// L2), which no store could record. Carries the field's path and the time.
+    UnstorableLedgerTime { field: &'static str, micros: i64 },
 }
 
 impl std::fmt::Display for CodecError {
@@ -61,6 +64,8 @@ impl std::fmt::Display for CodecError {
         match self {
             CodecError::Decode(e) => write!(f, "malformed protobuf: {e}"),
             CodecError::BadSeedLength(n) => write!(f, "seed is {n} bytes, expected 32"),
+            CodecError::UnstorableLedgerTime { field, micros } =>
+                write!(f, "{field} is {micros} µs, outside the range a store can hold"),
             CodecError::BadDomain(d) => write!(f, "{d:?} is not a domain id"),
             CodecError::MissingField(p) => write!(f, "required field {p} is not set"),
             CodecError::EmptyPartySet(path) => write!(f, "party set {path} must not be empty"),

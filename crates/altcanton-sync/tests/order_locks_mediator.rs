@@ -36,7 +36,7 @@ fn tree(node: u8) -> InformeeTree {
         threshold: 1,
         subviews: vec![],
     };
-    signed_tree(informee_tree(&[view], &[p("alice")]), "p1", &DomainId::default_domain())
+    signed_tree(informee_tree(&[view], &[p("alice")], LT), "p1", &DomainId::default_domain())
 }
 
 fn config(offset: u64, backstop_ms: u64) -> MediatorConfig {
@@ -162,6 +162,10 @@ async fn an_approve_whose_locks_expired_goes_out_as_a_timeout_reject() {
 struct Recording { handle: SequencerHandle, items: std::sync::Arc<std::sync::Mutex<Vec<OrderItem>>> }
 
 impl altcanton_chain::Orderer for Recording {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     fn order(&self, item: OrderItem) -> impl Future<Output = Result<u64, OrderError>> + Send {
         self.items.lock().unwrap().push(item.clone());
         let handle = self.handle.clone();
@@ -199,3 +203,7 @@ async fn every_release_the_mediator_orders_names_the_requests_nullifiers() {
     assert_eq!(releases, vec![Release { holder: seq, nullifiers: vec![X, Y] },
         Release { holder: orphan, nullifiers: vec![Y, X] }]);
 }
+
+/// A ledger time for a request built by hand (the ledger time design, L2). The mediator
+/// checks no time, and a test that runs the recipient tolerance check says so.
+const LT: i64 = 1_764_000_000_000_000;

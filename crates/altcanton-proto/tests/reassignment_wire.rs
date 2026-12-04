@@ -59,7 +59,7 @@ fn an_assignment_round_trips() {
 /// direction is the one a view envelope's safety rests on.
 #[test]
 fn a_reassignment_and_a_view_envelope_never_decode_as_each_other() {
-    let view = ViewEnvelope { request_signature: [6; 64], party_signatures: vec![], root_hash: Hash([1; 32]), submitters: vec![p("alice")],
+    let view = ViewEnvelope { ledger_time: 1_764_000_000_000_000, request_signature: [6; 64], party_signatures: vec![], root_hash: Hash([1; 32]), submitters: vec![p("alice")],
         root_view_hashes: vec![Hash([2; 32])], tops: Vec::new() };
     assert!(decode_reassignment_envelope_bytes(&encode_view_envelope_bytes(&view)).is_err());
     let r = envelope(ReassignmentKind::Unassign { target_topology_seq: 41 });

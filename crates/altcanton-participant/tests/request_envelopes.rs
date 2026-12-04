@@ -36,7 +36,7 @@ fn map() -> Topology { altcanton_execution::testing::vet_fixtures(altcanton_vali
 #[tokio::test]
 async fn the_tree_goes_to_the_mediator_and_one_envelope_goes_to_each_recipient() {
     let (views, submitters) = two_party_views();
-    let (_root, envelopes) = confirmation_request(&views, &submitters, &map(), u64::MAX, "mediator",
+    let (_root, envelopes) = confirmation_request(&views, &submitters, LT, &map(), u64::MAX, "mediator",
         &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("alice-node")).unwrap();
 
     let recipients: Vec<Vec<String>> =
@@ -57,7 +57,7 @@ async fn the_tree_goes_to_the_mediator_and_one_envelope_goes_to_each_recipient()
 #[tokio::test]
 async fn the_mediators_envelope_decodes_as_a_tree_and_a_recipients_as_an_envelope() {
     let (views, submitters) = two_party_views();
-    let (root, envelopes) = confirmation_request(&views, &submitters, &map(), u64::MAX, "mediator",
+    let (root, envelopes) = confirmation_request(&views, &submitters, LT, &map(), u64::MAX, "mediator",
         &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("alice-node")).unwrap();
 
     let tree = decode_informee_tree_bytes(&envelopes[0].payload).unwrap();
@@ -78,7 +78,7 @@ async fn a_plain_informee_the_map_cannot_place_is_refused_before_submitting() {
     let (views, submitters) = two_party_views();
     // bob is an observer of the create, so he is a plain informee of the view.
     let partial = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=alice-node").unwrap()));
-    let err = confirmation_request(&views, &submitters, &partial, u64::MAX, "mediator",
+    let err = confirmation_request(&views, &submitters, LT, &partial, u64::MAX, "mediator",
         &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("alice-node")).unwrap_err();
     assert!(matches!(&err, RequestError::Unplaceable(party) if party.0 == "bob"), "{err:?}");
     assert!(err.to_string().contains("bob"), "{err}");
@@ -90,7 +90,7 @@ async fn a_plain_informee_the_map_cannot_place_is_refused_before_submitting() {
 async fn two_parties_on_one_participant_share_one_envelope() {
     let (views, submitters) = two_party_views();
     let together = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=one-node,bob=one-node").unwrap()));
-    let (_root, envelopes) = confirmation_request(&views, &submitters, &together, u64::MAX, "mediator",
+    let (_root, envelopes) = confirmation_request(&views, &submitters, LT, &together, u64::MAX, "mediator",
         &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("alice-node")).unwrap();
     assert_eq!(envelopes.len(), 2, "the mediator's, and one shared recipient's");
     assert_eq!(envelopes[1].recipients, vec!["one-node".to_string()]);
@@ -112,7 +112,7 @@ async fn a_wrong_row_for_another_participant_misroutes_its_view() {
     // wrong — the synchronizer's own map puts bob on bob-node — and the
     // subscribe check never reads bob's row from p1.
     let wrong = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=p1,bob=p1").unwrap()));
-    let (_root, envelopes) = confirmation_request(&views, &submitters, &wrong, u64::MAX, "mediator",
+    let (_root, envelopes) = confirmation_request(&views, &submitters, LT, &wrong, u64::MAX, "mediator",
         &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("alice-node")).unwrap();
 
     let recipients: Vec<Vec<String>> = envelopes.iter().map(|e| e.recipients.clone()).collect();
@@ -139,8 +139,11 @@ async fn every_host_of_an_informee_receives_an_envelope() {
         hosting("alice", &[("a1", Permission::Submission), ("a2", Permission::Confirmation)]),
         hosting("bob", &[("b1", Permission::Confirmation), ("b2", Permission::Observation)]),
     ]));
-    let (_root, envelopes) = confirmation_request(&views, &submitters, &topo, u64::MAX, "mediator",
+    let (_root, envelopes) = confirmation_request(&views, &submitters, LT, &topo, u64::MAX, "mediator",
         &altcanton_model::DomainId::default_domain(), &altcanton_validation::testing::member_key("a1")).unwrap();
     let recipients: Vec<&str> = envelopes.iter().map(|e| e.recipients[0].as_str()).collect();
     assert_eq!(recipients, vec!["mediator", "a1", "a2", "b1", "b2"]);
 }
+/// A ledger time for a request built by hand (the ledger time design, L2). The mediator
+/// checks no time, and a test that runs the recipient tolerance check says so.
+const LT: i64 = 1_764_000_000_000_000;

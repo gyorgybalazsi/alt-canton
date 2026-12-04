@@ -54,9 +54,10 @@ fn chain(n: usize) -> InformeeTree {
     let root = views[0].view_hash;
     let submitters_hash = f(7_000_000);
     InformeeTree { request_signature: [6; 64],
-        root_hash: root_hash_from_parts(&[root], submitters_hash),
+        root_hash: root_hash_from_parts(&[root], submitters_hash, LT),
         submitters_hash,
         root_view_hashes: vec![root],
+        ledger_time: Some(LT),
         views,
     }
 }
@@ -86,3 +87,7 @@ fn a_deep_chain_does_not_overflow_the_mediators_stack() {
     let views = a.recipients().get("p1").expect("alice is hosted on p1");
     assert_eq!(views.len(), DEPTH, "p1 is addressed every view of the chain");
 }
+
+/// A ledger time for a request built by hand (the ledger time design, L2). The mediator
+/// checks no time, and a test that runs the recipient tolerance check says so.
+const LT: i64 = 1_764_000_000_000_000;

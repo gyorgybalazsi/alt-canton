@@ -136,6 +136,11 @@ impl SequencerHandle {
 }
 
 impl Orderer for SequencerHandle {
+    /// An in-process gRPC domain: this machine's clock, which its sequencer stamps.
+    fn domain_time(&self) -> impl Future<Output = Result<i64, OrderError>> + Send {
+        std::future::ready(Ok(altcanton_chain::wall_clock_micros()))
+    }
+
     fn order(&self, item: OrderItem) -> impl Future<Output = Result<u64, OrderError>> + Send {
         // The inherent method, which path resolution finds before this one.
         SequencerHandle::order(self, item)

@@ -31,7 +31,7 @@ fn sample() -> Everything {
         amount: Int::new(42),
         label: "hello".to_string(),
         settled: true,
-        when: Timestamp(1_700_000_000_000_000),
+        when: Timestamp::from_micros(1_700_000_000_000_000),
         tags: vec![Int::new(1), Int::new(2), Int::new(3)],
         memo: Some("note".to_string()),
         history: Some(vec![Int::new(9), Int::new(8)]),
