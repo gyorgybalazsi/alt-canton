@@ -69,27 +69,29 @@ async fn a_guest_omitting_its_controllers_arm_is_rejected() {
     }
 }
 
+/// A fetch needs a stakeholder's authority: a submitter who is neither a
+/// signatory nor an observer of the target cannot fetch it (design 2026-12-04
+/// A2, after Canton's `authorizeFetch`).
 #[tokio::test]
-async fn a_fetch_command_with_no_actor_is_rejected() {
-    // `do_fetch` resolves the target before checking actors, so give it a
-    // target the reader can resolve — the rejection under test is the actor
-    // check, not an unresolvable target.
+async fn a_fetch_by_a_non_stakeholder_is_rejected() {
+    // A target the reader can resolve, so the rejection under test is the
+    // authorization check, not an unresolvable target.
     let mut r = InMemoryContracts::new();
     r.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"), fm!{"owner" => "alice", "seq" => 0i64}, &["alice"], &[]);
     let err = Interpreter::new(vec![])
         .unwrap()
         .with_reader(Arc::new(r))
         .run_commands(
-            vec![PartyId("alice".into())],
+            vec![PartyId("bob".into())],
             altcanton_model::Seed::ZERO,
-            &[Command::Fetch { target: "t0".into(), actors: vec![] }],
+            &[Command::Fetch { target: "t0".into() }],
         ).await
         .unwrap_err();
     match err {
         // The message names the fault and the target it happened on, so a
         // reader can tell which fetch failed without re-running anything.
         ExErr::Reject(msg) => {
-            assert!(msg.contains("actor"), "message should name the fault, got: {msg}");
+            assert!(msg.contains("not authorized"), "message should name the fault, got: {msg}");
             assert!(msg.contains("t0"), "message should name the target, got: {msg}");
         }
         other => panic!("expected Reject, got {other:?}"),

@@ -12,7 +12,7 @@ mod bindings;
 
 // No `altcanton_contract` trait imports: `guest!` resolves everything it needs through `$crate`,
 // and this crate defines nothing of its own.
-use disclosure_lib::{Archive, Private, Reveal, Revealed, Shared};
+use disclosure_lib::{Private, Reveal, Revealed, Shared};
 
 // Guard 1 reads this. A component crate declares the package it serves even when every template it
 // lists is defined elsewhere, so the dispatch table cannot silently belong to another package.
@@ -20,7 +20,7 @@ altcanton_contract::module!("disclosure");
 
 altcanton_contract::guest! {
     templates: [Shared, Private, Revealed],
-    choices:   [Archive, Reveal],
+    choices:   [Reveal],
 }
 
 #[cfg(test)]
@@ -53,7 +53,9 @@ mod tests {
         assert_eq!(Component::consuming(code("Shared"), "Archive".into()), Ok(true));
         assert_eq!(
             Component::controllers(code("Shared"), shared(), "Archive".into(),
-                                   wit(&choice_payload(&Archive))),
+                                   wit(&altcanton_contract::archive_args::<Shared, _>(|module, name, choice, leaves|
+                                       altcanton_contract::Payload { module: module.into(), name: name.into(),
+                                           choice: Some(choice.into()), leaves }))),
             Ok(vec!["alice".to_string()])
         );
 
