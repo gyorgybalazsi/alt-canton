@@ -8,6 +8,7 @@ use altcanton_model::fieldmap::FieldMap;
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId};
 use altcanton_validation::view::InputContract;
 use anyhow::anyhow;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -60,10 +61,34 @@ fn component<'a>(ctx: &'a InterpCtx, package: &PackageId, code_ref: &CodeRef)
         .ok_or_else(|| ExErr::MissingModule(format!("{} (package {package})", code_ref.module)))
 }
 
-/// The package a new contract of `code_ref` is created under: the module's configured
-/// component. Part 3 resolves this through the domain's topology instead (design C4).
+/// The package a new contract of `code_ref` is created under (design C4(b)).
+///
+/// **With vettings, the topology decides**: the package its submitting participant vetted
+/// most recently for the module, as of the request's sequence, so the submitter and every
+/// recipient resolve the same create to the same build. The package must be loaded here,
+/// and its own `module()` must name the module, so a vetting under the wrong module fails
+/// as missing code rather than as an unknown template. **Without vettings**, the module's
+/// configured component: Layer 2's tests and every caller with no domain.
 fn package_for_create(ctx: &InterpCtx, code_ref: &CodeRef) -> Result<PackageId, ExErr> {
-    ctx.registry.package_of(&code_ref.module).ok_or_else(|| ExErr::MissingModule(code_ref.module.clone()))
+    let module = &code_ref.module;
+    let Some(vetted) = &ctx.packages else {
+        return match ctx.registry.packages_of(module) {
+            [one] => Ok(*one),
+            [] => Err(ExErr::MissingModule(module.clone())),
+            several => Err(ExErr::MissingModule(format!(
+                "{module} ({} builds are loaded and no vetting says which one creates)", several.len()))),
+        };
+    };
+    let package = *vetted.get(module)
+        .ok_or_else(|| ExErr::MissingModule(format!("{module} (the submitting participant vets no build of it)")))?;
+    if ctx.registry.component(&package).is_none() {
+        return Err(ExErr::MissingModule(format!("{module} (package {package})")));
+    }
+    let served = module_of(&ctx.registry, package).map_err(ExErr::Trap)?;
+    if &served != module {
+        return Err(ExErr::MissingModule(format!("{module} (package {package} serves module {served})")));
+    }
+    Ok(package)
 }
 
 /// The module a component says it serves, through its `module()` export. Read once per
@@ -100,6 +125,9 @@ pub struct InterpCtx {
     pub registry: Arc<ComponentRegistry>,
     pub reader: Arc<dyn ContractReader>,
     pub builder: Arc<Mutex<PartialTx>>,
+    /// The package each module's new contracts are created under, from the
+    /// submitting participant's vettings. `None` uses the registry's configuration.
+    pub packages: Option<Arc<BTreeMap<String, PackageId>>>,
     pub depth: Arc<AtomicU32>,
     /// What the whole transaction may still spend, shared by every store it starts.
     pub budget: Arc<Budget>,
@@ -121,7 +149,7 @@ impl InterpCtx {
     pub fn with_budget(registry: Arc<ComponentRegistry>, reader: Arc<dyn ContractReader>,
         builder: Arc<Mutex<PartialTx>>, budget: Arc<Budget>) -> Self
     {
-        Self { registry, reader, builder, depth: Arc::new(AtomicU32::new(0)),
+        Self { registry, reader, builder, packages: None, depth: Arc::new(AtomicU32::new(0)),
             budget, store_failure: Arc::default() }
     }
 
@@ -379,19 +407,29 @@ pub enum Command {
 pub struct Interpreter {
     registry: Arc<ComponentRegistry>,
     reader: Arc<dyn ContractReader>,
+    packages: Option<Arc<BTreeMap<String, PackageId>>>,
     core_budget: Arc<Budget>,
 }
 
 impl Interpreter {
     pub fn new(components: Vec<(String, std::path::PathBuf)>) -> anyhow::Result<Self> {
         Ok(Self { registry: Arc::new(ComponentRegistry::new(components)?), reader: Arc::new(EmptyReader),
-            core_budget: Arc::new(Budget::new()) })
+            packages: None, core_budget: Arc::new(Budget::new()) })
     }
     pub fn with_reader(mut self, reader: Arc<dyn ContractReader>) -> Self { self.reader = reader; self }
 
+    /// New creates resolve their module through `packages`, the submitting participant's
+    /// vetted modules (`Topology::vetted_modules`), rather than through the registry's
+    /// configuration. A module absent from it cannot be created (design C4(b)).
+    pub fn with_packages(mut self, packages: BTreeMap<String, PackageId>) -> Self {
+        self.packages = Some(Arc::new(packages));
+        self
+    }
+
     fn start(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed) -> (InterpCtx, Arc<Mutex<PartialTx>>) {
         let builder = Arc::new(Mutex::new(PartialTx::new(submitters, seed)));
-        let ctx = InterpCtx::new(self.registry.clone(), self.reader.clone(), builder.clone());
+        let mut ctx = InterpCtx::new(self.registry.clone(), self.reader.clone(), builder.clone());
+        ctx.packages = self.packages.clone();
         ctx.builder().push_frame(); // root frame
         (ctx, builder)
     }
@@ -465,8 +503,9 @@ impl Interpreter {
             front: Arc::new(InMemoryContracts::from_inputs(inputs)),
             back: self.reader.clone(),
         });
-        let ctx = InterpCtx::with_budget(self.registry.clone(), reader, builder.clone(),
+        let mut ctx = InterpCtx::with_budget(self.registry.clone(), reader, builder.clone(),
             self.core_budget.clone());
+        ctx.packages = self.packages.clone();
         ctx.builder().push_frame();
         let r = run_one(&ctx, command).await;
         ctx.surface_store_failure(r)?;

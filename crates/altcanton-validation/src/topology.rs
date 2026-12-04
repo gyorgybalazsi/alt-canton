@@ -78,6 +78,12 @@ pub fn signing_hash(domain: &DomainId, tx: &TopologyTransaction) -> Hash {
             put_str(&mut out, &party.0);
             out.extend_from_slice(key);
         }
+        Mapping::VettedPackage { participant, module, package } => {
+            out.push(0x04);
+            put_str(&mut out, participant);
+            put_str(&mut out, module);
+            out.extend_from_slice(&package.0);
+        }
     }
     hash_with(TOPOLOGY_DS, &out)
 }
@@ -211,7 +217,7 @@ pub fn check_and_fold(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use altcanton_model::PartyId;
+    use altcanton_model::{PackageId, PartyId};
 
     fn domain(s: &str) -> DomainId { DomainId::new(s).unwrap() }
     fn key() -> SigningKey { SigningKey::from_bytes(&[3; 32]) }
@@ -325,6 +331,8 @@ mod tests {
             TopologyTransaction { mapping: Mapping::Member { id: "p1".into(), key: None }, ..base.clone() },
             TopologyTransaction { mapping: Mapping::single_host(p("p1"), String::new()), ..base.clone() },
             TopologyTransaction { mapping: Mapping::PartyKey { party: p("p1"), key: [9; 32] }, ..base.clone() },
+            TopologyTransaction { mapping: Mapping::VettedPackage { participant: "p1".into(), module: String::new(),
+                package: PackageId([9; 32]) }, ..base.clone() },
         ];
         assert!(verify(&pubkey(), &d, &s));
         for tx in variants {
@@ -333,6 +341,13 @@ mod tests {
         }
         let pk = |key| TopologyTransaction { mapping: Mapping::PartyKey { party: p("bob"), key }, ..base.clone() };
         assert_ne!(signing_hash(&d, &pk([1; 32])), signing_hash(&d, &pk([2; 32])));
+        let vet = |participant: &str, module: &str, b| TopologyTransaction { mapping: Mapping::VettedPackage {
+            participant: participant.into(), module: module.into(), package: PackageId([b; 32]) }, ..base.clone() };
+        let hashes = [vet("p1", "token", 1), vet("p2", "token", 1), vet("p1", "iou", 1), vet("p1", "token", 2)]
+            .map(|tx| signing_hash(&d, &tx));
+        for (i, a) in hashes.iter().enumerate() {
+            for b in &hashes[i + 1..] { assert_ne!(a, b, "two vettings share a signing hash"); }
+        }
     }
 
     /// A refused fold leaves the state as it was, whichever check refused it.

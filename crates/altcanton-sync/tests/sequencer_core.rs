@@ -223,3 +223,27 @@ async fn the_handle_orders_through_the_orderer_trait() {
     assert_eq!(rx.recv().await.unwrap().envelopes[0].payload, vec![1]);
     assert_eq!(rx.recv().await.unwrap().envelopes[0].payload, vec![2]);
 }
+
+/// The ledger time design's L1: every message carries a record time, every subscriber sees the
+/// same one for a sequence, each is strictly later than the last, and it is this machine's clock.
+#[tokio::test]
+async fn every_subscriber_sees_one_strictly_increasing_record_time_per_sequence() {
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as i64;
+    let h = SequencerHandle::spawn(256);
+    let mut a = h.subscribe("a".into()).await;
+    let mut b = h.subscribe("b".into()).await;
+    let before = now();
+    for i in 0..100u8 {
+        h.submit("a".into(), vec![Envelope::broadcast(vec![i])]).await.unwrap();
+    }
+    let after = now();
+    let mut times = Vec::new();
+    for _ in 0..100 {
+        let (ma, mb) = (a.recv().await.unwrap(), b.recv().await.unwrap());
+        assert_eq!((ma.sequence, ma.record_time), (mb.sequence, mb.record_time));
+        times.push(ma.record_time);
+    }
+    assert!(times.windows(2).all(|w| w[0] < w[1]), "{times:?}");
+    // Stamped while the submits ran, allowing the clamp's microsecond per message.
+    assert!(times[0] >= before && times[99] <= after + 100, "{before} {times:?} {after}");
+}

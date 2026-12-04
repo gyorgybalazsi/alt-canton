@@ -13,7 +13,8 @@ use crate::store::{ContractInfo, ContractStatus, LedgerStore, StoreError};
 use crate::view::{ContractIndex, Role, View};
 use crate::{check_consistency_tolerant, check_root_authorization};
 use altcanton_model::transaction::{Action, Transaction};
-use altcanton_model::{ContractId, DomainId, PartyId, Seed};
+use altcanton_model::topology::Topology;
+use altcanton_model::{ContractId, DomainId, PackageId, PartyId, Seed};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A store that answers from a view's input contracts first, then from the
@@ -313,6 +314,43 @@ pub fn check_submitters(env: &crate::ViewEnvelope, sender: &str, domain: &Domain
     }
     if let Some(party) = signed.keys().next() {
         return reject(format!("party {} signed, and it is not an external submitter", party.0));
+    }
+    Ok(())
+}
+
+/// Code identity C5, after Canton's `ModelConformanceChecker.checkTxPackageVetting`
+/// (read 2026-12-01 at canton `3694e3f`): every package `v`'s subtree runs is vetted, as of
+/// `seq`, by every participant hosting one of `v`'s informees. Otherwise `unvetted_package`.
+///
+/// **The packages a subtree runs** are every create's own package and every input
+/// contract's recorded package. Every exercise and fetch targets one or the other, because
+/// a target the subtree did not create is an input (§6.3). Canton's `Blinding.partyPackages`
+/// reads the same two sources off the nodes a party sees.
+///
+/// **It reads the declared informees.** Check 7 recomputes them, so a view that leaves out
+/// a party to skip that party's host here is rejected there. An informee no participant
+/// hosts at `seq` has no host to ask; the checks that read hosting judge it.
+pub fn check_view_vetting(v: &View, subtree: &Action, topology: &Topology, seq: u64)
+    -> Result<(), ViewRejection>
+{
+    let tx = shell(subtree, &[]);
+    // Each package with the module it runs as: a vetting under another module's name does
+    // not count (found by independent review).
+    let mut packages: BTreeSet<(&str, PackageId)> = tx.preorder().into_iter()
+        .filter_map(|(_, a)| match a {
+            Action::Create(c) => Some((c.code_ref.module.as_str(), c.package)),
+            _ => None,
+        })
+        .collect();
+    let inputs = v.inputs_deep();
+    packages.extend(inputs.iter().map(|c| (c.code_ref.module.as_str(), c.package)));
+    for informee in &v.informees {
+        let Some(host) = topology.hosts(&informee.party, seq) else { continue };
+        if let Some((m, p)) = packages.iter().find(|(m, p)| !topology.vets(host, m, p, seq)) {
+            return Err(ViewRejection::new(ReasonCode::UnvettedPackage, format!(
+                "participant {host}, which hosts informee {}, has not vetted package {} as module {m}",
+                informee.party.0, p.to_hex())));
+        }
     }
     Ok(())
 }
