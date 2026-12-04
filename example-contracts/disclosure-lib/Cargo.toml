@@ -12,3 +12,7 @@ altcanton-contract = { path = "../../crates/altcanton-contract" }
 [dev-dependencies]
 # The mock ledger, for this crate's tests. A dev-dependency only, so no component carries it.
 altcanton-contract = { path = "../../crates/altcanton-contract", features = ["testing"] }
+
+# Read by `scripts/tasks.nu` and CI through `cargo metadata`: this crate is a guest.
+[package.metadata.altcanton]
+guest = true

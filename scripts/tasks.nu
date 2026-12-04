@@ -57,36 +57,57 @@ def agave-bin [] { $env.HOME | path join .local/share/solana/install/active_rele
 # reads this file, so the copy cannot drift.
 const ordering_program_id = "3NSz6X49CBjTFPvY7fudNKBQ8X1t2mqQHCYQWQJokTS3"
 
-# The guest crates, in the order `test-contracts` and `lint` name them. A new guest needs an entry
-# here, a `members` entry in the root `Cargo.toml`, and, for a component, a row in `components`.
-const guests = [
-    counter-guest
-    iou-guest
-    disclosure-lib
-    disclosure-guest
-    probes-guest
-    token-lib
-    token-guest
-    market-guest
-]
+# The guests are the workspace members whose `Cargo.toml` carries `[package.metadata.altcanton]`
+# with `guest = true`; `test-contracts` and `lint` name them. A component guest also carries
+# `fixture`, the name `build-contracts` gives its `.wasm`. The root `members` globs
+# `example-contracts/*` and `adversarial-guests/*`, so a new guest needs no edit outside its crate.
+def guest-packages [] {
+    ^cargo metadata --no-deps --format-version 1 --manifest-path ($root | path join Cargo.toml)
+    | from json
+    | get packages
+    | where {|p| ($p.metadata?.altcanton?.guest? | default false) == true }
+    | sort-by name
+}
 
-# The WASM components `build-contracts` builds: the crate, and the fixture it becomes.
-const components = [
-    [crate          fixture];
-    [counter_guest  counter]
-    [iou_guest      iou]
-    [probes_guest   probes]
-    [disclosure_guest disclosure]
-    [token_guest    token]
-    [market_guest   market]
-]
+def guests [] { guest-packages | get name }
+
+# The WASM components `build-contracts` builds: the package, its library's file stem, and the
+# fixture it becomes.
+def components [] {
+    guest-packages
+    | where {|p| $p.metadata.altcanton.fixture? != null }
+    | each {|p|
+        let lib = ($p.targets | where {|t| "cdylib" in $t.kind })
+        if ($lib | is-empty) { die $"($p.name) names a fixture but builds no cdylib" }
+        { package: $p.name, crate: ($lib | first | get name), fixture: $p.metadata.altcanton.fixture }
+    }
+}
+
+# Refuses a crate under a guest folder that forgot its metadata, so the omission is loud rather
+# than a guest no task builds, tests or lints.
+def check-guests [] {
+    let missing = (
+        ^cargo metadata --no-deps --format-version 1 --manifest-path ($root | path join Cargo.toml)
+        | from json
+        | get packages
+        | where {|p|
+            let rel = ($p.manifest_path | path relative-to $root)
+            ($rel | str starts-with "example-contracts/") or ($rel | str starts-with "adversarial-guests/")
+        }
+        | where {|p| ($p.metadata?.altcanton?.guest? | default false) != true }
+        | get name
+    )
+    if not ($missing | is-empty) {
+        die $"no [package.metadata.altcanton] guest = true in: ($missing | str join ', ')"
+    }
+}
 
 def die [message: string] {
     print -e $"error: ($message)"
     exit 1
 }
 
-def guest-flags [] { $guests | each {|g| [-p $g] } | flatten }
+def guest-flags [] { guests | each {|g| [-p $g] } | flatten }
 
 # alt-canton's dev tasks; the justfile runs them, and `just` lists them.
 def main [] {
@@ -436,6 +457,7 @@ def --wrapped "main party" [...args] {
 @category build
 def "main test-contracts" [] {
     cd $root
+    check-guests
     ^cargo test ...(guest-flags)
 }
 
@@ -447,6 +469,7 @@ def "main test-contracts" [] {
 @category build
 def "main lint" [] {
     cd $root
+    check-guests
     ^cargo clippy --workspace --all-targets -- -D warnings
     ^cargo clippy --manifest-path solana-programs/ordering/Cargo.toml --workspace --all-targets -- -D warnings
 }
@@ -472,6 +495,7 @@ def "main lint" [] {
 @category build
 def "main build-contracts" [] {
     cd $root
+    check-guests
     ^rustup target add wasm32-unknown-unknown
     let fixtures = "crates/altcanton-execution/tests/fixtures"
     mkdir $fixtures
@@ -492,9 +516,8 @@ def "main build-contracts" [] {
     # A `RUSTFLAGS` in the environment would make cargo ignore the target's `rustflags`, and the
     # remap with them, so the build runs without it.
     hide-env -i RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
-    for component in $components {
-        let package = ($component.crate | str replace --all "_" "-")
-        (^cargo build --release --target wasm32-unknown-unknown -p $package
+    for component in (components) {
+        (^cargo build --release --target wasm32-unknown-unknown -p $component.package
             --config $'target.wasm32-unknown-unknown.linker="($linker)"'
             --config $rustflags
             --config 'profile.release.strip="symbols"'
