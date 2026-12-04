@@ -10,7 +10,7 @@
 //! verdict list matches what the mediator awaits, and cannot reach check 7's
 //! per-view recomputation.
 
-use altcanton_execution::testing::fixture_package;
+use altcanton_execution::testing::{fixture_package, fixture_source};
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_model::{fm, CodeRef, ContractId, FieldMap, PartyId, Seed};
@@ -726,7 +726,7 @@ async fn a_store_that_fails_from_the_first_lookup_stops_the_node() {
 fn vetting_topology(p1: &[&str], p2: &[&str]) -> altcanton_model::Topology {
     let mut t = altcanton_model::Topology::from_pairs([(p("alice"), "p1".to_string()), (p("bob"), "p2".to_string())]);
     for (node, modules) in [("p1", p1), ("p2", p2)] {
-        for m in modules { t = t.with_vetting(node, m, fixture_package(m)); }
+        for m in modules { t = t.with_vetting(node, m, fixture_package(m), fixture_source(m)); }
     }
     t
 }
@@ -777,9 +777,9 @@ async fn every_host_of_a_multi_host_informee_must_vet_the_package() {
         let mut t = altcanton_model::Topology::from_hostings([
             Mapping::single_host(p("alice"), "p1"),
             bob_on(&[("p2", Permission::Confirmation), ("p3", Permission::Observation)])]);
-        t = t.with_vetting("p1", "counter", fixture_package("counter"))
-            .with_vetting("p2", "counter", fixture_package("counter"));
-        if p3_vets { t = t.with_vetting("p3", "counter", fixture_package("counter")); }
+        t = t.with_vetting("p1", "counter", fixture_package("counter"), fixture_source("counter"))
+            .with_vetting("p2", "counter", fixture_package("counter"), fixture_source("counter"));
+        if p3_vets { t = t.with_vetting("p3", "counter", fixture_package("counter"), fixture_source("counter")); }
         t
     };
     let t = topology(false);
@@ -799,7 +799,8 @@ async fn a_vetting_counts_only_from_the_sequence_after_its_own() {
     use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
     let mut t = altcanton_validation::testing::keyed(vetting_topology(&["counter"], &[]));
     t.fold(3, TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::VettedPackage {
-        participant: "p2".into(), module: "counter".into(), package: fixture_package("counter") } }).unwrap();
+        participant: "p2".into(), module: "counter".into(), package: fixture_package("counter"),
+        source: fixture_source("counter") } }).unwrap();
     let env = envelope_for(&two_views().await, &[p("alice")], LT, &hosted(&["alice"]));
     for (seq, approved) in [(3, false), (4, true)] {
         let out = validate_envelope(&env, &dom(), &interp(), &InMemoryContracts::new(), &hosted(&["alice"]),

@@ -10,6 +10,7 @@ rust-version.workspace = true
 testing = ["dep:solana-client", "dep:solana-commitment-config"]
 
 [dependencies]
+altcanton-bundle = { path = "../altcanton-bundle" }
 altcanton-chain = { path = "../altcanton-chain" }
 altcanton-model = { path = "../altcanton-model" }
 altcanton-proto = { path = "../altcanton-proto" }

@@ -364,9 +364,12 @@ where
     for d in &domains {
         let member = Mapping::Member { id: NODE.to_string(), key: Some(node_key.pubkey().to_bytes()) };
         let hosting = Mapping::single_host(alice.clone(), NODE.to_string());
-        // Code identity C5: the node creates only under a build it vetted on the domain.
+        // Code identity C5: the node creates only under a build it vetted on the domain. The
+        // demo vets the committed fixture without rebuilding it, so it names a stand-in source;
+        // `altcanton-topology ... vet <participant> counter <bundle>` vets from a real one.
         let vetting = Mapping::VettedPackage { participant: NODE.to_string(), module: "counter".into(),
-            package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM)?) };
+            package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM)?),
+            source: altcanton_execution::testing::fixture_source("counter") };
         for mapping in [member, vetting, hosting] {
             let (seq, serial) = order_remote(&d.admin, Op::Replace, &mapping, &[&node_key]).await?;
             println!("   {}: {} at sequence {seq}, serial {serial}", d.name, describe(&mapping));

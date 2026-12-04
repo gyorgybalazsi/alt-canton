@@ -71,7 +71,7 @@ explorer-stop:
 # These two hand every argument over unchanged, through `sh` rather than a `nu -c` line, which would
 # parse the arguments again: a value with a space would split, and `007` would arrive as 7.
 
-# Order one topology transaction through a running synchronizer: `topology <url> add|remove member <id> [<key>]`, `... hosting <party> <host>[,<host>]... [--threshold <n>]`, `... party-key <party> <key>` or `... vet <participant> <module> <package-hex|component.wasm>`, each with a `--sign <keypair>` per consenting key
+# Order one topology transaction through a running synchronizer: `topology <url> add|remove member <id> [<key>]`, `... hosting <party> <host>[,<host>]... [--threshold <n>]`, `... party-key <party> <key>` or `... vet <participant> <module> <bundle-dir> [<package>]` or `... vet <participant> <module> <package-hex|component.wasm> <source-hex>`, each with a `--sign <keypair>` per consenting key
 [positional-arguments]
 topology *args:
     #!/bin/sh
