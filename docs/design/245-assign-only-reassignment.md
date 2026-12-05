@@ -3,8 +3,8 @@
 **Issue:** [#245](https://github.com/gyorgybalazsi/alt-canton/issues/245), a contract whose
 assignment never succeeds stays in transit for good.
 
-**Status:** design, 2026-12-05. No code starts until György merges this document. Four choices
-are open, Q1 to Q4 in §8, each with a recommendation.
+**Status:** design, 2026-12-05. No code starts until György merges this document. Five choices
+are open, Q1 to Q5 in §8, each with a recommendation.
 
 **Sources.** Canton read at `3694e3f` (2026-11-23), the commit the router design read. Paths below
 are relative to `community/participant/src/main/scala/com/digitalasset/canton/participant/`, written
@@ -81,9 +81,11 @@ automatic assignment is what this design reconsiders (Q1).
   wire field, and no change to `check_reassignment`.** A confirmer cannot tell an `Assign`
   assignment from one `Reassign` ordered.
 - **A3. Every assignment attempt gets a seed of its own.** One root draws one verdict (issue #84's
-  rule), so a repeated seed would make a retry meet the first attempt's verdict. `Assign` derives
-  its attempts' seeds from the client's seed, as `Reassign` does; an automatic assignment draws a
-  random seed each time it fires.
+  rule), so a repeated seed would make a retry meet the first attempt's verdict. **`Assign` takes
+  no seed**, as Canton's `AssignCommand` takes none: the participant draws a random seed for each
+  call, and derives its attempts' seeds from it as `Reassign` does. A client seed would let two
+  `Assign` calls with one seed repeat the same roots. An automatic assignment draws one the same
+  way each time it fires.
 - **A4. A participant assigns automatically, after a randomized delay (Q1, Q2).** §5 gives the
   rules.
 - **A5. A participant completes the transits it holds when it starts** (Canton's
@@ -91,9 +93,12 @@ automatic assignment is what this design reconsiders (Q1).
 - **A6. "Already assigned" is success, everywhere.** `Assign` on a contract this store already holds
   active on the target, at the counter the unassignment set, answers OK and orders nothing. An
   automatic attempt that finds the same stops quietly. One that loses a race to another
-  participant's assignment sees an order refused as `Conflict` on the nullifier (piece 4, N4), or a
-  reject because it is already assigned; it re-reads the store before retrying and stops when the
-  contract has arrived.
+  participant's assignment sees an order refused as `Conflict` on the nullifier (piece 4, N4) while
+  the winner is in flight, or, once the winner's verdict has released the lock, a reject under
+  `reassignment` ("already assigned", `reassignment.rs`). **After any refusal or reject, the
+  assigner re-reads the store first**, and when the contract has arrived it logs "already done" at
+  INFO and stops, whatever the reject said. The recipients still log their usual WARN for a
+  rejected verdict; the assigner adds none.
 - **A7. The router and `Reassign` keep their own retry, and say what happens next.** The three
   attempts stay; they finish the common case without waiting a minute. When they run out, the
   router's `ABORTED` message and `Reassign`'s doc say that automatic assignment will finish the
@@ -111,7 +116,6 @@ message AssignRequest {
   string contract_id = 1;
   // Empty: the participant picks (A9). Otherwise a stakeholder it may submit for on the target.
   string submitter = 2;
-  bytes seed = 3;  // 32 bytes; the first attempt's, the rest derive from it as Reassign's do
 }
 ```
 
@@ -122,16 +126,21 @@ the router's error names it, and `Reassign` returns no reassignment id.
 
 **What it does, in order.**
 
-1. Read `reassignment_state` and the stored unassignment (A2). Refuse a contract the store does not
-   hold (`NOT_FOUND`), one archived (`FAILED_PRECONDITION`), and one active anywhere but on the
-   unassignment's target at its counter (`FAILED_PRECONDITION`, "not in transit"). Answer OK with
-   no half for one already assigned (A6).
-2. Refuse when the store holds no unassignment record at the contract's counter. That happens only
-   on a store written before 2c, and the message says so.
+1. Read `reassignment_state`. Refuse a contract the store does not hold (`NOT_FOUND`) and one
+   archived (`FAILED_PRECONDITION`).
+2. Read the unassignment record at the contract's counter, through `unassigns` (A2). Then:
+   - `ReassignedAway` with a record: go on.
+   - `ReassignedAway` without one: refuse (`FAILED_PRECONDITION`). Only a store written before 2c
+     holds such a row, and the message says so.
+   - `Active`, with a record whose target is the contract's domain and whose counter is the
+     contract's: already assigned. Answer OK with no half (A6).
+   - `Active` otherwise, at counter 0 or on a domain no record names: refuse
+     (`FAILED_PRECONDITION`, "not in transit").
 3. Refuse when this participant does not order on the target.
-4. Pick the submitter (A9), and run 2c's reassigning-participants precheck on the target at its
-   applied head, as `unassignment()` does, so a stakeholder that lost its host on the target is
-   reported before ordering.
+4. Pick the submitter (A9), and run 2c's reassigning-participants precheck before ordering, so a
+   stakeholder that lost its host on the target is reported here. Each side is read where the
+   assignment's confirmers read it (`check_reassignment`): the source at the stored `request_seq`,
+   the target at this participant's applied head on it.
 5. Order the assignment and retry it on `unassignment_unknown`, up to `ASSIGN_ATTEMPTS`, exactly as
    `reassign_halves` does today. The loop moves out of `reassign_halves` into one function both
    use.
@@ -148,28 +157,46 @@ the router's error names it, and `Reassign` returns no reassignment id.
 
 **What triggers it.** Two things put a contract on this participant's assigner:
 
-- **The apply loop applies an unassignment** that leaves the contract in transit here, and this
-  participant hosts some stakeholder on the target (`may_submit`, A9). Whether this participant
-  initiated the unassignment does not matter (Q2).
+- **The apply loop applies an unassignment**, and this participant hosts some stakeholder on the
+  target (`may_submit`, A9). Whether this participant initiated the unassignment does not matter
+  (Q2). `apply_reassignment` answers `Applied` even when the store had already passed that counter
+  (an assignment that overtook its unassignment), so the loop does not decide whether the contract
+  is in transit: it hands the contract id, the counter and the record time to the assigner, and
+  the assigner's fire-time re-read (step 1 below) decides. The hand-off is a non-blocking send on
+  an unbounded channel, so the apply loop never waits on the assigner.
 - **The participant starts**, and its store holds contracts in transit. One read lists them:
   `created` rows with `reassigned_to` set, joined to the `reassignment` record at their counter.
 
-**When it fires.** At the unassignment's record time plus a delay drawn uniformly from `[d, 2d)`,
-measured on the local clock; a time already past fires at once. `d` is `--auto-assign-delay`,
-60 s by default as Canton's, and `--auto-assign-delay 0` turns automatic assignment off (Canton's
-`enableAutomaticAssignment = false`). The delay leaves the initiator's own three attempts to finish
+**When it fires.** At a base time plus a delay drawn uniformly from `[d, 2d)`, measured on the
+local clock; a time already past fires at once. `d` is `--auto-assign-delay`, 60 s by default, and
+`--no-auto-assign` turns automatic assignment off. These are Canton's two settings,
+`automaticAssignmentDelay` and `enableAutomaticAssignment`, and as in Canton a delay of 0 fires at
+once rather than turning it off. The delay leaves the initiator's own three attempts to finish
 first, which is Canton's stated reason, and the randomization spreads the participants that would
-otherwise all assign at once. **The record time needs a new field**: `apply_reassignment` already
-receives the record time, and stores it on the `reassignment` record as `record_time`. A record
-written before this change has none and fires at once on start.
+otherwise all assign at once.
+
+**The base is the record time of the unassignment's verdict**, the time `apply_reassignment`
+already receives (`run.rs`, the verdict message's `record_time`). Canton's base is the
+unassignment request's own timestamp. The two differ by the verdict's latency, a few seconds at
+most, which only lengthens the delay a little; the record time is the domain's stamp, and on a
+Solana domain it is the chain's, so comparing it with the local clock is as exact as the clocks
+agree. Both are accepted. **The base needs a new field**: `apply_reassignment` stores it on the
+`reassignment` record as `record_time`. A record without one (written before this change, or
+applied with no record time) fires at once on start.
 
 **What it does when it fires.**
 
-1. Re-read the store. Stop if the contract is no longer in transit to that target at that counter.
-2. Run `Assign`'s steps 3 to 5, with a fresh random seed.
-3. On `Applied`, stop. On a reject in the abstain class, an order refused as `Conflict`, or a
-   `wait_for_outcome` error, back off and retry from step 1: 1 s, doubling to at most 10 s, five
-   retries, as Canton's `Backoff`. On any other reject, stop.
+1. Re-read the store. Stop if the contract is no longer in transit to that target at that counter;
+   log "already done" at INFO when it has arrived there.
+2. Run `Assign`'s steps 3 and 4, then order **one** assignment, with a fresh random seed. The
+   automatic path does not run `Assign`'s inner `ASSIGN_ATTEMPTS` loop; its own backoff replaces
+   it, so one fire orders at most six assignments per participant.
+3. On `Applied`, stop. Otherwise go back to step 1 first, so a lost race ends quietly (A6). Then
+   retry, after a backoff of 1 s doubling to at most 10 s, five retries in all as Canton's
+   `Backoff`, when the outcome was one of: a reject under `unassignment_unknown`; a reject under
+   `timeout` (Canton retries a mediator timeout, `AutomaticAssignment.scala:139-143`); an order
+   refused as `Conflict`; a `wait_for_outcome` error. Stop on any other outcome, `not_reassigning`
+   included (§7).
 4. Log every outcome as a JSON event with `node` and the contract id: INFO for a scheduled, an
    applied and an already-done assignment, WARN for one that gave up, naming the last reason. A
    participant that says nothing did nothing (CLAUDE.md's logging rule), so a give-up is never
@@ -180,28 +207,31 @@ that holds a timer queue keyed by contract id, fed by the apply loop through a c
 start-up read. It calls the same function `Assign` does, so the two paths cannot drift. A
 contract already queued is not queued twice.
 
-**What it does not do.** It does not touch a contract whose assignment was rejected for a reason
-outside the abstain class (`reassignment`, `wrong_domain`, a vetting reject once #256 lands):
+**What it does not do.** It does not retry an assignment rejected for a reason outside the retry
+set (`not_reassigning`, `reassignment` for anything but an arrived contract, `wrong_domain`):
 retrying cannot change that verdict. Those stay in transit, the WARN says why, and `Assign` remains
 the way to try again once the cause is fixed.
 
 ## 6. How this fits #256
 
-#256 adds the target's vetting check to unassignments, at the submitter and at every confirmer. It
-is being built in parallel, in the same files (`submission.rs`'s `unassignment()`,
+#256 adds the target's vetting check to **unassignments**, at the submitter and at every
+confirmer. It is being built in parallel, in the same files (`submission.rs`'s `unassignment()`,
 `altcanton-validation::reassignment`).
 
 - **The design composes with it unchanged.** An `Assign` assignment is checked by the same
-  `check_reassignment` as `Reassign`'s, so whatever #256 checks for an assignment, it checks here
-  too. #256's unassignment check makes a stuck transit less likely, because an unassignment to a
-  domain that has not vetted the package is refused before the contract leaves.
-- **A vetting reject is final for the assigner.** If a host unvets the package on the target between
-  the two halves, the assignment is rejected outside the abstain class, and the automatic assigner
-  stops with a WARN (§5). Re-vetting and calling `Assign` finishes it. Canton behaves the same:
-  its assignment re-checks that the target vets the package (`checkTargetPackagesVetted`,
-  `RA/AssignmentValidation.scala:177, 209-220`).
+  `check_reassignment` as `Reassign`'s, so whatever that function checks, it checks here too.
+  #256's check makes a stuck transit less likely, because an unassignment to a domain that has not
+  vetted the package is refused before the contract leaves.
+- **Neither #256 nor this design checks vetting on the assignment.** Canton does: every assignment
+  re-checks that the target vets the package (`checkTargetPackagesVetted`,
+  `RA/AssignmentValidation.scala:177, 209-220`). So a host that unvets the package on the target
+  between the two halves lets the contract arrive where its next transaction is rejected as
+  `unvetted_package`, as #256 describes. With Canton's check, the assignment would be rejected
+  instead, the contract would stay in transit, and the assigner would stop (the reject is outside
+  the retry set) until the package is vetted again and `Assign` is called. Q5 asks where that check
+  belongs.
 - **The build waits for #256 to merge**, because both change `submission.rs` around the
-  reassignment path. The issue records #256 as blocking it.
+  reassignment path. Issue #245 records #256 as blocking it.
 
 ## 7. Known gaps, not closed here
 
@@ -252,29 +282,45 @@ here; a follow-up issue**)
 - (b) Widen it in this build. It changes a confirmer's check in `check_reassignment`, the file #256
   is changing, and a protocol rule deserves its own PR and review.
 
+**Q5. Check the target's vetting on the assignment too, as Canton does?** (recommended: **yes, as
+its own issue after #256**)
+- **(a) A new issue, blocked by #256**, adding Canton's `checkTargetPackagesVetted` to every
+  assignment's confirmers (§6). It is #256's sibling and changes the same function, so it follows
+  #256 rather than joining this build.
+- (b) Add it to this build. It would grow #245 past the assign-only path and touch a confirmer
+  check.
+- (c) Not at all: an unvetted package is caught on the contract's next transaction, as today.
+
 ## 9. Acceptance criteria
 
-1. `Assign` finishes a contract left in transit: a test makes every assignment attempt of a
-   `Reassign` abstain (a second host of a stakeholder on the target, its store paused), resumes it,
-   calls `Assign`, and finds the contract active on the target at the unassignment's counter, on
-   both hosts.
-2. `Assign` refuses an unknown, an archived and an active contract with the codes in §4, and answers
-   OK, ordering nothing, for one already assigned.
+1. `Assign` finishes a contract left in transit. The tests leave a contract in transit
+   deterministically, by ordering an unassignment alone: a new `testing` feature on
+   `altcanton-participant`, taken only as a dev-dependency, exposes `SubmissionService`'s
+   unassignment half without the assignment. (Pausing a host's store does not work: a paused host
+   answers nothing, so the attempt times out after `CALL_TIMEOUT` rather than abstaining.) The test
+   calls `Assign` and finds the contract active on the target at the unassignment's counter, on
+   every host of a stakeholder there.
+2. `Assign` refuses an unknown, an archived and a never-reassigned active contract with the codes
+   in §4, and answers OK, ordering nothing, for one already assigned. Two `Assign` calls on one
+   contract in transit order different roots.
 3. An external stakeholder's contract in transit is assigned by `Assign` with no wallet involved.
 4. With Q1 (a): a contract left in transit is assigned with no client call, after the delay, by a
-   participant that hosts a stakeholder on the target; with `--auto-assign-delay 0` it stays in
-   transit. It is not assigned before the delay has passed. Tests set a delay of about one second.
+   participant that hosts a stakeholder on the target, and not before the delay has passed; with
+   `--no-auto-assign` it stays in transit. Tests set a delay of about one second.
 5. With Q2 (a): the initiating participant assigns its own stuck transit automatically.
 6. A participant restarted with a contract in transit assigns it after starting.
 7. Two participants assigning the same contract automatically end with exactly one applied
-   assignment, and neither logs a WARN.
-8. An assignment rejected outside the abstain class is not retried, and logs one WARN naming the
-   reason.
-9. The router's `ABORTED` message and `reassign_inner`'s doc name `Assign` and the automatic
-   assignment instead of #245. The book's reassignment chapter describes `Assign` and the automatic
-   assignment. `CHANGELOG.md` names the crates.
-10. Sabotage rows, each run: the fire-time re-read removed (7 or 6 reddens); the abstain-class test
-    widened to every reject (8 reddens); the delay's lower bound dropped so it fires at once (4's
-    "not before the delay" reddens).
-11. The five local groups pass in CI. Both Solana groups pass locally with the output pasted, since
+   assignment, and neither assigner logs a give-up WARN: the loser logs "already done" at INFO.
+   (Recipients still log their usual WARN for any rejected verdict.)
+8. An assignment rejected outside the retry set (§5) is not retried, and its assigner logs one
+   give-up WARN naming the reason. One rejected as `timeout` is retried.
+9. A contract handed to the assigner twice (the apply loop, then a restart's read before it fired)
+   is queued once.
+10. The router's `ABORTED` message and `reassign_inner`'s doc name `Assign` and the automatic
+    assignment instead of #245. The book's reassignment chapter describes `Assign` and the
+    automatic assignment. `CHANGELOG.md` names the crates.
+11. Sabotage rows, each run: the re-read after a reject removed (7 reddens); the retry set widened
+    to every reject (8 reddens); the delay's lower bound dropped so it fires at once (4's "not
+    before the delay" reddens); the queue's duplicate check removed (9 reddens).
+12. The five local groups pass in CI. Both Solana groups pass locally with the output pasted, since
     `chain_multidomain` drives reassignments.
