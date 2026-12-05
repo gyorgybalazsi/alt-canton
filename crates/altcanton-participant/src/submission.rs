@@ -560,16 +560,14 @@ where
             (&self.topologies.snapshot(&source), LATEST),
             (&self.topologies.snapshot(&target), target_topology_seq))
             .map_err(|detail| Status::failed_precondition(format!("contract {}: {detail}", cid.0)))?;
-        // Issue #280: and the source's, at this node's applied head there, as Canton's
-        // `UnassignmentRequest` checks both sides. Every recipient of the unassignment
-        // checks the source at its own sequence.
-        let source_seq = pstore.applied_seq(&source).await.map_err(internal)?.max(0) as u64;
-        let source_topology = self.topologies.snapshot(&source);
-        for seq in [source_seq, LATEST] {
-            altcanton_validation::reassignment::check_vetting(&contract, &informees, &source,
-                &source_topology, seq)
-                .map_err(|r| Status::failed_precondition(format!("contract {}: {}", cid.0, r.detail)))?;
-        }
+        // Issue #280: and the source's, as Canton's `UnassignmentRequest` checks both sides.
+        // Every recipient reads the source at the unassignment's own sequence, which is
+        // later than anything this node has folded, so the newest map is the one that
+        // predicts their answer; the applied head would refuse a vetting folded there,
+        // which takes effect after it and which every recipient sees.
+        altcanton_validation::reassignment::check_vetting(&contract, &informees, &source,
+            &self.topologies.snapshot(&source), LATEST)
+            .map_err(|r| Status::failed_precondition(format!("contract {}: {}", cid.0, r.detail)))?;
         // Issue #256: the target's hosts of every stakeholder run the contract's code,
         // read at the same sequence the confirmers will read, as Canton's
         // `UnassignmentRequest` checks before it submits.

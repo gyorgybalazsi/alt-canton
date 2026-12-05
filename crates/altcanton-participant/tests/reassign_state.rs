@@ -193,8 +193,8 @@ fn a_host_on_one_side_abstains_for_that_party_even_when_reassigning_for_another(
         party: p(party), threshold: 1, hosts: hosts.iter().map(|(h, q)| (h.to_string(), *q)).collect() };
     let keyed = altcanton_validation::testing::keyed;
     let maps = BTreeMap::from([
-        (dom("a"), keyed(Topology::from_hostings([hosting("alice", &[("alice-node", S), ("p3", C)]),
-            hosting("bob", &[("p3", S)])]))),
+        (dom("a"), vet_iou(keyed(Topology::from_hostings([hosting("alice", &[("alice-node", S), ("p3", C)]),
+            hosting("bob", &[("p3", S)])])), &["alice-node", "p3"])),
         (dom("b"), vet_iou(keyed(Topology::from_hostings([hosting("alice", &[("alice-node", S)]),
             hosting("bob", &[("p3", S)])])), &["alice-node", "p3"])),
     ]);
