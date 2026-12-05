@@ -26,14 +26,15 @@ session did. The history of a piece of work lives in its pull request's body and
 
 ## How we work: shifts
 
-Since 2026-12-05 the work runs in shifts. György set these rules, and only he changes them.
+Since 2026-12-05 the work runs in shifts. These are György's rules.
 
 **Backlog**
 - GitHub issues in this repo are the only backlog. A new idea from György becomes an issue. It
   never joins the running shift.
 - Record dependencies with GitHub's "blocked by" / "blocking" relationships:
-  `gh api -X POST repos/gyorgybalazsi/alt-canton/issues/<n>/dependencies/blocked_by -F issue_id=<blocker's id>`,
-  where the id is the blocking issue's numeric `id` from the API, not its number.
+  `gh api -X POST repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by -F issue_id=<blocker's id>`,
+  where the id is the blocking issue's numeric `id` from the API, not its number. GitHub shows
+  the "blocking" side on the other issue by itself.
 - A task too complex for an issue's description gets a design document,
   `docs/design/<issue number>-<short-name>.md`, as its own PR in a day shift. The issue keeps a
   summary, the acceptance criteria and a link to the design. No implementation starts until
@@ -54,8 +55,8 @@ Since 2026-12-05 the work runs in shifts. György set these rules, and only he c
 - A session that hits a permission prompt nobody approved does not wait on it. Mark the issue
   blocked, note why, and move on.
 - A night shift gets only well-specified issues with clear acceptance criteria, which need no
-  question to György. Exploratory or judgment-heavy work, and anything labelled
-  `design decision`, goes to a day shift.
+  question to György. Exploratory or judgment-heavy work goes to a day shift, and an issue
+  labelled `design decision` counts as judgment-heavy.
 - An approved scope is closed. Nothing is added to it, and only György can break it. Never decide
   on your own that something is urgent enough to add.
 
@@ -64,7 +65,8 @@ Since 2026-12-05 the work runs in shifts. György set these rules, and only he c
   files, modules or branch as a running task. Hold back the rest until they are clear.
 - One PR per issue, linked to its issue and its milestone.
 - A PR body is short: what changed and why, how it was tested, and what György should look at
-  closely. No long change log, no restated code. (The CHANGELOG rule above still applies.)
+  closely. No long change log, no restated code. The sabotage rows and the `CHANGELOG.md` entry
+  that "Working in this repo" asks for still go in.
 - A working thread is titled after its current work: `#<issue> <short name>`, such as
   `#42 Add retry to sync client`. A reused thread is renamed for its new work; where it cannot be
   renamed, start a new thread.
