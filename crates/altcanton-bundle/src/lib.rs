@@ -380,6 +380,38 @@ pub fn check_packages(src: &Path, cargo_home: &Path, members: &BTreeSet<String>)
     Ok(())
 }
 
+/// Refuses a bundle in which a crate of the publisher's does not forbid `unsafe` at its root (B7
+/// of the contract boilerplate design): its library's root file must carry
+/// `#![forbid(unsafe_code)]` among the inner attributes and comments that open it, so the
+/// source a vetting names is source an operator can review without hunting for `unsafe`.
+/// `just lint` and `just build-contracts` check the same through `check-guests`.
+pub fn check_no_unsafe(src: &Path, cargo_home: &Path) -> Result<()> {
+    let mut c = clean("cargo", src, cargo_home);
+    c.args(["metadata", "--offline", "--no-deps", "--format-version", "1"]);
+    let meta: serde_json::Value = serde_json::from_slice(&run(c, "cargo metadata")?)?;
+    for p in meta["packages"].as_array().ok_or_else(|| anyhow!("cargo metadata lists no packages"))? {
+        let name = p["name"].as_str().unwrap_or_default();
+        if PLATFORM_CRATES.iter().any(|(n, _)| *n == name) { continue; }
+        for t in p["targets"].as_array().into_iter().flatten() {
+            let kinds: Vec<&str> = t["kind"].as_array().into_iter().flatten().filter_map(|k| k.as_str()).collect();
+            if !kinds.iter().any(|k| matches!(*k, "lib" | "cdylib" | "rlib")) { continue; }
+            let root = Path::new(t["src_path"].as_str().unwrap_or_default());
+            let text = std::fs::read_to_string(root).with_context(|| format!("reading {}", root.display()))?;
+            ensure!(forbids_unsafe(&text),
+                "the bundle's {name} does not open its crate root with #![forbid(unsafe_code)]");
+        }
+    }
+    Ok(())
+}
+
+/// Whether a crate root's opening lines, its inner attributes, comments and blank lines, include
+/// `#![forbid(unsafe_code)]`. A block comment ends the opening, so one cannot hide the line.
+fn forbids_unsafe(text: &str) -> bool {
+    text.lines().map(str::trim)
+        .take_while(|l| l.is_empty() || l.starts_with("//") || l.starts_with("#!["))
+        .any(|l| l == "#![forbid(unsafe_code)]")
+}
+
 /// The registry every vendored package must come from.
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
@@ -465,6 +497,7 @@ pub fn build_files(bundle: &Files, scratch: &Path) -> Result<Vec<u8>> {
     let shipped: Files = bundle.iter().filter(|(rel, _)| rel.starts_with("vendor/")).map(|(r, b)| (r.clone(), b.clone())).collect();
     ensure!(fetched == shipped, "the bundle's vendored sources are not what its Cargo.lock pins");
     check_packages(&src, &cargo_home, &members)?;
+    check_no_unsafe(&src, &cargo_home)?;
     let target = scratch.join("target");
     let rustc = |arg: &str| -> Result<String> {
         let mut c = clean("rustc", &src, &cargo_home);
@@ -725,6 +758,18 @@ mod tests {
         #[cfg(target_os = "linux")]
         refused(format!("{pkg}\n[dependencies]\nx = {{ path = \"/proc/self/cwd/g/x\" }}\n"), true, "no workspace member");
         refused(format!("{pkg}\n[dependencies]\nx = {{ path = \"x\" }}\n"), true, "build script or a proc macro");
+    }
+
+    /// B7: only the opening lines count, and only the exact attribute.
+    #[test]
+    fn a_crate_root_forbids_unsafe_only_in_its_opening_lines() {
+        assert!(forbids_unsafe("#![forbid(unsafe_code)]\n#![no_std]\n"));
+        assert!(forbids_unsafe("//! Docs.\n//!\n\n#![no_std]\n  #![forbid(unsafe_code)]\nuse x;\n"));
+        assert!(!forbids_unsafe("#![no_std]\n"));
+        assert!(!forbids_unsafe("use x;\n#![forbid(unsafe_code)]\n"));
+        assert!(!forbids_unsafe("/*\n#![forbid(unsafe_code)]\n*/\n"));
+        assert!(!forbids_unsafe("#![deny(unsafe_code)]\n"));
+        assert!(!forbids_unsafe("// #![forbid(unsafe_code)]\n"));
     }
 
     /// A vetting from a bundle rebuilds it and checks its `module()`: the counter's bundle vets as

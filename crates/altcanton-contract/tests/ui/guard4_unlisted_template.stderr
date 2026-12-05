@@ -1,32 +1,32 @@
 error[E0277]: the trait bound `Ping: ListedIn<AltcantonGuest>` is not satisfied
-  --> tests/ui/guard4_unlisted_template.rs:52:1
+  --> tests/ui/guard4_unlisted_template.rs:49:1
    |
-52 | / altcanton_contract::guest! {
-53 | |     templates: [Counter],
-54 | |     choices:   [Tick],
-55 | | }
+49 | / altcanton_contract::guest! {
+50 | |     templates: [Counter],
+51 | |     choices:   [Tick],
+52 | | }
    | |_^ unsatisfied trait bound
    |
 help: the trait `ListedIn<AltcantonGuest>` is not implemented for `Ping`
-  --> tests/ui/guard4_unlisted_template.rs:27:1
+  --> tests/ui/guard4_unlisted_template.rs:24:1
    |
-27 | pub struct Ping {
+24 | pub struct Ping {
    | ^^^^^^^^^^^^^^^
 help: the trait `ListedIn<AltcantonGuest>` is implemented for `Counter`
-  --> tests/ui/guard4_unlisted_template.rs:52:1
+  --> tests/ui/guard4_unlisted_template.rs:49:1
    |
-52 | / altcanton_contract::guest! {
-53 | |     templates: [Counter],
-54 | |     choices:   [Tick],
-55 | | }
+49 | / altcanton_contract::guest! {
+50 | |     templates: [Counter],
+51 | |     choices:   [Tick],
+52 | | }
    | |_^
 note: required by a bound in `listed`
-  --> tests/ui/guard4_unlisted_template.rs:52:1
+  --> tests/ui/guard4_unlisted_template.rs:49:1
    |
-52 | / altcanton_contract::guest! {
-53 | |     templates: [Counter],
-54 | |     choices:   [Tick],
-55 | | }
+49 | / altcanton_contract::guest! {
+50 | |     templates: [Counter],
+51 | |     choices:   [Tick],
+52 | | }
    | |_^ required by this bound in `listed`
    |
   ::: src/guest.rs

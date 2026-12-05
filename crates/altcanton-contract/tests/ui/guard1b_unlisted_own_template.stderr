@@ -1,10 +1,10 @@
 error[E0080]: evaluation panicked: guest!: Poke's template is not listed in templates:, so this package would answer for its choices and not for the template itself
-  --> tests/ui/guard1b_unlisted_own_template.rs:66:1
+  --> tests/ui/guard1b_unlisted_own_template.rs:63:1
    |
-66 | / altcanton_contract::guest! {
-67 | |     templates: [Listing],
-68 | |     choices:   [Poke],
-69 | | }
+63 | / altcanton_contract::guest! {
+64 | |     templates: [Listing],
+65 | |     choices:   [Poke],
+66 | | }
    | |_^ evaluation of `_` failed here
    |
    = note: this error originates in the macro `$crate::panic::panic_2021` which comes from the expansion of the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -1,10 +1,10 @@
 error[E0080]: evaluation panicked: guest!: Steal's template is not listed in templates:, so this package would answer for its choices and not for the template itself
-  --> tests/ui/guard1b_hand_written_marker.rs:67:1
+  --> tests/ui/guard1b_hand_written_marker.rs:64:1
    |
-67 | / altcanton_contract::guest! {
-68 | |     templates: [Listing],
-69 | |     choices:   [Steal],
-70 | | }
+64 | / altcanton_contract::guest! {
+65 | |     templates: [Listing],
+66 | |     choices:   [Steal],
+67 | | }
    | |_^ evaluation of `_` failed here
    |
    = note: this error originates in the macro `$crate::panic::panic_2021` which comes from the expansion of the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)

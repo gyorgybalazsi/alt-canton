@@ -1,10 +1,10 @@
 error[E0080]: evaluation panicked: guest!: Imported belongs to a different package than this crate's module!() declares
-  --> tests/ui/guard1_foreign_module.rs:39:1
+  --> tests/ui/guard1_foreign_module.rs:36:1
    |
-39 | / altcanton_contract::guest! {
-40 | |     templates: [Counter, Imported],
-41 | |     choices:   [],
-42 | | }
+36 | / altcanton_contract::guest! {
+37 | |     templates: [Counter, Imported],
+38 | |     choices:   [],
+39 | | }
    | |_^ evaluation of `_` failed here
    |
    = note: this error originates in the macro `$crate::panic::panic_2021` which comes from the expansion of the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)

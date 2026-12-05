@@ -1,8 +1,7 @@
 //! The guest-side payload value, and the traits that say which Rust types a payload may hold.
 //!
-//! `altcanton-contract` cannot name `crate::bindings`, because that module belongs
-//! to the guest crate. So it owns these types and `guest!` converts at the
-//! boundary, the same reason `CodeRef` is built inside that expansion.
+//! This crate owns these types, and `guest!` converts them to the WIT bindings' at the
+//! boundary, so an author never meets a generated type.
 //!
 //! [`Value`] is the twin of `altcanton_model::value::Value`, kind for kind. This crate must
 //! never depend on `altcanton-model`, or every guest would compile `sha2` into wasm, so the

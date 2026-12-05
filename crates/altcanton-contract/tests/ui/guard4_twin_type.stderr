@@ -1,32 +1,32 @@
 error[E0277]: the trait bound `twin::Counter: ListedIn<AltcantonGuest>` is not satisfied
-  --> tests/ui/guard4_twin_type.rs:63:1
+  --> tests/ui/guard4_twin_type.rs:60:1
    |
-63 | / altcanton_contract::guest! {
-64 | |     templates: [Counter],
-65 | |     choices:   [Bump],
-66 | | }
+60 | / altcanton_contract::guest! {
+61 | |     templates: [Counter],
+62 | |     choices:   [Bump],
+63 | | }
    | |_^ unsatisfied trait bound
    |
 help: the trait `ListedIn<AltcantonGuest>` is not implemented for `twin::Counter`
-  --> tests/ui/guard4_twin_type.rs:37:5
+  --> tests/ui/guard4_twin_type.rs:34:5
    |
-37 |     pub struct Counter {
+34 |     pub struct Counter {
    |     ^^^^^^^^^^^^^^^^^^
 help: the trait `ListedIn<AltcantonGuest>` is implemented for `Counter`
-  --> tests/ui/guard4_twin_type.rs:63:1
+  --> tests/ui/guard4_twin_type.rs:60:1
    |
-63 | / altcanton_contract::guest! {
-64 | |     templates: [Counter],
-65 | |     choices:   [Bump],
-66 | | }
+60 | / altcanton_contract::guest! {
+61 | |     templates: [Counter],
+62 | |     choices:   [Bump],
+63 | | }
    | |_^
 note: required by a bound in `listed`
-  --> tests/ui/guard4_twin_type.rs:63:1
+  --> tests/ui/guard4_twin_type.rs:60:1
    |
-63 | / altcanton_contract::guest! {
-64 | |     templates: [Counter],
-65 | |     choices:   [Bump],
-66 | | }
+60 | / altcanton_contract::guest! {
+61 | |     templates: [Counter],
+62 | |     choices:   [Bump],
+63 | | }
    | |_^ required by this bound in `listed`
    |
   ::: src/guest.rs

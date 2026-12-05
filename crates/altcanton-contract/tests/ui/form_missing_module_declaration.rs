@@ -13,9 +13,6 @@
 //!
 //! Found by review round 11 of PR #35.
 
-#[path = "support/bindings.rs"]
-mod bindings;
-
 use altcanton_contract::{Party, Template};
 
 #[derive(altcanton_contract::Payload)]

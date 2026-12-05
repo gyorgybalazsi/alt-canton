@@ -116,6 +116,22 @@ def check-guests [] {
     if not ($dupes | is-empty) {
         die $"fixture names used twice: ($dupes | str join ', ')"
     }
+    # B7 of the contract boilerplate design: a guest's own source carries no `unsafe`. A macro
+    # cannot add a crate attribute, so each guest's crate root must say it, among the inner
+    # attributes and comments that open the file. `altcanton-bundle verify` checks the same.
+    let unguarded = (
+        guest-packages
+        | where {|p|
+            let root = ($p.targets | where {|t| ($t.kind | any {|k| $k in [lib cdylib rlib] }) } | first | get src_path)
+            not (open --raw $root | lines
+                | take while {|l| let t = ($l | str trim); $t == "" or ($t | str starts-with "//") or ($t | str starts-with "#![") }
+                | any {|l| ($l | str trim) == "#![forbid(unsafe_code)]" })
+        }
+        | get name
+    )
+    if not ($unguarded | is-empty) {
+        die $"no #![forbid\(unsafe_code\)] at the crate root of: ($unguarded | str join ', ')"
+    }
 }
 
 def die [message: string] {
