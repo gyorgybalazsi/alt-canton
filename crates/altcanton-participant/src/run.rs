@@ -211,6 +211,31 @@ where
     E: Into<BoxError>,
     O: Orderer + Clone + Send + Sync + 'static,
 {
+    apply_stream_feeding(streams, store, id, routes, components, outcomes, queue_wait, topologies, None).await
+}
+
+/// [`apply_stream`], feeding issue #245's automatic assignment: once every
+/// domain's topology is rebuilt, [`Feed::Started`](crate::auto_assign::Feed),
+/// and after every unassignment it applies, the contract in transit. A send
+/// on an unbounded channel, so the loop never waits on the assigner.
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_stream_feeding<S, M, E, O>(
+    streams: Vec<(DomainId, S)>,
+    store: ParticipantStore,
+    id: String,
+    routes: BTreeMap<DomainId, Route<O>>,
+    components: Vec<(String, std::path::PathBuf)>,
+    outcomes: tokio::sync::broadcast::Sender<ReportedOutcome>,
+    queue_wait: std::time::Duration,
+    topologies: Topologies,
+    assigner: Option<tokio::sync::mpsc::UnboundedSender<crate::auto_assign::Feed>>,
+) -> Result<(), BoxError>
+where
+    S: Stream<Item = Result<M, E>> + Unpin,
+    M: Into<Delivery>,
+    E: Into<BoxError>,
+    O: Orderer + Clone + Send + Sync + 'static,
+{
     if streams.is_empty() {
         return Err("the apply loop was given no stream to read".into());
     }
@@ -281,6 +306,11 @@ where
                 if let Ok(applied) = u64::try_from(applied) {
                     topologies.mark_seen(domain, applied);
                 }
+            }
+            // Issue #245: the topologies are folded, so the assigner can judge
+            // whom this node may submit for.
+            if let Some(a) = &assigner {
+                let _ = a.send(crate::auto_assign::Feed::Started);
             }
             // The ACS commitments design, S2: each domain's digests, checked
             // against its active contracts, and the sends owed before a restart.
@@ -514,6 +544,23 @@ where
                                             kind = if env.view.is_unassign() { "unassign" } else { "assign" },
                                             source = %env.view.source, target = %env.view.target,
                                             "applied a reassignment");
+                                        // Issue #245: the assigner's fire-time re-read
+                                        // decides whether the contract is still in transit.
+                                        if let (Some(a), ApplyOutcome::Applied, true) =
+                                            (&assigner, &outcome, env.view.is_unassign())
+                                        {
+                                            let c = &env.view.contract;
+                                            let _ = a.send(crate::auto_assign::Feed::Unassigned {
+                                                key: crate::auto_assign::Key {
+                                                    contract_id: c.contract_id.clone(),
+                                                    counter: env.view.counter,
+                                                    target: env.view.target.clone(),
+                                                },
+                                                stakeholders: c.signatories.iter().chain(&c.observers)
+                                                    .cloned().collect(),
+                                                record_time: Some(msg.record_time),
+                                            });
+                                        }
                                         // Called whatever the outcome, so a mark is cleared.
                                         let folded = if matches!(outcome, ApplyOutcome::Applied) {
                                             std::slice::from_ref(&change) } else { &[] };
