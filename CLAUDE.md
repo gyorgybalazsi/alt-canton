@@ -40,7 +40,8 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   summary, the acceptance criteria and a link to the design. No implementation starts until
   György has merged the design.
 - Grooming is allowed between shifts and while one runs: refine, split and prioritize issues, and
-  add acceptance criteria.
+  add acceptance criteria. Claude may suggest a priority, but György sets it. A scope proposal
+  follows his priorities, together with the dependencies.
 
 **Shifts**
 - Two shifts a day, in Budapest time: the night shift from 4 pm to 9 am and the day shift from
@@ -54,6 +55,9 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   shift-specific ones when the shift ends.
 - A session that hits a permission prompt nobody approved does not wait on it. Mark the issue
   blocked, note why, and move on.
+- A proposal also says whether György must keep his computer running (awake, with the Claude
+  desktop app open) during the shift. A night shift needs it by default, so say explicitly when one
+  does not, and when a day shift does.
 - A night shift gets only well-specified issues with clear acceptance criteria, which need no
   question to György. Exploratory or judgment-heavy work goes to a day shift, and an issue
   labelled `design decision` counts as judgment-heavy.
