@@ -25,3 +25,12 @@ thiserror = { workspace = true }
 proptest = { workspace = true }
 serde_json = { workspace = true }
 altcanton-testkit = { path = "../altcanton-testkit" }
+criterion = "0.8.2"
+
+[[bench]]
+name = "pipeline"
+harness = false
+
+[[bench]]
+name = "alloc_profile"
+harness = false
