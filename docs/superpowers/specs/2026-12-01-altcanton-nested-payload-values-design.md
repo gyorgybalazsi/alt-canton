@@ -9,8 +9,11 @@ own `Value` type (V1). Daml-LF appears in this document only as the reference th
 from, so that a Canton value maps onto an alt-canton value one to one, and so that
 canton-event-graph-syncer and alt-canton can store the same shapes (V7).
 
-**Status:** design only, 2026-12-01, read at `fd1df82` (main). Nothing here is built until György
-approves it. György decided on 2026-12-01 that payloads must nest. This document decides how.
+**Status:** built. György approved it on 2026-12-02 (#218), and all seven stages merged: N1 and N2
+in #233, N3 in #234, N4 and N5 in #259, N6 in #271, and N7, the docs and the order book example in
+`market`, in the PR that wrote this line. The design was read at `fd1df82` (main), and the code has
+moved on since, so read it as the record of a decision. György decided on 2026-12-01 that payloads
+must nest. This document decides how.
 
 **Sources.**
 
