@@ -51,9 +51,17 @@ fn unsigned(counter: u64) -> ReassignmentEnvelope {
     }
 }
 
+/// `t` with each of `hosts` vetting `contract()`'s package as `iou`, which issue #256's
+/// check on the target reads.
+fn vet_iou(t: Topology, hosts: &[&str]) -> Topology {
+    hosts.iter().fold(t, |t, h| t.with_vetting(h, "iou", altcanton_model::PackageId([7; 32]),
+        altcanton_model::SourceId([1; 32])))
+}
+
 /// bob-node's view of domains `a` and `b`: alice on alice-node, bob on bob-node, on both.
 fn maps() -> BTreeMap<DomainId, Topology> {
-    let t = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=alice-node,bob=bob-node").unwrap()));
+    let t = vet_iou(altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(
+        Topology::parse("alice=alice-node,bob=bob-node").unwrap())), &["alice-node", "bob-node"]);
     BTreeMap::from([(dom("a"), t.clone()), (dom("b"), t)])
 }
 
@@ -64,7 +72,7 @@ fn judge(env: &ReassignmentEnvelope, state: &ReassignmentState)
 {
     let mut s = ApplyState::new();
     let hosted = BTreeSet::from([p("bob")]);
-    let answer = s.on_reassignment("bob-node", &dom("b"), 0, "alice-node", &maps(), env, &hosted,
+    let answer = s.on_reassignment("bob-node", &dom("b"), 0, "alice-node", Some(u64::MAX), &maps(), env, &hosted,
         state, None);
     (s, answer)
 }
@@ -105,7 +113,7 @@ fn an_undeclared_reassignment_is_rejected_under_its_own_code() {
     let env = assign(1);
     let mut s = ApplyState::new();
     let hosted = BTreeSet::from([p("bob")]);
-    s.on_reassignment("bob-node", &dom("b"), 0, "alice-node", &maps(), &env, &hosted,
+    s.on_reassignment("bob-node", &dom("b"), 0, "alice-node", Some(u64::MAX), &maps(), &env, &hosted,
         &ReassignmentState::unknown(), Some(&[]));
     let pending = s.pending(&dom("b"), &root_hash_of(&env)).expect("a pending entry");
     assert_eq!(pending.reassignment, None);
@@ -114,7 +122,7 @@ fn an_undeclared_reassignment_is_rejected_under_its_own_code() {
     // Declared, it is judged as before.
     let mut s = ApplyState::new();
     let declared = [altcanton_validation::reassignment_nullifier(&env.view)];
-    s.on_reassignment("bob-node", &dom("b"), 0, "alice-node", &maps(), &env, &hosted,
+    s.on_reassignment("bob-node", &dom("b"), 0, "alice-node", Some(u64::MAX), &maps(), &env, &hosted,
         &ReassignmentState::unknown(), Some(&declared));
     assert_eq!(s.pending(&dom("b"), &root_hash_of(&env)).unwrap().reassignment, Some((env.clone(), 0)));
 }
@@ -154,7 +162,7 @@ fn a_reassignment_verdict_crediting_a_non_confirming_host_is_evidence() {
     two.insert(dom("a"), altcanton_validation::testing::keyed(
         Topology::parse("alice=mallory-node,bob=bob-node").unwrap()));
     let mut s2 = ApplyState::new();
-    s2.on_reassignment("bob-node", &dom("b"), 0, "alice-node", &two, &env, &BTreeSet::from([p("bob")]),
+    s2.on_reassignment("bob-node", &dom("b"), 0, "alice-node", Some(u64::MAX), &two, &env, &BTreeSet::from([p("bob")]),
         &ReassignmentState::unknown(), None);
     assert_eq!(s2.pending(&dom("b"), &root_hash_of(&env)).unwrap().rules[&p("alice")].confirmers,
         BTreeSet::from(["alice-node".to_string()]), "read from b, the delivering domain");
@@ -187,8 +195,8 @@ fn a_host_on_one_side_abstains_for_that_party_even_when_reassigning_for_another(
     let maps = BTreeMap::from([
         (dom("a"), keyed(Topology::from_hostings([hosting("alice", &[("alice-node", S), ("p3", C)]),
             hosting("bob", &[("p3", S)])]))),
-        (dom("b"), keyed(Topology::from_hostings([hosting("alice", &[("alice-node", S)]),
-            hosting("bob", &[("p3", S)])]))),
+        (dom("b"), vet_iou(keyed(Topology::from_hostings([hosting("alice", &[("alice-node", S)]),
+            hosting("bob", &[("p3", S)])])), &["alice-node", "p3"])),
     ]);
     let mut env = unsigned(1);
     env.view.kind = ReassignmentKind::Unassign { target_topology_seq: 0 };
@@ -198,7 +206,7 @@ fn a_host_on_one_side_abstains_for_that_party_even_when_reassigning_for_another(
     let state = ReassignmentState { status: ContractStatus::Active, domain: Some(dom("a")), counter: 0,
         stored: Some(contract()), unassignment_id: None };
     let mut s = ApplyState::new();
-    let answer = s.on_reassignment("p3", &dom("a"), 0, "alice-node", &maps, &env,
+    let answer = s.on_reassignment("p3", &dom("a"), 0, "alice-node", Some(u64::MAX), &maps, &env,
         &BTreeSet::from([p("alice"), p("bob")]), &state, None).expect("p3 confirms for alice");
     let alice: Vec<_> = answer.views.iter().filter(|v| v.parties.contains(&p("alice"))).collect();
     assert_eq!(alice.len(), 1, "{:?}", answer.views);
