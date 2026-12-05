@@ -560,16 +560,26 @@ where
             (&self.topologies.snapshot(&source), LATEST),
             (&self.topologies.snapshot(&target), target_topology_seq))
             .map_err(|detail| Status::failed_precondition(format!("contract {}: {detail}", cid.0)))?;
+        // Issue #280: and the source's, at this node's applied head there, as Canton's
+        // `UnassignmentRequest` checks both sides. Every recipient of the unassignment
+        // checks the source at its own sequence.
+        let source_seq = pstore.applied_seq(&source).await.map_err(internal)?.max(0) as u64;
+        let source_topology = self.topologies.snapshot(&source);
+        for seq in [source_seq, LATEST] {
+            altcanton_validation::reassignment::check_vetting(&contract, &informees, &source,
+                &source_topology, seq)
+                .map_err(|r| Status::failed_precondition(format!("contract {}: {}", cid.0, r.detail)))?;
+        }
         // Issue #256: the target's hosts of every stakeholder run the contract's code,
         // read at the same sequence the confirmers will read, as Canton's
         // `UnassignmentRequest` checks before it submits.
-        altcanton_validation::reassignment::check_target_vetting(&contract, &informees, &target,
+        altcanton_validation::reassignment::check_vetting(&contract, &informees, &target,
             &self.topologies.snapshot(&target), target_topology_seq)
             .map_err(|r| Status::failed_precondition(format!("contract {}: {}", cid.0, r.detail)))?;
         // Issue #286: and at the newest map, which the assignment's own check reads. A removal
         // folded at the applied head takes effect after it, so the check above passes it, and
         // without this one the unassignment would apply and its assignment be refused.
-        altcanton_validation::reassignment::check_target_vetting(&contract, &informees, &target,
+        altcanton_validation::reassignment::check_vetting(&contract, &informees, &target,
             &self.topologies.snapshot(&target), LATEST)
             .map_err(|r| Status::failed_precondition(format!("contract {}: {}", cid.0, r.detail)))?;
         let counter = state.counter + 1;
@@ -699,7 +709,7 @@ where
         // as every assignment's confirmers check (Canton's
         // `AssignmentValidation.checkTargetPackagesVetted`). A vetting removed since the
         // unassignment is refused here, before ordering, and the contract stays in transit.
-        altcanton_validation::reassignment::check_target_vetting(&assign.view.contract,
+        altcanton_validation::reassignment::check_vetting(&assign.view.contract,
             &assign.view.informees, &target, &self.topologies.snapshot(&target), LATEST)
             .map_err(|r| HalfError::Refused(Status::failed_precondition(format!(
                 "contract {}: {}; the assignment was not ordered, and the contract stays in transit",
@@ -1123,11 +1133,19 @@ where
         // (found by independent review). An input's stakeholders need not be informees.
         for (d, topology) in &maps {
             if unusable.contains_key(d) { continue; }
+            // Issue #280: and one an input would have to leave a source that no longer
+            // vets its package for every stakeholder's host.
             let refused = inputs.iter().filter(|i| i.domain != *d).find_map(|i| {
                 let c = index.get(&i.contract_id).expect("contract_index reads every input input_domains does");
                 let (stakeholders, _) = altcanton_validation::reassignment::stakeholder_informees(c);
-                altcanton_validation::reassignment::check_target_vetting(c, &stakeholders, d, topology, LATEST)
+                altcanton_validation::reassignment::check_vetting(c, &stakeholders, d, topology, LATEST)
                     .err().map(|r| format!("input {} cannot move there: {}", i.contract_id.0, r.detail))
+                    .or_else(|| maps.get(&i.domain).and_then(|source| {
+                        altcanton_validation::reassignment::check_vetting(c, &stakeholders, &i.domain,
+                            source, LATEST).err()
+                            .map(|r| format!("input {} cannot leave domain {}: {}", i.contract_id.0,
+                                i.domain, r.detail))
+                    }))
             });
             if let Some(why) = refused {
                 unusable.insert(d.clone(), why);

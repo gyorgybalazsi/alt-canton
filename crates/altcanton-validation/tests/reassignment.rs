@@ -144,7 +144,7 @@ fn a_participant_hosting_a_stakeholder_on_one_side_only_abstains() {
 /// A node that reads only the source cannot be reassigning.
 #[test]
 fn a_participant_reading_one_domain_abstains() {
-    let m = BTreeMap::from([(dom("a"), Topology::parse("alice=p1,bob=p1").unwrap())]);
+    let m = BTreeMap::from([(dom("a"), vetted(Topology::parse("alice=p1,bob=p1").unwrap()))]);
     assert_eq!(check(&unassign(1), "p1", "a", &m, &held(ContractStatus::Active, "a", 0)),
         Some(ReasonCode::NotReassigning));
 }
@@ -598,4 +598,56 @@ fn a_participant_behind_the_targets_named_sequence_abstains() {
     assert_eq!(judged(Some(3)), Some(ReasonCode::UnvettedPackage));
     assert_eq!(judged(Some(2)), Some(ReasonCode::NotReassigning));
     assert_eq!(judged(None), Some(ReasonCode::NotReassigning), "read nothing on the target");
+}
+
+// ---------------------------------------------------------------------------
+// Issue #280: the source's vettings.
+// ---------------------------------------------------------------------------
+
+/// alice on p1 on both domains; bob, the observer, on p1 on both and on p3 on the source
+/// alone. The target vets everything, and the source as `vet` says.
+fn bob_also_on_p3(vet: bool) -> BTreeMap<DomainId, Topology> {
+    let a = Topology::from_hostings([Mapping::single_host(p("alice"), "p1"),
+        hosting("bob", 1, &[("p1", C), ("p3", O)])]);
+    BTreeMap::from([(dom("a"), if vet { vetted(a) } else { a }),
+        (dom("b"), vetted(Topology::parse("alice=p1,bob=p1").unwrap()))])
+}
+
+/// **Every recipient of an unassignment rejects it when a stakeholder's host on the source
+/// has not vetted the contract's package**, Canton's
+/// `UnassignmentValidation.checkSourcePackagesVetted`, before the voting split: p1,
+/// reassigning, and p3, which hosts bob on the source alone and would otherwise abstain.
+/// A rejection, not an abstain. The control, the source vetting it, approves at p1 and
+/// abstains at p3.
+#[test]
+fn every_recipient_rejects_an_unassignment_whose_source_no_longer_vets_the_package() {
+    let state = held(ContractStatus::Active, "a", 0);
+    assert_eq!(check(&unassign(1), "p1", "a", &bob_also_on_p3(false), &state), Some(ReasonCode::UnvettedPackage));
+    assert_eq!(check(&unassign(1), "p3", "a", &bob_also_on_p3(false), &state), Some(ReasonCode::UnvettedPackage),
+        "a recipient that is not reassigning");
+    assert_eq!(check(&unassign(1), "p1", "a", &bob_also_on_p3(true), &state), None);
+    assert_eq!(check(&unassign(1), "p3", "a", &bob_also_on_p3(true), &state), Some(ReasonCode::NotReassigning));
+}
+
+/// **The source is read at the unassignment's own sequence** (`judge`'s 9). A vetting
+/// folded at 8 takes effect from 9 and counts; one folded at 9 takes effect from 10 and
+/// does not. An assignment does not read the source's vettings at all.
+#[test]
+fn the_source_is_read_at_the_unassignments_own_sequence() {
+    use altcanton_model::topology::{Op, TopologyTransaction};
+    let state = held(ContractStatus::Active, "a", 0);
+    let folded_at = |seq: u64| {
+        let mut a = Topology::parse("alice=p1,bob=p1,carol=p2").unwrap();
+        a.fold(seq, TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::VettedPackage {
+            participant: "p1".into(), module: "iou".into(), package: IOU,
+            source: altcanton_model::SourceId([1; 32]) } }).unwrap();
+        let mut m = both();
+        m.insert(dom("a"), a);
+        m
+    };
+    assert_eq!(check(&unassign(1), "p1", "a", &folded_at(8), &state), None);
+    assert_eq!(check(&unassign(1), "p1", "a", &folded_at(9), &state), Some(ReasonCode::UnvettedPackage));
+    let mut m = both();
+    m.insert(dom("a"), Topology::parse("alice=p1,bob=p1,carol=p2").unwrap());
+    assert_eq!(check(&assign(1, 5), "p1", "b", &m, &in_transit(5)), None);
 }
