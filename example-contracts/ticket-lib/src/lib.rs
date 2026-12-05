@@ -1,0 +1,178 @@
+//! The `ticket` package's templates, in a plain library crate: the ticket purchase model of
+//! [canton-event-graph-demo](https://github.com/gyorgybalazsi/canton-event-graph-demo), whose Daml
+//! source is `daml/daml/Main.daml`.
+//!
+//! A bank issues cash to a buyer, an organizer offers the buyer a ticket, and the buyer accepts
+//! the offer by paying with the cash. Accepting pays the organizer and creates the ticket
+//! agreement in one transaction, so the event graph shows the whole purchase as one tree:
+//!
+//! ```text
+//! Accept (on TicketOffer, by the buyer)
+//! ├── fetch Cash
+//! ├── Transfer (on Cash, by the buyer)
+//! │   └── create Cash, owned by the organizer
+//! └── create TicketAgreement
+//! ```
+//!
+//! **The templates live here so a submitter can name them**, as `disclosure-lib`'s do:
+//! `demo_tickets.rs` builds its commands from these types, and the `ticket` component crate
+//! compiles them.
+//!
+//! **Three translations from the Daml.** Daml's `Decimal` is `Numeric 10`, so an amount is a
+//! [`Numeric<10>`](Numeric). And Daml's `Transfer` is nonconsuming and ends in `archive self`.
+//! A body here cannot name the contract it runs on, so `Transfer` is a consuming choice instead.
+//! The ledger effect is the same, the old cash archived and a copy created for the new owner, and
+//! the graph differs by one node: the Daml version records the archival as a nested `Archive`
+//! exercise, and this one as `Transfer`'s own consumption. And `Transfer` answers the new cash's id
+//! where Daml's answers `()`, which costs nothing and lets a caller name the payment.
+#![forbid(unsafe_code)]
+
+#![cfg_attr(not(test), no_std)]
+
+use altcanton_contract::prelude::*;
+pub use altcanton_contract::Numeric;
+
+altcanton_contract::module!("ticket");
+
+/// Daml's `Decimal`: a fixed-point number with ten digits after the point.
+pub type Decimal = Numeric<10>;
+
+/// Cash a bank issued. The issuer signs it and the owner observes it, as in the Daml.
+#[template(signatory(issuer), observer(owner))]
+#[derive(Debug, PartialEq)]
+pub struct Cash {
+    pub issuer: Party,
+    pub owner: Party,
+    pub amount: Decimal,
+}
+
+/// Passes the cash to `new_owner`: the old contract is archived and a copy owned by `new_owner`
+/// created. The body runs with the issuer's authority, the signatory, and the owner's, the
+/// controller, so the issuer's signature carries over to the copy.
+#[derive(Payload)]
+pub struct Transfer {
+    pub new_owner: Party,
+}
+#[choice(controller(owner))]
+impl Choice for Transfer {
+    fn exercise(self, l: &dyn Ledger, c: Cash) -> Update<ContractId<Cash>> {
+        l.create(&Cash { owner: self.new_owner, ..c })
+    }
+}
+
+/// An organizer's offer of a ticket to one buyer, at a price. The organizer signs it and the
+/// buyer observes it, so the buyer can accept it.
+#[template(signatory(organizer), observer(buyer))]
+pub struct TicketOffer {
+    pub organizer: Party,
+    pub buyer: Party,
+    pub price: Decimal,
+}
+
+/// The buyer accepts the offer, paying with `cash_id`: the cash must hold exactly the price, it
+/// passes to the organizer, and a ticket agreement both of them sign is created.
+///
+/// The body runs with the organizer's authority, the offer's signatory, and the buyer's, its
+/// controller. The fetch passes because the buyer observes the cash, `Transfer` because the buyer
+/// owns it, and the agreement's create because both of its signatories are among them.
+#[derive(Payload)]
+pub struct Accept {
+    pub cash_id: ContractId<Cash>,
+}
+#[choice(controller(buyer))]
+impl Choice for Accept {
+    fn exercise(self, l: &dyn Ledger, o: TicketOffer) -> Update<ContractId<TicketAgreement>> {
+        let cash = l.fetch(&self.cash_id)?;
+        ensure!(cash.amount == o.price, "the cash holds {}, but the ticket costs {}", cash.amount, o.price);
+        l.exercise(&self.cash_id, Transfer { new_owner: o.organizer.clone() })?;
+        l.create(&TicketAgreement { organizer: o.organizer, owner: o.buyer })
+    }
+}
+
+/// A ticket: the organizer and the ticket's owner both sign it.
+#[template(signatory(organizer, owner))]
+#[derive(Debug, PartialEq)]
+pub struct TicketAgreement {
+    pub organizer: Party,
+    pub owner: Party,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use altcanton_contract::testing::MockLedger;
+    use altcanton_contract::Int;
+
+    fn p(s: &str) -> Party { s.into() }
+    fn dec(n: i64) -> Decimal { Decimal::from_int(Int::new(n)) }
+
+    /// The protocol identity this package answers for, written down as a fact. The explorer's
+    /// ticket query names `TicketAgreement` and `Accept`, so a rename breaks it.
+    #[test]
+    fn code_refs_are_the_ones_the_explorer_query_names() {
+        assert_eq!((Cash::MODULE, Cash::NAME), ("ticket", "Cash"));
+        assert_eq!((TicketOffer::MODULE, TicketOffer::NAME), ("ticket", "TicketOffer"));
+        assert_eq!((TicketAgreement::MODULE, TicketAgreement::NAME), ("ticket", "TicketAgreement"));
+        assert_eq!(<Transfer as Choice>::NAME, "Transfer");
+        assert_eq!(<Accept as Choice>::NAME, "Accept");
+    }
+
+    /// One purchase, the model's three transactions: the bank issues, the organizer offers, the
+    /// buyer accepts. The cash ends with the organizer, still signed by the bank, and the buyer
+    /// holds a ticket both signed.
+    #[test]
+    fn a_purchase_pays_the_organizer_and_creates_the_ticket() {
+        let l = MockLedger::new();
+        let (bank, wizard, alice) = (p("ScroogeBank"), p("TicketWizard"), p("Alice"));
+        let (by_bank, by_wizard, by_alice) = ([bank.clone()], [wizard.clone()], [alice.clone()]);
+        let cash = l.create_as(&by_bank,
+            &Cash { issuer: bank.clone(), owner: alice.clone(), amount: dec(10) }).unwrap();
+        let offer = l.create_as(&by_wizard,
+            &TicketOffer { organizer: wizard.clone(), buyer: alice.clone(), price: dec(10) }).unwrap();
+        let ticket = l.exercise_as(&by_alice, &offer, Accept { cash_id: cash.clone() }).unwrap();
+
+        assert!(!l.is_active(&offer), "Accept consumes the offer");
+        assert!(!l.is_active(&cash), "Transfer consumes the buyer's cash");
+        let paid = l.active::<Cash>();
+        assert_eq!(paid.len(), 1);
+        assert_eq!(paid[0].1, Cash { issuer: bank, owner: wizard.clone(), amount: dec(10) });
+        assert_eq!(l.get::<TicketAgreement>(&ticket).unwrap(),
+            TicketAgreement { organizer: wizard, owner: alice });
+    }
+
+    /// The assertion: cash of another amount is refused, and nothing moves.
+    #[test]
+    fn cash_of_another_amount_is_refused() {
+        let l = MockLedger::new();
+        let (bank, wizard, alice) = (p("ScroogeBank"), p("TicketWizard"), p("Alice"));
+        let (by_bank, by_wizard, by_alice) = ([bank.clone()], [wizard.clone()], [alice.clone()]);
+        let cash = l.create_as(&by_bank,
+            &Cash { issuer: bank, owner: alice.clone(), amount: dec(9) }).unwrap();
+        let offer = l.create_as(&by_wizard,
+            &TicketOffer { organizer: wizard, buyer: alice.clone(), price: dec(10) }).unwrap();
+        let err = l.exercise_as(&by_alice, &offer, Accept { cash_id: cash.clone() }).unwrap_err();
+        assert_eq!(err, "the cash holds 9.0000000000, but the ticket costs 10.0000000000");
+        assert!(l.is_active(&cash) && l.is_active(&offer));
+    }
+
+    /// Only the controllers act: the organizer cannot accept its own offer, and the buyer cannot
+    /// pay with cash someone else owns. That refusal comes first from the fetch, since alice is no
+    /// stakeholder of bob's cash; `Transfer`'s controller would refuse it next.
+    #[test]
+    fn only_the_buyer_accepts_and_only_with_its_own_cash() {
+        let l = MockLedger::new();
+        let (bank, wizard, alice, bob) = (p("ScroogeBank"), p("TicketWizard"), p("Alice"), p("Bob"));
+        let (by_bank, by_wizard, by_alice) = ([bank.clone()], [wizard.clone()], [alice.clone()]);
+        let offer = l.create_as(&by_wizard,
+            &TicketOffer { organizer: wizard.clone(), buyer: alice.clone(), price: dec(10) }).unwrap();
+        let alices = l.create_as(&by_bank,
+            &Cash { issuer: bank.clone(), owner: alice.clone(), amount: dec(10) }).unwrap();
+        assert!(l.exercise_as(&by_wizard, &offer, Accept { cash_id: alices }).is_err());
+
+        let bobs = l.create_as(&by_bank,
+            &Cash { issuer: bank, owner: bob, amount: dec(10) }).unwrap();
+        assert!(l.exercise_as(&by_alice, &offer, Accept { cash_id: bobs.clone() }).is_err(),
+            "alice neither observes nor owns bob's cash");
+        assert!(l.is_active(&bobs) && l.is_active(&offer));
+    }
+}

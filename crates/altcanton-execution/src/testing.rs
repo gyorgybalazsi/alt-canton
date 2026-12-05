@@ -24,8 +24,8 @@ pub fn fixture_source(module: &str) -> SourceId {
     SourceId::of_files(&[("stand-in fixture source".to_string(), module.as_bytes().to_vec())])
 }
 
-/// The modules of the six committed component fixtures.
-pub const FIXTURE_MODULES: [&str; 6] = ["counter", "disclosure", "iou", "market", "probes", "token"];
+/// The modules of the seven committed component fixtures.
+pub const FIXTURE_MODULES: [&str; 7] = ["counter", "disclosure", "iou", "market", "probes", "ticket", "token"];
 
 /// `topology` with every member it holds at its head vetting every committed fixture from
 /// genesis (code identity C5). A participant creates only under a build its topology says it

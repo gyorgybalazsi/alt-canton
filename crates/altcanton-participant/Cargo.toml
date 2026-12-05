@@ -50,6 +50,9 @@ altcanton-validation = { path = "../altcanton-validation", features = ["testing"
 # For constructing an ExErr::Trap in the submission service's status-mapping tests.
 anyhow = { workspace = true }
 disclosure-lib = { path = "../../example-contracts/disclosure-lib" }
+# The `ticket` package's templates, for `examples/demo_tickets.rs`, as `disclosure-lib` is for the
+# network demo.
+ticket-lib = { path = "../../example-contracts/ticket-lib" }
 altcanton-sync = { path = "../altcanton-sync", features = ["testing"] }
 altcanton-execution = { path = "../altcanton-execution", features = ["testing"] }
 async-trait = "0.1"
