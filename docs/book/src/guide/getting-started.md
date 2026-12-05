@@ -31,6 +31,7 @@ Every other task is a `just` recipe, run from any folder inside the repository. 
 | `just demo-network-up` | Two participants and a synchronizer, each participant with its own database (Layer 3) |
 | `just demo-multidomain-up` | One participant on two synchronizers, with reassignments |
 | `just demo-multihost-up` | One party on three participants, confirming at 2 of 3 |
+| `just demo-tickets-up` | Three ticket purchases, with the bank, the organizer and the buyer each on its own participant |
 | `just demo-stop` | Stop a demo and everything it started, SurrealDB and its data included |
 | `just build-contracts` | Rebuild the example contracts into WASM components |
 
@@ -67,7 +68,7 @@ Each transaction is a record, its actions hang below it as a tree, and each exer
 
 ## Example contracts
 
-Contracts are Rust crates compiled to WASM components. Seven are committed, already built, under `crates/altcanton-execution/tests/fixtures/`: the six `counter`, `iou`, `disclosure`, `token`, `market` and `probes` (adversarial guests for the tests), plus `counter_unchecked`, the counter built without overflow checks. Rebuild them after editing a contract with `just build-contracts`.
+Contracts are Rust crates compiled to WASM components. Eight are committed, already built, under `crates/altcanton-execution/tests/fixtures/`: the seven `counter`, `iou`, `disclosure`, `token`, `market`, `ticket` and `probes` (adversarial guests for the tests), plus `counter_unchecked`, the counter built without overflow checks. Rebuild them after editing a contract with `just build-contracts`.
 
 The build is reproducible: a rebuild of unchanged sources writes identical bytes, on Linux or a Mac, at any checkout path. The contracts, network, multi-domain and multi-host demos run this step themselves. If `git status` then shows modified `.wasm` files, your toolchain or `Cargo.lock` differs from the commit's; `git checkout -- crates/altcanton-execution/tests/fixtures/` restores them.
 

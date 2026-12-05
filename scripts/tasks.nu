@@ -26,7 +26,7 @@ const surreal_image = "surrealdb/surrealdb:v4"
 const surreal_name = "altcanton-surreal"
 const surreal_port = 8000
 const surreal_ns = "altcanton"
-const surreal_databases = [ledger alice bob p1 p2 p3]
+const surreal_databases = [ledger alice bob p1 p2 p3 bank organizer buyer]
 const surreal_password = "password"
 
 # SurrealDB Explorer draws a store's event graph in its Canton view. The demos open one window per
@@ -372,6 +372,21 @@ enabled = false
 "
 }
 
+# The explorer's ticket purchase query in alt-canton's shapes, saved in each demo window. The
+# explorer's own "Ticket purchase demo query" reads canton-event-graph-syncer's shapes, where a
+# created record names its template as `template.entity_name`; alt-canton's store names it
+# `template_name`, so that query finds every `Accept` but no buyer. The edges and every other field
+# it reads are the same. `demo_tickets.rs` runs this one on each store.
+def explorer-queries [] {
+    {name: "Ticket purchase demo query (alt-canton)", query: "SELECT
+    offset,
+    array::first(->consequence->created[WHERE template_name = 'TicketAgreement'].create_arguments.owner) AS buyer,
+    array::first(->target->created.create_arguments.price) AS price
+FROM exercised
+WHERE choice_name = 'Accept'
+ORDER BY offset;"}
+}
+
 # Opens SurrealDB Explorer's Canton view on one demo database, in the background, and installs
 # the explorer first if needed. Each database gets its own folder under `.demo/explorer`, because
 # the explorer reads `config.toml` from the folder it starts in. A window this task opened earlier
@@ -388,6 +403,14 @@ def "main explorer" [db: string = "alice"] {
     let dir = ($demo_dir | path join explorer $db)
     mkdir $dir
     explorer-config $db | save -f ($dir | path join config.toml)
+    # Added to, never rewritten, because the explorer saves the user's own queries to the same
+    # file. A window that had one before this query existed gets it added.
+    let queries = ($dir | path join queries.toml)
+    let saved = (if ($queries | path exists) { open $queries | get -o query | default [] } else { [] })
+    let ours = (explorer-queries)
+    if ($ours.name not-in ($saved | get -o name | default [])) {
+        {query: ($saved | append $ours)} | to toml | save -f $queries
+    }
     let pid_file = ($dir | path join pid)
     if ($pid_file | path exists) {
         ^kill (open --raw $pid_file | str trim) | complete | ignore
@@ -410,7 +433,7 @@ def "main explorer-stop" [] {
 
 # --- Demos and admin clients ---
 
-# One-shot for a participant example (the network, the multi-domain or the multi-host demo): start SurrealDB
+# One-shot for a participant example (the network, the multi-domain, the multi-host or the ticket demo): start SurrealDB
 # (and with `solana` the Solana validator), open SurrealDB Explorer on each participant's
 # database, build the guest fixtures, then run the example with that ordering. The explorer
 # windows open before the example runs, so each graph fills in as the participant applies
@@ -422,12 +445,17 @@ def "main demo-up" [example: string, ordering: string] {
     if $ordering not-in [grpc solana] {
         die $"the demo takes grpc or solana, not ($ordering)"
     }
-    if $ordering == "solana" and $example == "demo_multihost" {
-        die "the multi-host demo runs on gRPC only"
+    if $ordering == "solana" and $example in [demo_multihost demo_tickets] {
+        die $"the ($example) demo runs on gRPC only"
     }
-    # The network demo runs alice's and bob's participants, the multi-host demo three hosts, and
-    # the multi-domain demo alice's.
-    let stores = (if $example == "demo_network" { [alice bob] } else if $example == "demo_multihost" { [p1 p2 p3] } else { [alice] })
+    # The network demo runs alice's and bob's participants, the multi-host demo three hosts, the
+    # ticket demo one participant per party, and the multi-domain demo alice's.
+    let stores = (match $example {
+        "demo_network" => [alice bob]
+        "demo_multihost" => [p1 p2 p3]
+        "demo_tickets" => [bank organizer buyer]
+        _ => [alice]
+    })
     main surreal
     if $ordering == "solana" { main solana-validator }
     # The explorer is a view, not part of the demo: a failed install (offline, or a machine
@@ -450,7 +478,7 @@ def "main demo-up" [example: string, ordering: string] {
 # Nothing to stop is not an error here.
 @category demo
 def "main demo-stop" [] {
-    ^pkill -f "examples/demo_(network|multidomain|multihost)" | complete | ignore
+    ^pkill -f "examples/demo_(network|multidomain|multihost|tickets)" | complete | ignore
     main explorer-stop
     main surreal-stop
     main solana-validator-stop
@@ -512,7 +540,7 @@ def "main test-contracts" [] {
 
 # Both lines run at `-D warnings`, because `cargo clippy` exits 0 on warnings: three unused
 # imports once shipped from a guest when no lint line reached the guests. The workspace line
-# reaches every crate and the eight guests; it carried pre-existing warnings until 2026-11-30, when
+# reaches every crate and every guest; it carried pre-existing warnings until 2026-11-30, when
 # the last four went. The second line lints the Anchor programs. They are a workspace of their own,
 # so the first line never reaches them.
 @category build

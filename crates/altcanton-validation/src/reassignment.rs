@@ -223,6 +223,10 @@ pub struct Judge<'a> {
     pub seq: u64,
     /// The participant that ordered the request, off the sequenced message.
     pub sender: &'a str,
+    /// The last sequence this participant has read on the half's target, `None` when
+    /// it has read none. Issue #256's check reads the target at the sequence an
+    /// unassignment names, and a node behind it would judge an older topology.
+    pub target_seen: Option<u64>,
     /// Every domain's map this participant reads. R7's rule reads two.
     pub maps: &'a BTreeMap<DomainId, Topology>,
     pub locks: &'a LockRegistry,
@@ -304,6 +308,35 @@ pub fn check_reassigning_participants(informees: &[Informee], (src, source_seq):
                 return Err("a signatory has fewer confirming participants on both domains than its threshold");
             }
         }
+    }
+    Ok(())
+}
+
+/// Issue #256, after Canton's `ReassignmentValidation.checkPackagesVetted` and
+/// `UsableSynchronizers.checkPackagesVetted` (read 2026-12-05 at canton `3694e3f`):
+/// **every participant that hosts a stakeholder on the target, as of `seq`, has vetted
+/// the package the contract records, under the module it runs as.** Otherwise
+/// `unvetted_package`. Canton runs it in three places: the submitter's
+/// `UnassignmentRequest`, each reassigning participant's
+/// `ReassigningParticipantUnassignmentValidator`, at the target timestamp the
+/// unassignment names, and every assignment's `AssignmentValidation`, at its own.
+///
+/// Without it a contract could arrive where a stakeholder's host will not run its code,
+/// and every later transaction on it there would be rejected as `unvetted_package`.
+///
+/// **The detail names no party or participant**, for the reason `check_reassignment`
+/// gives: it reaches every recipient of the view.
+pub fn check_target_vetting(contract: &InputContract, informees: &[Informee], target: &DomainId,
+    tgt: &Topology, seq: u64) -> Result<(), ViewRejection>
+{
+    let module = contract.code_ref.module.as_str();
+    let unvetted = informees.iter()
+        .filter_map(|i| tgt.hosts_of(&i.party, seq))
+        .any(|hosts| hosts.keys().any(|h| !tgt.vets(h, module, &contract.package, seq)));
+    if unvetted {
+        return Err(ViewRejection::new(ReasonCode::UnvettedPackage, format!(
+            "a stakeholder's participant on domain {target} has not vetted package {} as module {module}",
+            contract.package.to_hex())));
     }
     Ok(())
 }
@@ -448,6 +481,23 @@ pub fn check_reassignment(env: &ReassignmentEnvelope, root: Hash, j: &Judge<'_>,
     if let Err(detail) = check_reassigning_participants(&v.informees, (src, source_seq), (tgt, target_seq)) {
         return Err(ViewRejection::new(ReasonCode::NotReassigning, detail));
     }
+    // Issue #256: every stakeholder's host on the target has vetted the contract's
+    // package, read at the target's side of the move. A reassigning participant's check,
+    // as Canton's is for an unassignment; Canton runs it for every assignment's
+    // recipient, where here any other abstains above. A rejection, not an abstain:
+    // the topology says no, so waiting changes nothing.
+    //
+    // **A participant that has not read the target that far abstains**, rather than
+    // reject on a topology older than the one the submitter read: a vetting ordered
+    // just before the unassignment would otherwise draw a rejection here, and an
+    // outvoted host discards a half it rejected (found by independent review). The
+    // map at `target_seq` holds every fold before it, so reading `target_seq − 1` is
+    // enough. An assignment is delivered on the target, so it is never ahead.
+    if v.is_unassign() && j.target_seen.map_or(target_seq > 0, |s| s.saturating_add(1) < target_seq) {
+        return Err(ViewRejection::new(ReasonCode::NotReassigning, format!(
+            "this participant has not read domain {} up to the sequence the unassignment names", v.target)));
+    }
+    check_target_vetting(&v.contract, &v.informees, &v.target, tgt, target_seq)?;
 
     // An assignment at a reassigning participant needs its own unassignment.
     if let ReassignmentKind::Assign { reassignment_id: id, .. } = &v.kind {

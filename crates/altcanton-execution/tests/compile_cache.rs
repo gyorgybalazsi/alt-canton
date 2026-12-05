@@ -42,7 +42,7 @@ fn a_second_registry_reads_the_first_ones_compilation() {
     assert!(cache.cache_hits() > 0, "the second registry hit nothing: {:?}",
         (cache.cache_hits(), cache.cache_misses()));
 
-    println!("six fixtures: cold {cold:?}, warm {warm:?}");
+    println!("every fixture: cold {cold:?}, warm {warm:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -101,7 +101,7 @@ fn child_builds_into_env_named_cache_dir() {
 /// It creates a fresh, empty directory, then launches two copies of this test
 /// binary at once (`child_builds_into_env_named_cache_dir`, over `--exact`),
 /// both pointed at that directory by `CACHE_DIR_ENV`. Both find it empty, so
-/// both compile all six fixtures cold and both write — that is the contention.
+/// both compile every fixture cold and both write — that is the contention.
 /// Once both exit successfully, a third, unrelated `Cache` built in this
 /// process over the same directory must find what they left: hits, not a
 /// corrupted directory.
@@ -133,7 +133,7 @@ fn two_processes_sharing_one_cache_directory_produce_usable_entries() {
     // sequence — sequential children never contend for the directory at all.
     //
     // What the hit assertion below can and cannot see. One successful child
-    // compiles all six fixtures and fully populates the directory, so the
+    // compiles every fixture and fully populates the directory, so the
     // assertion passes even if the other child did nothing. That is why both
     // children's exit statuses are asserted here, and why the sabotage that
     // proves this test can fail has to redirect BOTH children: redirecting one

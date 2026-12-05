@@ -621,7 +621,7 @@ where
                             .await
                             .map_err(|e| format!("[{id}] store error at seq {}: {e:?}", msg.sequence))?;
                         let answered = state.on_reassignment(&id, domain, msg.sequence,
-                            &msg.sender, &topologies.read(), &r, &confirming, &rstate,
+                            &msg.sender, topologies.seen(&r.view.target), &topologies.read(), &r, &confirming, &rstate,
                             declared.as_deref());
                         tracing::info!(node = %id, seq = msg.sequence,
                             contract = %r.view.contract.contract_id.0,

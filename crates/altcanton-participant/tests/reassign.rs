@@ -327,6 +327,27 @@ async fn a_signatory_with_too_few_hosts_on_both_domains_is_refused_before_submis
         (ContractStatus::Active, Some(named("a")), 0));
 }
 
+/// **Issue #256: the submitter refuses a move to a domain where a stakeholder's host has
+/// not vetted the contract's package**, before anything is ordered, as Canton's
+/// `UnassignmentRequest` does. alice-node vets every fixture on `a` and nothing on `b`. The
+/// contract stays on `a` at counter 0.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_to_a_domain_that_never_vetted_the_package_is_refused_before_submission() {
+    let (_c, uri) = surreal().await;
+    let keyed = |m: &str| altcanton_validation::testing::keyed(Topology::parse(m).unwrap());
+    let (store, mut client) = start_node_with(&uri,
+        altcanton_execution::testing::vet_fixtures(keyed("alice=alice-node")), keyed("alice=alice-node")).await;
+    let cid = counter_on(&store, &mut client, "a", 1).await;
+
+    let err = client.reassign(ReassignRequest { submitter: "alice".into(),
+        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32] }).await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
+    assert!(err.message().contains("on domain b has not vetted package"), "{}", err.message());
+    let state = altcanton_view::reassignment_state(&store, &cid).await.unwrap();
+    assert_eq!((state.status, state.domain, state.counter),
+        (ContractStatus::Active, Some(named("a")), 0));
+}
+
 /// A counter of alice's on `domain`, and its id.
 async fn counter_on(store: &ParticipantStore, client: &mut SubmissionClient<Channel>, domain: &str, seed: u8)
     -> altcanton_model::ContractId
@@ -425,6 +446,49 @@ async fn a_failed_move_leaves_the_transaction_unordered() {
         (ContractStatus::Active, Some(named("a")), 0));
     let on_b = strings(&store.inner, "SELECT VALUE domain FROM transaction WHERE domain = 'b'").await;
     assert!(on_b.is_empty(), "nothing was ordered on b: {on_b:?}");
+}
+
+/// **Issue #256 at the router: a domain an input cannot move to is dropped before any move
+/// commits.** x, a counter, and y, a `Shared` that bob watches, sit on `a`; a command
+/// fetching both names `b`. On `b`, bob has a second host, bob-node-b, which vetted
+/// nothing. bob is no informee of alice's fetch, so the view check passes `b`, but y's move
+/// would be refused. Without the router's check x moved to `b` before y's unassignment was
+/// refused, and stayed there (found by independent review). Now nothing moves.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_input_that_cannot_move_keeps_every_other_input_in_place() {
+    use altcanton_model::topology::{Mapping, Permission};
+    let (_c, uri) = surreal().await;
+    let p = |s: &str| altcanton_model::PartyId(s.into());
+    let keyed = altcanton_validation::testing::keyed;
+    let a = altcanton_execution::testing::vet_fixtures(keyed(Topology::parse("alice=alice-node,bob=alice-node").unwrap()));
+    let b = keyed(Topology::from_hostings([Mapping::single_host(p("alice"), NODE),
+        Mapping::Hosting { party: p("bob"), threshold: 1, hosts: [(NODE.to_string(), Permission::Confirmation),
+            ("bob-node-b".to_string(), Permission::Observation)].into() }]));
+    let b = altcanton_execution::testing::FIXTURE_MODULES.iter().fold(b, |t, m| t.with_vetting(NODE, m,
+        altcanton_execution::testing::fixture_package(m), altcanton_execution::testing::fixture_source(m)));
+    let (store, mut client) = start_node_with(&uri, a, b).await;
+    let x = counter_on(&store, &mut client, "a", 1).await;
+    let r = submit(&mut client, Some("a"), 2, create("disclosure", "Shared", vec![
+        entry("owner", altcanton_model::Value::Party("alice".into())),
+        entry("watcher", altcanton_model::Value::Party("bob".into())),
+        entry("amount", altcanton_model::Value::Int64(5))])).await;
+    assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    let ids = strings(&store.inner, "SELECT VALUE contract_id FROM created").await;
+    let y = altcanton_model::ContractId(ids.into_iter().find(|c| *c != x.0).expect("y"));
+
+    let fetch = |c: &altcanton_model::ContractId| Command { kind: Some(Kind::Fetch(
+        altcanton_proto::participant::FetchCommand { target: c.0.clone() })) };
+    let res = client.submit_commands(SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
+        domain: Some("b".into()), act_as: vec!["alice".into()], seed: vec![3; 32],
+        commands: vec![fetch(&x), fetch(&y)],
+    }).await;
+    assert!(res.as_ref().map_or(true, |r| r.get_ref().outcome != Outcome::Applied as i32), "{res:?}");
+    for c in [&x, &y] {
+        let state = altcanton_view::reassignment_state(&store, c).await.unwrap();
+        assert_eq!((state.status, state.domain, state.counter),
+            (ContractStatus::Active, Some(named("a")), 0), "{} stays on a", c.0);
+    }
 }
 
 /// **G6: an external submitter is never the party that moves a contract.**

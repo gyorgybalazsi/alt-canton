@@ -512,6 +512,12 @@ where
             (&self.topologies.snapshot(&source), LATEST),
             (&self.topologies.snapshot(&target), target_topology_seq))
             .map_err(|detail| Status::failed_precondition(format!("contract {}: {detail}", cid.0)))?;
+        // Issue #256: the target's hosts of every stakeholder run the contract's code,
+        // read at the same sequence the confirmers will read, as Canton's
+        // `UnassignmentRequest` checks before it submits.
+        altcanton_validation::reassignment::check_target_vetting(&contract, &informees, &target,
+            &self.topologies.snapshot(&target), target_topology_seq)
+            .map_err(|r| Status::failed_precondition(format!("contract {}: {}", cid.0, r.detail)))?;
         let counter = state.counter + 1;
         let view = ReassignmentView {
             seed: Seed(seed), kind: ReassignmentKind::Unassign { target_topology_seq },
@@ -885,6 +891,22 @@ where
         let mut unusable: BTreeMap<DomainId, String> = maps.iter()
             .filter_map(|(d, topology)| runs_everywhere(&views, topology).err().map(|why| (d.clone(), why)))
             .collect();
+        // Issue #256: a domain an input would have to move to, where a stakeholder's
+        // host has not vetted that input's package, is dropped too. The move's own
+        // unassignment would refuse it, after the other moves had already committed
+        // (found by independent review). An input's stakeholders need not be informees.
+        for (d, topology) in &maps {
+            if unusable.contains_key(d) { continue; }
+            let refused = inputs.iter().filter(|i| i.domain != *d).find_map(|i| {
+                let c = index.get(&i.contract_id).expect("contract_index reads every input input_domains does");
+                let (stakeholders, _) = altcanton_validation::reassignment::stakeholder_informees(c);
+                altcanton_validation::reassignment::check_target_vetting(c, &stakeholders, d, topology, LATEST)
+                    .err().map(|r| format!("input {} cannot move there: {}", i.contract_id.0, r.detail))
+            });
+            if let Some(why) = refused {
+                unusable.insert(d.clone(), why);
+            }
+        }
         // A domain whose time cannot be read cannot settle a ledger time, so the
         // router drops it, as Canton ranks only the synchronizers it is connected
         // to. Without this, an unreachable domain that ranked first refused every
