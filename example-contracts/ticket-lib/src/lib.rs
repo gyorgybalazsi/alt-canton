@@ -18,12 +18,13 @@
 //! `demo_tickets.rs` builds its commands from these types, and the `ticket` component crate
 //! compiles them.
 //!
-//! **Two translations from the Daml.** Daml's `Decimal` is `Numeric 10`, so an amount is a
+//! **Three translations from the Daml.** Daml's `Decimal` is `Numeric 10`, so an amount is a
 //! [`Numeric<10>`](Numeric). And Daml's `Transfer` is nonconsuming and ends in `archive self`.
 //! A body here cannot name the contract it runs on, so `Transfer` is a consuming choice instead.
 //! The ledger effect is the same, the old cash archived and a copy created for the new owner, and
 //! the graph differs by one node: the Daml version records the archival as a nested `Archive`
-//! exercise, and this one as `Transfer`'s own consumption.
+//! exercise, and this one as `Transfer`'s own consumption. And `Transfer` answers the new cash's id
+//! where Daml's answers `()`, which costs nothing and lets a caller name the payment.
 #![forbid(unsafe_code)]
 
 #![cfg_attr(not(test), no_std)]
@@ -155,7 +156,8 @@ mod tests {
     }
 
     /// Only the controllers act: the organizer cannot accept its own offer, and the buyer cannot
-    /// pay with cash someone else owns, because `Transfer` is the owner's.
+    /// pay with cash someone else owns. That refusal comes first from the fetch, since alice is no
+    /// stakeholder of bob's cash; `Transfer`'s controller would refuse it next.
     #[test]
     fn only_the_buyer_accepts_and_only_with_its_own_cash() {
         let l = MockLedger::new();

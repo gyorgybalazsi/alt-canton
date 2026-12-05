@@ -100,7 +100,7 @@ Change a field, and every client that builds it stops compiling. The contract co
 | `crates/altcanton-chain`, `solana-programs/` | The ordering interface and its Solana implementation |
 | `crates/altcanton-bundle` | A package's source bundle and the pinned recipe that rebuilds it |
 | `crates/altcanton-proto`, `altcanton-ledger`, `altcanton-testkit` | The protobuf wire, Layer 1's commit, test generators |
-| `example-contracts/` | Example packages: `iou`, `counter`, `token`, `market`, `disclosure` |
+| `example-contracts/` | Example packages: `iou`, `counter`, `token`, `market`, `disclosure`, `ticket` |
 | `docs/superpowers/specs/` | The design documents, one for each piece of work |
 
 ## Run the demos

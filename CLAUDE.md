@@ -15,7 +15,7 @@ The graph database choice is central: Canton's data (contracts, their creation/a
 
 ## Status
 
-**Layers 1, 2 and 3 are built and merged.** The repo holds fourteen crates under `crates/`, eight
+**Layers 1, 2 and 3 are built and merged.** The repo holds fourteen crates under `crates/`, ten
 guest crates, and a Layer 3 demo. The demo runs two participant processes against a real gRPC
 synchronizer. The Solana ordering program and its test probe sit under `solana-programs/ordering/`, in a Cargo workspace of its own.
 

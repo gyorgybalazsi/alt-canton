@@ -372,27 +372,19 @@ enabled = false
 "
 }
 
-# The explorer's saved queries for a demo database: its own ticket purchase query, which reads
-# canton-event-graph-syncer's shapes, and the same query in alt-canton's. A created record here
-# names its template by `template_name`, where the syncer writes `template.entity_name`; the edges
-# and every other field the query reads are the same. `demo_tickets.rs` runs the alt-canton one.
+# The explorer's ticket purchase query in alt-canton's shapes, saved in each demo window. The
+# explorer's own "Ticket purchase demo query" reads canton-event-graph-syncer's shapes, where a
+# created record names its template as `template.entity_name`; alt-canton's store names it
+# `template_name`, so that query finds every `Accept` but no buyer. The edges and every other field
+# it reads are the same. `demo_tickets.rs` runs this one on each store.
 def explorer-queries [] {
-    {query: [
-        {name: "Ticket purchase demo query", query: "SELECT
-    offset,
-    array::first(->consequence->created[WHERE template.entity_name = 'TicketAgreement'].create_arguments.owner) AS buyer,
-    array::first(->target->created.create_arguments.price) AS price
-FROM exercised
-WHERE choice_name = 'Accept'
-ORDER BY offset;"}
-        {name: "Ticket purchase demo query (alt-canton)", query: "SELECT
+    {name: "Ticket purchase demo query (alt-canton)", query: "SELECT
     offset,
     array::first(->consequence->created[WHERE template_name = 'TicketAgreement'].create_arguments.owner) AS buyer,
     array::first(->target->created.create_arguments.price) AS price
 FROM exercised
 WHERE choice_name = 'Accept'
 ORDER BY offset;"}
-    ]} | to toml
 }
 
 # Opens SurrealDB Explorer's Canton view on one demo database, in the background, and installs
@@ -411,9 +403,14 @@ def "main explorer" [db: string = "alice"] {
     let dir = ($demo_dir | path join explorer $db)
     mkdir $dir
     explorer-config $db | save -f ($dir | path join config.toml)
-    # Only when absent, because the explorer saves the user's own queries to the same file.
+    # Added to, never rewritten, because the explorer saves the user's own queries to the same
+    # file. A window that had one before this query existed gets it added.
     let queries = ($dir | path join queries.toml)
-    if not ($queries | path exists) { explorer-queries | save $queries }
+    let saved = (if ($queries | path exists) { open $queries | get -o query | default [] } else { [] })
+    let ours = (explorer-queries)
+    if ($ours.name not-in ($saved | get -o name | default [])) {
+        {query: ($saved | append $ours)} | to toml | save -f $queries
+    }
     let pid_file = ($dir | path join pid)
     if ($pid_file | path exists) {
         ^kill (open --raw $pid_file | str trim) | complete | ignore

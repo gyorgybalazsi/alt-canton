@@ -16,8 +16,9 @@
 //!    passes to TicketWizard and a `TicketAgreement` both sign is created.
 //!
 //! Each database then holds its own participant's projection of the same ledger. `buyer` and
-//! `organizer` see every purchase whole. `bank` sees only its cash: it is no stakeholder of the
-//! offer, so it never sees `Accept`, only the `Transfer` below it, which consumes its cash.
+//! `organizer` see every purchase whole. `bank` sees only what touches its cash: it is no stakeholder
+//! of the offer, so it never sees `Accept`, only the fetch of its cash and the `Transfer` that
+//! consumes it.
 //!
 //! gRPC only, and in one process, as `demo_multihost` runs: the sequencer and its mediator, three
 //! apply loops and three submission services talk over real gRPC on localhost.
@@ -68,7 +69,7 @@ const PRICES: [i64; 3] = [10, 15, 20];
 
 /// The explorer's "Ticket purchase demo query", in alt-canton's shapes: a created record names its
 /// template by `template_name` where the syncer writes `template.entity_name`. `just explorer`
-/// saves this query beside the explorer's own, as "Ticket purchase demo query (alt-canton)".
+/// saves this query in each demo window, as "Ticket purchase demo query (alt-canton)".
 const TICKET_QUERY: &str = "SELECT offset, \
     array::first(->consequence->created[WHERE template_name = 'TicketAgreement'].create_arguments.owner) AS buyer, \
     array::first(->target->created.create_arguments.price) AS price \
@@ -332,8 +333,8 @@ async fn main() -> Result<(), BoxError> {
             return Err(format!("{node} sees {} purchases, and this demo expects {n}", rows.len()).into());
         }
     }
-    println!("\nbank sees no purchase: it is no stakeholder of an offer, so it sees only the Transfer");
-    println!("that consumes its cash. `just explorer bank`, `organizer` or `buyer` opens a store's graph.");
+    println!("\nbank sees no purchase: it is no stakeholder of an offer, so it sees only the fetch of");
+    println!("its cash and the Transfer that consumes it. `just explorer bank`, `organizer` or `buyer` opens a store's graph.");
     println!("`just demo-stop` stops everything.");
     loop {
         tokio::time::sleep(Duration::from_secs(3600)).await;

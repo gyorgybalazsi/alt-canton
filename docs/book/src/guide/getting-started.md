@@ -68,7 +68,7 @@ Each transaction is a record, its actions hang below it as a tree, and each exer
 
 ## Example contracts
 
-Contracts are Rust crates compiled to WASM components. Seven are committed, already built, under `crates/altcanton-execution/tests/fixtures/`: the six `counter`, `iou`, `disclosure`, `token`, `market` and `probes` (adversarial guests for the tests), plus `counter_unchecked`, the counter built without overflow checks. Rebuild them after editing a contract with `just build-contracts`.
+Contracts are Rust crates compiled to WASM components. Eight are committed, already built, under `crates/altcanton-execution/tests/fixtures/`: the seven `counter`, `iou`, `disclosure`, `token`, `market`, `ticket` and `probes` (adversarial guests for the tests), plus `counter_unchecked`, the counter built without overflow checks. Rebuild them after editing a contract with `just build-contracts`.
 
 The build is reproducible: a rebuild of unchanged sources writes identical bytes, on Linux or a Mac, at any checkout path. The contracts, network, multi-domain and multi-host demos run this step themselves. If `git status` then shows modified `.wasm` files, your toolchain or `Cargo.lock` differs from the commit's; `git checkout -- crates/altcanton-execution/tests/fixtures/` restores them.
 
