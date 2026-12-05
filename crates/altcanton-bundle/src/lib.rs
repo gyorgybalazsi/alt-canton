@@ -38,7 +38,7 @@ pub const RECIPE: &str = "altcanton-wasm-1";
 /// `/cargo`. The vendored copies are remapped here.
 const REGISTRY_SRC: &str = "/cargo/registry/src/index.crates.io-1949cf8c6b5b557f";
 
-/// The contract world every guest's `wit_bindgen::generate!` reads, by a path relative to it.
+/// The contract world `altcanton-contract`'s `wit_bindgen::generate!` reads, by a path relative to it.
 pub const WIT: &str = "crates/altcanton-execution/wit";
 
 /// The file that names the recipe and the package, so `build` needs no argument but the bundle.
@@ -384,6 +384,11 @@ pub fn check_packages(src: &Path, cargo_home: &Path, members: &BTreeSet<String>)
 /// of the contract boilerplate design): its library's root file must carry
 /// `#![forbid(unsafe_code)]` among the inner attributes and comments that open it, so the
 /// source a vetting names is source an operator can review without hunting for `unsafe`.
+///
+/// rustc does not report the lint inside an expansion of another crate's macro, so a publisher's
+/// library could export a `macro_rules!` that carries `unsafe` into a guest past the attribute.
+/// So no source file of the publisher's crates may name `macro_export`. A registry dependency is
+/// outside the rule: its source is vendored and reviewed as a dependency, not as the guest's.
 /// `just lint` and `just build-contracts` check the same through `check-guests`.
 pub fn check_no_unsafe(src: &Path, cargo_home: &Path) -> Result<()> {
     let mut c = clean("cargo", src, cargo_home);
@@ -392,6 +397,13 @@ pub fn check_no_unsafe(src: &Path, cargo_home: &Path) -> Result<()> {
     for p in meta["packages"].as_array().ok_or_else(|| anyhow!("cargo metadata lists no packages"))? {
         let name = p["name"].as_str().unwrap_or_default();
         if PLATFORM_CRATES.iter().any(|(n, _)| *n == name) { continue; }
+        let dir = Path::new(p["manifest_path"].as_str().unwrap_or_default()).parent()
+            .ok_or_else(|| anyhow!("{name} has no manifest directory"))?;
+        for (rel, bytes) in files(dir)? {
+            if !rel.ends_with(".rs") { continue; }
+            ensure!(!String::from_utf8_lossy(&bytes).contains("macro_export"),
+                "the bundle's {name} exports a macro from {rel}, whose expansion the unsafe_code lint does not reach");
+        }
         for t in p["targets"].as_array().into_iter().flatten() {
             let kinds: Vec<&str> = t["kind"].as_array().into_iter().flatten().filter_map(|k| k.as_str()).collect();
             if !kinds.iter().any(|k| matches!(*k, "lib" | "cdylib" | "rlib")) { continue; }
@@ -405,10 +417,13 @@ pub fn check_no_unsafe(src: &Path, cargo_home: &Path) -> Result<()> {
 }
 
 /// Whether a crate root's opening lines, its inner attributes, comments and blank lines, include
-/// `#![forbid(unsafe_code)]`. A block comment ends the opening, so one cannot hide the line.
+/// `#![forbid(unsafe_code)]`. An attribute counts only whole on one line, closed and with its
+/// quotes paired, and anything else ends the opening, so neither a block comment nor a string
+/// spanning lines can hide the line.
 fn forbids_unsafe(text: &str) -> bool {
     text.lines().map(str::trim)
-        .take_while(|l| l.is_empty() || l.starts_with("//") || l.starts_with("#!["))
+        .take_while(|l| l.is_empty() || l.starts_with("//")
+            || (l.starts_with("#![") && l.ends_with(']') && l.matches('"').count() % 2 == 0))
         .any(|l| l == "#![forbid(unsafe_code)]")
 }
 
@@ -770,6 +785,9 @@ mod tests {
         assert!(!forbids_unsafe("/*\n#![forbid(unsafe_code)]\n*/\n"));
         assert!(!forbids_unsafe("#![deny(unsafe_code)]\n"));
         assert!(!forbids_unsafe("// #![forbid(unsafe_code)]\n"));
+        // A string spanning lines inside an attribute is not an opening line.
+        assert!(!forbids_unsafe("#![doc = \"\n#![forbid(unsafe_code)]\n\"]\nuse x;\n"));
+        assert!(forbids_unsafe("#![doc = \"one line\"]\n#![forbid(unsafe_code)]\n"));
     }
 
     /// A vetting from a bundle rebuilds it and checks its `module()`: the counter's bundle vets as

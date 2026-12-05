@@ -297,7 +297,11 @@ and `guest!` exports through them. The crate root opens with `#![forbid(unsafe_c
 guest's own source holds no `unsafe` (B7 of the contract boilerplate design); the generated code
 `guest!` expands is `altcanton-contract`'s, and the lint does not reach it. `just lint`,
 `just build-contracts` and `altcanton-bundle verify` refuse a guest without that line among the
-attributes and comments that open its root. The crate holds one `guest!` invocation,
+single-line attributes and comments that open its root. Because rustc does not report the lint
+inside another crate's macro, they also refuse a guest crate whose source names `macro_export`: a
+library such as `token-lib` could otherwise carry `unsafe` into the component that calls its
+macro. The rule covers the publisher's own crates; a registry dependency's source is vendored in
+the bundle and reviewed as a dependency. The crate holds one `guest!` invocation,
 which derives the seven dispatch exports from your types:
 
 ```rust

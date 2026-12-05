@@ -212,9 +212,10 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   output for `wasm32`.
 - **A guest's crate root forbids `unsafe_code`** (B7). `check-guests`, which `lint`,
   `test-contracts` and `build-contracts` run, and `altcanton-bundle verify` refuse a guest whose
-  root lacks `#![forbid(unsafe_code)]` among its opening attributes and comments. The `unsafe`
-  that `guest!` and wit-bindgen expand belongs to `altcanton-contract`'s macros, which the lint
-  does not report in the guest.
+  root lacks `#![forbid(unsafe_code)]` among its opening single-line attributes and comments, or
+  whose source names `macro_export`. rustc does not report the lint inside another crate's macro:
+  that is why `guest!`'s generated `unsafe` passes, and why a guest library may not export a macro
+  of its own, which could carry `unsafe` past the attribute.
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s
   `crate::__ALTCANTON_MODULE` to `$crate::__ALTCANTON_MODULE`, which breaks every guest: the
   constant lives in the guest crate, where `module!` declares it.

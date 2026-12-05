@@ -118,13 +118,30 @@ def check-guests [] {
     }
     # B7 of the contract boilerplate design: a guest's own source carries no `unsafe`. A macro
     # cannot add a crate attribute, so each guest's crate root must say it, among the inner
-    # attributes and comments that open the file. `altcanton-bundle verify` checks the same.
+    # attributes and comments that open the file: an attribute counts only whole on one line, so a
+    # string spanning lines cannot hide the line. rustc does not report the lint inside another
+    # crate's macro, so no guest source may name `macro_export` either. `altcanton-bundle verify`
+    # checks the same.
+    let exporting = (
+        guest-packages
+        | where {|p|
+            glob ($p.manifest_path | path dirname | path join "**/*.rs")
+            | any {|f| open --raw $f | str contains "macro_export" }
+        }
+        | get name
+    )
+    if not ($exporting | is-empty) {
+        die $"a guest exports a macro, whose expansion the unsafe_code lint does not reach: ($exporting | str join ', ')"
+    }
     let unguarded = (
         guest-packages
         | where {|p|
             let root = ($p.targets | where {|t| ($t.kind | any {|k| $k in [lib cdylib rlib] }) } | first | get src_path)
             not (open --raw $root | lines
-                | take while {|l| let t = ($l | str trim); $t == "" or ($t | str starts-with "//") or ($t | str starts-with "#![") }
+                | take while {|l|
+                    let t = ($l | str trim)
+                    $t == "" or ($t | str starts-with "//") or (($t | str starts-with "#![") and ($t | str ends-with "]") and (($t | split chars | where $it == '"' | length) mod 2 == 0))
+                }
                 | any {|l| ($l | str trim) == "#![forbid(unsafe_code)]" })
         }
         | get name
