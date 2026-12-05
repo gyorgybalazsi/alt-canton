@@ -700,7 +700,7 @@ The guest and the host meet at the WIT world. That interface is **typed by decis
 inside it is a **self-describing value**. These were two separate choices, recorded as divergences 1 and 3
 in `docs/design/2026-07-11-wasm-boundary-vs-polyglot-canton.md`. Divergence 3 deferred the payload's
 type and kept it opaque. The nested payload values design has since settled it, as the paragraphs
-below describe, so read divergence 3 there as history.
+below describe.
 
 **The ABI is typed.** alt-canton uses the WebAssembly Component Model, so
 `crates/altcanton-execution/wit/contract.wit` declares every function the host and guest exchange. It
@@ -953,8 +953,9 @@ participant holding one subtree re-derive every id inside it.
   is why `adversarial-guests/` writes one on purpose. Nothing compares keys **across** components either.
 - **No contract keys** (no key-based lookup / uniqueness). Excluded from the model at Layer 1.
 - **Nothing declares a template's payload schema.** The WIT types a payload as a generic value, so
-  the host checks a payload's shape and limits but not which fields a template has or their types;
-  only the guest's derived decode knows that. A component exports no list of its templates either,
+  the host checks a payload's shape, reserved names and limits but not which fields a template has
+  or their types; only the `#[derive(Payload)]` code compiled into the guest, or a typed client,
+  knows that. A component exports no list of its templates either,
   and `ComponentRegistry::new` takes module-to-path pairs, so the host cannot enumerate what a
   package defines.
 - Determinism requires bodies to be pure functions of their inputs and ledger reads, and the host
