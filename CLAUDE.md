@@ -24,6 +24,69 @@ session did. The history of a piece of work lives in its pull request's body and
 `CHANGELOG.md`. The sabotage table, which says which tests can fail, lives in
 `docs/sabotage.md`.
 
+## How we work: shifts
+
+Since 2026-12-05 the work runs in shifts. György set these rules, and only he changes them.
+
+**Backlog**
+- GitHub issues in this repo are the only backlog. A new idea from György becomes an issue. It
+  never joins the running shift.
+- Record dependencies with GitHub's "blocked by" / "blocking" relationships:
+  `gh api -X POST repos/gyorgybalazsi/alt-canton/issues/<n>/dependencies/blocked_by -F issue_id=<blocker's id>`,
+  where the id is the blocking issue's numeric `id` from the API, not its number.
+- A task too complex for an issue's description gets a design document,
+  `docs/design/<issue number>-<short-name>.md`, as its own PR in a day shift. The issue keeps a
+  summary, the acceptance criteria and a link to the design. No implementation starts until
+  György has merged the design.
+- Grooming is allowed between shifts and while one runs: refine, split and prioritize issues, and
+  add acceptance criteria.
+
+**Shifts**
+- Two shifts a day, in Budapest time: the night shift from 4 pm to 9 am and the day shift from
+  9 am to 4 pm. György reviews at 9 am and 4 pm.
+- Each shift is a GitHub milestone, created through the API
+  (`gh api repos/<owner>/<repo>/milestones -f title=<name>`) and closed when the shift ends. A
+  shift that spans several repos gets a milestone of the same name in each, closed together.
+- Before each review, propose the next shift's scope, sized to fit the shift. György approves it.
+- A proposal lists the non-standard permissions the shift needs beyond the standing allowlist, as
+  exact permission rules. Apply them only after György approves them, and remove the
+  shift-specific ones when the shift ends.
+- A session that hits a permission prompt nobody approved does not wait on it. Mark the issue
+  blocked, note why, and move on.
+- A night shift gets only well-specified issues with clear acceptance criteria, which need no
+  question to György. Exploratory or judgment-heavy work, and anything labelled
+  `design decision`, goes to a day shift.
+- An approved scope is closed. Nothing is added to it, and only György can break it. Never decide
+  on your own that something is urgent enough to add.
+
+**Running a shift**
+- Start every milestone issue that is not blocked by unfinished work and does not touch the same
+  files, modules or branch as a running task. Hold back the rest until they are clear.
+- One PR per issue, linked to its issue and its milestone.
+- A PR body is short: what changed and why, how it was tested, and what György should look at
+  closely. No long change log, no restated code. (The CHANGELOG rule above still applies.)
+- A working thread is titled after its current work: `#<issue> <short name>`, such as
+  `#42 Add retry to sync client`. A reused thread is renamed for its new work; where it cannot be
+  renamed, start a new thread.
+- Every PR gets an independent review by a fresh reviewer that did not write the code, and its
+  findings are addressed.
+- Watch each PR's CI until it passes, and fix failures.
+- **Never merge a PR.** György reviews and merges every one.
+- An issue that gets stuck or grows much bigger than expected goes back to the backlog with a
+  note saying why. Scope can shrink, never grow.
+- If the shift's work finishes early, stop. Grooming and the next proposal are fine; new work is
+  not.
+
+**At the end of each shift**, write György a short summary:
+- what is done, with PR links and each PR's review findings and CI status;
+- what was descoped, and why;
+- anything you were unsure about;
+- the next shift's scope proposal;
+- an estimate of the tokens the shift used, from Claude Code's local session logs (for example
+  with `ccusage`), labelled as an estimate that does not show how much of the plan's limit is left;
+- for the first few night shifts, a reminder to check how much of the plan's usage the shift
+  took, so night shifts can be sized to fit.
+
 ## Commands
 
 Verified, not aspirational. `just` lists the full set. The root `justfile` holds it, and its
