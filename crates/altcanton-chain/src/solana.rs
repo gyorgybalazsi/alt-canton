@@ -568,3 +568,60 @@ fn fresh_salts(n: usize) -> Vec<Salt> {
         salt
     }).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::relay::MemberKeys;
+    use solana_client::rpc_request::RpcRequest;
+    use solana_client::rpc_response::{Response, RpcResponseContext};
+    use solana_instruction::error::InstructionError;
+    use solana_transaction_error::TransactionError;
+    use solana_transaction_status_client_types::TransactionStatus;
+
+    fn statuses(confirmation: TransactionConfirmationStatus, err: Option<TransactionError>) -> serde_json::Value {
+        let status = TransactionStatus { slot: 1, confirmations: None, status: err.clone().map_or(Ok(()), Err),
+            err, confirmation_status: Some(confirmation) };
+        serde_json::to_value(Response { context: RpcResponseContext { slot: 1, api_version: None },
+            value: vec![Some(status)] }).unwrap()
+    }
+
+    /// A finalized transaction whose `order` returned `sequence`, as `getTransaction` answers it.
+    fn ordered(sequence: u64) -> serde_json::Value {
+        let mut bytes = sequence.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&0i64.to_le_bytes());
+        serde_json::json!({
+            "slot": 2, "blockTime": null, "transaction": ["", "base64"],
+            "meta": { "err": null, "status": { "Ok": null }, "fee": 0, "preBalances": [], "postBalances": [],
+                "returnData": { "programId": ORDERING_PROGRAM_ID,
+                    "data": [base64::engine::general_purpose::STANDARD.encode(bytes), "base64"] } },
+        })
+    }
+
+    /// An orderer whose RPC answers each method from its queue, in order. No relay call is made.
+    fn orderer(mocks: Vec<(RpcRequest, serde_json::Value)>) -> SolanaOrderer {
+        let key = Keypair::new();
+        let keys = MemberKeys::new([("p1", key.pubkey())]).unwrap();
+        let relay = RelayClient::new(tonic::transport::Endpoint::from_static("http://127.0.0.1:9").connect_lazy());
+        let rpc = RpcClient::new_mock_with_mocks_map("succeeds", mocks.into_iter().collect());
+        SolanaOrderer::new("p1".into(), key, Keypair::new().pubkey(), MemberView::fixed(keys), relay, rpc,
+            Timing { finality_timeout: Duration::from_secs(5), poll_interval: Duration::from_millis(1) }).unwrap()
+    }
+
+    /// **Issue #159: the `Finalized` guard is what keeps a fork's failure from ending the wait.**
+    /// The order fails on a fork that is later abandoned, and lands and succeeds on the one that
+    /// finalizes. `sequence_of` reads at finalized too, but only on the success path, so without the
+    /// guard the confirmed failure would return `Failed` for an order that every node applies.
+    #[tokio::test]
+    async fn a_failure_seen_below_finalized_does_not_end_the_wait() {
+        let failed = TransactionError::InstructionError(ORDER_INSTRUCTION, InstructionError::Custom(NULLIFIER_HELD));
+        let orderer = orderer(vec![
+            (RpcRequest::GetSignatureStatuses, statuses(TransactionConfirmationStatus::Confirmed, Some(failed))),
+            (RpcRequest::GetSignatureStatuses, statuses(TransactionConfirmationStatus::Finalized, None)),
+            (RpcRequest::GetTransaction, ordered(7)),
+        ]);
+        let resolved = tokio::time::timeout(Duration::from_secs(5),
+            orderer.inner.resolve(Signature::default(), u64::MAX)).await.expect("resolve ends");
+        assert_eq!(resolved.unwrap(), 7);
+    }
+}
