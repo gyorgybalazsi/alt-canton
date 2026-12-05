@@ -23,3 +23,10 @@ altcanton-proto = { path = "../altcanton-proto" }
 tokio-stream = { workspace = true }
 tonic = { workspace = true }
 tracing-subscriber = { workspace = true }
+altcanton-testkit = { path = "../altcanton-testkit" }
+
+# SurrealDB write and read throughput (issue #274). Needs the `surreal` program, as the
+# store tests do, and skips itself without it.
+[[bench]]
+name = "store_throughput"
+harness = false

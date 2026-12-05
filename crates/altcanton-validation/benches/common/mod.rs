@@ -171,9 +171,15 @@ pub fn describe(f: &Fixture) -> String {
     let views = all_views(&f.views).len();
     let env_views: usize = f.envelope.tops.iter()
         .map(|t| all_views(std::slice::from_ref(&t.view)).len()).sum();
+    // Every sibling hash a spine step carries, across all ten participants' envelopes: what
+    // check 1 needs on the wire beside the views themselves.
+    let spine_hashes: usize = f.hosted.iter()
+        .map(|h| envelope_for(&f.views, &f.s.tx.submitters, LEDGER_TIME, h))
+        .flat_map(|e| e.tops).flat_map(|t| t.spine).map(|s| s.subview_hashes.len()).sum();
     format!("{}: {} nodes, {} views, participant 1's envelope holds {} tops and {} views, \
-             {} input contracts",
-        f.name, f.s.nodes, views, f.envelope.tops.len(), env_views, f.s.inputs.len())
+             {} input contracts; the ten envelopes' spines carry {} sibling hashes ({:.1} MB)",
+        f.name, f.s.nodes, views, f.envelope.tops.len(), env_views, f.s.inputs.len(), spine_hashes,
+        spine_hashes as f64 * 32.0 / 1e6)
 }
 
 #[allow(dead_code)]

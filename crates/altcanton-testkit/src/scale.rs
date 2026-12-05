@@ -96,8 +96,8 @@ fn payload(owner: &PartyId, n: u64) -> FieldMap {
     m.insert("owner".to_string(), Value::Party(owner.0.clone()));
     m.insert("amount".to_string(), Value::Int64((n % 10_000) as i64));
     m.insert("currency".to_string(), Value::Text("USD".to_string()));
-    m.insert("settled".to_string(), Value::Bool(n % 2 == 0));
-    m.insert("due".to_string(), Value::Timestamp(LEDGER_TIME + n as i64));
+    m.insert("settled".to_string(), Value::Bool(n.is_multiple_of(2)));
+    m.insert("due".to_string(), Value::Timestamp(LEDGER_TIME + (n % 1_000_000_000) as i64));
     m.insert("legs".to_string(), Value::List(vec![leg(0), leg(1)]));
     FieldMap(m)
 }

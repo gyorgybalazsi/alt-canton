@@ -482,6 +482,7 @@ dependencies = [
  "altcanton-proto",
  "altcanton-store",
  "altcanton-sync",
+ "altcanton-testkit",
  "altcanton-validation",
  "serde_json",
  "surrealdb",
