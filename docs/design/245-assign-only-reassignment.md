@@ -3,8 +3,9 @@
 **Issue:** [#245](https://github.com/gyorgybalazsi/alt-canton/issues/245), a contract whose
 assignment never succeeds stays in transit for good.
 
-**Status:** design, 2026-12-05. No code starts until György merges this document. Five choices
-are open, Q1 to Q5 in §8, each with a recommendation.
+**Status:** design, 2026-12-05. **György chose every recommendation on 2026-12-05**: Q1 to Q5 in
+§8 are decided as recommended. Q4 is issue #287 and Q5 issue #286. No code starts until he merges
+this document.
 
 **Sources.** Canton read at `3694e3f` (2026-11-23), the commit the router design read. Paths below
 are relative to `community/participant/src/main/scala/com/digitalasset/canton/participant/`, written
@@ -243,7 +244,9 @@ confirmer. It is being built in parallel, in the same files (`submission.rs`'s `
   1,000 (`ConnectedSynchronizer.scala:1049`). At this repository's scale ambition the read should
   page too; the build does it the same way, in pages of 1,000.
 
-## 8. Questions for György
+## 8. Questions for György, decided 2026-12-05
+
+György chose the recommended option for each question below.
 
 **Q1. Reverse 2c's R9, and assign automatically?** (recommended: **yes**)
 - **(a) Yes, Canton's way** (§5). A transit finishes on its own after about one to two minutes, on
@@ -254,6 +257,8 @@ confirmer. It is being built in parallel, in the same files (`submission.rs`'s `
 R9 declined automatic assignment because Canton stated no reason for it. Canton now states one for
 its delay (`ReassignmentsConfig.scala:13-17`), has made it the default, and has dropped the
 exclusivity window R9 also declined. #245 is the cost of not having it.
+
+**Decided: (a).**
 
 **Q2. Does the participant that started the unassignment also assign automatically?**
 (recommended: **yes**, a deliberate departure)
@@ -267,12 +272,16 @@ in most tests one participant hosts every stakeholder, so with (b) it is the onl
 participant, and a stuck transit would wait for a restart. The delay already gives the initiator's
 own attempts the first chance.
 
+**Decided: (a).**
+
 **Q3. Name `Assign`'s target by contract id rather than by reassignment id?** (recommended:
 **contract id**)
 - **(a) Contract id.** One contract per reassignment (R1) makes it unambiguous, and it is the id the
   client holds.
 - (b) Reassignment id, as Canton's `AssignCommand`. `Reassign` would have to return it, and the
   router's error would name it.
+
+**Decided: (a), contract id.**
 
 **Q4. Widen the assignment's submitter rule to Canton's, any permission?** (recommended: **not
 here; a follow-up issue**)
@@ -282,6 +291,8 @@ here; a follow-up issue**)
 - (b) Widen it in this build. It changes a confirmer's check in `check_reassignment`, the file #256
   is changing, and a protocol rule deserves its own PR and review.
 
+**Decided: (a)**, filed as #287.
+
 **Q5. Check the target's vetting on the assignment too, as Canton does?** (recommended: **yes, as
 its own issue after #256**)
 - **(a) A new issue, blocked by #256**, adding Canton's `checkTargetPackagesVetted` to every
@@ -290,6 +301,8 @@ its own issue after #256**)
 - (b) Add it to this build. It would grow #245 past the assign-only path and touch a confirmer
   check.
 - (c) Not at all: an unvetted package is caught on the contract's next transaction, as today.
+
+**Decided: (a)**, filed as #286, blocked by #256.
 
 ## 9. Acceptance criteria
 
