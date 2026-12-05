@@ -13,6 +13,12 @@
 //! A crate declaring `module!("token")` is another matter — the guards treat it as part of that
 //! package. `module!` is self-declared, so package identity is a deployment fact rather than a
 //! compile-time one. Issue #38.
+//!
+//! **It also holds an order book, the example of a nested payload.** An `OrderBook`'s payload is a
+//! list of `Order` records, and each `Order` holds a `Side`, a payload enum, and a `Price`, a
+//! variant whose `Limit` constructor carries a value. Daml would write the same types as a record,
+//! an enum and a variant. Nothing here converts them by hand: `#[derive(Payload)]` gives each one
+//! its value, and the host stores, hashes and checks the nested value as it does a flat one.
 
 #![cfg_attr(not(test), no_std)]
 
@@ -57,10 +63,69 @@ impl Choice for Resell {
     }
 }
 
+/// Which way an order trades. Every constructor is bare, so it crosses as an enum.
+#[derive(Payload, Clone, Copy, Debug, PartialEq)]
+pub enum Side { Buy, Sell }
+
+/// How an order is priced. `Limit` carries a value, so the type crosses as a variant, and
+/// `Market` crosses as a constructor carrying unit.
+#[derive(Payload, Clone, Debug, PartialEq)]
+pub enum Price { Market, Limit(Int) }
+
+/// One resting order: a record nested in the book's payload.
+#[derive(Payload, Clone, Debug, PartialEq)]
+pub struct Order {
+    pub trader: Party,
+    pub side: Side,
+    pub price: Price,
+    pub quantity: Int,
+}
+
+/// An operator's book of resting orders. The precondition reads into the nested records, so a
+/// book holding an order of no quantity cannot be created, whoever builds it.
+#[template(signatory(operator), ensure(orders.iter().all(|o| o.quantity > 0), "every order needs a positive quantity"))]
+pub struct OrderBook {
+    pub operator: Party,
+    pub orders: Vec<Order>,
+}
+
+/// Rests an order on the book. Consuming: the book is archived and created again with the
+/// order at the end, as a Daml choice updates a contract.
+#[derive(Payload)]
+pub struct Place {
+    pub order: Order,
+}
+#[choice(controller(operator))]
+impl Choice for Place {
+    fn exercise(self, l: &dyn Ledger, b: OrderBook) -> Update<ContractId<OrderBook>> {
+        let mut orders = b.orders;
+        orders.push(self.order);
+        l.create(&OrderBook { operator: b.operator, orders })
+    }
+}
+
+/// The best limit order on one side: the highest bid or the lowest ask. A market order has no
+/// price, so it never counts. The result is a nested value too, an optional record.
+#[derive(Payload)]
+pub struct Best {
+    pub side: Side,
+}
+#[choice(nonconsuming, controller(operator))]
+impl Choice for Best {
+    fn exercise(self, _l: &dyn Ledger, b: OrderBook) -> Update<Option<Order>> {
+        let limit = |o: &Order| match o.price { Price::Limit(p) => Some(p), Price::Market => None };
+        let priced = b.orders.into_iter().filter(|o| o.side == self.side && limit(o).is_some());
+        Ok(match self.side {
+            Side::Buy => priced.max_by_key(|o| limit(o)),
+            Side::Sell => priced.min_by_key(|o| limit(o)),
+        })
+    }
+}
+
 altcanton_contract::guest! {
     module:    "market",
-    templates: [Listing],
-    choices:   [Mint, Resell],
+    templates: [Listing, OrderBook],
+    choices:   [Mint, Resell, Place, Best],
 }
 
 #[cfg(test)]
@@ -103,5 +168,45 @@ mod tests {
         assert_eq!(l.exercise_as(&by_seller, &listing, Mint { amount: Int::new(0) }).unwrap_err(),
             "amount must be positive");
         assert!(l.exercise_as(&[p("bob")], &listing, Mint { amount: Int::new(1) }).is_err());
+    }
+
+    fn order(trader: &str, side: Side, price: Price, quantity: i64) -> Order {
+        Order { trader: p(trader), side, price, quantity: Int::new(quantity) }
+    }
+
+    /// The order book's nested payload, natively: each `Place` recreates the book with one more
+    /// order, `Best` reads into the records and matches on the variant, and the precondition
+    /// reaches a field two levels down.
+    #[test]
+    fn an_order_book_holds_nested_orders() {
+        let l = MockLedger::new();
+        let op = [p("olga")];
+        let mut book = l.create_as(&op, &OrderBook { operator: p("olga"), orders: vec![] }).unwrap();
+        for o in [
+            order("ann", Side::Buy, Price::Limit(Int::new(99)), 5),
+            order("ben", Side::Buy, Price::Limit(Int::new(101)), 2),
+            order("cat", Side::Buy, Price::Market, 9),
+            order("dan", Side::Sell, Price::Limit(Int::new(104)), 1),
+            order("eve", Side::Sell, Price::Limit(Int::new(103)), 4),
+        ] {
+            let next = l.exercise_as(&op, &book, Place { order: o }).unwrap();
+            assert!(!l.is_active(&book), "Place is consuming");
+            book = next;
+        }
+        let stored = l.get::<OrderBook>(&book).unwrap();
+        assert_eq!(stored.orders.len(), 5);
+        assert_eq!(stored.orders[2], order("cat", Side::Buy, Price::Market, 9));
+
+        let bid = l.exercise_as(&op, &book, Best { side: Side::Buy }).unwrap();
+        assert_eq!(bid, Some(order("ben", Side::Buy, Price::Limit(Int::new(101)), 2)));
+        let ask = l.exercise_as(&op, &book, Best { side: Side::Sell }).unwrap();
+        assert_eq!(ask.map(|o| o.trader), Some(p("eve")));
+
+        assert_eq!(
+            l.exercise_as(&op, &book, Place { order: order("fay", Side::Sell, Price::Market, 0) }).unwrap_err(),
+            "every order needs a positive quantity",
+        );
+        assert!(l.exercise_as(&[p("ann")], &book, Place { order: order("ann", Side::Buy, Price::Market, 1) }).is_err(),
+            "only the operator places orders");
     }
 }

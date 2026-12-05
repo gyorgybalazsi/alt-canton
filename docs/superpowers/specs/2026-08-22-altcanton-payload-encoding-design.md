@@ -5,6 +5,12 @@
 **Baseline:** `main` at `9824086`, the merge of PR #46. Every code reference and every
 measurement below was taken at that commit.
 
+**Status:** built, then superseded in part. Its flat model, five kinds and "payloads are flat"
+(§5.2), was a limit of the Neo4j store. The nested payload values design
+(`2026-12-01-altcanton-nested-payload-values-design.md`) replaced it with sixteen nested kinds, a
+self-describing canonical encoding and a WIT arena. What this document decided about JSON leaving
+the payload path, and about checking identity at the host boundary, still holds.
+
 ## 1. Purpose
 
 **Today** alt-canton carries contract payloads as opaque JSON across the WIT boundary. The
