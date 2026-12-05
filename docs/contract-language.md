@@ -736,7 +736,7 @@ happens anywhere on that path.
 
 **Absence is not `None`.** An `Option` field writes an optional value, present or not, and reading
 refuses a missing field even when its type is an `Option`. So `Some(None)` and `None` differ, and an
-empty `Vec` is a present, empty list. Daml's type check reads the same way.
+empty `Vec` is a present, empty list.
 
 **Where interpretation lives.** Five places convert between representations, and none of them
 involves JSON:
@@ -879,7 +879,7 @@ either a compile error or a host rejection.
 `crates/altcanton-contract/tests/ui/payload_*.rs` holds one `trybuild` case per ban, so each one is
 pinned by the exact message an author sees.
 
-**Rejected by the host, so violating these makes the commit fail:**
+**Rejected at run time, so violating these makes the commit fail:**
 
 - **The arena must be well formed.** Each child comes after its parent, which rules out a cycle;
   every node is named exactly once; a key appears once; nesting stops at depth 100; and the root of
@@ -891,11 +891,12 @@ pinned by the exact message an author sees.
   from the same untrusted guest.
 - **Reserved names.** A payload's top-level field must not be named `contract_id`,
   `template_module`, `template_name`, `offset`, `domain`, `tmp_offset`, `tmp_idx`, `tmp_tx`, `_lock`,
-  `reassignment_counter`, `reassigned_to`, or `package`. A store writes each of these on the record a
-  payload lands on. `crates/altcanton-store/src/commit.rs` holds the one list, and the boundary reads
-  it. The rule covers every payload, a choice argument too, so you never need to know which writer
+  `reassignment_counter`, `reassigned_to`, or `package`. These were the store's structural fields
+  when a payload's fields sat beside them. A payload is now its own object, so none can collide any
+  more, and the list stays as the protocol's reserved set. `crates/altcanton-store/src/commit.rs`
+  holds the one list, and the boundary, the commit and `altcanton-view` read it. The rule covers every payload, a choice argument too, so you never need to know which writer
   makes a name legal.
-- **Reading is strict.** A field the type does not have, a missing field, an unknown constructor and
+- **The guest's read is strict.** The host knows no payload's type; the derived `FromValue` does. A field the type does not have, a missing field, an unknown constructor and
   a value of another kind are each refused, at every level, naming the field. Without that a contract
   could carry data no template ever saw, and the data would reach the contract id and the store.
 - **A client's command gets the same rules.** `Interpreter::run_commands` applies them to each
@@ -959,7 +960,7 @@ participant holding one subtree re-derive every id inside it.
   value as `Int::new(5)` or `5.into()`; `count + 1`, `count < 0` and `amount == 100` work as on
   `i64`. `Int::get()` hands back an `i64`, and arithmetic on that follows the build's flags again,
   so keep arithmetic on `Int`. `just build-contracts` still turns `overflow-checks` on for the rest.
-- **A payload carries exactly its type's fields.** The derived decode rejects a leaf the type has
+- **A payload carries exactly its type's fields.** The derived decode rejects a field the type has
   no field for, so a create or a choice argument with an extra field is rejected, naming it.
 - **Limits are per transaction as well as per call.** Each export call gets at most
   `FUEL_PER_CALL` fuel, and the whole transaction at most `FUEL_PER_TRANSACTION`

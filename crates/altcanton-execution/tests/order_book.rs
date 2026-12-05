@@ -58,8 +58,9 @@ fn facts() -> InMemoryContracts {
     r
 }
 
-/// A client creates a book whose payload nests three levels, and the create carries exactly that
-/// value: nothing flattened, reordered or dropped on the way through the guest.
+/// A client creates a book whose payload nests three levels. The host records the client's value
+/// as given, so what this proves is that the guest decoded it: the create needs the guest's
+/// precondition and its signatories, and both read the nested orders.
 #[tokio::test]
 async fn a_client_creates_a_book_of_nested_orders() {
     let orders = Value::List(vec![order("ann", "Buy", limit(99), 5), order("cat", "Sell", market_price(), 9)]);
@@ -87,7 +88,7 @@ async fn placing_an_order_recreates_the_book_with_it() {
 
     let Action::Exercise(place) = &tx.roots[0] else { panic!("expected an exercise root") };
     assert!(place.consuming);
-    assert_eq!(place.argument.0["order"], placed);
+    // The new book is the guest's own create, built from the stored book and the decoded order.
     let [Action::Create(book)] = place.consequences.as_slice() else {
         panic!("expected Place to create one book, got {:?}", place.consequences)
     };

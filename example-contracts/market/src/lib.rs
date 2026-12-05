@@ -104,8 +104,9 @@ impl Choice for Place {
     }
 }
 
-/// The best limit order on one side: the highest bid or the lowest ask. A market order has no
-/// price, so it never counts. The result is a nested value too, an optional record.
+/// The best limit order on one side: the highest bid or the lowest ask, and of several at one
+/// price the earliest placed, as price-time priority ranks them. A market order has no price, so
+/// it never counts. The result is a nested value too, an optional record.
 #[derive(Payload)]
 pub struct Best {
     pub side: Side,
@@ -115,8 +116,10 @@ impl Choice for Best {
     fn exercise(self, _l: &dyn Ledger, b: OrderBook) -> Update<Option<Order>> {
         let limit = |o: &Order| match o.price { Price::Limit(p) => Some(p), Price::Market => None };
         let priced = b.orders.into_iter().filter(|o| o.side == self.side && limit(o).is_some());
+        // `max_by_key` keeps the last of equal maxima and `min_by_key` the first of equal
+        // minima, so the bids are walked backwards to keep the earliest on both sides.
         Ok(match self.side {
-            Side::Buy => priced.max_by_key(|o| limit(o)),
+            Side::Buy => priced.rev().max_by_key(|o| limit(o)),
             Side::Sell => priced.min_by_key(|o| limit(o)),
         })
     }
@@ -188,15 +191,20 @@ mod tests {
             order("cat", Side::Buy, Price::Market, 9),
             order("dan", Side::Sell, Price::Limit(Int::new(104)), 1),
             order("eve", Side::Sell, Price::Limit(Int::new(103)), 4),
+            order("fin", Side::Sell, Price::Market, 3),
+            order("gus", Side::Buy, Price::Limit(Int::new(101)), 7),
+            order("hal", Side::Sell, Price::Limit(Int::new(103)), 6),
         ] {
             let next = l.exercise_as(&op, &book, Place { order: o }).unwrap();
             assert!(!l.is_active(&book), "Place is consuming");
             book = next;
         }
         let stored = l.get::<OrderBook>(&book).unwrap();
-        assert_eq!(stored.orders.len(), 5);
+        assert_eq!(stored.orders.len(), 8);
         assert_eq!(stored.orders[2], order("cat", Side::Buy, Price::Market, 9));
 
+        // ben and gus both bid 101, and eve and hal both ask 103: the earlier of each pair wins.
+        // fin's market sell would be the lowest ask if a market order counted.
         let bid = l.exercise_as(&op, &book, Best { side: Side::Buy }).unwrap();
         assert_eq!(bid, Some(order("ben", Side::Buy, Price::Limit(Int::new(101)), 2)));
         let ask = l.exercise_as(&op, &book, Best { side: Side::Sell }).unwrap();
