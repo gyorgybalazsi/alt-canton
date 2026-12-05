@@ -284,6 +284,21 @@ async fn a_fetch_for_a_root_never_stored_is_not_found() {
     assert_eq!(err.code(), Code::NotFound, "{err}");
 }
 
+/// **Issue #159: only a missing file answers `NotFound`.** A relay whose disk fails must not tell
+/// a member that the batch never existed. A directory under the batch's name opens, and reading
+/// it fails with `EISDIR` on Linux and macOS alike, so the read fails without the file being
+/// missing.
+#[tokio::test]
+async fn a_batch_the_relay_cannot_read_is_its_own_fault_not_a_missing_batch() {
+    let net = Net::new();
+    let (mut client, _serving) = net.serve().await;
+    let root = Hash([5; 32]);
+    std::fs::create_dir(net.dir.join(format!("{root}.batch"))).unwrap();
+    let err = client.fetch(fetch_request(&net.alice, &root, "p1")).await.unwrap_err();
+    assert_eq!(err.code(), Code::Internal, "{err}");
+    assert!(err.message().contains(&format!("reading batch {root}")), "{err}");
+}
+
 #[tokio::test]
 async fn a_batch_damaged_on_disk_is_not_served() {
     let net = Net::new();
