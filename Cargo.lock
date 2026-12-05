@@ -364,6 +364,7 @@ dependencies = [
  "altcanton-contract",
  "altcanton-execution",
  "altcanton-model",
+ "altcanton-participant",
  "altcanton-proto",
  "altcanton-store",
  "altcanton-sync",

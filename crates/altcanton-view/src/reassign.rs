@@ -16,7 +16,8 @@ use crate::pipeline::{advance_watermark, check_payloads_of_create, check_waterma
     ApplyOutcome, Position};
 use crate::store::ParticipantStore;
 use altcanton_model::{ContractId, DomainId, PartyId};
-use altcanton_store::script::{self, bytes, creation_values, fieldmap_canon, fieldmap_to_value, int, string, Row, Script};
+use altcanton_store::script::{self, bytes, creation_values, fieldmap_canon, fieldmap_to_value, int, opt,
+    string, Row, Script};
 use altcanton_validation::reassignment::{reassignment_id, ReassignmentEnvelope,
     ReassignmentKind, ReassignmentState};
 use altcanton_validation::{ContractStatus, Hash, InputContract, ReasonCode, StoreError,
@@ -68,6 +69,81 @@ pub async fn reassignment_state(store: &ParticipantStore, id: &ContractId)
     })
 }
 
+/// The unassignment a store recorded for a contract at its current counter
+/// (issue #245): what an assignment of it is built from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unassignment {
+    pub contract_id: ContractId,
+    pub source: DomainId,
+    pub target: DomainId,
+    /// Where the unassignment itself was ordered, on `source`.
+    pub request_seq: u64,
+    pub reassignment_id: Hash,
+    pub counter: u64,
+    /// The record time of the unassignment's verdict, in microseconds. `None`
+    /// for a record written before issue #245, or applied with no record time.
+    pub record_time: Option<i64>,
+}
+
+/// The unassignment recorded for `id` at the counter the store holds it at, if
+/// any. A contract in transit has one; so has one that arrived, at the same
+/// counter, on this store's target.
+pub async fn unassignment_of(store: &ParticipantStore, id: &ContractId)
+    -> Result<Option<Unassignment>, StoreError>
+{
+    let mut sc = Script::new();
+    let cid = sc.bind(string(id.0.clone()));
+    let c = sc.let_var(format!("type::record('created', {cid})"));
+    let n = sc.let_var(format!("{c}.reassignment_counter ?? 0"));
+    let rs = sc.let_var(format!("{c}<-unassigns<-reassignment"));
+    let i = sc.stmt(format!(
+        "RETURN (SELECT source, target, request_seq, reassignment_id, counter, record_time \
+         FROM {rs} WHERE kind = 'unassign' AND counter = {n})[0]"));
+    let mut response = store.inner.run(sc).await?;
+    let v = script::take(&mut response, i)?;
+    if matches!(v, surrealdb::types::Value::None | surrealdb::types::Value::Null) {
+        return Ok(None);
+    }
+    let r = Row::of(&v)?;
+    let domain = |f: &str| r.str(f).and_then(|s| DomainId::new(s).map_err(backend));
+    let unsigned = |f: &str| r.i64(f).and_then(|x| u64::try_from(x).map_err(|_| backend(format!("{f} is negative"))));
+    Ok(Some(Unassignment {
+        contract_id: id.clone(),
+        source: domain("source")?,
+        target: domain("target")?,
+        request_seq: unsigned("request_seq")?,
+        reassignment_id: Hash(r.bytes("reassignment_id")?.as_slice().try_into()
+            .map_err(|_| backend("a stored reassignment id is not 32 bytes"))?),
+        counter: unsigned("counter")?,
+        record_time: r.opt_i64("record_time")?,
+    }))
+}
+
+/// One page of the contracts this store holds in transit, in contract-id order,
+/// after `after` (issue #245's start-up pass, which pages as Canton's
+/// `completeAssignment` does). A contract in transit with no recorded
+/// unassignment, which only a store written before piece 2c holds, is left out.
+pub async fn in_transit(store: &ParticipantStore, after: Option<&ContractId>, limit: usize)
+    -> Result<Vec<Unassignment>, StoreError>
+{
+    let mut sc = Script::new();
+    let a = sc.bind(string(after.map(|c| c.0.clone()).unwrap_or_default()));
+    let l = sc.bind(int(limit as i64));
+    let i = sc.stmt(format!(
+        "SELECT contract_id FROM created WHERE reassigned_to != NONE AND contract_id > {a} \
+         ORDER BY contract_id LIMIT {l}"));
+    let mut response = store.inner.run(sc).await?;
+    let v = script::take(&mut response, i)?;
+    let ids = script::rows(&v)?.iter().map(|r| r.str("contract_id")).collect::<Result<Vec<_>, _>>()?;
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(u) = unassignment_of(store, &ContractId(id)).await? {
+            out.push(u);
+        }
+    }
+    Ok(out)
+}
+
 /// Apply one approved half at `seq`, the sequence its verdict landed at on
 /// `domain`. `request_seq` is where the request itself was ordered; an
 /// unassignment's id derives from it (R4).
@@ -113,10 +189,13 @@ pub async fn apply_reassignment(
     let src = sc.bind(string(v.source.as_str()));
     let tgt = sc.bind(string(v.target.as_str()));
     let rid = sc.bind(bytes(rid.0.to_vec()));
+    // Issue #245: the base of an automatic assignment's delay.
+    let rt = sc.bind(opt(record_time.map(int)));
     let r = sc.let_var(format!("type::record('reassignment', [{d}, {off}])"));
     sc.stmt(format!(
         "CREATE {r} CONTENT {{ domain: {d}, offset: {off}, request_seq: {rs}, root_hash: {rh}, \
-         kind: {k}, counter: {n}, source: {src}, target: {tgt}, reassignment_id: {rid} }} RETURN NONE"));
+         kind: {k}, counter: {n}, source: {src}, target: {tgt}, reassignment_id: {rid}, \
+         record_time: {rt} }} RETURN NONE"));
     let p = sc.party(&env.submitter.0);
     sc.relate("requested", &p, &r, &[]);
     let cv = sc.let_var(format!("type::record('created', {cid})"));

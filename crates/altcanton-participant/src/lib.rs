@@ -3,6 +3,7 @@
 //! parties' view (`run`).
 
 pub mod apply;
+pub mod auto_assign;
 pub mod client;
 pub mod commitment;
 pub mod config;

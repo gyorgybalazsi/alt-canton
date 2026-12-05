@@ -27,6 +27,12 @@
 //! node sends there, and a node with a store and a gRPC domain needs it. On a
 //! chain domain the domain's own `--keypair` is that key.
 //!
+//! `--auto-assign-delay <seconds>` is `d` in issue #245's automatic assignment: a contract left
+//! in transit to a domain where this node hosts a stakeholder is assigned at a time drawn from
+//! `[d, 2d)` after its unassignment's record time. 60 by default, as Canton's
+//! `automaticAssignmentDelay`; fractions are allowed, and 0 fires at once. `--no-auto-assign`
+//! turns it off, as Canton's `enableAutomaticAssignment = false`.
+//!
 //! **`--domain <id>` opens a block** (piece 2a). The flags after it, until the next `--domain`,
 //! belong to that domain: `--synchronizer` or the chain flags, `--mediator`, `--topology-key` and
 //! `--priority`, the domain's routing priority (an integer, 0 by default, higher wins: the router's
@@ -58,6 +64,8 @@ pub struct ParticipantConfig {
     /// This node's member key on its gRPC domains (piece 5-2, K2). Required with
     /// `--store-uri` when any domain orders over gRPC.
     pub signing_keypair: Option<std::path::PathBuf>,
+    /// Issue #245: the automatic assignment's delay `d`, or `None` under `--no-auto-assign`.
+    pub auto_assign_delay: Option<std::time::Duration>,
 }
 
 /// One `--domain` block: one ordering authority and what this node needs to use it.
@@ -214,6 +222,8 @@ impl ParticipantConfig {
         let mut listen = None;
         let mut components: Vec<(String, std::path::PathBuf)> = Vec::new();
         let mut signing_keypair = None;
+        let mut auto_assign_delay = Some(crate::auto_assign::DEFAULT_DELAY);
+        let mut no_auto_assign = false;
         let mut blocks = vec![Block::new(None)];
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
@@ -228,6 +238,14 @@ impl ParticipantConfig {
                 "--listen" => listen = Some(it.next().ok_or("--listen needs a value")?),
                 "--signing-keypair" => signing_keypair = Some(std::path::PathBuf::from(
                     it.next().ok_or("--signing-keypair needs a value")?)),
+                "--auto-assign-delay" => {
+                    let raw = it.next().ok_or("--auto-assign-delay needs a value")?;
+                    let secs: f64 = raw.parse()
+                        .map_err(|e| format!("--auto-assign-delay: not a number of seconds: {e}"))?;
+                    auto_assign_delay = Some(std::time::Duration::try_from_secs_f64(secs)
+                        .map_err(|e| format!("--auto-assign-delay: {e}"))?);
+                }
+                "--no-auto-assign" => no_auto_assign = true,
                 "--component" => {
                     let raw = it.next().ok_or("--component needs a value")?;
                     let (pkg, path) = raw
@@ -338,6 +356,7 @@ impl ParticipantConfig {
             components,
             domains,
             signing_keypair,
+            auto_assign_delay: if no_auto_assign { None } else { auto_assign_delay },
         })
     }
 }
