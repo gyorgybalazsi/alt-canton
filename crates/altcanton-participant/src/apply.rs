@@ -344,6 +344,7 @@ impl ApplyState {
         domain: &DomainId,
         seq: u64,
         sender: &str,
+        target_seen: Option<u64>,
         maps: &BTreeMap<DomainId, altcanton_model::Topology>,
         env: &ReassignmentEnvelope,
         hosted: &BTreeSet<PartyId>,
@@ -378,7 +379,7 @@ impl ApplyState {
                 format!("root {root} is already in flight on this participant"))));
         }
         let outcome = {
-            let j = Judge { node, delivering: domain, seq, sender, maps, locks: &self.locks };
+            let j = Judge { node, delivering: domain, seq, sender, target_seen, maps, locks: &self.locks };
             // Piece 4, N7 and N13: the half declared its nullifier, which every
             // recipient recomputes from the view alone.
             // Piece 5-3, K13: who signed it, before what it says. An empty map
@@ -398,7 +399,10 @@ impl ApplyState {
         // **An outvoted reassigning host does not record the half, a named
         // accept (piece 6).** Unlike a transaction's checks 5 and 6 (H9), no
         // reassignment rejection depends on what a host hosts: every one reads
-        // the envelope and this node's own store. Co-hosts that disagree here
+        // the envelope, this node's own store, and the topology at a sequence
+        // the envelope fixes. Issue #256's vetting check reads the target that
+        // way, and a host that has not read the target that far abstains
+        // instead (`Judge::target_seen`). Co-hosts that disagree here
         // already hold different states, and writing the half onto this one
         // would apply a move to a contract it holds otherwise. It is discarded,
         // with its warning, and the stores stay as divergent as they were.

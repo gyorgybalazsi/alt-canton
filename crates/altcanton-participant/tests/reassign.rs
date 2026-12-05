@@ -448,6 +448,49 @@ async fn a_failed_move_leaves_the_transaction_unordered() {
     assert!(on_b.is_empty(), "nothing was ordered on b: {on_b:?}");
 }
 
+/// **Issue #256 at the router: a domain an input cannot move to is dropped before any move
+/// commits.** x, a counter, and y, a `Shared` that bob watches, sit on `a`; a command
+/// fetching both names `b`. On `b`, bob has a second host, bob-node-b, which vetted
+/// nothing. bob is no informee of alice's fetch, so the view check passes `b`, but y's move
+/// would be refused. Without the router's check x moved to `b` before y's unassignment was
+/// refused, and stayed there (found by independent review). Now nothing moves.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_input_that_cannot_move_keeps_every_other_input_in_place() {
+    use altcanton_model::topology::{Mapping, Permission};
+    let (_c, uri) = surreal().await;
+    let p = |s: &str| altcanton_model::PartyId(s.into());
+    let keyed = altcanton_validation::testing::keyed;
+    let a = altcanton_execution::testing::vet_fixtures(keyed(Topology::parse("alice=alice-node,bob=alice-node").unwrap()));
+    let b = keyed(Topology::from_hostings([Mapping::single_host(p("alice"), NODE),
+        Mapping::Hosting { party: p("bob"), threshold: 1, hosts: [(NODE.to_string(), Permission::Confirmation),
+            ("bob-node-b".to_string(), Permission::Observation)].into() }]));
+    let b = altcanton_execution::testing::FIXTURE_MODULES.iter().fold(b, |t, m| t.with_vetting(NODE, m,
+        altcanton_execution::testing::fixture_package(m), altcanton_execution::testing::fixture_source(m)));
+    let (store, mut client) = start_node_with(&uri, a, b).await;
+    let x = counter_on(&store, &mut client, "a", 1).await;
+    let r = submit(&mut client, Some("a"), 2, create("disclosure", "Shared", vec![
+        entry("owner", altcanton_model::Value::Party("alice".into())),
+        entry("watcher", altcanton_model::Value::Party("bob".into())),
+        entry("amount", altcanton_model::Value::Int64(5))])).await;
+    assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    let ids = strings(&store.inner, "SELECT VALUE contract_id FROM created").await;
+    let y = altcanton_model::ContractId(ids.into_iter().find(|c| *c != x.0).expect("y"));
+
+    let fetch = |c: &altcanton_model::ContractId| Command { kind: Some(Kind::Fetch(
+        altcanton_proto::participant::FetchCommand { target: c.0.clone() })) };
+    let res = client.submit_commands(SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(),
+        domain: Some("b".into()), act_as: vec!["alice".into()], seed: vec![3; 32],
+        commands: vec![fetch(&x), fetch(&y)],
+    }).await;
+    assert!(res.as_ref().map_or(true, |r| r.get_ref().outcome != Outcome::Applied as i32), "{res:?}");
+    for c in [&x, &y] {
+        let state = altcanton_view::reassignment_state(&store, c).await.unwrap();
+        assert_eq!((state.status, state.domain, state.counter),
+            (ContractStatus::Active, Some(named("a")), 0), "{} stays on a", c.0);
+    }
+}
+
 /// **G6: an external submitter is never the party that moves a contract.**
 /// carol is external on both domains, and her contract sits on `a`; a command
 /// naming `b` is refused before anything is ordered, pointing at her wallet.

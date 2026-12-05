@@ -223,6 +223,10 @@ pub struct Judge<'a> {
     pub seq: u64,
     /// The participant that ordered the request, off the sequenced message.
     pub sender: &'a str,
+    /// The last sequence this participant has read on the half's target, `None` when
+    /// it has read none. Issue #256's check reads the target at the sequence an
+    /// unassignment names, and a node behind it would judge an older topology.
+    pub target_seen: Option<u64>,
     /// Every domain's map this participant reads. R7's rule reads two.
     pub maps: &'a BTreeMap<DomainId, Topology>,
     pub locks: &'a LockRegistry,
@@ -482,6 +486,17 @@ pub fn check_reassignment(env: &ReassignmentEnvelope, root: Hash, j: &Judge<'_>,
     // as Canton's is for an unassignment; Canton runs it for every assignment's
     // recipient, where here any other abstains above. A rejection, not an abstain:
     // the topology says no, so waiting changes nothing.
+    //
+    // **A participant that has not read the target that far abstains**, rather than
+    // reject on a topology older than the one the submitter read: a vetting ordered
+    // just before the unassignment would otherwise draw a rejection here, and an
+    // outvoted host discards a half it rejected (found by independent review). The
+    // map at `target_seq` holds every fold before it, so reading `target_seq − 1` is
+    // enough. An assignment is delivered on the target, so it is never ahead.
+    if v.is_unassign() && j.target_seen.map_or(target_seq > 0, |s| s.saturating_add(1) < target_seq) {
+        return Err(ViewRejection::new(ReasonCode::NotReassigning, format!(
+            "this participant has not read domain {} up to the sequence the unassignment names", v.target)));
+    }
     check_target_vetting(&v.contract, &v.informees, &v.target, tgt, target_seq)?;
 
     // An assignment at a reassigning participant needs its own unassignment.

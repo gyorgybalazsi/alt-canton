@@ -83,7 +83,7 @@ fn held(status: ContractStatus, domain: &str, counter: u64) -> ReassignmentState
 fn judge<'a>(node: &'a str, delivering: &'a DomainId, maps: &'a BTreeMap<DomainId, Topology>,
     locks: &'a LockRegistry) -> Judge<'a>
 {
-    Judge { node, delivering, seq: 9, sender: "p1", maps, locks }
+    Judge { node, delivering, seq: 9, sender: "p1", target_seen: Some(9), maps, locks }
 }
 
 fn code(r: Result<(), altcanton_validation::ViewRejection>) -> Option<ReasonCode> {
@@ -580,4 +580,22 @@ fn the_target_is_read_at_the_sequence_each_half_names() {
         Some(ReasonCode::UnvettedPackage), "the unassignment names sequence 4");
     assert_eq!(check(&assign(1, 5), "p1", "b", &m, &in_transit(5)), None,
         "the assignment is delivered at sequence 9");
+}
+
+/// **A participant that has not read the target up to the sequence an unassignment names
+/// abstains rather than judge an older topology** (found by independent review). The
+/// unassignment names 4, so the map there holds every fold through 3: having read 3 is
+/// enough, and 2 is behind. With nothing vetted on the target, the first rejects and the
+/// second abstains. An assignment is judged at its own delivery, so it never lags.
+#[test]
+fn a_participant_behind_the_targets_named_sequence_abstains() {
+    let m = target_vetting(&[], "iou");
+    let state = held(ContractStatus::Active, "a", 0);
+    let locks = LockRegistry::new();
+    let a = dom("a");
+    let judged = |seen: Option<u64>| code(check_reassignment(&unassign(1), root_hash_of(&unassign(1)),
+        &Judge { target_seen: seen, ..judge("p1", &a, &m, &locks) }, &state));
+    assert_eq!(judged(Some(3)), Some(ReasonCode::UnvettedPackage));
+    assert_eq!(judged(Some(2)), Some(ReasonCode::NotReassigning));
+    assert_eq!(judged(None), Some(ReasonCode::NotReassigning), "read nothing on the target");
 }
