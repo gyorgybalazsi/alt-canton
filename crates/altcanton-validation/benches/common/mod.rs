@@ -43,8 +43,8 @@ pub struct Fixture {
 /// comma-separated list, replaces every shape's counts.
 ///
 /// `deep` is a chain of exercises 100 deep, the deepest `MAX_DEPTH` lets a guest
-/// build. `chain` is far deeper, at four leaves per exercise, which no guest can
-/// build but a peer can send. Two stages grow with the square of its depth, so it
+/// build. `chain` is deeper, at four leaves per exercise: 200 and 400 exercises deep at its two
+/// sizes, which no guest can build but a peer can send. Two stages grow with the square of its depth, so it
 /// runs at 1,000 and 2,000 nodes rather than 10,000.
 pub fn shapes() -> Vec<(&'static str, Shape, Vec<usize>)> {
     let pick = |default: Vec<usize>| std::env::var("ALTCANTON_BENCH_SIZES").ok()
@@ -122,7 +122,7 @@ pub fn stages() -> Vec<Stage> {
         ("submit/views_clone", Box::new(|f: &Fixture| { black_box(f.views.clone()); })),
         // A recipient's §9 checks over participant 1's envelope, in
         // `validate_envelope`'s order, without the Wasm re-interpretation.
-        ("recipient/verify_signature", Box::new(|f: &Fixture| {
+        ("recipient/sign_and_verify", Box::new(|f: &Fixture| {
             let h = request_hash(&f.domain, &f.envelope.root_hash);
             let s = sign(&f.key, &h);
             assert!(verify(&f.key.verifying_key().to_bytes(), &h, &s));

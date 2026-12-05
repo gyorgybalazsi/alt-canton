@@ -7,8 +7,8 @@
 //!
 //! - **Batches of `counter` increments.** One transaction of `n` root `Increment` commands,
 //!   each an exercise and a create, so `2n` nodes and `n` views. It times the submitter's
-//!   interpretation and a recipient's check 3 over every view, which is what a participant
-//!   hosting every informee runs.
+//!   interpretation and a recipient's check 3 once per top, which is what a participant
+//!   hosting every informee runs. Each view here is a top of its own.
 //! - **One `market` order on a book of `k` orders.** The book crosses the Wasm boundary as one
 //!   nested value, twice (the target's arguments in, the new book out), so this shows how the
 //!   payload's size moves one call's cost, and where the per-transaction fuel refuses it.
@@ -63,7 +63,7 @@ fn counter_input(i: usize) -> InputContract {
 }
 
 async fn counters() {
-    println!("| increments | nodes | views | interpret ms | check 3, all views ms | check 3 per view ms |");
+    println!("| increments | nodes | views | interpret ms | check 3, every top ms | check 3 per view ms |");
     println!("|---:|---:|---:|---:|---:|---:|");
     let base = || Interpreter::new(vec![("counter".into(), "tests/fixtures/counter.wasm".into())]).unwrap();
     // `MAX_NODES` caps a guest-built transaction at 1,000 actions, so 499 increments is the most.
@@ -88,7 +88,8 @@ async fn counters() {
         // The recipient's interpreter reads only the views' inputs (`check_view_conformance`).
         let check = median(|| async {
             let recipient = base();
-            for v in &every { check_view_conformance(&recipient, v).await.unwrap(); }
+            // Once per top, as a recipient runs it: a top's check re-runs its whole subtree.
+            for v in &views { check_view_conformance(&recipient, v).await.unwrap(); }
         }).await;
         println!("| {n} | {} | {} | {interpret:.2} | {check:.2} | {:.3} |",
             tx.preorder_nodes().len(), every.len(), check / every.len() as f64);
@@ -135,10 +136,9 @@ async fn order_books() {
         }).await;
         let tx = interp().run_commands(vec![p("olga")], Seed([7; 32]), &cmd).await.unwrap();
         let views = decompose(&tx, &index).unwrap();
-        let every = all_views(&views);
         let check = median(|| async {
             let recipient = base();
-            for v in &every { check_view_conformance(&recipient, v).await.unwrap(); }
+            for v in &views { check_view_conformance(&recipient, v).await.unwrap(); }
         }).await;
         println!("| {k} | {interpret:.2} | {check:.2} |");
     }

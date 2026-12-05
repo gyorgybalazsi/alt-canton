@@ -19,7 +19,7 @@ Four benches, all new or rebased in this PR:
 its creates and inputs carry real salted ids and nested payloads (five scalars and a list of two
 records). There are four shapes: `wide` (one exercise with N leaves), `balanced` (fan-out 10),
 `deep` (a chain of exercises 100 deep, as deep as `MAX_DEPTH` lets a guest build) and `chain` (four
-leaves per exercise, thousands deep). The CPU benches spread fifty parties over ten participants.
+leaves per exercise, so 200 and 400 exercises deep at 1,000 and 2,000 nodes). The CPU benches spread fifty parties over ten participants.
 
 **A guest can build at most 1,000 actions** (`limits::MAX_NODES`). So any 10,000-node transaction
 below came from a peer, not from a contract. For an honest submitter, read the 1,000-node rows.
@@ -36,7 +36,7 @@ Ranked by what a node pays per transaction at the sizes it will meet.
 | 2 | **Snapshot reads** before §9's checks (`snapshot_for_subtrees`) | 1.5 ms per referenced contract, one round trip each, in sequence: 0.5 s for 334 inputs, 2.1 s for 1,334 | inputs, linearly |
 | 3 | **Wide envelopes' spines** (`envelope_for`, check 1) | For `wide`/10k, the ten envelopes' spines carry 15.6 M sibling hashes, which is **500 MB** on the wire. Building them takes 532 ms; one recipient's check 1 takes 61 ms and allocates 186 MB | tops × fan-out of the ancestors |
 | 4 | **Informee tree and check 7** | 1.50 s and 2.16 s at `deep`/10k; 1.11 s and 1.15 s at `chain`/2k, with 2.5 to 3 GB allocated | nodes × depth |
-| 5 | **Wasm, check 3** | 0.4 to 0.5 ms per view, so 0.24 s for a 1,000-node transaction; 2.6 to 4 ms for a lone view. A `Place` on a book of 2,000 orders takes 44 ms, and a book of 5,000 **runs out of fuel**, so it can never be exercised | views; payload size per call |
+| 5 | **Wasm, check 3** | 0.5 ms per view, so about 0.25 s for a 1,000-node transaction. A lone view costs 2.6 ms, most of it the 2 ms of building the envelope's interpreter. A `Place` on a book of 2,000 orders takes 45 ms, and on a book of 5,000 it **runs out of fuel** | views; payload size per call |
 | 6 | Building the ten envelopes, apart from #3 | 0.79 s at `balanced`/10k, 0.96 s at `deep`/10k, and 1.0 to 1.1 GB allocated | participants × views |
 | 7 | `decompose` | 90 to 170 ms at 10k | nodes (and depth) |
 | 8 | Cloning and `String` ids | Cloning the transaction takes 15 to 18 ms and 180 k allocations at 10k. Cloning its views takes 22 to 36 ms | nodes |
@@ -98,7 +98,8 @@ without memoising, and `push_view` calls it, and `subview_hashes` calls it again
 view. Check 7 (`check_view_informees`) runs `subtree()` and `inputs_deep()` again for every view
 of a top. On `deep`/10k these two stages take 1.5 s and 2.2 s, against 18 ms for the root hash
 over the same tree. Hashing bottom-up once per view, and reassembling each top once, makes both
-linear. Check 7 runs on the recipient, so a peer can make every recipient pay this before the
+linear. The vetting check in `whole_subtree_checks` also calls `subtree()` for every view, so it
+has the same pattern; no bench times it yet. Check 7 runs on the recipient, so a peer can make every recipient pay this before the
 request is rejected.
 
 ### 5. The Wasm costs per call, and large payloads hit the fuel limit
@@ -106,25 +107,28 @@ request is rejected.
 `wasm_reinterpret`, in ms (one `Interpreter` per run, as a node builds one per envelope; building
 one over a cached component takes 2 to 3 ms):
 
-| increments | nodes | views | interpret | check 3, all views | per view |
+| increments | nodes | views | interpret | check 3, every top | per view |
 |---:|---:|---:|---:|---:|---:|
-| 1 | 2 | 1 | 3.88 | 3.97 | 3.97 |
-| 10 | 20 | 10 | 10.19 | 7.20 | 0.72 |
-| 100 | 200 | 100 | 49.64 | 50.15 | 0.50 |
-| 499 | 998 | 499 | 235.38 | 264.01 | 0.53 |
+| 1 | 2 | 1 | 2.64 | 2.60 | 2.60 |
+| 10 | 20 | 10 | 6.87 | 13.64 | 1.36 |
+| 100 | 200 | 100 | 49.29 | 50.01 | 0.50 |
+| 499 | 998 | 499 | 231.49 | 267.48 | 0.54 |
 
 | book orders | interpret `Place` | check 3 |
 |---:|---:|---:|
-| 10 | 3.59 | 3.56 |
-| 100 | 5.22 | 5.92 |
-| 1,000 | 22.97 | 24.80 |
-| 2,000 | 43.85 | 49.59 |
+| 10 | 3.41 | 3.34 |
+| 100 | 4.86 | 4.97 |
+| 1,000 | 21.08 | 23.01 |
+| 2,000 | 40.52 | 45.05 |
 | 5,000 | out of fuel | |
 
-Each view runs one fresh component instance, so the cost per view is about half a millisecond
-however small the contract is. The total grows as views × recipients. A payload's size moves one
+Each view here is a top of its own, and check 3 runs once per top. Each top runs one fresh
+component instance, so it costs about half a millisecond however small the contract is. The
+first rows include the 2 ms of building the interpreter, and the 10-increment row is a noisy
+run: an earlier run read 7.2 ms. The total grows as views × recipients. A payload's size moves one
 call's cost linearly, and the per-transaction fuel (#217) caps it: between 2,000 and 5,000 orders,
-a book can no longer be updated by any choice. That cap is a contract-language limit, not a
+`Place` runs out of fuel. Only `Place` was measured; `Best` copies the same book in, so it
+likely hits the same limit. That cap is a contract-language limit, not a
 performance one, but authors will meet it. A Daml `OrderBook` of that size would still run.
 
 ### 6 to 10. CPU stages that are not bottlenecks yet
@@ -152,8 +156,10 @@ A Criterion run of `pipeline` agreed with this table to within 25% on every stag
 checked against. The widest gap was the `deep` envelopes: 0.70 s under Criterion against 0.96 s
 here. Ranks 3 and 4 hold under both.
 
-Participant 1's envelope in `wide` holds only creates and fetches whose views carry no input
-contracts, so the input-contracts row measures nothing there. The full table, with allocation
+In `wide`, a fetch informs only the root exercise's owner, who is not hosted on participant 1, so
+that participant's envelope holds only create views. Those carry no input contracts, so the
+input-contracts row measures nothing there, and every `wide` recipient row measures create views
+only. The full table, with allocation
 counts and the 1,000-node rows, is printed by `alloc_profile`.
 
 The tree's layout as nested `Vec`s is cheap to walk: `preorder_nodes` takes 0.04 to 0.13 ms at
