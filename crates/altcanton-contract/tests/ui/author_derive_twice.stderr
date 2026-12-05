@@ -1,0 +1,5 @@
+error: `#[template(..)]` derives `Payload` itself; remove this derive
+ --> tests/ui/author_derive_twice.rs:9:1
+  |
+9 | #[derive(Payload)]
+  | ^

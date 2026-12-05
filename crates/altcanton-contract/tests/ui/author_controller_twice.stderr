@@ -1,0 +1,16 @@
+error: this choice writes `fn controllers` too; keep one of the two
+  --> tests/ui/author_controller_twice.rs:12:10
+   |
+12 | #[choice(controller(owner))]
+   |          ^^^^^^^^^^
+
+error[E0046]: not all trait items implemented, missing: `Tpl`, `Result`, `NAME`, `CONSUMING`
+  --> tests/ui/author_controller_twice.rs:13:1
+   |
+13 | impl Choice for Poke {
+   | ^^^^^^^^^^^^^^^^^^^^ missing `Tpl`, `Result`, `NAME`, `CONSUMING` in implementation
+   |
+   = help: implement the missing item: `type Tpl = /* Type */;`
+   = help: implement the missing item: `type Result = /* Type */;`
+   = help: implement the missing item: `const NAME: &'static str = "";`
+   = help: implement the missing item: `const CONSUMING: bool = false;`

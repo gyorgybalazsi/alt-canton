@@ -97,6 +97,14 @@ lands before N6, the same signatures use the untyped `ContractId`, and N6 adds t
 - The prelude gains `Party`, `ContractId`, `Ledger`, `Update`, `Template`, `Choice`, `Payload`,
   `template`, `choice` and `ensure`, so a guest needs one `use` line.
 
+**As built in S2, the trait keeps its name.** Renaming it `LedgerHost` and aliasing
+`Ledger = dyn LedgerHost` would have let a body write `l: &Ledger`, but it saves one word per body
+at the cost of an alias whose `dyn` is hidden, and every existing `impl Ledger for ...` would have
+moved too. So the trait stays `Ledger`, its payload-level methods are renamed `create_payload`,
+`fetch_payload` and `exercise_payload` as planned, the typed calls sit on `impl dyn Ledger + '_`,
+and a body takes `l: &dyn Ledger`, as before. Until N6, `create` returns `Update<ContractId>` and
+`exercise` takes `&ContractId`. `l.archive::<T>(&cid)` joins them, for the implicit `Archive`.
+
 ## B4. Parties and preconditions on the struct
 
 `#[template(..)]` on a **struct** generates its `#[derive(Payload)]` and its `impl Template`:
@@ -109,6 +117,10 @@ lands before N6, the same signatures use the untyped `ContractId`, and N6 adds t
   `let Counter { owner, count } = self;`, so rustc checks it and a non-`bool` fails to compile.
   `ensure(Self::valid)` names a method `fn valid(&self) -> Update<()>` instead, for a rule long
   enough to want rust-analyzer's help, which is weaker inside an attribute.
+  **As built, the macro rewrites each bare field name to `self.field`** rather than destructuring,
+  because a destructured binding would be unused in a template whose rule reads one field and
+  rustc would warn. The rewrite works by name, so a closure parameter that shares a field's name
+  fails to compile; `docs/contract-language.md` says so.
 - `agreement(expr)`, for #207's agreement text: `expr` is anything with `to_string()`, such as a
   `format!` over the fields.
 
@@ -160,7 +172,7 @@ macro expansions from other crates and not others. If the generated code trips i
 S3, which moves the bindings into `altcanton-contract`, where `unsafe` is allowed.
 **Measured 2026-12-04 at fd16318:** `counter` under `#![forbid(unsafe_code)]` fails with four
 errors, all inside the guest's own `wit_bindgen::generate!` as `guest!`'s export expands it: an
-`unsafe` fn, an `unsafe` block, `export_name` and `link_section`. So B7 goes with S3, and is measured
+`unsafe` fn, an `unsafe` block, `export_name` and `link_section`. So B7 goes with S3, the fold, and is measured
 again there, since the export macro will then expand from `altcanton-contract`. Admission and
 the sandbox already contain a guest's `unsafe`; this rule is about reviewable source, not safety
 of the host.
@@ -179,6 +191,13 @@ convenience, not the authority: the execution crate's fixture tests and conforma
 proof, and one test there runs a scenario both ways and compares the trees, so the mock cannot
 drift from the interpreter unnoticed.
 
+**As built in S2, the mock holds no tree, and parity compares outcomes.** A test asserts on what
+committed: the contracts created and archived, or the refusal and its cause. `mock_parity.rs`
+compares exactly that, against the interpreter's tree read the same way, so a tree the mock does not
+build would add nothing a test could read. The mock also follows the interpreter on which failures a
+body may catch: a failed create and every authorization failure fail the command, and a nested
+exercise that fails is undone. The independent review found both gaps in a first version.
+
 ## Staging
 
 1. **S1 = B6**, PR #262. No guest's source or bytes change.
@@ -186,9 +205,10 @@ drift from the interpreter unnoticed.
 3. **S2 = B1, B3, B4, B5, B8**, one PR on top of N5, migrating every guest to the new forms and
    giving each its own tests. The fixtures move once. `docs/contract-language.md` follows.
 4. **N6**, typed ids, in the nested-values thread, using B3's call shapes.
-5. **S3 = the SDK fold**, after #219 is decided, as its assessment proposed. Each guest loses its
-   `mod bindings;` and its wit-bindgen dependency. B7 lands here at the latest, sooner if the
-   measurement allows it in S2.
+5. **S3 = the SDK fold**, after N6. Each guest loses its `mod bindings;` and its wit-bindgen
+   dependency. B7 lands here at the latest, sooner if the measurement allows it in S2.
+   #219, static pinning, was added as a stage on 2026-12-04 and dropped the same evening: György
+   chose to keep topology resolution of module names, so nothing here pins a package id.
 
 S1 opened once the coordinator reported the open queue merged, and S2 follows S1.
 

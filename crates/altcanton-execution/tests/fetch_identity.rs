@@ -1,5 +1,5 @@
 //! A fetch names the type it expects; the contract names what it is. Those are two
-//! independent sources, and `altcanton_contract::fetch` compares them.
+//! independent sources, and `l.fetch` (on `dyn Ledger`) compares them.
 //!
 //! Without that check a fetch across templates succeeds whenever the field names line up.
 //! `Iou { owner, amount }` and `Token { issuer, owner, amount }` line up exactly, which is

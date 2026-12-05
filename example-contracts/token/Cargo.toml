@@ -13,6 +13,10 @@ token-lib = { path = "../token-lib" }
 # No default features: the defaults pull in std, and a guest is `no_std`.
 wit-bindgen = { version = "0.63", default-features = false, features = ["macros", "realloc"] }
 
+[dev-dependencies]
+# The mock ledger, for this crate's tests. A dev-dependency only, so no component carries it.
+altcanton-contract = { path = "../../crates/altcanton-contract", features = ["testing"] }
+
 # Read by `scripts/tasks.nu` and CI through `cargo metadata`: this crate is a guest, and a
 # component whose `just build-contracts` fixture is `token.wasm`.
 [package.metadata.altcanton]

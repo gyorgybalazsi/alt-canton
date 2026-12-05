@@ -1,0 +1,5 @@
+error: `signatory` is given twice; write it once, listing every party in one argument
+ --> tests/ui/author_signatory_twice.rs:8:31
+  |
+8 | #[template(signatory(issuer), signatory(owner))]
+  |                               ^^^^^^^^^

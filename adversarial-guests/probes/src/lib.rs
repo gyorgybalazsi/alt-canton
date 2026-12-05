@@ -42,7 +42,7 @@ impl Choice for Tick {
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<ContractId, String> {
         let n = unsafe { SEQ += 1; SEQ };                        // mutable global; Task 10 asserts no leak across calls
-        Ok(ContractId(ac::create(l, &Ticker { owner: t.owner, seq: Int::new(n) })))
+        l.create(&Ticker { owner: t.owner, seq: Int::new(n) })
     }
 }
 
@@ -134,7 +134,7 @@ impl Choice for Fanout {
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<(), String> {
-        for i in 0..self.n.get() { ac::create(l, &Ticker { owner: t.owner.clone(), seq: Int::new(i) }); }
+        for i in 0..self.n.get() { l.create(&Ticker { owner: t.owner.clone(), seq: Int::new(i) })?; }
         Ok(())
     }
 }
@@ -159,7 +159,7 @@ impl Choice for Burn {
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<(), String> {
-        for _ in 0..self.n.get() { ac::create(l, &Burner { owner: t.owner.clone(), k: self.k }); }
+        for _ in 0..self.n.get() { l.create(&Burner { owner: t.owner.clone(), k: self.k })?; }
         Ok(())
     }
 }
@@ -179,8 +179,8 @@ impl Choice for Dive {
         for i in 0..(self.k.get() as u64) { x = core::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(i)); }
         if x == 42 { return Err("unlikely".into()); }
         if self.depth > 0 {
-            let next = ac::create(l, &Ticker { owner: t.owner.clone(), seq: self.depth });
-            ac::exercise(l, &next, &Dive { depth: self.depth - 1, k: self.k })?;
+            let next = l.create(&Ticker { owner: t.owner.clone(), seq: self.depth })?;
+            l.exercise(&next, Dive { depth: self.depth - 1, k: self.k })?;
         }
         Ok(())
     }
@@ -199,7 +199,7 @@ impl Choice for Stamp {
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<ContractId, String> {
         l.require_before(altcanton_contract::Timestamp::from_micros(self.deadline.get()))?;
-        Ok(ContractId(ac::create(l, &Ticker { owner: t.owner, seq: Int::new(l.time().micros()) })))
+        l.create(&Ticker { owner: t.owner, seq: Int::new(l.time().micros()) })
     }
 }
 
@@ -217,11 +217,11 @@ impl Choice for Swallow {
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, _t: Ticker) -> Result<(), String> {
         let _ignored = if self.how.get() == 0 {
-            l.fetch(&self.other.0).map(|_| ())
+            l.fetch_payload(&self.other.0).map(|_| ())
         } else {
             let arg = Payload { module: "counter".into(), name: "Counter".into(),
                 choice: Some("Increment".into()), fields: BTreeMap::new() };
-            l.exercise(&self.other.0, "Increment", &arg).map(|_| ())
+            l.exercise_payload(&self.other.0, "Increment", &arg).map(|_| ())
         };
         Ok(())
     }
@@ -231,13 +231,13 @@ struct HostLedger;
 impl Ledger for HostLedger {
     // No macro generates this one, so it converts by hand, through the bridge.
     // `create` takes no code ref now: the payload names its own template.
-    fn create(&self, args: &Payload) -> String {
+    fn create_payload(&self, args: &Payload) -> String {
         imports::create(&__altcanton_bridge::payload_out(args))
     }
-    fn fetch(&self, cid: &str) -> Result<Payload, String> {
+    fn fetch_payload(&self, cid: &str) -> Result<Payload, String> {
         imports::fetch(cid).and_then(__altcanton_bridge::payload_in)
     }
-    fn exercise(&self, cid: &str, choice: &str, arg: &Payload) -> Result<altcanton_contract::Value, String> {
+    fn exercise_payload(&self, cid: &str, choice: &str, arg: &Payload) -> Result<altcanton_contract::Value, String> {
         imports::exercise(cid, choice, &__altcanton_bridge::payload_out(arg))
             .and_then(__altcanton_bridge::value_in)
     }

@@ -1,0 +1,17 @@
+error: `#[choice]` reads the result from a return type written `Update<R>` or `Result<R, String>`; write `type Result = R;` for any other spelling
+  --> tests/ui/author_unreadable_result.rs:18:50
+   |
+18 |     fn exercise(self, _l: &dyn Ledger, _t: T) -> Mine { Ok(()) }
+   |                                                  ^^^^
+
+error[E0046]: not all trait items implemented, missing: `Tpl`, `Result`, `NAME`, `CONSUMING`, `controllers`
+  --> tests/ui/author_unreadable_result.rs:17:1
+   |
+17 | impl Choice for Poke {
+   | ^^^^^^^^^^^^^^^^^^^^ missing `Tpl`, `Result`, `NAME`, `CONSUMING`, `controllers` in implementation
+   |
+   = help: implement the missing item: `type Tpl = /* Type */;`
+   = help: implement the missing item: `type Result = /* Type */;`
+   = help: implement the missing item: `const NAME: &'static str = "";`
+   = help: implement the missing item: `const CONSUMING: bool = false;`
+   = help: implement the missing item: `fn controllers(&self, _: &<Self as altcanton_contract::Choice>::Tpl) -> Vec<PartyId> { todo!() }`

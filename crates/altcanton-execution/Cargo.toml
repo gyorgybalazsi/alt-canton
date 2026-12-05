@@ -33,6 +33,7 @@ altcanton-testkit = { path = "../altcanton-testkit" }
 # Both are dev-only, and deliberately so. §14 item 5 says typed client commands need no host
 # change, and they do not: `create_args` lives in altcanton-contract and the host's own sources
 # never mention `Template` or `Choice`. These two exist so a test can build a command from the very
-# type the `token` component compiles, which is the sharing the library crate buys.
-altcanton-contract = { path = "../altcanton-contract" }
+# type the `token` component compiles, which is the sharing the library crate buys. `testing`
+# brings `MockLedger`, which `mock_parity.rs` runs beside the interpreter.
+altcanton-contract = { path = "../altcanton-contract", features = ["testing"] }
 token-lib = { path = "../../example-contracts/token-lib" }

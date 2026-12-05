@@ -7,8 +7,20 @@ use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::{Error, ImplItem, ItemImpl, Type, ext::IdentExt, parse_quote, spanned::Spanned};
 
+mod author;
+
 /// Derives `Template::MODULE` from the crate's `module!` declaration, and `Template::NAME` from
 /// the type's own name.
+///
+/// On a **struct** it writes the whole template (the contract boilerplate design, B4): the
+/// payload derive and the `impl Template`, from `signatory(..)` (required), `observer(..)`,
+/// `ensure(cond[, message..])` or `ensure(Self::method)`, and `agreement(expr)`. A bare field
+/// name inside them reads that field.
+///
+/// ```ignore
+/// #[altcanton_contract::template(signatory(owner), ensure(count >= 0, "count must be >= 0"))]
+/// pub struct Counter { pub owner: Party, pub count: Int }
+/// ```
 ///
 /// Invoke `altcanton_contract::module!` at your crate root first. Without it the derived `MODULE`
 /// does not resolve, and rustc reports a missing `__ALTCANTON_MODULE`.
@@ -27,8 +39,21 @@ pub fn template(
     dispatch(attr.into(), item.into(), Which::Template).into()
 }
 
-/// Derives `Choice::NAME` from the type's own name. `type Tpl` and `const CONSUMING` stay in the
-/// body, because both are the author's decisions.
+/// Derives `Choice::NAME` from the type's own name, and what the author leaves out (the contract
+/// boilerplate design, B1): `type Tpl` from `exercise`'s third parameter, `type Result` from its
+/// `Update<R>` return, and `const CONSUMING = true`, Daml's default.
+///
+/// It takes `nonconsuming`, `controller(..)` and `observer(..)`. A party list names template
+/// fields bare, and choice-argument fields as `self.field`.
+///
+/// ```ignore
+/// #[altcanton_contract::choice(controller(owner))]
+/// impl Choice for Increment {
+///     fn exercise(self, l: &dyn Ledger, t: Counter) -> Update<ContractId> {
+///         l.create(&Counter { count: t.count + 1, ..t })
+///     }
+/// }
+/// ```
 #[proc_macro_attribute]
 pub fn choice(
     attr: proc_macro::TokenStream,
@@ -76,11 +101,18 @@ fn dispatch(attr: TokenStream, item: TokenStream, which: Which) -> TokenStream {
 }
 
 fn expand(attr: TokenStream, item: TokenStream, which: Which) -> syn::Result<TokenStream> {
+    // B4: `#[template(..)]` on the struct itself writes the whole impl.
+    if matches!(which, Which::Template)
+        && let Ok(s) = syn::parse2::<syn::ItemStruct>(item.clone())
+    {
+        return author::template_struct(attr, s);
+    }
     let mut item: ItemImpl = syn::parse2(item)?;
-    if !attr.is_empty() {
+    if matches!(which, Which::Template) && !attr.is_empty() {
         return Err(Error::new(
             attr.span(),
-            format!("`#[{}]` takes no arguments", which.attr()),
+            "on an impl block `#[template]` takes no arguments; put `signatory(..)` and the \
+             others on the struct instead, without the impl",
         ));
     }
     expect_trait(&item, which.trait_name())?;
@@ -98,6 +130,9 @@ fn expand(attr: TokenStream, item: TokenStream, which: Which) -> syn::Result<Tok
     derived.push(parse_quote! {
         const NAME: &'static str = #name;
     });
+    if matches!(which, Which::Choice) {
+        derived.extend(author::choice_items(attr, &item)?);
+    }
     derived.append(&mut item.items);
     item.items = derived;
     Ok(quote!(#item))
@@ -615,8 +650,17 @@ mod tests {
         assert!(out.contains("may not be generic"), "{out}");
     }
 
+    /// The second `.` of a range is not a field access, so the field after it is still rewritten.
     #[test]
-    fn an_argument_is_rejected() {
+    fn a_field_after_a_range_is_rewritten() {
+        let fields = vec!["lo".to_string(), "hi".to_string(), "n".to_string()];
+        let out = author::rewrite_fields(quote! { (lo..hi).contains(&n) && x.hi > 0 },
+            &fields, &quote!(self)).to_string();
+        assert_eq!(out, quote! { (self.lo..self.hi).contains(&self.n) && x.hi > 0 }.to_string());
+    }
+
+    #[test]
+    fn an_argument_on_an_impl_is_rejected() {
         let out = expand(
             quote! { module = "iou" },
             quote! { impl Template for Iou {} },
@@ -624,7 +668,7 @@ mod tests {
         )
         .expect_err("arguments are rejected")
         .to_string();
-        assert_eq!(out, "`#[template]` takes no arguments");
+        assert!(out.starts_with("on an impl block `#[template]` takes no arguments"), "{out}");
     }
 
     #[test]

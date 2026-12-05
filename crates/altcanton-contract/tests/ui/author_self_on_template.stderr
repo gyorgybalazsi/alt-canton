@@ -1,0 +1,5 @@
+error: each signatory is a field name or a path into one, such as `terms.issuer`
+ --> tests/ui/author_self_on_template.rs:8:22
+  |
+8 | #[template(signatory(self.owner))]
+  |                      ^^^^

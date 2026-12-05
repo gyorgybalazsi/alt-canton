@@ -1,0 +1,5 @@
+error: a template needs `signatory(..)` naming at least one field: a contract with no signatory cannot be created
+  --> tests/ui/author_no_signatory.rs:10:12
+   |
+10 | #[template(observer(owner))]
+   |            ^^^^^^^^

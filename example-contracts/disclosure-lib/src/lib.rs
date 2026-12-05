@@ -22,53 +22,30 @@
 
 use altcanton_contract::prelude::*;
 
-use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload, Template};
-
 altcanton_contract::module!("disclosure");
 
 /// The owner signs it; the watcher only observes. A consuming exercise on it
 /// informs both, so both see it archived.
-#[derive(Payload)]
+#[template(signatory(owner), observer(watcher), ensure(owner != watcher, "owner and watcher must differ"))]
 pub struct Shared { pub owner: Party, pub watcher: Party, pub amount: Int }
-#[altcanton_contract::template]
-impl Template for Shared {
-    fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
-    fn observers(&self) -> Vec<Party> { vec![self.watcher.clone()] }
-    fn precond(&self) -> Result<(), String> {
-        if self.owner == self.watcher { Err("owner and watcher must differ".into()) } else { Ok(()) }
-    }
-}
 
 /// The owner alone. Nobody else learns it exists.
-#[derive(Payload)]
+#[template(signatory(owner))]
 pub struct Private { pub owner: Party, pub amount: Int }
-#[altcanton_contract::template]
-impl Template for Private {
-    fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
-}
 
 /// What `Reveal` leaves behind. Its signatory is the owner, so a choice observer
 /// of the `Reveal` holds it only by divulgence.
-#[derive(Payload)]
+#[template(signatory(owner))]
 pub struct Revealed { pub owner: Party, pub amount: Int }
-#[altcanton_contract::template]
-impl Template for Revealed {
-    fn signatories(&self) -> Vec<Party> { vec![self.owner.clone()] }
-}
 
 /// Consumes a `Private` contract and creates a `Revealed` one. `to` witnesses the
 /// exercise as a choice observer without being a stakeholder of either contract.
 #[derive(Payload)]
 pub struct Reveal { pub to: Party }
-#[altcanton_contract::choice]
+#[choice(controller(owner), observer(self.to))]
 impl Choice for Reveal {
-    type Tpl = Private;
-    type Result = ContractId;
-    const CONSUMING: bool = true;
-    fn controllers(&self, t: &Private) -> Vec<Party> { vec![t.owner.clone()] }
-    fn choice_observers(&self, _t: &Private) -> Vec<Party> { vec![self.to.clone()] }
-    fn exercise(self, l: &dyn Ledger, t: Private) -> Result<ContractId, String> {
-        Ok(ContractId(ac::create(l, &Revealed { owner: t.owner, amount: t.amount })))
+    fn exercise(self, l: &dyn Ledger, t: Private) -> Update<ContractId> {
+        l.create(&Revealed { owner: t.owner, amount: t.amount })
     }
 }
 
@@ -78,7 +55,7 @@ mod tests {
 
     /// The protocol identity this package answers for, written down as a fact. The module comes
     /// from this crate's `module!`, not from whichever crate lists the type. `Revealed` is the one
-    /// whose name reaches the wire through `ac::create`, so a rename there shows up as a differing
+    /// whose name reaches the wire through `l.create`, so a rename there shows up as a differing
     /// contract id rather than as a failed dispatch.
     #[test]
     fn code_refs_are_the_ones_the_host_registers() {
@@ -86,5 +63,38 @@ mod tests {
         assert_eq!((Private::MODULE, Private::NAME), ("disclosure", "Private"));
         assert_eq!((Revealed::MODULE, Revealed::NAME), ("disclosure", "Revealed"));
         assert_eq!(<Reveal as Choice>::NAME, "Reveal");
+    }
+
+    use altcanton_contract::testing::MockLedger;
+    fn alice() -> Party { "alice".into() }
+    fn bob() -> Party { "bob".into() }
+
+    #[test]
+    fn shared_refuses_an_owner_who_watches_themself() {
+        let l = MockLedger::new();
+        let err = l.create_as(&[alice()], &Shared { owner: alice(), watcher: alice(), amount: Int::new(1) })
+            .unwrap_err();
+        assert_eq!(err, "owner and watcher must differ");
+        assert_eq!(Shared { owner: alice(), watcher: bob(), amount: Int::new(1) }.observers(), vec![bob()]);
+    }
+
+    #[test]
+    fn reveal_consumes_the_private_contract_and_names_its_choice_observer() {
+        let l = MockLedger::new();
+        let p = l.create_as(&[alice()], &Private { owner: alice(), amount: Int::new(7) }).unwrap();
+        let tpl = l.get::<Private>(&p).unwrap();
+        assert_eq!(Reveal { to: bob() }.choice_observers(&tpl), vec![bob()]);
+        let r = l.exercise_as(&[alice()], &p, Reveal { to: bob() }).unwrap();
+        assert!(!l.is_active(&p));
+        assert_eq!(l.get::<Revealed>(&r).unwrap().amount, Int::new(7));
+    }
+
+    /// bob watches the reveal, but watching authorizes nothing.
+    #[test]
+    fn the_choice_observer_cannot_reveal() {
+        let l = MockLedger::new();
+        let p = l.create_as(&[alice()], &Private { owner: alice(), amount: Int::new(7) }).unwrap();
+        let err = l.exercise_as(&[bob()], &p, Reveal { to: bob() }).unwrap_err();
+        assert!(err.contains("controller alice not authorized"), "{err}");
     }
 }
