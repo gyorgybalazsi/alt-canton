@@ -411,7 +411,9 @@ async fn a_restarted_participant_assigns_what_it_holds_in_transit() {
 }
 
 /// Acceptance criterion 7: alice is hosted by alice-node and p2, each able to submit, so both
-/// assign automatically. Exactly one assignment applies, on both stores.
+/// assign automatically, at once. Exactly one assignment applies, on both stores. The
+/// loser's quiet end is `a_lost_race_ends_quietly_whatever_the_reject_said`'s, in
+/// `auto_assign`'s unit tests.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_participants_assigning_one_contract_apply_one_assignment() {
     let server = TestServer::start().await;
@@ -419,7 +421,8 @@ async fn two_participants_assigning_one_contract_apply_one_assignment() {
     let both = || keyed(Topology::from_hostings([Mapping::Hosting { party: p("alice"), threshold: 1,
         hosts: [(NODE.to_string(), Permission::Submission), ("p2".to_string(), Permission::Submission)].into() }]));
     let domains = start_domains(both(), both()).await;
-    let policy = Policy { delay: Duration::from_millis(300), ..Policy::new(Duration::ZERO) };
+    // A delay of 0 fires both at once, so the two orders race.
+    let policy = Policy::new(Duration::ZERO);
     let mut one = start_node(NODE, &uri_1, &domains, Some(policy)).await;
     let two = start_node("p2", &uri_2, &domains, Some(policy)).await;
     let cid = alices_counter(&mut one).await;

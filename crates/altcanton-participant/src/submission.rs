@@ -717,7 +717,8 @@ where
                 "contract {} is archived", cid.0))),
             ContractStatus::ReassignedAway { target, counter } => match recorded().await? {
                 Some(u) if u.target == *target && u.counter == *counter => {
-                    let contract = state.stored.clone().expect("a contract in transit has a stored row");
+                    let contract = state.stored.clone().ok_or_else(|| Status::internal(format!(
+                        "contract {} is in transit, and the store holds no row for it", cid.0)))?;
                     Ok(Transit::InTransit(u, Box::new(contract)))
                 }
                 _ => Err(Status::failed_precondition(format!(

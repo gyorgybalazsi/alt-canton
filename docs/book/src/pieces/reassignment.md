@@ -70,6 +70,7 @@ Read against Canton at `c548c9b` on 2026-09-26. **Adopted:** a separate two-step
 - No party migration, and no call that lists the contracts in transit.
 - The assignment's submitter needs submission permission (or the party's key) on the target; Canton takes any permission (issue #287). A stakeholder that loses its last host on the target while its contract is in transit leaves it in transit for good, where Canton refuses that topology change.
 - The assignment does not re-check the target's vettings (issue #286).
+- On a gRPC domain delivery is live-only, so a participant that was down while another assigned its contract still holds it in transit. At its next start the automatic assignment fires, is refused or rejected, and gives up with a WARN, at every start.
 - An outvoted reassigning host does not record the half, so co-hosts that disagree keep different states. Accepted, because no reassignment check depends on hosting.
 
 ## Further reading

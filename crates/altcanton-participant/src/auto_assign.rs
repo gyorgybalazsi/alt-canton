@@ -154,10 +154,17 @@ pub trait Assigner: Send + Sync + 'static {
     /// Order one assignment of the contract, with a fresh seed.
     fn attempt(&self, key: &Key) -> impl Future<Output = Attempt> + Send;
     /// One page of the contracts the store holds in transit, after `after`,
-    /// each with its stakeholders and the delay's base.
-    #[allow(clippy::type_complexity)]
+    /// each with its stakeholders and the delay's base, and where the next
+    /// page starts (`None` after the last).
     fn in_transit(&self, after: Option<&ContractId>, limit: usize)
-        -> impl Future<Output = Result<Vec<(Key, Vec<PartyId>, Option<i64>)>, String>> + Send;
+        -> impl Future<Output = Result<Page, String>> + Send;
+}
+
+/// One page of [`Assigner::in_transit`].
+#[derive(Debug, Default)]
+pub struct Page {
+    pub found: Vec<(Key, Vec<PartyId>, Option<i64>)>,
+    pub next: Option<ContractId>,
 }
 
 /// When a contract whose unassignment's verdict was stamped `base` fires, in
@@ -253,6 +260,8 @@ async fn run<A: Assigner>(a: Arc<A>, policy: Policy, mut rx: UnboundedReceiver<F
     let permits = Arc::new(tokio::sync::Semaphore::new(PARALLEL));
     let schedule = |queued: &mut BTreeSet<Key>, key: Key, stakeholders: &[PartyId], base: Option<i64>| {
         if !a.may_assign(&key, stakeholders) {
+            tracing::debug!(node = a.node(), contract = %key.contract_id.0, target = %key.target,
+                "automatic assignment: this node may submit for no stakeholder on the target");
             return;
         }
         if !queued.insert(key.clone()) {
@@ -289,13 +298,12 @@ async fn run<A: Assigner>(a: Arc<A>, policy: Policy, mut rx: UnboundedReceiver<F
                                 break;
                             }
                         };
-                        let full = page.len() == PAGE;
-                        for (key, stakeholders, base) in page {
-                            after = Some(key.contract_id.clone());
+                        for (key, stakeholders, base) in page.found {
                             schedule(&mut queued, key, &stakeholders, base);
                         }
-                        if !full {
-                            break;
+                        match page.next {
+                            Some(next) => after = Some(next),
+                            None => break,
                         }
                     }
                 }
@@ -331,8 +339,11 @@ where
 
     async fn attempt(&self, key: &Key) -> Attempt {
         let (u, contract) = match self.transit(&key.contract_id).await {
-            Ok(Transit::InTransit(u, c)) => (u, c),
-            Ok(Transit::Arrived(_)) => return Attempt::Arrived,
+            Ok(Transit::InTransit(u, c)) if u.target == key.target && u.counter == key.counter => (u, c),
+            Ok(Transit::Arrived(u)) if u.target == key.target && u.counter == key.counter =>
+                return Attempt::Arrived,
+            Ok(_) => return Attempt::Refused(format!(
+                "the contract is no longer in transit to {} at counter {}", key.target, key.counter)),
             Err(s) => return Attempt::Refused(s.message().to_string()),
         };
         let env = match self.assignment(&u, *contract, None).await {
@@ -352,19 +363,17 @@ where
         }
     }
 
-    async fn in_transit(&self, after: Option<&ContractId>, limit: usize)
-        -> Result<Vec<(Key, Vec<PartyId>, Option<i64>)>, String>
-    {
+    async fn in_transit(&self, after: Option<&ContractId>, limit: usize) -> Result<Page, String> {
         let page = altcanton_view::in_transit(&self.participant_store(), after, limit).await
             .map_err(|e| e.to_string())?;
-        let mut out = Vec::with_capacity(page.len());
-        for u in page {
+        let mut found = Vec::with_capacity(page.found.len());
+        for u in page.found {
             let info = self.store().contract_info_async(&u.contract_id).await.map_err(|e| e.to_string())?;
             let stakeholders = info.signatories.into_iter().chain(info.observers).collect();
-            out.push((Key { contract_id: u.contract_id, counter: u.counter, target: u.target },
+            found.push((Key { contract_id: u.contract_id, counter: u.counter, target: u.target },
                 stakeholders, u.record_time));
         }
-        Ok(out)
+        Ok(Page { found, next: page.next })
     }
 }
 
@@ -429,10 +438,14 @@ mod tests {
             tokio::time::sleep(self.hold).await;
             Fake::pop(&self.attempts, again_attempt)
         }
-        async fn in_transit(&self, _: Option<&ContractId>, _: usize)
-            -> Result<Vec<(Key, Vec<PartyId>, Option<i64>)>, String>
-        {
-            Ok(self.transit.clone())
+        async fn in_transit(&self, after: Option<&ContractId>, _: usize) -> Result<Page, String> {
+            // Two pages when the script holds more than one entry: the first, then the rest.
+            Ok(match after {
+                None if self.transit.len() > 1 => Page { found: self.transit[..1].to_vec(),
+                    next: Some(self.transit[0].0.contract_id.clone()) },
+                None => Page { found: self.transit.clone(), next: None },
+                Some(_) => Page { found: self.transit[1..].to_vec(), next: None },
+            })
         }
     }
 
@@ -567,6 +580,20 @@ mod tests {
         let later = Key { counter: 2, ..key() };
         feed.send(Feed::Unassigned { key: later, stakeholders: vec![], record_time: Some(now) }).unwrap();
         tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert_eq!(fake.made.load(Ordering::SeqCst), 2);
+    }
+
+    /// The start-up read follows the page cursor past the first page, even a
+    /// page that found nothing to schedule.
+    #[tokio::test]
+    async fn the_start_up_read_reads_every_page() {
+        let mut fake = Fake::new(vec![Standing::InTransit], vec![Attempt::Applied]);
+        let other = Key { contract_id: ContractId("c2".into()), ..key() };
+        fake.transit = vec![(key(), vec![], None), (other, vec![], None)];
+        let fake = Arc::new(fake);
+        let feed = spawn(fake.clone(), quick());
+        feed.send(Feed::Started).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(fake.made.load(Ordering::SeqCst), 2);
     }
 }

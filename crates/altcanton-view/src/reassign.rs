@@ -122,9 +122,11 @@ pub async fn unassignment_of(store: &ParticipantStore, id: &ContractId)
 /// One page of the contracts this store holds in transit, in contract-id order,
 /// after `after` (issue #245's start-up pass, which pages as Canton's
 /// `completeAssignment` does). A contract in transit with no recorded
-/// unassignment, which only a store written before piece 2c holds, is left out.
+/// unassignment, which only a store written before piece 2c holds, is left out
+/// of `found` but still counts towards the page: `next` is the last id scanned
+/// when the page was full, and `None` when no row is left.
 pub async fn in_transit(store: &ParticipantStore, after: Option<&ContractId>, limit: usize)
-    -> Result<Vec<Unassignment>, StoreError>
+    -> Result<TransitPage, StoreError>
 {
     let mut sc = Script::new();
     let a = sc.bind(string(after.map(|c| c.0.clone()).unwrap_or_default()));
@@ -135,13 +137,22 @@ pub async fn in_transit(store: &ParticipantStore, after: Option<&ContractId>, li
     let mut response = store.inner.run(sc).await?;
     let v = script::take(&mut response, i)?;
     let ids = script::rows(&v)?.iter().map(|r| r.str("contract_id")).collect::<Result<Vec<_>, _>>()?;
-    let mut out = Vec::with_capacity(ids.len());
+    let next = (ids.len() >= limit).then(|| ids.last().map(|id| ContractId(id.clone()))).flatten();
+    let mut found = Vec::with_capacity(ids.len());
     for id in ids {
         if let Some(u) = unassignment_of(store, &ContractId(id)).await? {
-            out.push(u);
+            found.push(u);
         }
     }
-    Ok(out)
+    Ok(TransitPage { found, next })
+}
+
+/// One page of [`in_transit`].
+#[derive(Debug)]
+pub struct TransitPage {
+    pub found: Vec<Unassignment>,
+    /// Where the next page starts, or `None` when this was the last.
+    pub next: Option<ContractId>,
 }
 
 /// Apply one approved half at `seq`, the sequence its verdict landed at on
