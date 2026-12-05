@@ -327,6 +327,27 @@ async fn a_signatory_with_too_few_hosts_on_both_domains_is_refused_before_submis
         (ContractStatus::Active, Some(named("a")), 0));
 }
 
+/// **Issue #256: the submitter refuses a move to a domain where a stakeholder's host has
+/// not vetted the contract's package**, before anything is ordered, as Canton's
+/// `UnassignmentRequest` does. alice-node vets every fixture on `a` and nothing on `b`. The
+/// contract stays on `a` at counter 0.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_to_a_domain_that_never_vetted_the_package_is_refused_before_submission() {
+    let (_c, uri) = surreal().await;
+    let keyed = |m: &str| altcanton_validation::testing::keyed(Topology::parse(m).unwrap());
+    let (store, mut client) = start_node_with(&uri,
+        altcanton_execution::testing::vet_fixtures(keyed("alice=alice-node")), keyed("alice=alice-node")).await;
+    let cid = counter_on(&store, &mut client, "a", 1).await;
+
+    let err = client.reassign(ReassignRequest { submitter: "alice".into(),
+        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32] }).await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
+    assert!(err.message().contains("on domain b has not vetted package"), "{}", err.message());
+    let state = altcanton_view::reassignment_state(&store, &cid).await.unwrap();
+    assert_eq!((state.status, state.domain, state.counter),
+        (ContractStatus::Active, Some(named("a")), 0));
+}
+
 /// A counter of alice's on `domain`, and its id.
 async fn counter_on(store: &ParticipantStore, client: &mut SubmissionClient<Channel>, domain: &str, seed: u8)
     -> altcanton_model::ContractId

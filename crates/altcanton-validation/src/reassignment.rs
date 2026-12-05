@@ -308,6 +308,35 @@ pub fn check_reassigning_participants(informees: &[Informee], (src, source_seq):
     Ok(())
 }
 
+/// Issue #256, after Canton's `ReassignmentValidation.checkPackagesVetted` and
+/// `UsableSynchronizers.checkPackagesVetted` (read 2026-12-05 at canton `3694e3f`):
+/// **every participant that hosts a stakeholder on the target, as of `seq`, has vetted
+/// the package the contract records, under the module it runs as.** Otherwise
+/// `unvetted_package`. Canton runs it in three places: the submitter's
+/// `UnassignmentRequest`, each reassigning participant's
+/// `ReassigningParticipantUnassignmentValidator`, at the target timestamp the
+/// unassignment names, and every assignment's `AssignmentValidation`, at its own.
+///
+/// Without it a contract could arrive where a stakeholder's host will not run its code,
+/// and every later transaction on it there would be rejected as `unvetted_package`.
+///
+/// **The detail names no party or participant**, for the reason `check_reassignment`
+/// gives: it reaches every recipient of the view.
+pub fn check_target_vetting(contract: &InputContract, informees: &[Informee], target: &DomainId,
+    tgt: &Topology, seq: u64) -> Result<(), ViewRejection>
+{
+    let module = contract.code_ref.module.as_str();
+    let unvetted = informees.iter()
+        .filter_map(|i| tgt.hosts_of(&i.party, seq))
+        .any(|hosts| hosts.keys().any(|h| !tgt.vets(h, module, &contract.package, seq)));
+    if unvetted {
+        return Err(ViewRejection::new(ReasonCode::UnvettedPackage, format!(
+            "a stakeholder's participant on domain {target} has not vetted package {} as module {module}",
+            contract.package.to_hex())));
+    }
+    Ok(())
+}
+
 /// The stakeholders `node` hosts on both domains, each side read at the
 /// sequence that side names, given the delivering domain's `seq`. Empty when
 /// `node` is not reassigning, or does not read both domains.
@@ -448,6 +477,12 @@ pub fn check_reassignment(env: &ReassignmentEnvelope, root: Hash, j: &Judge<'_>,
     if let Err(detail) = check_reassigning_participants(&v.informees, (src, source_seq), (tgt, target_seq)) {
         return Err(ViewRejection::new(ReasonCode::NotReassigning, detail));
     }
+    // Issue #256: every stakeholder's host on the target has vetted the contract's
+    // package, read at the target's side of the move. A reassigning participant's check,
+    // as Canton's is for an unassignment; Canton runs it for every assignment's
+    // recipient, where here any other abstains above. A rejection, not an abstain:
+    // the topology says no, so waiting changes nothing.
+    check_target_vetting(&v.contract, &v.informees, &v.target, tgt, target_seq)?;
 
     // An assignment at a reassigning participant needs its own unassignment.
     if let ReassignmentKind::Assign { reassignment_id: id, .. } = &v.kind {

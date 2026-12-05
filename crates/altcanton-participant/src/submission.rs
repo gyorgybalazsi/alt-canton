@@ -512,6 +512,12 @@ where
             (&self.topologies.snapshot(&source), LATEST),
             (&self.topologies.snapshot(&target), target_topology_seq))
             .map_err(|detail| Status::failed_precondition(format!("contract {}: {detail}", cid.0)))?;
+        // Issue #256: the target's hosts of every stakeholder run the contract's code,
+        // read at the same sequence the confirmers will read, as Canton's
+        // `UnassignmentRequest` checks before it submits.
+        altcanton_validation::reassignment::check_target_vetting(&contract, &informees, &target,
+            &self.topologies.snapshot(&target), target_topology_seq)
+            .map_err(|r| Status::failed_precondition(format!("contract {}: {}", cid.0, r.detail)))?;
         let counter = state.counter + 1;
         let view = ReassignmentView {
             seed: Seed(seed), kind: ReassignmentKind::Unassign { target_topology_seq },

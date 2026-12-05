@@ -17,7 +17,7 @@ fn dom(s: &str) -> DomainId { DomainId::new(s).unwrap() }
 /// An authentic contract: its id derives from its salt, creation time and fields.
 fn contract() -> InputContract {
     let mut c = InputContract { salt: altcanton_model::Salt([3; 32]), created_at: 1_764_000_123_456_789,
-        package: altcanton_model::PackageId([7; 32]),
+        package: IOU,
         contract_id: ContractId(String::new()),
         code_ref: CodeRef::new("iou", "Iou"),
         signatories: vec![p("alice")],
@@ -30,10 +30,20 @@ fn contract() -> InputContract {
 
 fn c1() -> ContractId { contract().contract_id }
 
+/// The package `contract()` records.
+const IOU: altcanton_model::PackageId = altcanton_model::PackageId([7; 32]);
+
+/// `t` with every participant these tests name vetting `contract()`'s package as `iou`
+/// (issue #256), so only a test that leaves a vetting out meets the target's check.
+fn vetted(t: Topology) -> Topology {
+    ["p1", "p2", "p3", "p4", "p9"].into_iter().fold(t, |t, host|
+        t.with_vetting(host, "iou", IOU, altcanton_model::SourceId([1; 32])))
+}
+
 fn maps(a: &str, b: &str) -> BTreeMap<DomainId, Topology> {
     BTreeMap::from([
-        (dom("a"), Topology::parse(a).unwrap()),
-        (dom("b"), Topology::parse(b).unwrap()),
+        (dom("a"), vetted(Topology::parse(a).unwrap())),
+        (dom("b"), vetted(Topology::parse(b).unwrap())),
     ])
 }
 
@@ -438,8 +448,8 @@ fn hosting(party: &str, threshold: u32, hosts: &[(&str, Permission)]) -> Mapping
 fn multi(on_b: Mapping) -> BTreeMap<DomainId, Topology> {
     let bob = || Mapping::single_host(p("bob"), "p1");
     BTreeMap::from([
-        (dom("a"), Topology::from_hostings([hosting("alice", 2, &[("p1", C), ("p2", C), ("p3", C)]), bob()])),
-        (dom("b"), Topology::from_hostings([on_b, bob()])),
+        (dom("a"), vetted(Topology::from_hostings([hosting("alice", 2, &[("p1", C), ("p2", C), ("p3", C)]), bob()]))),
+        (dom("b"), vetted(Topology::from_hostings([on_b, bob()]))),
     ])
 }
 
@@ -472,8 +482,8 @@ fn a_signatory_needs_its_threshold_of_confirming_hosts_on_both_domains() {
 #[test]
 fn an_observer_needs_one_host_on_both_domains() {
     let mut m = multi(hosting("alice", 2, &[("p1", C), ("p2", C)]));
-    m.insert(dom("b"), Topology::from_hostings([hosting("alice", 2, &[("p1", C), ("p2", C)]),
-        hosting("bob", 1, &[("p9", O)])]));
+    m.insert(dom("b"), vetted(Topology::from_hostings([hosting("alice", 2, &[("p1", C), ("p2", C)]),
+        hosting("bob", 1, &[("p9", O)])])));
     assert!(counted(&m).is_err(), "bob's hosts on the two domains do not meet");
 }
 
@@ -495,4 +505,79 @@ fn every_host_on_both_domains_judges_a_multi_host_reassignment() {
     // her, where before piece 6 her one host could.
     assert_eq!(check(&unassign(1), "p1", "a", &m, &held(ContractStatus::Active, "a", 0)),
         Some(ReasonCode::Reassignment));
+}
+
+// ---------------------------------------------------------------------------
+// Issue #256: the target's vettings.
+// ---------------------------------------------------------------------------
+
+/// Both domains as `both()` holds them, with the target's vettings cut to `hosts`, and
+/// `iou` vetted there as `module`.
+fn target_vetting(hosts: &[&str], module: &str) -> BTreeMap<DomainId, Topology> {
+    let mut m = both();
+    let b = hosts.iter().fold(Topology::parse("alice=p1,bob=p1,carol=p2").unwrap(), |t, host|
+        t.with_vetting(host, module, IOU, altcanton_model::SourceId([1; 32])));
+    m.insert(dom("b"), b);
+    m
+}
+
+/// **A reassigning participant rejects an unassignment to a domain where a stakeholder's
+/// host has not vetted the contract's package**, Canton's
+/// `ReassigningParticipantUnassignmentValidator.checkTargetPackagesVetted`. A rejection,
+/// not an abstain. The source's vettings do not count, and neither does the package vetted
+/// under another module's name. The control, p1 vetting it on the target, approves, and so
+/// does a host of no stakeholder vetting nothing (carol's p2).
+#[test]
+fn an_unassignment_to_a_domain_whose_hosts_never_vetted_the_package_is_rejected() {
+    let state = held(ContractStatus::Active, "a", 0);
+    assert_eq!(check(&unassign(1), "p1", "a", &target_vetting(&[], "iou"), &state),
+        Some(ReasonCode::UnvettedPackage));
+    assert_eq!(check(&unassign(1), "p1", "a", &target_vetting(&["p1"], "token"), &state),
+        Some(ReasonCode::UnvettedPackage), "vetted under another module's name");
+    assert_eq!(check(&unassign(1), "p1", "a", &target_vetting(&["p1"], "iou"), &state), None);
+}
+
+/// **Every host of every stakeholder on the target must vet it, an observer's
+/// included.** bob, the observer, has a second host p9 on the target, which vetted
+/// nothing; p1, reassigning, still rejects. The check reads the target at the sequence
+/// the unassignment names, so a vetting that lands after it does not count.
+#[test]
+fn an_observers_host_on_the_target_must_have_vetted_the_package_too() {
+    let state = held(ContractStatus::Active, "a", 0);
+    let bob_on_p9 = |t: Topology| t.with_vetting("p1", "iou", IOU, altcanton_model::SourceId([1; 32]));
+    let mut m = both();
+    m.insert(dom("b"), bob_on_p9(Topology::from_hostings([Mapping::single_host(p("alice"), "p1"),
+        hosting("bob", 1, &[("p1", C), ("p9", O)])])));
+    assert_eq!(check(&unassign(1), "p1", "a", &m, &state), Some(ReasonCode::UnvettedPackage));
+    m.insert(dom("b"), vetted(Topology::from_hostings([Mapping::single_host(p("alice"), "p1"),
+        hosting("bob", 1, &[("p1", C), ("p9", O)])])));
+    assert_eq!(check(&unassign(1), "p1", "a", &m, &state), None, "the control, p9 vetting it");
+}
+
+/// **An assignment's recipient checks the target at the assignment's own sequence**,
+/// Canton's `AssignmentValidation.checkTargetPackagesVetted`: a vetting removed between
+/// the two halves is caught here.
+#[test]
+fn an_assignment_to_a_domain_whose_hosts_never_vetted_the_package_is_rejected() {
+    assert_eq!(check(&assign(1, 5), "p1", "b", &target_vetting(&[], "iou"), &in_transit(5)),
+        Some(ReasonCode::UnvettedPackage));
+    assert_eq!(check(&assign(1, 5), "p1", "b", &target_vetting(&["p1"], "iou"), &in_transit(5)), None);
+}
+
+/// **The sequence each half reads.** The unassignment reads the target at the sequence it
+/// names (4), and the assignment at its own (`judge`'s 9). A vetting folded at sequence 5
+/// takes effect from 6: absent for the first, present for the second.
+#[test]
+fn the_target_is_read_at_the_sequence_each_half_names() {
+    use altcanton_model::topology::{Op, TopologyTransaction};
+    let mut b = Topology::parse("alice=p1,bob=p1,carol=p2").unwrap();
+    b.fold(5, TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::VettedPackage {
+        participant: "p1".into(), module: "iou".into(), package: IOU,
+        source: altcanton_model::SourceId([1; 32]) } }).unwrap();
+    let mut m = both();
+    m.insert(dom("b"), b);
+    assert_eq!(check(&unassign(1), "p1", "a", &m, &held(ContractStatus::Active, "a", 0)),
+        Some(ReasonCode::UnvettedPackage), "the unassignment names sequence 4");
+    assert_eq!(check(&assign(1, 5), "p1", "b", &m, &in_transit(5)), None,
+        "the assignment is delivered at sequence 9");
 }
