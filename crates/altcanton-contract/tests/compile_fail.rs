@@ -31,7 +31,7 @@
 //! where a ledger integer is `Int`, a type alias hiding one of those — proving the bound resolves
 //! the alias rather than reading the name written in the struct — a hash map, whose order
 //! depends on a seed, an enum offered as a template, which must be a record, and a contract id of
-//! one template passed where another's is meant (N6). Nesting, generic
+//! one template passed to `exercise`, `fetch` or `archive` where another's is meant (N6). Nesting, generic
 //! payload types and enums as fields are legal since the nested payload values design (N5), so
 //! the cases that pinned flatness became round trips in `derive_roundtrip.rs`.
 //!

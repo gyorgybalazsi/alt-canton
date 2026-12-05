@@ -218,11 +218,11 @@ impl Choice for Swallow {
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, _t: Ticker) -> Result<(), String> {
         let _ignored = if self.how.get() == 0 {
-            l.fetch_payload(&self.other.0).map(|_| ())
+            l.fetch_payload(self.other.as_str()).map(|_| ())
         } else {
             let arg = Payload { module: "counter".into(), name: "Counter".into(),
                 choice: Some("Increment".into()), fields: BTreeMap::new() };
-            l.exercise_payload(&self.other.0, "Increment", &arg).map(|_| ())
+            l.exercise_payload(self.other.as_str(), "Increment", &arg).map(|_| ())
         };
         Ok(())
     }

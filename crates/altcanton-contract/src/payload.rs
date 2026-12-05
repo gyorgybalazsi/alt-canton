@@ -80,10 +80,14 @@ pub struct PartyId(pub String);
 /// contract id is one kind, `Value::ContractId`, carrying no template, so `fetch` still checks
 /// the template the host resolved, as Daml does.
 ///
-/// `T` is not bounded by `Template` here, though only a template makes a useful id: a bound on
-/// the struct would put a template's own `ContractId<Self>` fields inside the proof that it is a
-/// template, a cycle rustc refuses. [`Ledger`](crate::Ledger)'s typed calls carry the bound.
-pub struct ContractId<T>(pub String, core::marker::PhantomData<fn() -> T>);
+/// `T` is not bounded by `Template`, as Daml's `ContractId a` is not, though only a template makes
+/// a useful id. A bound would refuse a generic payload such as `struct Link<T> { c: ContractId<T> }`
+/// unless every user restated it, and the derive does not add it.
+/// [`Ledger`](crate::Ledger)'s typed calls carry the bound.
+///
+/// The text is private and no `From` conversion exists, so an id changes template only through
+/// [`coerce`](Self::coerce) or [`new`](Self::new), both of which a reader can find.
+pub struct ContractId<T>(pub(crate) String, core::marker::PhantomData<fn() -> T>);
 
 impl<T> ContractId<T> {
     /// The id `s`, claimed to name a `T`. Nothing is checked until the ledger is asked.
@@ -120,8 +124,6 @@ pub use crate::numeric::Numeric;
 // not a parse, and nothing about a party id is validated here.
 impl From<&str> for PartyId { fn from(s: &str) -> Self { PartyId(s.to_string()) } }
 impl From<String> for PartyId { fn from(s: String) -> Self { PartyId(s) } }
-impl<T> From<&str> for ContractId<T> { fn from(s: &str) -> Self { ContractId::new(s) } }
-impl<T> From<String> for ContractId<T> { fn from(s: String) -> Self { ContractId::new(s) } }
 
 /// A Rust type a payload may hold, written out as a [`Value`].
 #[diagnostic::on_unimplemented(
@@ -380,7 +382,7 @@ mod tests {
         assert_eq!(round(Int::new(-7)), Value::Int64(-7));
         assert_eq!(round(String::from("x")), Value::Text("x".into()));
         assert_eq!(round(PartyId::from("alice")), Value::Party("alice".into()));
-        assert_eq!(round(ContractId::<()>::from("00ab")), Value::ContractId("00ab".into()));
+        assert_eq!(round(ContractId::<()>::new("00ab")), Value::ContractId("00ab".into()));
         assert_eq!(round(Timestamp::from_micros(5)), Value::Timestamp(5));
         assert_eq!(round(Date::from_days(-3)), Value::Date(-3));
         assert_eq!(round(Numeric::<2>::from_mantissa(-12345)), Value::Numeric { mantissa: -12345, scale: 2 });
