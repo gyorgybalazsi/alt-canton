@@ -437,3 +437,69 @@ async fn two_participants_assigning_one_contract_apply_one_assignment() {
         assert_eq!(state(&node.store, &cid).await, arrived(), "{}", node.store.node);
     }
 }
+
+/// Order, on `domain`, the removal of alice-node's vetting of `counter`, signed by the
+/// topology key and co-signed by alice-node, and wait until `node` has folded it.
+async fn unvet_counter(node: &Node, domain: &str, addr: &str) {
+    use altcanton_model::topology::{Op, TopologyTransaction};
+    use altcanton_validation::topology::{co_sign, sign};
+    let tx = TopologyTransaction { op: Op::Remove, serial: 2, mapping: Mapping::VettedPackage {
+        participant: NODE.into(), module: "counter".into(),
+        package: altcanton_execution::testing::fixture_package("counter"),
+        source: altcanton_execution::testing::fixture_source("counter") } };
+    let d = named(domain);
+    let mut signed = sign(&altcanton_validation::testing::topology_key(), &d, tx.clone());
+    signed.co_signatures.push(co_sign(&altcanton_validation::testing::member_key(NODE), &d, &tx));
+    let client = client::connect(addr.to_string()).await.unwrap();
+    let seq = altcanton_chain::Orderer::submit(&client, "synchronizer".to_string(),
+        vec![altcanton_proto::Envelope::broadcast(
+            altcanton_proto::topology::encode_topology_transaction_bytes(&signed))]).await.unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while node.svc.topologies().seen(&d).is_none_or(|s| s < seq) {
+        assert!(Instant::now() < until, "{} never read sequence {seq} on {domain}", node.store.node);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let package = altcanton_execution::testing::fixture_package("counter");
+    assert!(!node.svc.topologies().snapshot(&d).vets(NODE, "counter", &package, u64::MAX),
+        "the removal folded");
+}
+
+/// **Issue #286: a vetting removed on the target between the two halves stops the
+/// assignment at the submitter**, before ordering, as every assignment's confirmers
+/// would reject it (Canton's `AssignmentValidation.checkTargetPackagesVetted`). The
+/// contract stays in transit, and nothing is ordered on `b`.
+#[tokio::test(flavor = "multi_thread")]
+async fn assign_refuses_a_target_that_no_longer_vets_the_package() {
+    let (_c, uri) = surreal().await;
+    let domains = start_domains(alice_alone(), alice_alone()).await;
+    let mut node = start_node(NODE, &uri, &domains, None).await;
+    let cid = alices_counter(&mut node).await;
+    leave_in_transit(&node, "alice", &cid).await;
+    unvet_counter(&node, "b", &domains.b.0).await;
+
+    let refused = node.client.assign(AssignRequest { contract_id: cid.0.clone(), submitter: String::new() })
+        .await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{}", refused.message());
+    assert!(refused.message().contains("has not vetted"), "{}", refused.message());
+    assert_eq!(state(&node.store, &cid).await, in_transit());
+    assert_eq!(assignments(&node.store).await, 0);
+}
+
+/// **Issue #286 through `Reassign`: a target that no longer vets the package moves
+/// nothing.** The removal folds at the head `b` has applied and takes effect from the next
+/// sequence, so the unassignment's own check, which reads `b` at that head as its
+/// confirmers do, would pass it, and its assignment would then be refused with the contract
+/// in transit. The submitter also reads the newest map, and refuses before the unassignment.
+#[tokio::test(flavor = "multi_thread")]
+async fn reassign_to_a_target_that_no_longer_vets_the_package_moves_nothing() {
+    let (_c, uri) = surreal().await;
+    let domains = start_domains(alice_alone(), alice_alone()).await;
+    let mut node = start_node(NODE, &uri, &domains, None).await;
+    let cid = alices_counter(&mut node).await;
+    unvet_counter(&node, "b", &domains.b.0).await;
+    let refused = node.client.reassign(ReassignRequest { submitter: "alice".into(),
+        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32] }).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{}", refused.message());
+    assert!(refused.message().contains("has not vetted"), "{}", refused.message());
+    assert_eq!(state(&node.store, &cid).await, (ContractStatus::Active, Some(named("a")), 0));
+}
