@@ -682,6 +682,15 @@ where
     {
         let target = assign.view.target.clone();
         let (cid, seed) = (assign.view.contract.contract_id.clone(), assign.view.seed);
+        // Issue #286: the target's hosts of every stakeholder still run the contract's code,
+        // as every assignment's confirmers check (Canton's
+        // `AssignmentValidation.checkTargetPackagesVetted`). A vetting removed since the
+        // unassignment is refused here, before ordering, and the contract stays in transit.
+        altcanton_validation::reassignment::check_target_vetting(&assign.view.contract,
+            &assign.view.informees, &target, &self.topologies.snapshot(&target), LATEST)
+            .map_err(|r| HalfError::Refused(Status::failed_precondition(format!(
+                "contract {}: {}; the assignment was not ordered, and the contract stays in transit",
+                cid.0, r.detail))))?;
         let mut attempt = 0u32;
         loop {
             attempt += 1;
