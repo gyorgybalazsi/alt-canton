@@ -14,9 +14,6 @@
 
 altcanton_contract::module!("market");
 
-#[path = "support/bindings.rs"]
-mod bindings;
-
 use altcanton_contract::{Choice, Ledger, Party, Template};
 
 #[derive(altcanton_contract::Payload)]

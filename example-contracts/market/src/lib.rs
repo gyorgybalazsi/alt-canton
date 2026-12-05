@@ -19,13 +19,11 @@
 //! variant whose `Limit` constructor carries a value. Daml would write the same types as a record,
 //! an enum and a variant. Nothing here converts them by hand: `#[derive(Payload)]` gives each one
 //! its value, and the host stores, hashes and checks the nested value as it does a flat one.
-
+#![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 
 use altcanton_contract::prelude::*;
 
-#[allow(warnings)]
-mod bindings;
 
 use token_lib::{Token, Transfer};
 

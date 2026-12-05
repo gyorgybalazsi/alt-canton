@@ -6,9 +6,6 @@
 
 altcanton_contract::module!("demo");
 
-#[path = "../ui/support/bindings.rs"]
-mod bindings;
-
 type Result<T> = core::option::Option<T>;
 struct Ok;
 struct Err;

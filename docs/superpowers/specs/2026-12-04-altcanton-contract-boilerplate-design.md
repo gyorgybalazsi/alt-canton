@@ -173,7 +173,11 @@ S3, which moves the bindings into `altcanton-contract`, where `unsafe` is allowe
 **Measured 2026-12-04 at fd16318:** `counter` under `#![forbid(unsafe_code)]` fails with four
 errors, all inside the guest's own `wit_bindgen::generate!` as `guest!`'s export expands it: an
 `unsafe` fn, an `unsafe` block, `export_name` and `link_section`. So B7 goes with S3, the fold, and is measured
-again there, since the export macro will then expand from `altcanton-contract`. Admission and
+again there, since the export macro will then expand from `altcanton-contract`.
+**Measured again in S3, 2026-12-05:** with the bindings generated in `altcanton-contract`, all eight
+guests build under `#![forbid(unsafe_code)]` for `wasm32-unknown-unknown` and natively, tests
+included, and an `unsafe` block added to `counter`'s own source fails its build. So B7 lands in S3.
+`probes` kept its mutable global as an atomic, which needs no `unsafe`. Admission and
 the sandbox already contain a guest's `unsafe`; this rule is about reviewable source, not safety
 of the host.
 
@@ -205,8 +209,8 @@ exercise that fails is undone. The independent review found both gaps in a first
 3. **S2 = B1, B3, B4, B5, B8**, one PR on top of N5, migrating every guest to the new forms and
    giving each its own tests. The fixtures move once. `docs/contract-language.md` follows.
 4. **N6**, typed ids, in the nested-values thread, using B3's call shapes.
-5. **S3 = the SDK fold**, after N6. Each guest loses its `mod bindings;` and its wit-bindgen
-   dependency. B7 lands here at the latest, sooner if the measurement allows it in S2.
+5. **S3 = the SDK fold and B7**, after N6 (#271). Each guest loses its `mod bindings;` and its
+   wit-bindgen dependency, and its root forbids `unsafe_code`.
    #219, static pinning, was added as a stage on 2026-12-04 and dropped the same evening: György
    chose to keep topology resolution of module names, so nothing here pins a package id.
 

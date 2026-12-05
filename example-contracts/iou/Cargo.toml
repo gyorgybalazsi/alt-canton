@@ -9,8 +9,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 altcanton-contract = { path = "../../crates/altcanton-contract" }
-# No default features: the defaults pull in std, and a guest is `no_std`.
-wit-bindgen = { version = "0.63", default-features = false, features = ["macros", "realloc"] }
 
 [dev-dependencies]
 # The mock ledger, for this crate's tests. A dev-dependency only, so no component carries it.

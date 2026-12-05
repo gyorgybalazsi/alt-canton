@@ -15,9 +15,6 @@
 
 altcanton_contract::module!("market");
 
-#[path = "support/bindings.rs"]
-mod bindings;
-
 use altcanton_contract::{Party, Template};
 
 /// Stands in for a template another package defines. Hand-written, because only a hand-written

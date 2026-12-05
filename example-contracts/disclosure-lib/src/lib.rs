@@ -17,6 +17,7 @@
 //! `module!` places the constant at *this* crate's root, and `#[template]` reads it here. So
 //! `Shared::MODULE` is `"disclosure"` whichever crate imports the type, which is exactly what an
 //! import needs.
+#![forbid(unsafe_code)]
 
 #![cfg_attr(not(test), no_std)]
 

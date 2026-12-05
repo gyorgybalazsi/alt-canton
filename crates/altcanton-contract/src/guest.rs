@@ -79,8 +79,6 @@ pub trait ListedIn<G> {}
 ///
 /// A panic inside the handler, such as an allocation failure while formatting, would re-enter
 /// it. The flag sends that second entry straight to `unreachable`.
-// `crate::bindings` is deliberate, for the reason `guest!` records below.
-#[allow(clippy::crate_in_macro_def)]
 #[macro_export]
 macro_rules! panic_handler {
     () => {
@@ -90,19 +88,19 @@ macro_rules! panic_handler {
             static ENTERED: ::core::sync::atomic::AtomicBool = ::core::sync::atomic::AtomicBool::new(false);
             if !ENTERED.swap(true, ::core::sync::atomic::Ordering::Relaxed) {
                 let msg = $crate::__private::ToString::to_string(&info.message());
-                crate::bindings::alt::contract::ledger::abort(&msg);
+                $crate::bindings::alt::contract::ledger::abort(&msg);
             }
             ::core::arch::wasm32::unreachable()
         }
     };
 }
 
-/// Maps the payload value types between `altcanton_contract` and the `bindings` module
-/// `cargo component` generates in a guest crate.
+/// Maps the payload value types between `altcanton_contract` and the WIT bindings this crate
+/// generates at `$crate::bindings`.
 ///
-/// `altcanton-contract` cannot name `crate::bindings`, because that module belongs to the
-/// guest crate. So the mapping is generated where both sides are in scope. Every arm is a
-/// one-to-one variant map, and the two enums differ only in that the host's integer case is
+/// It is a macro, expanded in the guest crate, because the bindings existed only in each guest
+/// until the SDK fold (S3 of the contract boilerplate design). Every arm is a one-to-one
+/// variant map, and the two enums differ only in that the host's integer case is
 /// called `Int` and this one is called `Num`.
 ///
 /// **`guest!` invokes this itself**, so an ordinary guest never writes it. A guest that
@@ -114,14 +112,12 @@ macro_rules! panic_handler {
 ///
 /// `adversarial-guests/probes` is the one guest that does, because its hand-written table is
 /// the thing it exists to measure.
-// `crate::bindings` is deliberate, for the reason `guest!` records below.
-#[allow(clippy::crate_in_macro_def)]
 #[macro_export]
 macro_rules! payload_bridge {
     () => {
         #[allow(dead_code)]
         mod __altcanton_bridge {
-            use crate::bindings::alt::contract::ledger as w;
+            use $crate::bindings::alt::contract::ledger as w;
             use $crate::arena::Node as N;
             use $crate::__private::{String, Vec};
 
@@ -224,7 +220,8 @@ macro_rules! payload_bridge {
 /// the cross-package shape, and `example-contracts/token` is it.
 ///
 /// The expansion declares `HostLedger`, `Component` and `AltcantonGuest` in the calling crate, and
-/// it resolves the generated bindings at `crate::bindings`.
+/// it exports them through the WIT bindings this crate generates, at `$crate::bindings`, so a guest
+/// crate carries no bindings of its own.
 ///
 /// ```ignore
 /// altcanton_contract::guest! {
@@ -232,9 +229,9 @@ macro_rules! payload_bridge {
 ///     choices:   [Increment, IncrementOther, Recur],
 /// }
 /// ```
-// `crate::bindings` is deliberate: a `macro_rules!` expansion resolves `crate` against the crate it
-// expands into, which is the guest crate holding the generated bindings. `$crate` would resolve to
-// `altcanton-contract`, which has no such module outside tests. Never apply clippy's suggestion here.
+// `crate::__ALTCANTON_MODULE` is deliberate: a `macro_rules!` expansion resolves `crate` against
+// the crate it expands into, which is the guest crate whose `module!` declared the constant.
+// `$crate` would resolve to `altcanton-contract`. Never apply clippy's suggestion here.
 #[allow(clippy::crate_in_macro_def)]
 #[macro_export]
 macro_rules! guest {
@@ -403,37 +400,37 @@ macro_rules! guest {
         struct HostLedger;
         impl $crate::Ledger for HostLedger {
             fn create_payload(&self, args: &$crate::Payload) -> $crate::__private::String {
-                crate::bindings::alt::contract::ledger::create(
+                $crate::bindings::alt::contract::ledger::create(
                     &__altcanton_bridge::payload_out(args),
                 )
             }
             fn fetch_payload(&self, cid: &str) -> ::core::result::Result<$crate::Payload, $crate::__private::String> {
-                crate::bindings::alt::contract::ledger::fetch(cid)
+                $crate::bindings::alt::contract::ledger::fetch(cid)
                     .and_then(__altcanton_bridge::payload_in)
             }
             fn exercise_payload(&self, cid: &str, choice: &str, arg: &$crate::Payload)
                 -> ::core::result::Result<$crate::Value, $crate::__private::String>
             {
-                crate::bindings::alt::contract::ledger::exercise(
+                $crate::bindings::alt::contract::ledger::exercise(
                     cid, choice, &__altcanton_bridge::payload_out(arg),
                 ).and_then(__altcanton_bridge::value_in)
             }
             fn log(&self, msg: &str) {
-                crate::bindings::alt::contract::ledger::log(msg)
+                $crate::bindings::alt::contract::ledger::log(msg)
             }
             fn time(&self) -> $crate::Timestamp {
-                $crate::Timestamp::from_micros(crate::bindings::alt::contract::ledger::ledger_time())
+                $crate::Timestamp::from_micros($crate::bindings::alt::contract::ledger::ledger_time())
             }
             fn time_before(&self, t: $crate::Timestamp) -> bool {
-                crate::bindings::alt::contract::ledger::ledger_time_before(t.micros())
+                $crate::bindings::alt::contract::ledger::ledger_time_before(t.micros())
             }
         }
 
         struct Component;
-        impl crate::bindings::Guest for Component {
-            fn exercise_choice(code: crate::bindings::CodeRef, ca: crate::bindings::Payload,
-                c: $crate::__private::String, a: crate::bindings::Payload)
-                -> ::core::result::Result<crate::bindings::Value, $crate::__private::String>
+        impl $crate::bindings::Guest for Component {
+            fn exercise_choice(code: $crate::bindings::CodeRef, ca: $crate::bindings::Payload,
+                c: $crate::__private::String, a: $crate::bindings::Payload)
+                -> ::core::result::Result<$crate::bindings::Value, $crate::__private::String>
             {
                 let ca = __altcanton_bridge::payload_in(ca)?;
                 let a = __altcanton_bridge::payload_in(a)?;
@@ -451,8 +448,8 @@ macro_rules! guest {
                     _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
-            fn controllers(code: crate::bindings::CodeRef, ca: crate::bindings::Payload,
-                c: $crate::__private::String, a: crate::bindings::Payload) -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
+            fn controllers(code: $crate::bindings::CodeRef, ca: $crate::bindings::Payload,
+                c: $crate::__private::String, a: $crate::bindings::Payload) -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
             {
                 let ca = __altcanton_bridge::payload_in(ca)?;
                 let a = __altcanton_bridge::payload_in(a)?;
@@ -470,8 +467,8 @@ macro_rules! guest {
                     _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
-            fn choice_observers(code: crate::bindings::CodeRef, ca: crate::bindings::Payload,
-                c: $crate::__private::String, a: crate::bindings::Payload) -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
+            fn choice_observers(code: $crate::bindings::CodeRef, ca: $crate::bindings::Payload,
+                c: $crate::__private::String, a: $crate::bindings::Payload) -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
             {
                 let ca = __altcanton_bridge::payload_in(ca)?;
                 let a = __altcanton_bridge::payload_in(a)?;
@@ -495,7 +492,7 @@ macro_rules! guest {
             fn module() -> $crate::__private::String {
                 $crate::__private::String::from(<$first as $crate::Template>::MODULE)
             }
-            fn consuming(code: crate::bindings::CodeRef, c: $crate::__private::String) -> ::core::result::Result<bool, $crate::__private::String> {
+            fn consuming(code: $crate::bindings::CodeRef, c: $crate::__private::String) -> ::core::result::Result<bool, $crate::__private::String> {
                 match (code.module.as_str(), code.name.as_str(), c.as_str()) {
                     $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
                        <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
@@ -509,7 +506,7 @@ macro_rules! guest {
                     _ => ::core::result::Result::Err($crate::__private::format!("no choice {c}")),
                 }
             }
-            fn signatories(code: crate::bindings::CodeRef, ca: crate::bindings::Payload)
+            fn signatories(code: $crate::bindings::CodeRef, ca: $crate::bindings::Payload)
                 -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
             {
                 let ca = __altcanton_bridge::payload_in(ca)?;
@@ -521,7 +518,7 @@ macro_rules! guest {
                     _ => ::core::result::Result::Err($crate::__private::ToString::to_string("unknown template")),
                 }
             }
-            fn observers(code: crate::bindings::CodeRef, ca: crate::bindings::Payload)
+            fn observers(code: $crate::bindings::CodeRef, ca: $crate::bindings::Payload)
                 -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
             {
                 let ca = __altcanton_bridge::payload_in(ca)?;
@@ -533,7 +530,7 @@ macro_rules! guest {
                     _ => ::core::result::Result::Err($crate::__private::ToString::to_string("unknown template")),
                 }
             }
-            fn precond(code: crate::bindings::CodeRef, ca: crate::bindings::Payload)
+            fn precond(code: $crate::bindings::CodeRef, ca: $crate::bindings::Payload)
                 -> ::core::result::Result<(), $crate::__private::String>
             {
                 let ca = __altcanton_bridge::payload_in(ca)?;
@@ -545,7 +542,7 @@ macro_rules! guest {
                     _ => ::core::result::Result::Err($crate::__private::ToString::to_string("unknown template")),
                 }
             }
-            fn agreement(code: crate::bindings::CodeRef, ca: crate::bindings::Payload)
+            fn agreement(code: $crate::bindings::CodeRef, ca: $crate::bindings::Payload)
                 -> ::core::result::Result<::core::option::Option<$crate::__private::String>, $crate::__private::String>
             {
                 let ca = __altcanton_bridge::payload_in(ca)?;
@@ -559,7 +556,7 @@ macro_rules! guest {
             }
         }
 
-        crate::bindings::export!(Component with_types_in crate::bindings);
+        $crate::bindings::export!(Component with_types_in $crate::bindings);
     };
 }
 

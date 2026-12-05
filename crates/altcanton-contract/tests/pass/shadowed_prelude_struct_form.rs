@@ -5,9 +5,6 @@
 
 #![allow(dead_code, non_camel_case_types)]
 
-#[path = "../ui/support/bindings.rs"]
-mod bindings;
-
 type Result<T> = core::option::Option<T>;
 struct Ok;
 struct Err;

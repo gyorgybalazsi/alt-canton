@@ -82,12 +82,30 @@ macro_rules! module {
 #[cfg(test)]
 crate::module!("demo");
 
-/// Stands in for the `bindings` module `cargo component` generates in a guest crate, so the
-/// `guest!` macro can be exercised here without `cargo component` or a Wasm target. The real
+/// Stands in for the generated `bindings` module below in this crate's own unit tests, whose
+/// imports answer with fixed values, so a dispatch test needs no host. The real
 /// module is generated from `crates/altcanton-execution/wit/contract.wit`; these signatures must
 /// match it, and the guest-fixture rebuild is what catches drift.
 #[cfg(test)]
 pub mod bindings;
+
+/// The contract world's bindings, generated here once for every guest from
+/// `crates/altcanton-execution/wit/contract.wit`. `guest!` names them at `$crate::bindings`, so a
+/// guest crate needs no `wit_bindgen::generate!` and no wit-bindgen dependency of its own.
+#[cfg(not(test))]
+#[doc(hidden)]
+#[allow(missing_docs, clippy::all)]
+pub mod bindings {
+    wit_bindgen::generate!({
+        path: "../altcanton-execution/wit",
+        world: "contract",
+        default_bindings_module: "::altcanton_contract::bindings",
+        pub_export_macro: true,
+        export_macro_name: "__export_contract",
+    });
+    #[doc(hidden)]
+    pub use __export_contract as export;
+}
 
 // `#[derive(Payload)]` emits `::altcanton_contract::` paths, so this crate's own test
 // module cannot use the derive without naming itself.

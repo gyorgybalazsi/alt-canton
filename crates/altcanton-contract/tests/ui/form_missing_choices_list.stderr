@@ -1,9 +1,9 @@
 error: guest! needs a choices: list; write choices: [] if this package declares no choice
-  --> tests/ui/form_missing_choices_list.rs:10:1
-   |
-10 | / altcanton_contract::guest! {
-11 | |     templates: [Counter],
-12 | | }
-   | |_^
-   |
-   = note: this error originates in the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)
+ --> tests/ui/form_missing_choices_list.rs:7:1
+  |
+7 | / altcanton_contract::guest! {
+8 | |     templates: [Counter],
+9 | | }
+  | |_^
+  |
+  = note: this error originates in the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)

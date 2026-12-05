@@ -1,9 +1,7 @@
+#![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 
 use altcanton_contract::prelude::*;
-
-#[allow(warnings)]
-mod bindings;
 
 // ---- the author's contract ----
 #[template(signatory(owner), ensure(count >= 0, "count must be >= 0"))]

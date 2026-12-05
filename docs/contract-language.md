@@ -295,10 +295,17 @@ sends the panic's message to the host's `abort` import before it traps, so a rej
 exports instead of calling `guest!` calls `altcanton_contract::panic_handler!();` itself, as
 `adversarial-guests/probes` does; without it the guest does not link. `std` is out of reach, so
 `std::time`, `std::thread`, `std::collections::HashMap` and every crate that needs `std` are compile
-errors, and `wit-bindgen` is a dependency with `default-features = false, features = ["macros",
-"realloc"]`. Its `src/bindings.rs` holds one `wit_bindgen::generate!` call, which generates the
-`bindings` module from the shared WIT at `crates/altcanton-execution/wit/contract.wit` at compile
-time, and the crate holds one `guest!` invocation,
+errors. A guest has no WIT bindings of its own: `altcanton-contract` generates them once from the
+shared WIT at `crates/altcanton-execution/wit/contract.wit`, at `altcanton_contract::bindings`,
+and `guest!` exports through them. The crate root opens with `#![forbid(unsafe_code)]`, so a
+guest's own source holds no `unsafe` (B7 of the contract boilerplate design); the generated code
+`guest!` expands is `altcanton-contract`'s, and the lint does not reach it. `just lint`,
+`just build-contracts` and `altcanton-bundle verify` refuse a guest without that line among the
+single-line attributes and comments that open its root. Because rustc does not report the lint
+inside another crate's macro, they also refuse a guest crate whose source names `macro_export`: a
+library such as `token-lib` could otherwise carry `unsafe` into the component that calls its
+macro. The rule covers the publisher's own crates; a registry dependency's source is vendored in
+the bundle and reviewed as a dependency. The crate holds one `guest!` invocation,
 which derives the seven dispatch exports from your types:
 
 ```rust
@@ -428,11 +435,11 @@ alone.
 A guest is a root workspace member: the root `Cargo.toml` globs `example-contracts/*` and
 `adversarial-guests/*`. Its own `Cargo.toml` has no `[workspace]` table, and the guest has no
 lockfile. The manifest has `crate-type = ["cdylib"]` for a component, an `altcanton-contract` path
-dependency, `wit-bindgen`, and a `[package.metadata.altcanton]` table: `guest = true`, which
+dependency, and a `[package.metadata.altcanton]` table: `guest = true`, which
 `just test-contracts` reads, and for a component `fixture = "<name>"`, which
 `just build-contracts` reads. `just lint`, `just test-contracts` and `just build-contracts` fail on
-a crate in either folder without `guest = true`, a cdylib guest without `fixture`, or two
-components sharing a fixture name, so a new guest needs no edit outside its own crate. Put it
+a crate in either folder without `guest = true`, a cdylib guest without `fixture`, two
+components sharing a fixture name, or a guest whose root does not forbid `unsafe_code`, so a new guest needs no edit outside its own crate. Put it
 directly in one of the two folders: the glob does not reach a crate nested deeper.
 
 Adversarial fixtures live in `adversarial-guests/` and hand-write their dispatch table on purpose.

@@ -1,9 +1,8 @@
+#![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 
 use altcanton_contract::prelude::*;
 
-#[allow(warnings)]
-mod bindings;
 
 #[template(signatory(owner), agreement(format!("{} holds an IOU for {}", owner.0, amount)))]
 pub struct Iou { pub owner: Party, pub amount: Int }

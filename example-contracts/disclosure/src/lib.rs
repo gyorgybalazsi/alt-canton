@@ -4,11 +4,10 @@
 //! them into a WebAssembly component the host can register. That split is what lets the Layer 3
 //! demo name the same Rust types when it builds its commands, instead of writing `"disclosure"` and
 //! `"Reveal"` as strings.
+#![forbid(unsafe_code)]
 
 #![cfg_attr(not(test), no_std)]
 
-#[allow(warnings)]
-mod bindings;
 
 // No `altcanton_contract` trait imports: `guest!` resolves everything it needs through `$crate`,
 // and this crate defines nothing of its own.
@@ -26,19 +25,19 @@ altcanton_contract::guest! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bindings::Guest as _;
+    use altcanton_contract::bindings::Guest as _;
     use altcanton_contract::{choice_payload, payload_of, PartyId};
 
     fn party(s: &str) -> PartyId { PartyId(s.to_string()) }
 
     /// Through the same bridge a real call uses, so the test exercises the conversion
     /// rather than bypassing it.
-    fn wit(p: &altcanton_contract::Payload) -> crate::bindings::Payload {
+    fn wit(p: &altcanton_contract::Payload) -> altcanton_contract::bindings::Payload {
         __altcanton_bridge::payload_out(p)
     }
 
-    fn code(name: &str) -> crate::bindings::CodeRef {
-        crate::bindings::CodeRef { module: "disclosure".into(), name: name.into() }
+    fn code(name: &str) -> altcanton_contract::bindings::CodeRef {
+        altcanton_contract::bindings::CodeRef { module: "disclosure".into(), name: name.into() }
     }
 
     /// This component answers for templates it does not define, across all three of them and both

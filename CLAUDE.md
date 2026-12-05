@@ -204,10 +204,21 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   committed bytes. Modified `.wasm` files after a demo run mean the pin, the root
   `Cargo.lock` or the guest source differs from the commit's. Restore them
   with `git checkout -- crates/altcanton-execution/tests/fixtures/`. Never commit them.
+- **`altcanton-contract` generates the WIT bindings, once, for every guest** (the SDK fold, S3 of
+  the contract boilerplate design). `guest!` exports through `$crate::bindings`, so a guest has
+  no `bindings.rs` and no wit-bindgen dependency. The crate's own unit tests use the stand-in
+  `src/bindings.rs` instead, so a green `cargo test -p altcanton-contract` does not prove the
+  macro compiles in a guest; only `just build-contracts` catches drift from wit-bindgen's real
+  output for `wasm32`.
+- **A guest's crate root forbids `unsafe_code`** (B7). `check-guests`, which `lint`,
+  `test-contracts` and `build-contracts` run, and `altcanton-bundle verify` refuse a guest whose
+  root lacks `#![forbid(unsafe_code)]` among its opening single-line attributes and comments, or
+  whose source names `macro_export`. rustc does not report the lint inside another crate's macro:
+  that is why `guest!`'s generated `unsafe` passes, and why a guest library may not export a macro
+  of its own, which could carry `unsafe` past the attribute.
 - **Never run `cargo clippy --fix` on `altcanton-contract`.** It rewrites `guest!`'s
-  `crate::bindings` to `$crate::bindings`, which breaks every guest.
-- **A green `cargo test -p altcanton-contract` does not prove the macro compiles in a guest.**
-  Only `just build-contracts` catches drift from wit-bindgen's real output.
+  `crate::__ALTCANTON_MODULE` to `$crate::__ALTCANTON_MODULE`, which breaks every guest: the
+  constant lives in the guest crate, where `module!` declares it.
 - **The guest crates are root workspace members, by glob** (`example-contracts/*`,
   `adversarial-guests/*`), so rust-analyzer's references reach every guest. **A guest registers
   itself** in its own `Cargo.toml`: `[package.metadata.altcanton]` with `guest = true`, which

@@ -7,11 +7,10 @@
 //! This is the shape the orphan rule blocked while `guest!` emitted bare `Listed` impls: the trait
 //! and `Token` are both foreign here. `ListedIn<AltcantonGuest>` names a local type in the
 //! parameter position, so the impl is legal and guard 4 still checks type identity.
+#![forbid(unsafe_code)]
 
 #![cfg_attr(not(test), no_std)]
 
-#[allow(warnings)]
-mod bindings;
 
 // No `altcanton_contract` trait imports: `guest!` resolves everything it needs through `$crate`,
 // and this crate defines nothing of its own.
@@ -29,19 +28,19 @@ altcanton_contract::guest! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bindings::Guest as _;
+    use altcanton_contract::bindings::Guest as _;
     use altcanton_contract::{choice_payload, payload_of, party_strings, PartyId};
 
     fn party(s: &str) -> PartyId { PartyId(s.to_string()) }
 
     /// Through the same bridge a real call uses, so the test exercises the conversion
     /// rather than bypassing it.
-    fn wit(p: &altcanton_contract::Payload) -> crate::bindings::Payload {
+    fn wit(p: &altcanton_contract::Payload) -> altcanton_contract::bindings::Payload {
         __altcanton_bridge::payload_out(p)
     }
 
-    fn code(name: &str) -> crate::bindings::CodeRef {
-        crate::bindings::CodeRef { module: "token".into(), name: name.into() }
+    fn code(name: &str) -> altcanton_contract::bindings::CodeRef {
+        altcanton_contract::bindings::CodeRef { module: "token".into(), name: name.into() }
     }
 
     /// This component answers for a template it does not define. No other guest in the tree

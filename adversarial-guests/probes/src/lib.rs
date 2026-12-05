@@ -1,9 +1,9 @@
+#![forbid(unsafe_code)]
 #![cfg_attr(not(test), no_std)]
 
 use altcanton_contract::prelude::*;
 
-#[allow(warnings)]
-mod bindings;
+use altcanton_contract::bindings;
 use bindings::Guest;
 use bindings::alt::contract::ledger as imports;
 use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload, Template};
@@ -33,7 +33,9 @@ impl Template for Silent {
 
 #[derive(Payload)]
 pub struct Tick;
-static mut SEQ: i64 = 0;
+// A mutable global, without `unsafe`: the guest forbids it (B7). On `wasm32-unknown-unknown`
+// without the threads feature an atomic is a plain load and store in linear memory.
+static SEQ: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
 #[altcanton_contract::choice]
 impl Choice for Tick {
     type Tpl = Ticker;
@@ -41,7 +43,7 @@ impl Choice for Tick {
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<ContractId<Ticker>, String> {
-        let n = unsafe { SEQ += 1; SEQ };                        // mutable global; Task 10 asserts no leak across calls
+        let n = SEQ.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1; // mutable global; Task 10 asserts no leak across calls
         l.create(&Ticker { owner: t.owner, seq: Int::new(n) })
     }
 }
@@ -392,7 +394,7 @@ impl Guest for Component {
         }
     }
 }
-bindings::export!(Component with_types_in bindings);
+bindings::export!(Component with_types_in altcanton_contract::bindings);
 
 #[cfg(test)]
 mod tests {

@@ -11,6 +11,9 @@ testing = []
 
 [dependencies]
 altcanton-contract-macros = { path = "../altcanton-contract-macros" }
+# The contract world's bindings, generated in `src/lib.rs` for every guest. No default features:
+# the defaults pull in std, and a guest is `no_std`.
+wit-bindgen = { version = "0.63", default-features = false, features = ["macros", "realloc"] }
 
 [dev-dependencies]
 trybuild = { workspace = true }

@@ -296,6 +296,7 @@ dependencies = [
  "altcanton-contract-macros",
  "dlmalloc",
  "trybuild",
+ "wit-bindgen 0.63.0",
 ]
 
 [[package]]
@@ -1619,7 +1620,6 @@ name = "counter-guest"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
- "wit-bindgen 0.63.0",
 ]
 
 [[package]]
@@ -2164,7 +2164,6 @@ version = "0.1.0"
 dependencies = [
  "altcanton-contract",
  "disclosure-lib",
- "wit-bindgen 0.63.0",
 ]
 
 [[package]]
@@ -3396,7 +3395,6 @@ name = "iou-guest"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
- "wit-bindgen 0.63.0",
 ]
 
 [[package]]
@@ -3825,7 +3823,6 @@ version = "0.1.0"
 dependencies = [
  "altcanton-contract",
  "token-lib",
- "wit-bindgen 0.63.0",
 ]
 
 [[package]]
@@ -4539,7 +4536,6 @@ name = "probes-guest"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
- "wit-bindgen 0.63.0",
 ]
 
 [[package]]
@@ -8680,7 +8676,6 @@ version = "0.1.0"
 dependencies = [
  "altcanton-contract",
  "token-lib",
- "wit-bindgen 0.63.0",
 ]
 
 [[package]]
