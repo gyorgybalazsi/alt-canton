@@ -694,18 +694,18 @@ package, it needs a library crate for the same reason an importing package does.
 
 Split when either is true, and not before.
 
-## The boundary: a typed ABI carrying an opaque payload
+## The boundary: a typed ABI carrying a typed payload
 
 The guest and the host meet at the WIT world. That interface is **typed by decision**, and the payload
-inside it is **untyped by deferral**. These are two separate choices, recorded as divergences 1 and 3 in
-`docs/design/2026-07-11-wasm-boundary-vs-polyglot-canton.md`. Do not read either one as implying the other.
+inside it is a **self-describing value**. These were two separate choices, recorded as divergences 1 and 3
+in `docs/design/2026-07-11-wasm-boundary-vs-polyglot-canton.md`. Divergence 3 deferred the payload's
+type and kept it opaque. The nested payload values design has since settled it, as the paragraphs
+below describe.
 
 **The ABI is typed.** alt-canton uses the WebAssembly Component Model, so
 `crates/altcanton-execution/wit/contract.wit` declares every function the host and guest exchange. It
 declares the data too, where the data is not a payload: a code ref crosses as a `record code-ref` with a
-`module` and a `name`, not as one `#`-joined string. So the payload is the only opaque thing left
-crossing the boundary. That strengthens this decision rather than reopening it, and it adds no payload
-read path. The
+`module` and a `name`, not as one `#`-joined string, and a payload crosses as a `record payload`. The
 toolchain generates both sides and checks them against that declaration. The host cannot call
 `signatories` with the wrong arity. `precond` reports failure through `result<_, string>` rather than
 through a sentinel return value, and `consuming` returns a real `bool`. Nobody writes marshalling code by
@@ -952,6 +952,12 @@ participant holding one subtree re-derive every id inside it.
   listed, checked by type identity rather than by name. A table written by hand gets none of that, which
   is why `adversarial-guests/` writes one on purpose. Nothing compares keys **across** components either.
 - **No contract keys** (no key-based lookup / uniqueness). Excluded from the model at Layer 1.
+- **Nothing declares a template's payload schema.** The WIT types a payload as a generic value, so
+  the host checks a payload's shape, reserved names and limits but not which fields a template has
+  or their types; only the `#[derive(Payload)]` code compiled into the guest, or a typed client,
+  knows that. A component exports no list of its templates either,
+  and `ComponentRegistry::new` takes module-to-path pairs, so the host cannot enumerate what a
+  package defines.
 - Determinism requires bodies to be pure functions of their inputs and ledger reads, and the host
   enforces it when it loads a component (`altcanton_execution::admission`). A component that
   imports anything but `alt:contract/ledger`, or uses a float, SIMD, threads or the component
@@ -1020,7 +1026,8 @@ Update this document when any of these change:
   `create_arguments` and `choice_argument` objects a payload is stored in;
 - either boundary decision in `docs/design/2026-07-11-wasm-boundary-vs-polyglot-canton.md`: the typed
   ABI, or the payload encoding, which
-  `docs/superpowers/specs/2026-08-22-altcanton-payload-encoding-design.md` now settles;
+  `docs/superpowers/specs/2026-08-22-altcanton-payload-encoding-design.md` and
+  `docs/superpowers/specs/2026-12-01-altcanton-nested-payload-values-design.md` now settle;
 - any of the "Current limitations" being lifted (e.g. codegen, keys).
 
 Authoritative sources: the spec
