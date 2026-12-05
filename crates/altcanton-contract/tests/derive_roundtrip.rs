@@ -22,7 +22,8 @@ use std::collections::BTreeMap;
 #[derive(Payload, Debug, PartialEq, Clone)]
 struct Everything {
     owner: PartyId,
-    counterparty: ContractId,
+    counterparty: ContractId<Everything>,
+    others: Vec<Option<ContractId<Inner>>>,
     amount: Int,
     price: Numeric<10>,
     label: String,
@@ -82,7 +83,8 @@ enum Chain {
 fn sample() -> Everything {
     Everything {
         owner: PartyId("alice".to_string()),
-        counterparty: ContractId("cid:1".to_string()),
+        counterparty: ContractId::new("cid:1"),
+        others: vec![Some(ContractId::new("cid:2")), None],
         amount: Int::new(42),
         price: Numeric::from_mantissa(-1_234_500_000_000),
         label: "hello".to_string(),

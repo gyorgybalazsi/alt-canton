@@ -49,7 +49,7 @@ pub struct Transfer {
 }
 #[choice(controller(owner))]
 impl Choice for Transfer {
-    fn exercise(self, l: &dyn Ledger, t: Token) -> Update<ContractId> {
+    fn exercise(self, l: &dyn Ledger, t: Token) -> Update<ContractId<Token>> {
         // The issuer carries over. Only the holder changes, and the holder is an observer.
         l.create(&Token { issuer: t.issuer, owner: self.to, amount: t.amount })
     }

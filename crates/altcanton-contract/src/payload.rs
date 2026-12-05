@@ -75,9 +75,43 @@ impl Payload {
 /// A party, distinct from `String` so an author cannot pass one for the other.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PartyId(pub String);
-/// A contract id, distinct from `String` for the same reason.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ContractId(pub String);
+/// The id of a contract of template `T`, distinct from `String` and from another template's id
+/// (#215's D5, in nested form). The type parameter exists only at compile time: on the ledger a
+/// contract id is one kind, `Value::ContractId`, carrying no template, so `fetch` still checks
+/// the template the host resolved, as Daml does.
+///
+/// `T` is not bounded by `Template` here, though only a template makes a useful id: a bound on
+/// the struct would put a template's own `ContractId<Self>` fields inside the proof that it is a
+/// template, a cycle rustc refuses. [`Ledger`](crate::Ledger)'s typed calls carry the bound.
+pub struct ContractId<T>(pub String, core::marker::PhantomData<fn() -> T>);
+
+impl<T> ContractId<T> {
+    /// The id `s`, claimed to name a `T`. Nothing is checked until the ledger is asked.
+    pub fn new(s: impl Into<String>) -> Self { ContractId(s.into(), core::marker::PhantomData) }
+    /// The same id, claimed to name a `U`, as Daml's `coerceContractId`. A `fetch` through it
+    /// is refused unless the contract really is a `U`.
+    pub fn coerce<U>(self) -> ContractId<U> { ContractId::new(self.0) }
+    /// The id's text.
+    pub fn as_str(&self) -> &str { &self.0 }
+}
+
+// Written out rather than derived, because a derive would bound `T` too, and a template need
+// be neither `Clone` nor `Ord` for its ids to be.
+impl<T> Clone for ContractId<T> { fn clone(&self) -> Self { ContractId::new(self.0.clone()) } }
+impl<T> core::fmt::Debug for ContractId<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("ContractId").field(&self.0).finish()
+    }
+}
+impl<T> core::fmt::Display for ContractId<T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.write_str(&self.0) }
+}
+impl<T> PartialEq for ContractId<T> { fn eq(&self, o: &Self) -> bool { self.0 == o.0 } }
+impl<T> Eq for ContractId<T> {}
+impl<T> PartialOrd for ContractId<T> {
+    fn partial_cmp(&self, o: &Self) -> Option<core::cmp::Ordering> { Some(self.cmp(o)) }
+}
+impl<T> Ord for ContractId<T> { fn cmp(&self, o: &Self) -> core::cmp::Ordering { self.0.cmp(&o.0) } }
 pub use crate::time::{Date, Timestamp};
 pub use crate::numeric::Numeric;
 
@@ -86,14 +120,14 @@ pub use crate::numeric::Numeric;
 // not a parse, and nothing about a party id is validated here.
 impl From<&str> for PartyId { fn from(s: &str) -> Self { PartyId(s.to_string()) } }
 impl From<String> for PartyId { fn from(s: String) -> Self { PartyId(s) } }
-impl From<&str> for ContractId { fn from(s: &str) -> Self { ContractId(s.to_string()) } }
-impl From<String> for ContractId { fn from(s: String) -> Self { ContractId(s) } }
+impl<T> From<&str> for ContractId<T> { fn from(s: &str) -> Self { ContractId::new(s) } }
+impl<T> From<String> for ContractId<T> { fn from(s: String) -> Self { ContractId::new(s) } }
 
 /// A Rust type a payload may hold, written out as a [`Value`].
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot appear in a contract payload",
     label = "not a payload type",
-    note = "a payload holds (), bool, Int, Numeric<S>, String, Timestamp, Date, PartyId, ContractId, \
+    note = "a payload holds (), bool, Int, Numeric<S>, String, Timestamp, Date, PartyId, ContractId<T>, \
             Vec, Option, BTreeMap, Box, tuples, and types with #[derive(Payload)]; an integer is `Int`, \
             not `i64` or an unsigned type, because `Int` fails on overflow whatever the build; a map is \
             `BTreeMap`, not `HashMap`, because a payload's order must not depend on a hash seed"
@@ -108,7 +142,7 @@ pub trait ToValue {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot appear in a contract payload",
     label = "not a payload type",
-    note = "a payload holds (), bool, Int, Numeric<S>, String, Timestamp, Date, PartyId, ContractId, \
+    note = "a payload holds (), bool, Int, Numeric<S>, String, Timestamp, Date, PartyId, ContractId<T>, \
             Vec, Option, BTreeMap, Box, tuples, and types with #[derive(Payload)]; an integer is `Int`, \
             not `i64` or an unsigned type, because `Int` fails on overflow whatever the build; a map is \
             `BTreeMap`, not `HashMap`, because a payload's order must not depend on a hash seed"
@@ -191,7 +225,13 @@ leaf_kind!(bool, Bool, "bool", |s| *s, |v| Ok(v));
 // `Int`, not `i64`: a ledger integer fails on overflow whatever the build profile says.
 leaf_kind!(crate::Int, Int64, "int64", |s| s.get(), |v| Ok(crate::Int::new(v)));
 leaf_kind!(PartyId, Party, "party", |s| s.0.clone(), |v| Ok(PartyId(v)));
-leaf_kind!(ContractId, ContractId, "contract id", |s| s.0.clone(), |v| Ok(ContractId(v)));
+impl<T> ToValue for ContractId<T> { fn to_value(&self) -> Value { Value::ContractId(self.0.clone()) } }
+impl<T> FromValue for ContractId<T> {
+    fn from_value(v: Value) -> Result<Self, String> {
+        match v { Value::ContractId(c) => Ok(ContractId::new(c)), other => Err(expected("contract id", &other)) }
+    }
+}
+impl<T> MapKey for ContractId<T> {}
 leaf_kind!(Timestamp, Timestamp, "timestamp", |s| s.micros(), |v| Timestamp::checked_from_micros(v)
     .ok_or_else(|| format!("timestamp {v} µs is outside the storable range")));
 leaf_kind!(Date, Date, "date", |s| s.days(), |v| Date::checked_from_days(v)
@@ -340,7 +380,7 @@ mod tests {
         assert_eq!(round(Int::new(-7)), Value::Int64(-7));
         assert_eq!(round(String::from("x")), Value::Text("x".into()));
         assert_eq!(round(PartyId::from("alice")), Value::Party("alice".into()));
-        assert_eq!(round(ContractId::from("00ab")), Value::ContractId("00ab".into()));
+        assert_eq!(round(ContractId::<()>::from("00ab")), Value::ContractId("00ab".into()));
         assert_eq!(round(Timestamp::from_micros(5)), Value::Timestamp(5));
         assert_eq!(round(Date::from_days(-3)), Value::Date(-3));
         assert_eq!(round(Numeric::<2>::from_mantissa(-12345)), Value::Numeric { mantissa: -12345, scale: 2 });

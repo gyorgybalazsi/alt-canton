@@ -37,7 +37,7 @@ pub struct Mint {
 }
 #[choice(nonconsuming, controller(seller))]
 impl Choice for Mint {
-    fn exercise(self, l: &dyn Ledger, t: Listing) -> Update<ContractId> {
+    fn exercise(self, l: &dyn Ledger, t: Listing) -> Update<ContractId<Token>> {
         // The seller issues to itself, so the create needs only the seller's authority.
         l.create(&Token { issuer: t.seller.clone(), owner: t.seller, amount: self.amount })
     }
@@ -47,12 +47,12 @@ impl Choice for Mint {
 /// target contract's own code ref, so `Transfer`'s body runs inside the `token` component.
 #[derive(Payload)]
 pub struct Resell {
-    pub token: ContractId,
+    pub token: ContractId<Token>,
     pub to: Party,
 }
 #[choice(nonconsuming, controller(seller))]
 impl Choice for Resell {
-    fn exercise(self, l: &dyn Ledger, _t: Listing) -> Update<ContractId> {
+    fn exercise(self, l: &dyn Ledger, _t: Listing) -> Update<ContractId<Token>> {
         l.exercise(&self.token, Transfer { to: self.to })
     }
 }

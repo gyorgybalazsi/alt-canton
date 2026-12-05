@@ -1,0 +1,11 @@
+error[E0271]: type mismatch resolving `<Bump as Choice>::Tpl == Token`
+  --> tests/ui/payload_contract_id_of_another_template.rs:31:11
+   |
+31 |         l.exercise(&self.other, Bump)
+   |           ^^^^^^^^ type mismatch resolving `<Bump as Choice>::Tpl == Token`
+   |
+note: expected this to be `Token`
+  --> tests/ui/payload_contract_id_of_another_template.rs:21:42
+   |
+21 |     fn exercise(self, l: &dyn Ledger, t: Counter) -> Update<ContractId<Counter>> {
+   |                                          ^^^^^^^

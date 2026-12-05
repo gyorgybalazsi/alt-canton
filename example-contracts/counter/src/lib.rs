@@ -13,18 +13,18 @@ pub struct Counter { pub owner: Party, pub count: Int }
 pub struct Increment;
 #[choice(controller(owner))]
 impl Choice for Increment {
-    fn exercise(self, l: &dyn Ledger, t: Counter) -> Update<ContractId> {
+    fn exercise(self, l: &dyn Ledger, t: Counter) -> Update<ContractId<Counter>> {
         l.create(&Counter { count: t.count + 1, ..t })
     }
 }
 
-/// `other` is a contract id, and the type now says so. A `Party` here would compile
-/// before this change.
+/// `other` is a counter's contract id, and the type says both: a `Party` here does not compile,
+/// and nor does another template's id (#215's D5).
 #[derive(Payload)]
-pub struct IncrementOther { pub other: ContractId }
+pub struct IncrementOther { pub other: ContractId<Counter> }
 #[choice(nonconsuming, controller(owner))]
 impl Choice for IncrementOther {
-    fn exercise(self, l: &dyn Ledger, _t: Counter) -> Update<ContractId> {
+    fn exercise(self, l: &dyn Ledger, _t: Counter) -> Update<ContractId<Counter>> {
         l.exercise(&self.other, Increment)    // nested exercise; result threaded back
     }
 }
@@ -33,7 +33,7 @@ impl Choice for IncrementOther {
 pub struct Recur;
 #[choice(nonconsuming, controller(owner))]
 impl Choice for Recur {
-    fn exercise(self, l: &dyn Ledger, t: Counter) -> Update<ContractId> {
+    fn exercise(self, l: &dyn Ledger, t: Counter) -> Update<ContractId<Counter>> {
         let child = l.create(&Counter { owner: t.owner, count: t.count })?;
         l.exercise(&child, Recur)                   // unbounded recursion
     }
@@ -151,7 +151,7 @@ mod tests {
 
     /// Exercises `CreateThenFail` on `other` and answers whether it failed, carrying on either way.
     #[derive(Payload)]
-    struct TryNested { other: ContractId }
+    struct TryNested { other: ContractId<Counter> }
     #[choice(nonconsuming, controller(owner))]
     impl Choice for TryNested {
         fn exercise(self, l: &dyn Ledger, _t: Counter) -> Update<bool> {
@@ -197,7 +197,7 @@ mod tests {
 
     /// Increments `other`, then tries again and carries on whatever the second try answers.
     #[derive(Payload)]
-    struct IncrementTwice { other: ContractId }
+    struct IncrementTwice { other: ContractId<Counter> }
     #[choice(nonconsuming, controller(owner))]
     impl Choice for IncrementTwice {
         fn exercise(self, l: &dyn Ledger, _t: Counter) -> Update<bool> {
@@ -222,7 +222,7 @@ mod tests {
     /// Increments `other`, then exercises `CreateThenFail` on it, which this command consumed, and
     /// catches the failure.
     #[derive(Payload)]
-    struct IncrementThenTryFail { other: ContractId }
+    struct IncrementThenTryFail { other: ContractId<Counter> }
     #[choice(nonconsuming, controller(owner))]
     impl Choice for IncrementThenTryFail {
         fn exercise(self, l: &dyn Ledger, _t: Counter) -> Update<bool> {
@@ -265,7 +265,7 @@ mod tests {
     /// Uses `other` after optionally consuming it, by a fetch or by an archive, and carries on
     /// whatever the use answers.
     #[derive(Payload)]
-    struct UseAfter { other: ContractId, consume_first: bool, archive: bool }
+    struct UseAfter { other: ContractId<Counter>, consume_first: bool, archive: bool }
     #[choice(nonconsuming, controller(owner))]
     impl Choice for UseAfter {
         fn exercise(self, l: &dyn Ledger, _t: Counter) -> Update<()> {
@@ -305,11 +305,13 @@ mod tests {
 
     /// Fetches `other` as a `Facility` and carries on whatever the fetch answers.
     #[derive(Payload)]
-    struct TryFetchFacility { other: ContractId }
+    struct TryFetchFacility { other: ContractId<Counter> }
     #[choice(nonconsuming, controller(owner))]
     impl Choice for TryFetchFacility {
         fn exercise(self, l: &dyn Ledger, _t: Counter) -> Update<bool> {
-            Ok(l.fetch::<Facility>(&self.other).is_err())
+            // A counter's id claimed to name a facility, as Daml's `coerceContractId` claims; the
+            // host's runtime template check is what refuses it.
+            Ok(l.fetch::<Facility>(&self.other.clone().coerce()).is_err())
         }
     }
 

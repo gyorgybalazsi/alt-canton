@@ -5,7 +5,7 @@ error[E0277]: `i64` cannot appear in a contract payload
    |                             ^^^ not a payload type
    |
    = help: the trait `ToValue` is not implemented for `i64`
-   = note: a payload holds (), bool, Int, Numeric<S>, String, Timestamp, Date, PartyId, ContractId, Vec, Option, BTreeMap, Box, tuples, and types with #[derive(Payload)]; an integer is `Int`, not `i64` or an unsigned type, because `Int` fails on overflow whatever the build; a map is `BTreeMap`, not `HashMap`, because a payload's order must not depend on a hash seed
+   = note: a payload holds (), bool, Int, Numeric<S>, String, Timestamp, Date, PartyId, ContractId<T>, Vec, Option, BTreeMap, Box, tuples, and types with #[derive(Payload)]; an integer is `Int`, not `i64` or an unsigned type, because `Int` fails on overflow whatever the build; a map is `BTreeMap`, not `HashMap`, because a payload's order must not depend on a hash seed
    = help: the following other types implement trait `ToValue`:
              ()
              (A, B)
@@ -24,7 +24,7 @@ error[E0277]: `i64` cannot appear in a contract payload
    |                             ^^^ not a payload type
    |
    = help: the trait `FromValue` is not implemented for `i64`
-   = note: a payload holds (), bool, Int, Numeric<S>, String, Timestamp, Date, PartyId, ContractId, Vec, Option, BTreeMap, Box, tuples, and types with #[derive(Payload)]; an integer is `Int`, not `i64` or an unsigned type, because `Int` fails on overflow whatever the build; a map is `BTreeMap`, not `HashMap`, because a payload's order must not depend on a hash seed
+   = note: a payload holds (), bool, Int, Numeric<S>, String, Timestamp, Date, PartyId, ContractId<T>, Vec, Option, BTreeMap, Box, tuples, and types with #[derive(Payload)]; an integer is `Int`, not `i64` or an unsigned type, because `Int` fails on overflow whatever the build; a map is `BTreeMap`, not `HashMap`, because a payload's order must not depend on a hash seed
    = help: the following other types implement trait `FromValue`:
              ()
              (A, B)

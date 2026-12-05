@@ -51,7 +51,7 @@ pub struct Increment;
 
 #[choice(controller(owner))]
 impl Choice for Increment {
-    fn exercise(self, l: &dyn Ledger, t: Counter) -> Update<ContractId> {
+    fn exercise(self, l: &dyn Ledger, t: Counter) -> Update<ContractId<Counter>> {
         l.create(&Counter { count: t.count + 1, ..t })
     }
 }
@@ -102,7 +102,9 @@ The host is asynchronous, so a guest's `fetch` waits on the store without holdin
 
 The host provides `create`, `fetch`, `exercise`, `log`, `abort`, `ledger-time` and `ledger-time-before`. A component exports `exercise-choice`, `signatories`, `observers`, `controllers`, `choice-observers`, `consuming`, `precond`, `agreement` and `module`, which names the module the component serves. Data crosses as a **payload**: the template's identity, an optional choice name, and its fields as one **value**. A choice's result crosses as a value too. WIT has no recursive types, so a value crosses as an **arena**: a list of nodes, the root first, where a record, a list, a map, an optional or a variant names its children by their index. The client's protobuf `Value` uses the same arena, because a recursive protobuf message would meet prost's decoder at its recursion limit of 100, the same as the value's depth limit.
 
-What a payload may hold is checked **at compile time**: `()`, `bool`, `Int`, `Numeric<S>`, `String`, `Timestamp`, `Date`, a party, a contract id, and `Vec`, `Option`, `BTreeMap`, `Box` and tuples of them, nested to any shape, along with any type that derives `Payload`. A struct crosses as a record, an enum whose variants carry nothing as an enum, and any other enum as a variant; generic types derive too. A `BTreeMap` keyed by `String` is a text map, and one keyed by any other type a gen map. Floats, `u64`, a bare `i64` and `HashMap` do not compile, and the error names the field and says why.
+What a payload may hold is checked **at compile time**: `()`, `bool`, `Int`, `Numeric<S>`, `String`, `Timestamp`, `Date`, a party, a contract id `ContractId<T>`, and `Vec`, `Option`, `BTreeMap`, `Box` and tuples of them, nested to any shape, along with any type that derives `Payload`. A struct crosses as a record, an enum whose variants carry nothing as an enum, and any other enum as a variant; generic types derive too. A `BTreeMap` keyed by `String` is a text map, and one keyed by any other type a gen map. Floats, `u64`, a bare `i64` and `HashMap` do not compile, and the error names the field and says why.
+
+A contract id names its template, as Daml's `ContractId a` does: `create` answers a `ContractId<T>`, `fetch::<T>` and `archive::<T>` take one, and `exercise` takes an id of its choice's template, so passing a `Token`'s id where a `Counter`'s is meant does not compile. The template exists only at compile time. On the ledger an id is one kind carrying no template, so `fetch` still checks the template the host resolved, and `coerce`, Daml's `coerceContractId`, claims another template for an id without checking anything.
 
 Reading is strict, as Daml's type check is. A field the type does not have, a missing field (even an `Option`'s, because absence is not `None`), an unknown constructor and a value of another kind are each refused, at every level, naming the field.
 
