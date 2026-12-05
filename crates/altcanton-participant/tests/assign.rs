@@ -485,13 +485,13 @@ async fn assign_refuses_a_target_that_no_longer_vets_the_package() {
     assert_eq!(assignments(&node.store).await, 0);
 }
 
-/// **Issue #286 through `Reassign`: the unassignment applies, and the assignment is not
-/// ordered to a target that no longer vets the package.** The removal folds at the head
-/// `b` has applied, and takes effect from the next sequence, so the unassignment, which
-/// reads `b` at that head as its confirmers do, passes. The assignment reads the newest
-/// map, and the submitter refuses it before ordering, as the confirmers would reject it.
+/// **Issue #286 through `Reassign`: a target that no longer vets the package moves
+/// nothing.** The removal folds at the head `b` has applied and takes effect from the next
+/// sequence, so the unassignment's own check, which reads `b` at that head as its
+/// confirmers do, would pass it, and its assignment would then be refused with the contract
+/// in transit. The submitter also reads the newest map, and refuses before the unassignment.
 #[tokio::test(flavor = "multi_thread")]
-async fn reassign_orders_no_assignment_to_a_target_that_no_longer_vets_the_package() {
+async fn reassign_to_a_target_that_no_longer_vets_the_package_moves_nothing() {
     let (_c, uri) = surreal().await;
     let domains = start_domains(alice_alone(), alice_alone()).await;
     let mut node = start_node(NODE, &uri, &domains, None).await;
@@ -500,7 +500,6 @@ async fn reassign_orders_no_assignment_to_a_target_that_no_longer_vets_the_packa
     let refused = node.client.reassign(ReassignRequest { submitter: "alice".into(),
         contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32] }).await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{}", refused.message());
-    assert!(refused.message().contains("stays in transit"), "{}", refused.message());
-    assert_eq!(state(&node.store, &cid).await, in_transit());
-    assert_eq!(assignments(&node.store).await, 0);
+    assert!(refused.message().contains("has not vetted"), "{}", refused.message());
+    assert_eq!(state(&node.store, &cid).await, (ContractStatus::Active, Some(named("a")), 0));
 }

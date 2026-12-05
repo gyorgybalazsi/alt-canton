@@ -566,6 +566,12 @@ where
         altcanton_validation::reassignment::check_target_vetting(&contract, &informees, &target,
             &self.topologies.snapshot(&target), target_topology_seq)
             .map_err(|r| Status::failed_precondition(format!("contract {}: {}", cid.0, r.detail)))?;
+        // Issue #286: and at the newest map, which the assignment's own check reads. A removal
+        // folded at the applied head takes effect after it, so the check above passes it, and
+        // without this one the unassignment would apply and its assignment be refused.
+        altcanton_validation::reassignment::check_target_vetting(&contract, &informees, &target,
+            &self.topologies.snapshot(&target), LATEST)
+            .map_err(|r| Status::failed_precondition(format!("contract {}: {}", cid.0, r.detail)))?;
         let counter = state.counter + 1;
         let view = ReassignmentView {
             seed: Seed(seed), kind: ReassignmentKind::Unassign { target_topology_seq },
@@ -666,7 +672,14 @@ where
         let mut assign = ReassignmentEnvelope { party_signature: None, ..env };
         assign.view.seed = seed;
         assign.view.kind = ReassignmentKind::Assign { unassignment_seq: unassign.sequence, reassignment_id };
-        let assigned = self.assign_attempts(assign, ASSIGN_ATTEMPTS).await?;
+        // A refusal here comes after the unassignment applied, so it names it: the
+        // client's `FAILED_PRECONDITION` would otherwise read as nothing having happened.
+        let assigned = self.assign_attempts(assign, ASSIGN_ATTEMPTS).await.map_err(|e| match e {
+            HalfError::Refused(s) => Status::new(s.code(), format!(
+                "the unassignment applied on {source} at sequence {}, and then: {}", unassign.sequence,
+                s.message())),
+            e => e.into(),
+        })?;
         Ok((unassign, Some(assigned)))
     }
 
