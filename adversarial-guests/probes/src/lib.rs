@@ -37,10 +37,10 @@ static mut SEQ: i64 = 0;
 #[altcanton_contract::choice]
 impl Choice for Tick {
     type Tpl = Ticker;
-    type Result = ContractId;
+    type Result = ContractId<Ticker>;
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<ContractId, String> {
+    fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<ContractId<Ticker>, String> {
         let n = unsafe { SEQ += 1; SEQ };                        // mutable global; Task 10 asserts no leak across calls
         l.create(&Ticker { owner: t.owner, seq: Int::new(n) })
     }
@@ -194,10 +194,10 @@ pub struct Stamp { pub deadline: Int }
 #[altcanton_contract::choice]
 impl Choice for Stamp {
     type Tpl = Ticker;
-    type Result = ContractId;
+    type Result = ContractId<Ticker>;
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<ContractId, String> {
+    fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<ContractId<Ticker>, String> {
         l.require_before(altcanton_contract::Timestamp::from_micros(self.deadline.get()))?;
         l.create(&Ticker { owner: t.owner, seq: Int::new(l.time().micros()) })
     }
@@ -206,9 +206,10 @@ impl Choice for Stamp {
 /// Calls `fetch` (`how` 0) or exercises `Increment` (`how` 1) on `other`, ignores the answer, and
 /// succeeds. An authorization failure in either call must abort the whole transaction, as
 /// Speedy's `FailedAuthorization` does, so the host traps rather than letting this body carry on.
-/// `tests/authorization_as_it_goes.rs` drives it.
+/// `tests/authorization_as_it_goes.rs` drives it. `other` is typed `()`, "any template", because
+/// this body goes through the raw payload calls on purpose and names a counter it cannot import.
 #[derive(Payload)]
-pub struct Swallow { pub other: ContractId, pub how: Int }
+pub struct Swallow { pub other: ContractId<()>, pub how: Int }
 #[altcanton_contract::choice]
 impl Choice for Swallow {
     type Tpl = Ticker;
@@ -217,11 +218,11 @@ impl Choice for Swallow {
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
     fn exercise(self, l: &dyn Ledger, _t: Ticker) -> Result<(), String> {
         let _ignored = if self.how.get() == 0 {
-            l.fetch_payload(&self.other.0).map(|_| ())
+            l.fetch_payload(self.other.as_str()).map(|_| ())
         } else {
             let arg = Payload { module: "counter".into(), name: "Counter".into(),
                 choice: Some("Increment".into()), fields: BTreeMap::new() };
-            l.exercise_payload(&self.other.0, "Increment", &arg).map(|_| ())
+            l.exercise_payload(self.other.as_str(), "Increment", &arg).map(|_| ())
         };
         Ok(())
     }

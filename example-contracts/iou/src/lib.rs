@@ -9,10 +9,10 @@ mod bindings;
 pub struct Iou { pub owner: Party, pub amount: Int }
 
 #[derive(Payload)]
-pub struct FetchAndFlag { pub other: ContractId }
+pub struct FetchAndFlag { pub other: ContractId<Iou> }
 #[choice(nonconsuming, controller(owner))]
 impl Choice for FetchAndFlag {
-    fn exercise(self, l: &dyn Ledger, me: Iou) -> Update<ContractId> {
+    fn exercise(self, l: &dyn Ledger, me: Iou) -> Update<ContractId<Iou>> {
         let other: Iou = l.fetch(&self.other)?;            // fetch import + decode; ? propagates a Reject
         let amount = Int::new(if other.amount > me.amount { 999 } else { 0 });
         l.create(&Iou { owner: me.owner, amount })

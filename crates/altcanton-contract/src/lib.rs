@@ -166,10 +166,10 @@ pub trait Ledger {
 impl dyn Ledger + '_ {
     /// Creates a contract and answers its id. The host checks the precondition and the
     /// signatories' authority, and rejects the transaction on either.
-    pub fn create<T: Template>(&self, tpl: &T) -> Update<ContractId> {
+    pub fn create<T: Template>(&self, tpl: &T) -> Update<ContractId<T>> {
         #[cfg(feature = "testing")]
         if let Some(m) = self.__mock() { return m.create_typed(tpl); }
-        Ok(ContractId(self.create_payload(&payload_of(tpl))))
+        Ok(ContractId::new(self.create_payload(&payload_of(tpl))))
     }
 
     /// Reads a contract and decodes it as `T`.
@@ -182,7 +182,7 @@ impl dyn Ledger + '_ {
     /// Without it a fetch across templates succeeds whenever the field names happen to line up.
     /// Measured on this repo's own contracts: `fetch::<Iou>` against a `token#Token` returned an
     /// `Iou` carrying the Token's `amount`, because `Token` has both `owner` and `amount`.
-    pub fn fetch<T: Template>(&self, cid: &ContractId) -> Update<T> {
+    pub fn fetch<T: Template>(&self, cid: &ContractId<T>) -> Update<T> {
         #[cfg(feature = "testing")]
         if let Some(m) = self.__mock() { return m.fetch_typed(cid); }
         let p = self.fetch_payload(&cid.0)?;
@@ -196,7 +196,7 @@ impl dyn Ledger + '_ {
     }
 
     /// Exercises the choice `arg` on `cid` and answers the choice's result.
-    pub fn exercise<C: Choice>(&self, cid: &ContractId, arg: C) -> Update<C::Result> {
+    pub fn exercise<C: Choice>(&self, cid: &ContractId<C::Tpl>, arg: C) -> Update<C::Result> {
         #[cfg(feature = "testing")]
         if let Some(m) = self.__mock() { return m.exercise_typed(cid, arg); }
         let v = self.exercise_payload(&cid.0, <C as Choice>::NAME, &choice_payload(&arg))?;
@@ -206,7 +206,7 @@ impl dyn Ledger + '_ {
     /// Archives `cid`, which must be a `T`, through its implicit [`ARCHIVE`] choice. The body
     /// runs with this choice's authority, so the archive succeeds when every signatory of `T`
     /// is among the body's signatories and controllers.
-    pub fn archive<T: Template>(&self, cid: &ContractId) -> Update<()> {
+    pub fn archive<T: Template>(&self, cid: &ContractId<T>) -> Update<()> {
         #[cfg(feature = "testing")]
         if let Some(m) = self.__mock() { return m.archive_typed::<T>(cid); }
         self.exercise_payload(&cid.0, ARCHIVE, &archive_payload::<T>())?;
@@ -429,10 +429,10 @@ mod tests {
     }
     #[derive(Payload)] struct Bump;
     impl Choice for Bump {
-        type Tpl = Sample; type Result = ContractId;
+        type Tpl = Sample; type Result = ContractId<Sample>;
         const NAME: &'static str = "Bump"; const CONSUMING: bool = true;
         fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
-        fn exercise(self, l: &dyn Ledger, t: Sample) -> Result<ContractId, String> {
+        fn exercise(self, l: &dyn Ledger, t: Sample) -> Result<ContractId<Sample>, String> {
             let next = Sample { owner: t.owner, count: t.count + 1 };
             l.create(&next)
         }
@@ -441,10 +441,10 @@ mod tests {
     // Carries a field, unlike `Bump`, so `exercise_args`' field half has something to pin.
     #[derive(Payload)] struct Rename { to: PartyId }
     impl Choice for Rename {
-        type Tpl = Sample; type Result = ContractId;
+        type Tpl = Sample; type Result = ContractId<Sample>;
         const NAME: &'static str = "Rename"; const CONSUMING: bool = false;
         fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
-        fn exercise(self, l: &dyn Ledger, t: Sample) -> Result<ContractId, String> {
+        fn exercise(self, l: &dyn Ledger, t: Sample) -> Result<ContractId<Sample>, String> {
             let next = Sample { owner: self.to, count: t.count };
             l.create(&next)
         }
@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn archive_exercises_the_implicit_choice_with_an_empty_argument() {
         let l = MockLedger::default();
-        (&l as &dyn Ledger).archive::<Sample>(&ContractId("c7".into())).unwrap();
+        (&l as &dyn Ledger).archive::<Sample>(&ContractId::new("c7")).unwrap();
         let ex = l.exercised.borrow();
         assert_eq!(ex.len(), 1);
         let (cid, ch, a) = &ex[0];

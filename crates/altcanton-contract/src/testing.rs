@@ -112,25 +112,25 @@ impl MockLedger {
     pub fn set_time(&self, t: Timestamp) { self.state.borrow_mut().time = t; }
 
     /// Creates `tpl` as a command submitted by `submitters`.
-    pub fn create_as<T: Template>(&self, submitters: &[Party], tpl: &T) -> Update<ContractId> {
+    pub fn create_as<T: Template>(&self, submitters: &[Party], tpl: &T) -> Update<ContractId<T>> {
         self.command(submitters, |l| l.create(tpl))
     }
 
     /// Exercises `arg` on `cid` as a command submitted by `submitters`.
-    pub fn exercise_as<C: Choice>(&self, submitters: &[Party], cid: &ContractId, arg: C)
+    pub fn exercise_as<C: Choice>(&self, submitters: &[Party], cid: &ContractId<C::Tpl>, arg: C)
         -> Update<C::Result>
     {
         self.command(submitters, |l| l.exercise(cid, arg))
     }
 
     /// Archives `cid`, a `T`, as a command submitted by `submitters`.
-    pub fn archive_as<T: Template>(&self, submitters: &[Party], cid: &ContractId) -> Update<()> {
+    pub fn archive_as<T: Template>(&self, submitters: &[Party], cid: &ContractId<T>) -> Update<()> {
         self.command(submitters, |l| l.archive::<T>(cid))
     }
 
     /// The active contract `cid`, decoded as `T`, or `None` when it is archived, unknown or of
     /// another template.
-    pub fn get<T: Template>(&self, cid: &ContractId) -> Option<T> {
+    pub fn get<T: Template>(&self, cid: &ContractId<T>) -> Option<T> {
         let st = self.state.borrow();
         let c = st.contracts.get(index(cid)?)?;
         if !c.active || c.module != T::MODULE || c.name != T::NAME { return None; }
@@ -138,13 +138,13 @@ impl MockLedger {
     }
 
     /// Whether `cid` is a contract the mock holds and has not archived.
-    pub fn is_active(&self, cid: &ContractId) -> bool {
+    pub fn is_active<T>(&self, cid: &ContractId<T>) -> bool {
         let st = self.state.borrow();
         index(cid).and_then(|i| st.contracts.get(i)).is_some_and(|c| c.active)
     }
 
     /// Every active `T`, in creation order.
-    pub fn active<T: Template>(&self) -> Vec<(ContractId, T)> {
+    pub fn active<T: Template>(&self) -> Vec<(ContractId<T>, T)> {
         let st = self.state.borrow();
         st.contracts.iter().enumerate()
             .filter(|(_, c)| c.active && c.module == T::MODULE && c.name == T::NAME)
@@ -189,7 +189,7 @@ impl MockLedger {
     /// The contract `cid`, of any template, active or not. The third value is `None` for an active
     /// contract, and for an inactive one says whether this command consumed it, read before the
     /// call consumes anything itself.
-    fn stored(&self, cid: &ContractId) -> Update<(usize, Stored, Option<bool>)> {
+    fn stored<T>(&self, cid: &ContractId<T>) -> Update<(usize, Stored, Option<bool>)> {
         let st = self.state.borrow();
         let i = index(cid).filter(|i| *i < st.contracts.len())
             .ok_or_else(|| format!("contract {} does not exist", cid.0))?;
@@ -199,7 +199,7 @@ impl MockLedger {
     }
 
     /// The contract `cid`, as [`stored`](Self::stored) finds it, checked to be a `T`.
-    fn target<T: Template>(&self, cid: &ContractId) -> Update<(usize, Stored, Option<bool>)> {
+    fn target<T: Template>(&self, cid: &ContractId<T>) -> Update<(usize, Stored, Option<bool>)> {
         let found = self.stored(cid)?;
         Self::of_template::<T>(cid, &found.1)?;
         Ok(found)
@@ -207,7 +207,7 @@ impl MockLedger {
 
     /// Records that the transaction now holds a use of `cid`, which is inactive: consumed by this
     /// command when `now`, archived by an earlier one otherwise.
-    fn note_reuse(&self, cid: &ContractId, now: bool) {
+    fn note_reuse<T>(&self, cid: &ContractId<T>, now: bool) {
         let mut st = self.state.borrow_mut();
         st.reused.get_or_insert_with(|| if now {
             format!("contract {} was consumed earlier in this command", cid.0)
@@ -216,7 +216,7 @@ impl MockLedger {
         });
     }
 
-    fn of_template<T: Template>(cid: &ContractId, c: &Stored) -> Update<()> {
+    fn of_template<T: Template>(cid: &ContractId<T>, c: &Stored) -> Update<()> {
         if c.module != T::MODULE || c.name != T::NAME {
             return Err(format!("contract {} is a {}#{}, but it was used as a {}#{}",
                 cid.0, c.module, c.name, T::MODULE, T::NAME));
@@ -225,11 +225,11 @@ impl MockLedger {
     }
 
     /// Every failure here is fatal: the interpreter traps on a rejected create.
-    pub(crate) fn create_typed<T: Template>(&self, tpl: &T) -> Update<ContractId> {
+    pub(crate) fn create_typed<T: Template>(&self, tpl: &T) -> Update<ContractId<T>> {
         self.create_checked(tpl).or_else(|e| self.fatal(e))
     }
 
-    fn create_checked<T: Template>(&self, tpl: &T) -> Update<ContractId> {
+    fn create_checked<T: Template>(&self, tpl: &T) -> Update<ContractId<T>> {
         let auth = self.authorizers()?;
         tpl.precond()?;
         // The interpreter evaluates the agreement on every create, so one that panics fails here too.
@@ -249,7 +249,7 @@ impl MockLedger {
         Ok(id(st.contracts.len() - 1))
     }
 
-    pub(crate) fn fetch_typed<T: Template>(&self, cid: &ContractId) -> Update<T> {
+    pub(crate) fn fetch_typed<T: Template>(&self, cid: &ContractId<T>) -> Update<T> {
         let auth = self.authorizers()?;
         // The stakeholder rule before the template check, as the interpreter's `do_fetch` runs them:
         // a non-stakeholder's fetch of the wrong template is an authorization failure, not a
@@ -265,7 +265,7 @@ impl MockLedger {
         T::from_fields(c.fields)
     }
 
-    pub(crate) fn exercise_typed<C: Choice>(&self, cid: &ContractId, arg: C) -> Update<C::Result> {
+    pub(crate) fn exercise_typed<C: Choice>(&self, cid: &ContractId<C::Tpl>, arg: C) -> Update<C::Result> {
         let auth = self.authorizers()?;
         if self.state.borrow().authorizers.len() > MAX_DEPTH {
             return self.fatal(format!("max exercise depth {MAX_DEPTH} exceeded"));
@@ -299,7 +299,7 @@ impl MockLedger {
         out
     }
 
-    pub(crate) fn archive_typed<T: Template>(&self, cid: &ContractId) -> Update<()> {
+    pub(crate) fn archive_typed<T: Template>(&self, cid: &ContractId<T>) -> Update<()> {
         let auth = self.authorizers()?;
         // The interpreter runs `Archive` as an exercise, so it meets the same depth limit.
         if self.state.borrow().authorizers.len() > MAX_DEPTH {
@@ -317,8 +317,8 @@ impl MockLedger {
     }
 }
 
-fn id(i: usize) -> ContractId { ContractId(format!("mock:{i}")) }
-fn index(cid: &ContractId) -> Option<usize> { cid.0.strip_prefix("mock:")?.parse().ok() }
+fn id<T>(i: usize) -> ContractId<T> { ContractId::new(format!("mock:{i}")) }
+fn index<T>(cid: &ContractId<T>) -> Option<usize> { cid.0.strip_prefix("mock:")?.parse().ok() }
 
 /// The payload calls stay unreachable: every typed call on `dyn Ledger` reaches the mock
 /// through `__mock` first, so these answer only a caller that bypassed the typed surface.

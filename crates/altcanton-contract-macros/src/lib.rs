@@ -49,7 +49,7 @@ pub fn template(
 /// ```ignore
 /// #[altcanton_contract::choice(controller(owner))]
 /// impl Choice for Increment {
-///     fn exercise(self, l: &dyn Ledger, t: Counter) -> Update<ContractId> {
+///     fn exercise(self, l: &dyn Ledger, t: Counter) -> Update<ContractId<Counter>> {
 ///         l.create(&Counter { count: t.count + 1, ..t })
 ///     }
 /// }

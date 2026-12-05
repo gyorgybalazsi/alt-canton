@@ -44,7 +44,7 @@ pub struct Revealed { pub owner: Party, pub amount: Int }
 pub struct Reveal { pub to: Party }
 #[choice(controller(owner), observer(self.to))]
 impl Choice for Reveal {
-    fn exercise(self, l: &dyn Ledger, t: Private) -> Update<ContractId> {
+    fn exercise(self, l: &dyn Ledger, t: Private) -> Update<ContractId<Revealed>> {
         l.create(&Revealed { owner: t.owner, amount: t.amount })
     }
 }

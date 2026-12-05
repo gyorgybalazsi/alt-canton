@@ -614,11 +614,11 @@ mod tests {
     #[crate::choice]
     impl Choice for Rename {
         type Tpl = Counter;
-        type Result = ContractId;
+        type Result = ContractId<Counter>;
         const CONSUMING: bool = false;
         fn controllers(&self, _t: &Counter) -> Vec<Party> { vec![self.to.clone()] }
-        fn exercise(self, _l: &dyn Ledger, _t: Counter) -> Result<ContractId, String> {
-            Ok(ContractId("cid:0".into()))
+        fn exercise(self, _l: &dyn Ledger, _t: Counter) -> Result<ContractId<Counter>, String> {
+            Ok(ContractId::new("cid:0"))
         }
     }
 
