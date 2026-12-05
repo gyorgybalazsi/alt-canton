@@ -31,6 +31,7 @@ Every other task is a `just` recipe, run from any folder inside the repository. 
 | `just demo-network-up` | Two participants and a synchronizer, each participant with its own database (Layer 3) |
 | `just demo-multidomain-up` | One participant on two synchronizers, with reassignments |
 | `just demo-multihost-up` | One party on three participants, confirming at 2 of 3 |
+| `just demo-tickets-up` | Three ticket purchases, with the bank, the organizer and the buyer each on its own participant |
 | `just demo-stop` | Stop a demo and everything it started, SurrealDB and its data included |
 | `just build-contracts` | Rebuild the example contracts into WASM components |
 

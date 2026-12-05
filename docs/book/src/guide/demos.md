@@ -60,6 +60,18 @@ Three participants, `p1`, `p2` and `p3`, each own a database of the same name. d
 
 dave's wallet creates a `Private` contract through `p1`. Every host receives the view. `p1` and `p2` approve; `p3` cannot re-interpret the view and rejects. Two approvals reach dave's threshold, so the mediator approves. The contract commits on `p1` and `p2`, and `p3` logs `discarded a view` at gate `conformance` and holds nothing. The demo reads each store and fails if any holds something else. [Multi-host parties](../pieces/multi-host-parties.md) explains the rule.
 
+## The ticket purchase demo
+
+```sh
+just demo-tickets-up
+```
+
+The `ticket` example contract, a port of canton-event-graph-demo's Daml model, on three participants: ScroogeBank on `bank`, TicketWizard on `organizer` and Alice on `buyer`, each with a database of the same name and an explorer window. The demo plays three purchases, at 10, 15 and 20. Each is three transactions, each submitted through its party's own participant: the bank issues Alice `Cash`, the organizer offers her a `TicketOffer` at the same price, and Alice exercises `Accept` with the cash. In that one transaction `Accept` fetches the cash, checks its amount, exercises `Transfer` to pay the organizer, and creates a `TicketAgreement` both sign.
+
+Each database then holds its own projection of one ledger. `buyer` and `organizer` see every purchase whole. `bank` sees its cash issued and transferred, but never `Accept`, because it is no stakeholder of an offer. The demo runs the explorer's ticket purchase query on each store, prints what it returns, and fails if `bank` sees a purchase or the other two do not see all three. The query reads canton-event-graph-syncer's shapes, where a created record names its template as `template.entity_name`; alt-canton's store names it `template_name`, so each window opened by `just explorer` also gets the query in that form, saved as "Ticket purchase demo query (alt-canton)".
+
+Daml's `Transfer` is nonconsuming and ends in `archive self`. A choice body here cannot name its own contract, so `Transfer` is consuming instead: the cash is archived and a copy created for the organizer, as in Daml, and the graph has no nested `Archive` node under it.
+
 ## Looking at the result
 
 The demos keep running after the scenario until you stop them, so you can open the databases. [Watching a running network](observing.md) shows how to read each node's events, and how to see each participant's graph drawn.
@@ -74,6 +86,6 @@ It stops the demo, the explorer windows, SurrealDB and, after a Solana run, the 
 
 ## Further reading
 
-- [`demo_network.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/examples/demo_network.rs), [`demo_multidomain.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/examples/demo_multidomain.rs) and [`demo_multihost.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/examples/demo_multihost.rs)
+- [`demo_network.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/examples/demo_network.rs), [`demo_multidomain.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/examples/demo_multidomain.rs) , [`demo_multihost.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/examples/demo_multihost.rs) and [`demo_tickets.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-participant/examples/demo_tickets.rs)
 - [`scripts/tasks.nu`](https://github.com/gyorgybalazsi/alt-canton/blob/main/scripts/tasks.nu): what each `just` recipe runs
 - [`docs/demo-surrealql.md`](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/demo-surrealql.md): every guide query, with what to look for

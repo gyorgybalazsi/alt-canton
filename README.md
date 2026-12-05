@@ -113,6 +113,7 @@ just demo-contracts-up    # Layer 2: run commands through the WASM contracts
 just demo-network-up      # Layer 3: alice's and bob's participants and a synchronizer
 just demo-multidomain-up  # one participant, two synchronizers, reassignments between them
 just demo-multihost-up    # one party on three participants, confirming at 2 of 3
+just demo-tickets-up      # three ticket purchases, one participant per party
 just demo-stop            # stop a demo and everything it started
 ```
 
@@ -127,7 +128,7 @@ docker exec -it altcanton-surreal /surreal sql --endpoint http://localhost:8000 
 
 [SurrealDB Explorer](https://github.com/gyorgybalazsi/surrealdb-explorer) is a desktop app that draws a SurrealDB database as a graph. Its Canton view reads the tables and edges listed above: one column per transaction, the event tree indented under it, `consumes` and `target` arrows, archived contracts faded, and a filter for each party's projection.
 
-`just demo-network-up` opens two explorer windows before the demo starts, one on alice's database and one on bob's, and each graph fills in as its participant applies transactions. Side by side, they show what a privacy-preserving ledger means in practice: the two databases hold different graphs, and neither holds the whole ledger. `just demo-multidomain-up` opens alice's, and `just demo-multihost-up` opens `p1`'s, `p2`'s and `p3`'s. `just explorer <database>` opens one by hand (`alice`, `bob`, `p1`, `p2`, `p3`, or `ledger` for the Layer 1 and 2 demos), and `DEMO_EXPLORER=0` keeps the demos from opening any.
+`just demo-network-up` opens two explorer windows before the demo starts, one on alice's database and one on bob's, and each graph fills in as its participant applies transactions. Side by side, they show what a privacy-preserving ledger means in practice: the two databases hold different graphs, and neither holds the whole ledger. `just demo-multidomain-up` opens alice's, `just demo-multihost-up` opens `p1`'s, `p2`'s and `p3`'s, and `just demo-tickets-up` opens `bank`'s, `organizer`'s and `buyer`'s. `just explorer <database>` opens one by hand (`alice`, `bob`, `p1`, `p2`, `p3`, `bank`, `organizer`, `buyer`, or `ledger` for the Layer 1 and 2 demos), and `DEMO_EXPLORER=0` keeps the demos from opening any.
 
 The first run installs the explorer's pinned release with `cargo install` into `.demo/`, which takes a few minutes. Each window's settings are written to `.demo/explorer/<database>/config.toml`, signing in as that database's own user, and `EXPLORER_PATH=<clone>` installs from a local clone instead.
 

@@ -52,6 +52,10 @@ demo-multidomain-up ordering="grpc":
 demo-multihost-up:
     @{{tasks}} demo-up demo_multihost grpc
 
+# One-shot: start SurrealDB, open SurrealDB Explorer on the bank's, the organizer's and the buyer's stores, then run the ticket purchase demo, three purchases on three participants (gRPC only)
+demo-tickets-up:
+    @{{tasks}} demo-up demo_tickets grpc
+
 # Stop a demo and everything it started: its processes, the explorer windows, SurrealDB and its data, and the Solana validator and its ledger
 demo-stop:
     @{{tasks}} demo-stop
