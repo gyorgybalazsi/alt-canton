@@ -22,19 +22,19 @@ The compile-time stage is a convenience. A guest written without the macros, as 
 | Requirement | Compile time | Load time | Run time | Confirmation |
 |---|---|---|---|---|
 | Authorization of create, exercise and fetch | | | ✓ | ✓ (checks 3, 5, 6) |
-| Informees | | | ✓ | ✓ (check 7) |
-| `ensure` as a precondition | ✓ | | ✓ | ✓ (check 3) |
-| Non-empty signatories and controllers | ✓ (signatories) | | ✓ | ✓ (check 3) |
+| Informees | | | ✓ (decomposition) | ✓ (check 7) |
+| `ensure` as a precondition | | | ✓ | ✓ (check 3) |
+| Non-empty signatories and controllers | ✓ | | ✓ | ✓ (check 3) |
 | Arguments that are data only | ✓ | ✓ | ✓ | ✓ |
 | The implicit `Archive` choice | ✓ | | | |
-| Content-addressed packages and vetting | | ✓ | ✓ | ✓ (vetting, checks 2 and 3) |
-| Reproducible builds | | | | at vetting |
+| Content-addressed packages and vetting | | ✓ | ✓ | ✓ (vetting check, check 2, input check) |
+| Reproducible builds | | | | (when a package is vetted, not per view) |
 | Fuel metering | | ✓ | ✓ | ✓ (check 3) |
 | Determinism | | ✓ | ✓ | ✓ (check 3) |
 
 ### Authorization of create, exercise and fetch
 
-The paper's rules, which are Canton's: a create needs the authority of every signatory of the new contract; an exercise needs the authority of every actor, the choice's controllers; a fetch needs the authority of at least one stakeholder of the fetched contract, `A ∩ (S ∪ O) ≠ {}`. The authority available to an action is the submitters' at the root, and inside a choice body the exercised contract's signatories and the choice's actors, and nothing inherited from further up. That last rule is what we call the one-level rule.
+The paper's rules, which are Canton's: a create needs the authority of every signatory of the new contract; an exercise needs the authority of every actor, the choice's controllers; a fetch needs the authority of at least one stakeholder of the fetched contract: `A ∩ (S ∪ O) ≠ {}`, with `A` the authorizers and `S` and `O` the contract's signatories and observers. The authority available to an action is the submitters' at the root, and inside a choice body the exercised contract's signatories and the choice's actors, and nothing inherited from further up. That last rule is what we call the one-level rule.
 
 - **Run time.** The interpreter carries each body's authorization context and checks as it goes, as Canton's engine does. `do_create` checks a create once its signatories are known, `run_exercise` checks an exercise once its controllers are known and **before its body runs**, and `do_fetch` sets a fetch's actors to the context's parties that are stakeholders of the target and rejects an empty set. A submitter without the authority therefore never sees what a body's asserts would say. Layer 1's [`authorization.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-validation/src/authorization.rs) judges the finished tree once more by the same rules.
 - **Confirmation.** Check 3, conformance, re-runs each view's core with that interpreter, with the top's required authorizers as its root context, so every edge inside a view is authorized or the view is rejected. Check 5 requires every required authorizer of a root view to be a submitter. Check 6 holds Canton's gap rule for a top view whose parent this participant did not receive: none of its required authorizers may be hosted here.
@@ -43,7 +43,7 @@ An authorization failure fails the whole command even when a body catches the `E
 
 ### Informees
 
-Who must see an action follows from the paper's ledger model: a create's stakeholders; an exercise's target signatories, actors and choice observers, with the target's observers too when the exercise is consuming; a fetch's target signatories and actors. [`projection.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-validation/src/projection.rs) computes them in one place, `action_informees`, which both the submitter's decomposition into views and the recipient's check 7 reach through `action_roles`. At confirmation, check 7 recomputes a view's informees and their roles from its core and inputs and compares them with what the view declares. Observers and choice observers widen who sees an action; they grant no authority.
+Who must see an action follows from the paper's ledger model: a create's stakeholders; an exercise's target signatories, actors and choice observers, with the target's observers too when the exercise is consuming; a fetch's target signatories and actors. The interpreter records what they depend on, each action's actors and choice observers. When the submitter's participant splits the finished transaction into views, [`projection.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-validation/src/projection.rs) computes the informees in one place, `action_informees`, which both the submitter's decomposition into views and the recipient's check 7 reach through `action_roles`. At confirmation, check 7 recomputes a view's informees and their roles from its core and inputs and compares them with what the view declares. Observers and choice observers widen who sees an action; they grant no authority.
 
 ### `ensure` as a precondition
 
@@ -51,7 +51,7 @@ A Daml template's `ensure` clause must hold when a contract is created, or the c
 
 ### Non-empty signatories and controllers
 
-A contract with no signatory has nobody bound by it, and a choice with no controller can never be exercised. `#[template]` refuses a template without `signatory(..)` at compile time. At run time `required_parties` rejects an empty signatory or controller set, naming the export and the code ref, for every guest, macros or not. Observers and choice observers may be empty.
+A contract with no signatory has nobody bound by it, and a choice with no controller can never be exercised. At compile time `#[template]` refuses a template without `signatory(..)`, and `#[choice]` refuses an empty `controller(..)`; a choice that writes `fn controllers` by hand gets no such check. At run time `required_parties` rejects an empty signatory or controller set, naming the export and the code ref, for every guest, macros or not. Observers and choice observers may be empty.
 
 ### Arguments that are data only
 
@@ -64,7 +64,7 @@ A contract's arguments and a choice's arguments must be values that can be store
 
 ### The implicit `Archive` choice
 
-Daml's compiler gives every template a consuming choice named `Archive`, controlled by all its signatories, with no argument and an empty body. `guest!` generates the same choice for every template it lists, and refuses a choice of the author's own named `Archive`. A client archives with `archive_args`, a body with `l.archive`.
+Daml's compiler gives every template a consuming choice named `Archive`, controlled by all its signatories, whose argument is an empty `Archive` record and whose body does nothing. `guest!` generates the same choice for every template it lists, and refuses a choice of the author's own named `Archive`. A client archives with `archive_args`, a body with `l.archive`.
 
 This is a compile-time guarantee only, as in Daml, where the choice comes from the compiler and Daml-LF does not demand it. The host does not require the choice, so a hand-written dispatch table can leave it out. Its signatories then can archive such a contract only through a consuming choice the template does offer, if it offers one. Nothing else is weakened: an `Archive` would need all the signatories' authority, which no other party could supply.
 
@@ -80,17 +80,17 @@ A Daml package is named by a hash of its contents, and a participant runs only p
 
 ### Reproducible builds
 
-A package id says which bytes ran, but a reviewer reads source. Daml participants vet and interpret Daml-LF, a typed intermediate language that a reviewer can read and decompile. A Wasm component is machine code, so we close the gap between source and bytes differently: every vetting names a **source bundle**, and anyone can rebuild that bundle and check that it produces the vetted package byte for byte. `altcanton-bundle` packs and verifies bundles, and `just topology … vet` rebuilds one before it orders a vetting. CI's `fixtures` job rebuilds every example contract from a clean target and fails if any byte differs from the committed fixture.
+A package id says which bytes ran, but a reviewer reads source. Daml participants vet and interpret Daml-LF, a typed intermediate language that a reviewer can read and decompile. A Wasm component is machine code, so we close the gap between source and bytes differently: every vetting names a **source bundle**, and anyone can rebuild that bundle and check that it produces the vetted package byte for byte. `altcanton-bundle` packs and verifies bundles, and `just topology … vet` rebuilds one before it orders a vetting. CI's `fixtures` job rebuilds every guest component that names a fixture from a clean target, fails if any byte differs from the committed fixture, and packs and verifies a source bundle for each.
 
 ### Fuel metering
 
-A validator must be able to stop a run that would not end, and every validator must stop it at the same point, or two participants would reach different verdicts on one view. Fuel is deterministic: every participant counts the same instructions. Each export call gets at most `FUEL_PER_CALL` fuel and the whole transaction at most `FUEL_PER_TRANSACTION`. A transaction also stops at `MAX_NODES` actions, an exercise depth of 100, and `MAX_MEMORY_PER_TRANSACTION` of linear memory. Past any of those limits the transaction traps, and at confirmation the re-run traps in the same place.
+A validator must be able to stop a run that would not end, and every validator must stop it at the same point, or two participants would reach different verdicts on one view. Fuel is our own mechanism for this, and the departures below say why. Fuel is deterministic: every participant counts the same instructions. Admission is part of it, because it refuses threads, shared memory, the async builtins and GC, each of which would let a guest wait or work outside the fuel meter. Each export call gets at most `FUEL_PER_CALL` fuel and the whole transaction at most `FUEL_PER_TRANSACTION`. A transaction also stops at `MAX_NODES` actions, an exercise depth of 100, and `MAX_MEMORY_PER_TRANSACTION` of linear memory. Past any of those limits the transaction traps. At confirmation a participant re-runs only the views it received, under one budget shared by all of them, so a participant that holds the whole transaction traps where the submitter did, and one that holds part of it re-runs less and may stay inside the budget. A submitter cannot multiply the budget by splitting the work into many views, because the budget is per envelope, not per view.
 
 Wall time is the exception. `TRANSACTION_DEADLINE` is a backstop against a host that stalls, and because wall time differs between participants, passing it is a local fault, never a verdict.
 
 ### Determinism
 
-Every participant that re-runs a contract must produce the same transaction, which is what lets a participant validate a view by running it again. Daml gets this from the language: expressions are pure, and `Update` offers no clock, file, network or randomness ([What Daml's Update monad guarantees](update-monad.md)). Rust offers all of them, so here the sandbox provides what the language does not.
+Every participant that re-runs a contract must produce the same transaction, which is what lets a participant validate a view by running it again. Daml gets this from the language: expressions are pure, and `Update` offers no wall clock, file, network or randomness; its `getTime` returns the transaction's ledger time ([What Daml's Update monad guarantees](update-monad.md)). Rust offers all of them, so here the sandbox provides what the language does not.
 
 - **Load time.** Admission refuses any component that imports anything but `alt:contract/ledger`, or uses floats, SIMD, threads, GC or the component model's async builtins. The host links no WASI, so a guest built with `std` is refused.
 - **Run time.** Every call gets a fresh instance, so nothing survives between calls. The party functions, the precondition and the agreement run in a pure mode in which `create`, `fetch`, `exercise` and the ledger-time calls trap. The only time a contract reads is the transaction's ledger time, which travels with the transaction.
@@ -99,7 +99,8 @@ Every participant that re-runs a contract must produce the same transaction, whi
 ## Where alt-canton departs from the paper
 
 - **No contract keys.** The paper's model includes contract keys, with maintainers who must authorize a lookup. alt-canton has none: we excluded them from the model at Layer 1, and no key operation exists in the `Ledger` interface.
-- **No exceptions that roll back.** Daml can catch an exception and roll back only the effects inside the `try`, which the transaction records as a rollback node. Daml 3.x deprecates this. alt-canton has no rollback node, and an `Err` from a body fails the whole transaction.
+- **Failures a body catches leave no rollback node.** Daml can catch an exception and roll back only the effects inside the `try`, which the transaction records as a rollback node that its informees see. Daml 3.x deprecates user-defined exceptions in favour of `failWithStatus`. alt-canton has no exceptions, but a body may catch the `Err` of a failed nested `fetch` or `exercise` and carry on. The failed exercise then leaves no effect behind, neither its consumption nor its creates, and the transaction records nothing of it. A failed create and any authorization failure trap instead, so no body can catch them. A body that returns its own `Err` fails the whole transaction.
+- **Deterministic fuel.** The paper's requirement is that validation reach the same result everywhere; it does not prescribe fuel. We meter fuel because a Wasm guest is arbitrary machine code, so every participant that runs a view must stop it at the same instruction. A bound in wall time would differ between machines, which is why ours is only a backstop and a local fault.
 - **Determinism from a sandbox, not a language.** Daml's purity is a property of its language. Ours is enforced on the compiled component when a participant loads it, which is why it binds a component nobody compiled with our macros.
 - **Source-to-bytes by rebuild, not by an intermediate language.** Daml ships Daml-LF, which participants interpret. We ship machine code and tie it to source through reproducible builds, as the section above describes.
 
