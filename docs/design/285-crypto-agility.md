@@ -5,7 +5,7 @@ cryptography broke tomorrow, alt-canton would have no way out. Every key and sig
 Ed25519, fixed in the types and on the wire. Every view crosses the ordering service in
 plaintext.
 
-**Status:** design, 2026-12-06. Questions Q1 to Q10 in §7 wait for György. No code starts until
+**Status:** design, 2026-12-06. Questions Q1 to Q11 in §7 wait for György. No code starts until
 he merges this document.
 
 **Sources.** Canton was read at `3694e3f` (2026-11-23), the commit the router and #245 designs
@@ -336,12 +336,26 @@ difference (Q10).
 ### 4.5 ML-DSA-65 (B)
 
 We add `MlDsa65`, Canton's choice and FIPS 204's middle level: a 1952-byte public key and a
-3309-byte signature. We sign the 32-byte hash, as for Ed25519, with the empty context string, in
-the deterministic variant, so that a test's signature is stable. The crate stays behind
+3309-byte signature. We sign the 32-byte hash, as for Ed25519, with the empty context string.
+**Nodes sign in FIPS 204's hedged (randomized) mode**, its default, because it resists fault
+and side-channel attacks better than the deterministic mode. Only tests use the deterministic
+mode, so that their signatures are stable, and verification is the same for both. The crate
+stays behind
 `altcanton-validation::signature`, so switching implementations later changes one file (Q2).
 `aws-lc-rs` is already in `Cargo.lock` (1.19 on crates.io), and RustCrypto's `ml-dsa` is at
 0.1.2. We will check both for a stable ML-DSA API at build time, and nothing here depends on
 which one we pick.
+
+**Level.** ML-DSA-65 is NIST security category 3, which Canton chose too. The NSA's CNSA 2.0 suite
+asks national security systems for category 5: ML-DSA-87 (2592-byte key, 4627-byte signature)
+and ML-KEM-1024. The scheme tag makes either a later variant, not a redesign.
+
+**Diversity among post-quantum schemes.** ML-DSA and ML-KEM both rest on module lattices, so one
+cryptanalytic advance on lattices would break both. For keys that sign rarely and live long,
+current guidance favours SLH-DSA (FIPS 205), which rests only on the hash function. The topology
+key is one: it signs a topology transaction and one verdict per request. SLH-DSA-128s has a
+32-byte public key and a 7856-byte signature, and signs slowly. That cost matters for verdicts.
+So SLH-DSA is a candidate for the topology key, part of a hybrid with ML-DSA (Q11).
 
 `altcanton-contract` and the guests do not change: no guest signs or verifies anything.
 
@@ -361,8 +375,10 @@ The **option we recommend** is Canton's structure with a post-quantum KEM:
   therefore caught.
 - It encapsulates the randomness once per recipient participant, and caches the result per
   recipient set for the request, as `ConfirmationRequestSessionKeyStore` does.
-- The KEM is the **hybrid X25519 + ML-KEM-768**, under a combiner that stays secure if either half
-  holds.
+- The KEM is the **hybrid X25519 + ML-KEM-768**, as **X-Wing**, the CFRG's specified combination of
+  the two (draft-connolly-cfrg-xwing-kem). It stays secure if either half holds, and we invent no
+  combiner of our own. X25519MLKEM768, the combination TLS deployments use, is the same pair of
+  algorithms.
 - `Envelope.recipients` and the `InformeeTree` stay in plaintext, so the synchronizer and mediator
   keep working as today.
 
@@ -500,3 +516,4 @@ Each stage is one PR. The schedule stays György's.
 | Q8 | Session signing keys and multi-hash signatures? | **Not now.** Revisit if #274's numbers show signing cost or size dominating. |
 | Q9 | Solana ordering? | **Accept that it stays Ed25519**. Split every protocol key from the Solana keypairs (B2), and document it. |
 | Q10 | Keep a party's id across a key rotation, rather than Canton's new party plus transfer? | **Yes** (§4.4). Piece 5 already does this for external parties. It gives the same security, before and after a break, without a transfer. |
+| Q11 | A hybrid for the topology key, beyond party keys? | **Yes, once A4a lands:** the topology key becomes a 2-of-2 set of ML-DSA-65 and SLH-DSA, so a lattice break alone does not reach it. Germany's BSI and France's ANSSI recommend hybrid signatures during the transition. Member keys stay single ML-DSA for now, because they sign every request and response. |
