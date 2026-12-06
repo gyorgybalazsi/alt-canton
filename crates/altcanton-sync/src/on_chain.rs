@@ -94,8 +94,21 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
         state: topology.clone() };
     let catch_up = CatchUp { below, topology: topology.clone(), key: key.clone(),
         node: SYNCHRONIZER.to_string() };
+    // Issue #128: the relay learns from this reader which of its batches the chain ordered, and
+    // how far the chain's record time has moved, which is what makes an unordered one an orphan.
+    let svc = RelayService::new(cfg.relay_keypair, members, cfg.batch_dir);
+    let orphans = svc.orphans();
+    let stream = crate::relay::track(stream, orphans.clone());
     let reading = tokio::spawn(async move {
         crate::pump(stream, tx, Some(catch_up)).await.map_err(BoxError::from)
+    });
+    // Ends with the process. A sweep deletes nothing until the reader has moved the chain time.
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(crate::relay::SWEEP_INTERVAL);
+        loop {
+            tick.tick().await;
+            orphans.sweep().await;
+        }
     });
     tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, live_head = below,
         "mediator reading the chain from genesis");
@@ -113,7 +126,6 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
         crate::mediator::run(orderer, mediator_cfg, inbox).await.map_err(BoxError::from)
     });
 
-    let svc = RelayService::new(cfg.relay_keypair, members, cfg.batch_dir);
     tracing::info!(node = SYNCHRONIZER, %listen, domain = %cfg.domain, "relay listening");
     // `serve_with_incoming` ignores the builder's TCP options, so the incoming stream sets
     // TCP_NODELAY itself, as `serve(addr)` did by default before the listener was bound here.

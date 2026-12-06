@@ -47,7 +47,7 @@ fn delivery(sequence: u64) -> Delivery {
         message: SequencedMessage { sequence, sender: "alice".into(), envelopes: vec![],
             domain: "default".into(), nullifiers: vec![], release: None,
             record_time: 0 },
-        cursor: Some(format!("sig{sequence}")),
+        cursor: Some(format!("sig{sequence}")), root: None,
     }
 }
 
@@ -92,4 +92,37 @@ async fn history_below_the_live_head_is_folded_and_never_reaches_the_mediator() 
     let state = topology.read();
     assert_eq!(state.seen, Some(1), "the pump read both sequences below the head");
     assert_eq!(state.topology.members(2).keys().cloned().collect::<Vec<_>>(), vec!["p1", "p2"]);
+}
+
+/// Issue #128: the synchronizer's reader feeds its relay's orphan tracker every ordered root on
+/// its way to the pump, and a delivery with no root (off the chain) feeds nothing.
+#[tokio::test]
+async fn the_tracked_stream_clears_each_ordered_root_and_moves_the_chain_time() {
+    use altcanton_sync::relay::track;
+    use altcanton_validation::Hash;
+    let dir = std::env::temp_dir().join(format!("altcanton-track-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (Hash([1; 32]), Hash([2; 32]));
+    std::fs::write(dir.join(format!("{a}.batch")), b"a").unwrap();
+    std::fs::write(dir.join(format!("{b}.batch")), b"b").unwrap();
+    let relay = altcanton_sync::RelayService::new(std::sync::Arc::new(solana_keypair::Keypair::new()),
+        altcanton_chain::relay::MemberView::fixed(altcanton_chain::relay::MemberKeys::empty()), dir.clone())
+        .with_orphan_after(Duration::from_secs(60));
+    let orphans = relay.orphans();
+    assert_eq!(orphans.pending(), 2);
+    let far = i64::MAX / 2;
+    let mut ordered = delivery(0);
+    ordered.root = Some(a);
+    ordered.message.record_time = far;
+    let mut rootless = delivery(1);
+    rootless.message.record_time = far;
+    let items: Vec<Result<Delivery, ReadError>> = vec![Ok(ordered), Ok(rootless)];
+    let (tx, mut rx) = mpsc::channel(4);
+    pump(track(tokio_stream::iter(items), orphans.clone()), tx, None).await.unwrap();
+    assert_eq!(rx.recv().await.unwrap().sequence, 0);
+    assert_eq!(rx.recv().await.unwrap().sequence, 1);
+    assert_eq!(orphans.pending(), 1, "the ordered root is cleared, the other stays");
+    assert_eq!(orphans.sweep().await, vec![b], "the chain time moved past b's store time");
+    assert!(dir.join(format!("{a}.batch")).exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }

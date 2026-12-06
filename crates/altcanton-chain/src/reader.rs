@@ -522,6 +522,7 @@ impl Reader {
                 nullifiers: nullifiers_to_wire(&order.nullifiers), release: order.release,
                 record_time: order.record_time },
             cursor: Some(signature.to_string()),
+            root: Some(order.root),
         })
     }
 

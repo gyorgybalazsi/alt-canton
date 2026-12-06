@@ -28,14 +28,18 @@ pub mod testing;
 /// one, and stops the node on a full queue for one that does not (issue #161). Off the chain there
 /// is none, and every `SequencedMessage` converts into a delivery without one. `SequencedMessage`
 /// itself keeps its three fields, as §7.1 and the Solana ordering design both require.
+///
+/// **`root` is the batch root the chain ordered**, which the synchronizer's relay reads to tell an
+/// ordered batch from an orphan (issue #128). Off the chain there is none.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Delivery {
     pub message: SequencedMessage,
     pub cursor: Option<String>,
+    pub root: Option<altcanton_validation::Hash>,
 }
 
 impl From<SequencedMessage> for Delivery {
-    fn from(message: SequencedMessage) -> Delivery { Delivery { message, cursor: None } }
+    fn from(message: SequencedMessage) -> Delivery { Delivery { message, cursor: None, root: None } }
 }
 
 /// The ordering program's address, in base58. **It has exactly four copies**: this constant, the

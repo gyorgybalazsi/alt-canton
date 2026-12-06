@@ -483,3 +483,103 @@ async fn concurrent_stores_of_one_batch_all_get_receipts() {
     let fetched = client.clone().fetch(fetch_request(&net.alice, &root, "p1")).await.unwrap().into_inner();
     batch::verify(&root, &net.keys.members(), "p1", &relay::leaf_from_wire(fetched.own.unwrap()).unwrap()).unwrap();
 }
+
+/// Issue #128's orphans. A second batch of the fixture's envelopes under other salts, so it has
+/// another root.
+fn other_salts() -> Vec<Salt> { (0..4).map(|i| [i as u8 + 40; 32]).collect() }
+
+async fn store_other(net: &Net, client: &mut RelayClient<Channel>) -> Hash {
+    let root = root_of(net, &envelopes(), &other_salts());
+    client.store(store_request(&net.bob, &net.bob, &root, envelopes(), &other_salts())).await.unwrap();
+    root
+}
+
+/// Now, in the chain's unit: microseconds since the epoch.
+fn now_micros() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as i64
+}
+
+const MINUTE: i64 = 60_000_000;
+
+fn on_disk(net: &Net, root: &Hash) -> bool { net.dir.join(format!("{root}.batch")).exists() }
+
+/// A root no batch has, which moves the chain time the way an order of someone else's batch does.
+fn elsewhere() -> Hash { Hash([0xee; 32]) }
+
+#[tokio::test]
+async fn a_batch_no_order_names_is_deleted_once_the_chain_time_passes_it() {
+    let net = Net::new();
+    let svc = RelayService::new(net.relay.clone(), MemberView::fixed(net.keys.clone()), net.dir.clone())
+        .with_orphan_after(std::time::Duration::from_secs(60));
+    let orphans = svc.orphans();
+    let (mut client, _serving) = serve_at(svc).await;
+    let orphan = store_fixture(&net, &mut client).await;
+    let ordered = store_other(&net, &mut client).await;
+    assert_eq!(orphans.pending(), 2);
+
+    orphans.ordered(ordered, now_micros());
+    assert!(orphans.sweep().await.is_empty(), "the chain is not a minute past either store yet");
+    assert_eq!(orphans.pending(), 1, "an ordered batch is no longer tracked");
+
+    orphans.ordered(elsewhere(), now_micros() + 2 * MINUTE);
+    assert_eq!(orphans.sweep().await, vec![orphan]);
+    assert!(!on_disk(&net, &orphan), "the orphan's file is gone");
+    assert!(on_disk(&net, &ordered), "the ordered batch's file stays");
+    let fetched = client.fetch(fetch_request(&net.alice, &ordered, "p1")).await.unwrap().into_inner();
+    batch::verify(&ordered, &net.keys.members(), "p1", &relay::leaf_from_wire(fetched.own.unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(orphans.pending(), 0);
+}
+
+#[tokio::test]
+async fn a_relay_whose_reader_delivered_nothing_deletes_nothing() {
+    let net = Net::new();
+    let svc = RelayService::new(net.relay.clone(), MemberView::fixed(net.keys.clone()), net.dir.clone())
+        .with_orphan_after(std::time::Duration::ZERO);
+    let orphans = svc.orphans();
+    let (mut client, _serving) = serve_at(svc).await;
+    let root = store_fixture(&net, &mut client).await;
+    assert!(orphans.sweep().await.is_empty(), "no chain time, so no batch can be an orphan");
+    assert!(on_disk(&net, &root));
+}
+
+/// **A repeated store of an ordered batch must not make it a candidate again**, or a member that
+/// replays its own old store request could get a batch others still fetch deleted.
+#[tokio::test]
+async fn a_repeated_store_of_an_ordered_batch_does_not_make_it_an_orphan() {
+    let net = Net::new();
+    let svc = RelayService::new(net.relay.clone(), MemberView::fixed(net.keys.clone()), net.dir.clone())
+        .with_orphan_after(std::time::Duration::from_secs(60));
+    let orphans = svc.orphans();
+    let (mut client, _serving) = serve_at(svc).await;
+    let root = store_fixture(&net, &mut client).await;
+    orphans.ordered(root, now_micros());
+    store_fixture(&net, &mut client).await;
+    orphans.ordered(elsewhere(), now_micros() + 2 * MINUTE);
+    assert!(orphans.sweep().await.is_empty());
+    assert!(on_disk(&net, &root));
+}
+
+/// A restarted relay remembers nothing but its directory, so every batch there is a candidate
+/// until the synchronizer's reader, which starts from genesis, names it again.
+#[tokio::test]
+async fn a_restarted_relay_tracks_its_stored_batches_until_the_chain_names_them() {
+    let net = Net::new();
+    let (mut first, serving) = net.serve().await;
+    let orphan = store_fixture(&net, &mut first).await;
+    let ordered = store_other(&net, &mut first).await;
+    serving.abort();
+    let _ = serving.await;
+    // A leftover temporary file is no batch, and the scan must not take it for one.
+    std::fs::write(net.dir.join(format!("{orphan}.1.2.tmp")), b"partial").unwrap();
+
+    let svc = RelayService::new(net.relay.clone(), MemberView::fixed(net.keys.clone()), net.dir.clone())
+        .with_orphan_after(std::time::Duration::from_secs(60));
+    let orphans = svc.orphans();
+    assert_eq!(orphans.pending(), 2, "both batches on disk, and not the temporary file");
+    orphans.ordered(ordered, now_micros());
+    orphans.ordered(elsewhere(), now_micros() + 2 * MINUTE);
+    assert_eq!(orphans.sweep().await, vec![orphan]);
+    assert!(!on_disk(&net, &orphan));
+    assert!(on_disk(&net, &ordered));
+}

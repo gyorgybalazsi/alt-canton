@@ -316,7 +316,7 @@ where
             // against its active contracts, and the sends owed before a restart.
             let mut commitments = crate::commitment::Commitments::load(&store, &id, &seen, &topologies).await?;
             commitments.resend(&store, &routes).await?;
-            while let Some((domain, Delivery { message: msg, cursor })) = rx.recv().await {
+            while let Some((domain, Delivery { message: msg, cursor, .. })) = rx.recv().await {
                 // Every write of the watermark below writes the cursor beside it.
                 let cursor = cursor.as_deref();
                 let domain = &domain;
