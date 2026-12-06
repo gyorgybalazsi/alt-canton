@@ -206,7 +206,10 @@ ordered in between.
 **Default:** a held nullifier may be taken over by a new order once the counter has advanced `D`
 sequences past its holder: `next >= holder + D`. `D` is a domain parameter, set at `initialize` on
 Solana and by a new `--lock-ttl` flag on the gRPC synchronizer, **defaulting to 40**, twice the
-mediator's `deadline_offset` default of 20 (`crates/altcanton-sync/src/config.rs:71`).
+mediator's `deadline_offset` default of 20 (`crates/altcanton-sync/src/config.rs:71`). *Amended
+2026-12-06:* issue #86 moved the mediator's deadline to record time, and `D` stays in sequences, so
+the two are no longer in a fixed ratio. A lock taken over before the mediator times its request out
+is safe: N8 turns that request's approve into a `timeout` reject.
 
 **Why expiry is not optional.** The 3d accept at lines 2444-2448 already names a request whose tree
 never reaches the mediator: no aggregation starts, no verdict is ever issued, and its locks are held
@@ -309,7 +312,8 @@ participant rebuilds nothing, and a restarted mediator leaves its old requests t
 
 **Default:** the mediator tracks every ordered item that carries nullifiers and was not sent by
 itself, keyed by the item's sequence. A verdict ordered with `release = seq` clears the entry. An
-entry still open at its deadline, which is §13's sequence deadline or its wall-clock backstop,
+entry still open at its deadline, which is §13's record-time deadline (the item's record time plus
+the confirmation timeout, since issue #86) or its wall-clock backstop,
 whichever fires first, makes the mediator order a **release-only item**: no envelopes and
 `release = seq`. The ordering authority releases the item's locks exactly as N8 does, and the
 order advances the counter.

@@ -55,7 +55,7 @@ async fn start_domain(map: &Topology) -> String {
     let cfg = MediatorConfig {
         mediator: MEDIATOR.to_string(),
         parties: map.clone().into(),
-        deadline_offset: 20,
+        confirmation_timeout_ms: 30_000,
         deadline_backstop_ms: 30_000,
         topology_key: None,
         domain: dom(),

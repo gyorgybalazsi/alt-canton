@@ -241,8 +241,9 @@ a host's first vote stands. A party approves a view when its threshold of hosts 
 when its threshold reject or approval becomes unreachable, as in Canton. A view approves when every
 confirming party has approved, and the transaction when every view approves. **A party that can no
 longer approve settles a reject at once**, which releases everybody's locks sooner. A
-deadline, configured on the synchronizer as a sequence offset with a wall-clock backstop, turns
-silence into a `timeout` reject. The mediator remembers the verdict of every recent root, so a
+deadline, the request's record time plus a confirmation timeout (30 s by default, as in Canton),
+with a wall-clock backstop for a quiet network, turns silence into a `timeout` reject. Counting
+record time rather than messages means junk traffic cannot hurry it. The mediator remembers the verdict of every recent root, so a
 replayed tree cannot draw a second, contradictory verdict.
 
 The verdict is signed with the domain's topology key and ordered through the sequencer.

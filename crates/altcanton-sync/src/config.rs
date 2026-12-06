@@ -30,7 +30,10 @@ pub struct SyncConfig {
     /// The topology key's keypair file under `--ordering grpc`. `None` under
     /// `--ordering solana`, where the chain `--keypair` is the topology key.
     pub topology_keypair: Option<PathBuf>,
-    pub deadline_offset: u64,
+    /// §13's deadline, in record time: a request times out once a message's record
+    /// time passes its own plus this many milliseconds (issue #86).
+    /// `--confirmation-timeout-ms`, default 30 000, at least 1.
+    pub confirmation_timeout_ms: u64,
     pub deadline_backstop_ms: u64,
     /// Piece 4, N9's `D`: a lock its holder has held this many sequences may be
     /// taken over. `--lock-ttl`, default 40. The gRPC sequencer reads it, and under `--ordering solana` it is fixed in
@@ -52,8 +55,11 @@ pub struct SyncConfig {
     pub domain: DomainId,
 }
 
-/// `--deadline-offset`'s default: the sequences a request waits for its confirmations.
-pub const DEFAULT_DEADLINE_OFFSET: u64 = 20;
+/// `--confirmation-timeout-ms`'s default: the record time, in milliseconds, a request
+/// waits for its confirmations after its own record time (issue #86). Canton's default
+/// `confirmationResponseTimeout` is the same 30 s (`SynchronizerParameters.scala`,
+/// `defaultConfirmationResponseTimeout`, canton 3694e3f, read 2026-12-06).
+pub const DEFAULT_CONFIRMATION_TIMEOUT_MS: u64 = 30_000;
 /// `--deadline-backstop-ms`'s default.
 pub const DEFAULT_DEADLINE_BACKSTOP_MS: u64 = 30_000;
 
@@ -66,7 +72,8 @@ pub struct MediatorConfig {
     /// The domain's topology, which the mediator folds from its own stream and
     /// judges every request against. Piece 3.
     pub parties: SharedTopology,
-    pub deadline_offset: u64,
+    /// §13's deadline in record time, as in [`SyncConfig`].
+    pub confirmation_timeout_ms: u64,
     pub deadline_backstop_ms: u64,
     /// The domain and its topology key. `None` folds nothing, and the mediator
     /// keeps whatever `parties` was built with.
@@ -85,7 +92,7 @@ impl SyncConfig {
     pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<SyncConfig, String> {
         let mut listen = None;
         let mut topology_keypair: Option<PathBuf> = None;
-        let mut deadline_offset = DEFAULT_DEADLINE_OFFSET;
+        let mut confirmation_timeout_ms = DEFAULT_CONFIRMATION_TIMEOUT_MS;
         let mut deadline_backstop_ms = DEFAULT_DEADLINE_BACKSTOP_MS;
         let mut lock_ttl = crate::order_locks::DEFAULT_LOCK_TTL;
         let mut mediator = "mediator".to_string();
@@ -101,9 +108,15 @@ impl SyncConfig {
                     topology_keypair =
                         Some(PathBuf::from(it.next().ok_or("--topology-keypair needs a value")?));
                 }
-                "--deadline-offset" => {
-                    let v = it.next().ok_or("--deadline-offset needs a value")?;
-                    deadline_offset = v.parse().map_err(|_| format!("--deadline-offset: not a number: {v}"))?;
+                "--confirmation-timeout-ms" => {
+                    let v = it.next().ok_or("--confirmation-timeout-ms needs a value")?;
+                    confirmation_timeout_ms = v.parse()
+                        .map_err(|_| format!("--confirmation-timeout-ms: not a number: {v}"))?;
+                    // A zero timeout times out every request at the next message with
+                    // a later record time, before any response can count.
+                    if confirmation_timeout_ms == 0 {
+                        return Err("--confirmation-timeout-ms must be at least 1".into());
+                    }
                 }
                 "--deadline-backstop-ms" => {
                     let v = it.next().ok_or("--deadline-backstop-ms needs a value")?;
@@ -183,7 +196,7 @@ impl SyncConfig {
             }
         }
         let chain = chain.resolve()?;
-        Ok(SyncConfig { listen, topology_keypair, deadline_offset, deadline_backstop_ms, lock_ttl, mediator, ordering,
+        Ok(SyncConfig { listen, topology_keypair, confirmation_timeout_ms, deadline_backstop_ms, lock_ttl, mediator, ordering,
             chain, relay_keypair, batch_dir, domain })
     }
 
@@ -195,7 +208,7 @@ impl SyncConfig {
         MediatorConfig {
             mediator: self.mediator.clone(),
             parties: topology,
-            deadline_offset: self.deadline_offset,
+            confirmation_timeout_ms: self.confirmation_timeout_ms,
             deadline_backstop_ms: self.deadline_backstop_ms,
             topology_key: Some(TopologyKey { domain: self.domain.clone(), key }),
             domain: self.domain.clone(),

@@ -349,7 +349,9 @@ pub struct Aggregator {
     domain: DomainId,
     root_hash: Hash,
     seq: u64,
-    deadline_seq: u64,
+    /// §13's deadline in record time, microseconds since the epoch: the request's
+    /// own record time plus the confirmation timeout (issue #86).
+    deadline_rt: i64,
     deadline_at: u64,
     /// Per view, the confirming parties named in the tree. Fixed at `start`,
     /// and never shrunk: it is the permission check a sender's entries pass
@@ -416,8 +418,9 @@ impl Vote {
 }
 
 impl Aggregator {
-    /// `now` and `seq` come from the caller. `offset` is §13's deadline in
-    /// sequences and `backstop` is its wall-clock milliseconds.
+    /// `now`, `seq` and `record_time` come from the caller. `record_time` is the
+    /// request's own, in microseconds, and `timeout_ms` is §13's confirmation
+    /// timeout added to it. `backstop` is the wall-clock milliseconds.
     ///
     /// The caller runs `check_tree` first. A malformed tree never reaches an
     /// aggregation, because §10 rejects it before any participant spends
@@ -434,7 +437,7 @@ impl Aggregator {
     /// it also admits an `awaited` party no response can ever remove.
     #[allow(clippy::too_many_arguments)]
     pub fn start(node: impl Into<String>, domain: &DomainId, tree: &InformeeTree, topo: &Topology,
-        seq: u64, offset: u64, now: u64, backstop: u64) -> Aggregator
+        seq: u64, record_time: i64, timeout_ms: u64, now: u64, backstop: u64) -> Aggregator
     {
         let node = node.into();
         let mut confirming = BTreeMap::new();
@@ -460,7 +463,7 @@ impl Aggregator {
             domain: domain.clone(),
             root_hash: tree.root_hash,
             seq,
-            deadline_seq: seq.saturating_add(offset),
+            deadline_rt: record_deadline(record_time, timeout_ms),
             deadline_at: now.saturating_add(backstop),
             confirming,
             awaited,
@@ -596,15 +599,26 @@ impl Aggregator {
         ignored
     }
 
-    /// §13's deadline in sequences. Deterministic, and a test drives it exactly.
-    pub fn on_sequence(&mut self, seq: u64) {
-        if self.verdict.is_none() && seq >= self.deadline_seq {
+    /// §13's deadline in record time (issue #86), as Canton's mediator times a
+    /// request out by sequencer time. Deterministic, and a test drives it exactly.
+    ///
+    /// **It fires only once a message's record time is strictly past the
+    /// deadline**, so a response stamped exactly at the deadline still counts.
+    /// Canton: `MediatorState.pendingTimedoutRequest` takes the deadlines
+    /// `rangeUntil(cutoff)`, strictly before the event's timestamp, and
+    /// `ConfirmationRequestAndResponseProcessor` accepts a response while
+    /// `ts <= participantResponseDeadline` (canton 3694e3f, read 2026-12-06).
+    ///
+    /// Junk traffic cannot hurry it: record time runs at the ordering authority's
+    /// clock however many messages are ordered.
+    pub fn on_record_time(&mut self, record_time: i64) {
+        if self.verdict.is_none() && record_time > self.deadline_rt {
             self.settle(false, Some(ViewRejection::new(ReasonCode::Timeout,
-                format!("no verdict by sequence {}", self.deadline_seq))), None);
+                format!("no verdict by record time {}", self.deadline_rt))), None);
         }
     }
 
-    /// §13's wall-clock backstop. A sequence deadline never fires on a network
+    /// §13's wall-clock backstop. A record-time deadline never fires on a network
     /// with no further traffic, so the timer exists for that case alone.
     pub fn on_clock(&mut self, now: u64) {
         if self.verdict.is_none() && now >= self.deadline_at {
@@ -660,6 +674,14 @@ fn now_ms() -> u64 {
     u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// §13's record-time deadline: `record_time` in microseconds plus `timeout_ms`,
+/// saturating, so a timeout too large to add puts the deadline out of reach rather
+/// than wrapping it into the past.
+fn record_deadline(record_time: i64, timeout_ms: u64) -> i64 {
+    let timeout_us = i64::try_from(timeout_ms).unwrap_or(i64::MAX).saturating_mul(1_000);
+    record_time.saturating_add(timeout_us)
+}
+
 /// §10's mediator as a running service. It subscribes under §13's configured
 /// identifier, and every message it acts on arrives through the sequencer, so
 /// its view of the order is the network's.
@@ -683,7 +705,7 @@ where
     let mut live: BTreeMap<Hash, Aggregator> = BTreeMap::new();
     // **Every verdict orders in a task of its own, and this set holds the tasks.**
     // An orderer may wait for finality before it answers. Awaited inline, that wait
-    // holds this loop: no inbox is drained, no `on_sequence` runs, no tick is
+    // holds this loop: no inbox is drained, no `on_record_time` runs, no tick is
     // serviced, the deadlines fire late, and the sequencer drops a subscriber whose
     // channel fills (§7). The Solana ordering design, decision 9.
     let mut in_flight: InFlight = JoinSet::new();
@@ -705,13 +727,13 @@ where
         tokio::select! {
             msg = inbox.recv() => {
                 let Some(msg) = msg else { break };
-                // Every live aggregation sees every sequence, which is what makes
-                // §10's sequence deadline fire on a network that is still moving.
-                // Its own verdicts count: they are sequence progress like any
-                // other traffic, and a mediator that excluded them would read a
-                // busy network as a silent one.
-                for agg in live.values_mut() { agg.on_sequence(msg.sequence); }
-                releases.on_sequence(msg.sequence);
+                // Every live aggregation sees every message's record time, which
+                // is what makes §10's deadline fire on a network that is still
+                // moving. Any message carries the authority's clock, its own
+                // verdicts included, and however many arrive, record time
+                // advances only as fast as that clock (issue #86).
+                for agg in live.values_mut() { agg.on_record_time(msg.record_time); }
+                releases.on_record_time(msg.record_time);
                 // Piece 3. Topology first, so a request ordered after a topology
                 // transaction is judged with it, and before the sender filter
                 // below: on the chain the mediator orders topology itself.
@@ -745,12 +767,12 @@ where
                     if !claimed && !msg.nullifiers.is_empty() {
                         tracing::info!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
                             nullifiers = msg.nullifiers.len(), "an item took locks no verdict will release");
-                        releases.orphan(release_of(&msg), cfg.deadline_offset, now_ms(),
+                        releases.orphan(release_of(&msg), msg.record_time, cfg.confirmation_timeout_ms, now_ms(),
                             cfg.deadline_backstop_ms);
                     }
                 }
             }
-            // §13's wall-clock backstop. `on_sequence` cannot fire on a silent
+            // §13's wall-clock backstop. `on_record_time` cannot fire on a silent
             // network, and a silent network is the only case the backstop is for.
             _ = tick.tick() => {
                 let now = now_ms();
@@ -795,21 +817,24 @@ struct Releases {
     /// no locks has no entry, and its verdict releases nothing.
     by_root: BTreeMap<Hash, Release>,
     /// N15: an item that took locks and started no aggregation here, by its
-    /// sequence, with §13's two deadlines. At either one the mediator orders a
+    /// sequence, with §13's two deadlines: record time in microseconds and the
+    /// wall clock in milliseconds. At either one the mediator orders a
     /// release-only item.
-    orphans: BTreeMap<u64, (u64, u64, Release)>,
+    orphans: BTreeMap<u64, (i64, u64, Release)>,
     /// Orphans past a deadline, waiting for `expired` to hand them out.
     due: Vec<Release>,
 }
 
 impl Releases {
-    fn orphan(&mut self, release: Release, offset: u64, now: u64, backstop: u64) {
+    fn orphan(&mut self, release: Release, record_time: i64, timeout_ms: u64, now: u64, backstop: u64) {
         let seq = release.holder;
-        self.orphans.insert(seq, (seq.saturating_add(offset), now.saturating_add(backstop), release));
+        self.orphans.insert(seq,
+            (record_deadline(record_time, timeout_ms), now.saturating_add(backstop), release));
     }
 
-    fn on_sequence(&mut self, seq: u64) {
-        let due: Vec<u64> = self.orphans.iter().filter(|(_, (d, _, _))| seq >= *d).map(|(s, _)| *s).collect();
+    /// The same rule as `Aggregator::on_record_time`: strictly past the deadline.
+    fn on_record_time(&mut self, record_time: i64) {
+        let due: Vec<u64> = self.orphans.iter().filter(|(_, (d, _, _))| record_time > *d).map(|(s, _)| *s).collect();
         for s in due { self.due.extend(self.orphans.remove(&s).map(|(_, _, r)| r)); }
     }
 
@@ -1116,7 +1141,7 @@ where
             releases.by_root.insert(tree.root_hash, release);
         }
         live.insert(tree.root_hash, Aggregator::start(cfg.mediator.clone(), &cfg.domain, &tree,
-            &cfg.parties.read().topology, msg.sequence, cfg.deadline_offset, now_ms(),
+            &cfg.parties.read().topology, msg.sequence, msg.record_time, cfg.confirmation_timeout_ms, now_ms(),
             cfg.deadline_backstop_ms));
         return;
     }

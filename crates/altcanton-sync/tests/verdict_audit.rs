@@ -91,7 +91,7 @@ fn config() -> MediatorConfig {
             (p("alice"), "p1".to_string()),
             (p("bob"), "p2".to_string()),
         ])).into(),
-        deadline_offset: 1_000,
+        confirmation_timeout_ms: 30_000,
         deadline_backstop_ms: 30_000,
         topology_key: None,
         domain: DomainId::default_domain(),

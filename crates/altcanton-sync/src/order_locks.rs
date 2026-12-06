@@ -14,7 +14,8 @@ use altcanton_chain::{OrderError, OrderItem};
 use altcanton_validation::Hash;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// N9's default `D`: twice the mediator's default `deadline_offset` of 20.
+/// N9's default `D`, in sequences. It was set at twice the mediator's old deadline of
+/// 20 sequences, which issue #86 replaced with a record-time timeout.
 pub const DEFAULT_LOCK_TTL: u64 = 40;
 
 /// What a request took when it was ordered.

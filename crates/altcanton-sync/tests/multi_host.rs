@@ -109,7 +109,7 @@ fn topo() -> Topology {
 }
 
 fn agg(t: &InformeeTree, topo: &Topology) -> Aggregator {
-    Aggregator::start("mediator", &DomainId::default_domain(), t, topo, 10, 5, 1_000, 500)
+    Aggregator::start("mediator", &DomainId::default_domain(), t, topo, 10, 0, 5, 1_000, 500)
 }
 
 fn answer(sender: &str, t: &InformeeTree, approve: bool) -> ConfirmationResponse {
