@@ -1,0 +1,231 @@
+# #284 — Let a choice body name its own contract
+
+**Issue:** [#284](https://github.com/gyorgybalazsi/alt-canton/issues/284), a choice body has no
+`self` contract id.
+
+**Status:** design, 2026-12-06, awaiting György. No code starts until he merges this document.
+
+**Sources.** The repository was read at `3c1f196` (main). The Daml model the ticket example ports
+is canton-event-graph-demo's `daml/daml/Main.daml` at `44f5bd1`. The Daml documentation hosts
+(docs.digitalasset.com, docs.daml.com) were not reachable from this session, and the Daml-LF
+specification lives in a repository outside this project's scope, so §2's statements about Daml
+are from the language as we know it, **not from a reading made today**. §8 Q5 asks whether a
+reading must come first.
+
+---
+
+## 1. The problem, in one paragraph
+
+**A body receives its template's fields but not its contract's id.** `Choice::exercise(self, l,
+tpl)` (`altcanton-contract/src/lib.rs`) takes the choice argument, the ledger handle and the
+decoded template, and the WIT's `exercise-choice` export passes the code ref, the contract argument,
+the choice name and the choice argument, never the id (`altcanton-execution/wit/contract.wit`).
+The interpreter knows the id: `run_exercise` resolves it as `r.target` before it runs the body
+(`altcanton-execution/src/interp.rs`). So Daml's `archive self` cannot be written, and the
+`ticket` port made `Transfer` consuming instead of nonconsuming-plus-`archive self`
+(`example-contracts/ticket-lib/src/lib.rs`, "Three translations"). Other patterns need the id too:
+archiving the contract after other work, passing it to another contract's choice, and a
+nonconsuming choice that archives only on some branch.
+
+## 2. What Daml does
+
+- **Every choice body has `self : ContractId T`**, the id of the contract the choice is exercised
+  on, beside `this : T`, the contract's argument, and the choice's own argument. A Daml-LF choice
+  carries a binder for `self`, and the engine binds it to the exercised id when it starts the body.
+- **`self` is in scope in the body only.** The controller and choice-observer expressions see
+  `this` and the choice argument, not `self`, and the template-level clauses (signatory, observer,
+  ensure, agreement) cannot see it at all: no id exists when they run at creation.
+- **A consuming choice is pre-consuming.** The engine marks the contract archived before the body
+  runs, so a consuming body that fetches or exercises `self` fails as using an inactive contract.
+  Daml's surface `postconsuming` is not a protocol feature: it compiles to a nonconsuming choice
+  whose body ends in `archive self`. That is exactly the shape `Cash.Transfer` writes by hand:
+
+  ```daml
+  nonconsuming choice Transfer : ()
+    with newOwner : Party
+    controller owner
+    do
+      create this with owner = newOwner
+      archive self
+  ```
+
+**What this means here.** Nothing about the protocol changes. The view, the hashes, the wire and
+the store already carry each exercise's target. Only the boundary between host and guest, and the
+author's trait, are missing one value the host already holds.
+
+## 3. Decisions
+
+- **S1. The id is a parameter of the body, not state on the ledger handle.** Daml's `self` is a
+  lexical binder, fixed for the body it belongs to. A parameter is the same: a nested exercise
+  cannot change it, a helper function receives it only if passed, and it is typed at compile time.
+  The alternative, a `l.self_id::<T>()` method, is §6's option C, and §8 Q1 decides between them.
+- **S2. The trait signature becomes**
+
+  ```rust
+  fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl, self_id: ContractId<Self::Tpl>)
+      -> Result<Self::Result, String>;
+  ```
+
+  The id is typed by the choice's own template, so `l.archive(&self_id)`, `l.fetch(&self_id)` and
+  `l.exercise(&self_id, ..)` type-check without a turbofish, and passing it where another
+  template's id is expected is a compile error (N6's `ContractId<T>`). It goes **last**, after
+  `tpl`: `#[choice]` reads the template type from `exercise`'s third parameter today
+  (`altcanton-contract-macros/src/author.rs`), and keeping it there keeps that rule and its error
+  messages. Daml-LF's order (self, this, argument) is not observable to an author, so nothing is
+  lost by departing from it.
+- **S3. `#[choice]` lets a body leave the id out** (§8 Q1, recommended). A body written
+  `fn exercise(self, l, t)` gets the fourth parameter added by the macro, as `_: ContractId<..>`;
+  a body written with four parameters is passed through. This is Daml's behaviour, where `self` is
+  always in scope and costs nothing unless named, and it leaves the 49 bodies that use `#[choice]`
+  (20 of them trybuild cases) unchanged. The 9 hand-written `impl Choice` blocks, in the unit tests
+  of `altcanton-contract`'s `lib.rs` and `guest.rs` and in `altcanton-contract-macros`' doc
+  examples, gain the parameter by hand, and so does the `probes` guest's hand-written
+  `exercise_choice` export. A body with any other
+  parameter count is refused by the macro with a message naming both accepted forms, and a
+  trybuild case pins it (`crates/altcanton-contract/tests/ui/`).
+- **S4. The WIT's `exercise-choice` export gains `cid: string`**, after `code`:
+
+  ```wit
+  export exercise-choice: func(code: code-ref, cid: string, contract-arg: payload,
+                               choice: string, choice-arg: payload) -> result<value, string>;
+  ```
+
+  Only that export. `controllers` and `choice-observers` stay as they are, because Daml's
+  controller and observer expressions do not see `self` (§2), and a party set that depended on the
+  id would let a contract's controllers differ between two copies of the same argument. `string`
+  is how every contract id crosses the WIT today (`create`, `fetch`, `exercise`).
+- **S5. The host passes the target it resolved**, `r.target`, in `run_choice_body`. For a contract
+  created earlier in the same transaction that is the id `create` returned to the guest, since a
+  contract id is final when it is created (L3, L4). A confirmer re-running a view core passes the
+  same target, so the body sees the same id at every participant, and conformance needs no change.
+- **S6. The guest bridge decodes it into `ContractId<C::Tpl>`.** `guest!`'s `exercise_choice`
+  passes `cid` to `run_choice::<C>`, which builds `ContractId::new(cid)` and calls the body. The
+  id is the host's own value, not the guest's input, so no identity check applies: this is the
+  "export receives what the host built" case in CLAUDE.md's identity rule.
+- **S7. `MockLedger` passes the `cid` it was called with.** `exercise_typed` already holds
+  `cid: &ContractId<C::Tpl>` and calls `arg.exercise(self, tpl)`; it calls
+  `arg.exercise(self, tpl, cid.clone())` instead. Nothing else in the mock changes: it already
+  archives a consuming choice's contract before the body runs, and already rejects a recorded use
+  of an inactive contract, so `archive self` in a consuming body fails there as in the interpreter
+  (§5).
+- **S8. The WIT keeps its version, `alt:contract@0.1.0`.** The `agreement` export changed the
+  world without a bump, and the loader already refuses a component built against an earlier
+  `contract.wit` at instantiation, with a message that says so (`host.rs`). That message gains the
+  new signature as its example. Bumping to `0.2.0` would move every refusal into admission as an
+  unknown import, `alt:contract/ledger@0.1.0`, which explains less. §8 Q3.
+
+## 4. The ticket example after the change
+
+`Transfer` becomes the Daml's, except for its result:
+
+```rust
+#[choice(nonconsuming, controller(owner))]
+impl Choice for Transfer {
+    fn exercise(self, l: &dyn Ledger, c: Cash, self_id: ContractId<Cash>) -> Update<ContractId<Cash>> {
+        let paid = l.create(&Cash { owner: self.new_owner, ..c })?;
+        l.archive(&self_id)?;
+        Ok(paid)
+    }
+}
+```
+
+The body's authority is the cash's signatory (the bank) and the controller (the owner), so the
+nested `Archive`, controlled by the signatories, is authorized. The purchase tree becomes Daml's:
+
+```text
+Accept (on TicketOffer, consuming)
+├── fetch Cash
+├── Transfer (on Cash, nonconsuming)
+│   ├── create Cash, owned by the organizer
+│   └── Archive (on Cash, consuming)
+└── create TicketAgreement
+```
+
+The informees do not change: the bank and the owner are the stakeholders of both `Transfer` and
+`Archive`. SurrealDB Explorer's own integration test already models `Transfer` as nonconsuming
+(`surrealdb-explorer/tests/integration/canton.rs`), and the explorer's ticket query names only
+`Accept` and `TicketAgreement`, so `just demo-tickets-up`'s check should hold unchanged. The
+implementation PR runs it to confirm. `Transfer` keeps answering the new cash's id where Daml's
+answers `()`, the one remaining translation, which the module comment keeps.
+
+## 5. What does not change
+
+- **A consuming body that uses `self` is still rejected**, as in Daml. The interpreter does not
+  mark the target inactive before the body, but Layer 1's consistency check rejects a second use
+  of a consumed contract in one transaction, and the mock rejects it as a reuse. The outcome
+  matches Daml's pre-consuming rule; the moment of rejection differs (validation, not
+  interpretation), as it already does for an id passed in as an argument. A test pins it.
+- **No wire, hash, proto or store change.** The id was always in the view as the exercise's target.
+- **No change to `signatories`, `observers`, `precond`, `agreement`, `controllers` or
+  `choice-observers`.**
+
+## 6. Options considered
+
+- **A. A fourth parameter that every body writes.** One form, no macro rule, but every `#[choice]`
+  body gains an unused `_self_id`, and Daml authors never write `self` unless they use it.
+- **B. A fourth parameter that `#[choice]` adds when absent** (S3). The trait has one signature,
+  hand-written impls write it, macro-written bodies name it only when used. Costs one macro rule
+  and one trybuild case. **Recommended.**
+- **C. A ledger-handle method, `l.self_id::<T>()`, backed by a new import.** No signature change,
+  but the id becomes ambient state: the host keeps a stack of running exercises, the template type
+  is a turbofish the compiler cannot check against the body's template (a runtime code-ref check
+  would have to stand in), and a helper that receives `l` can read an id it was never given.
+  It also changes the WIT, so it saves no fixture rebuild.
+
+## 7. Fixtures, bundles and what else moves
+
+- **Every component fixture changes.** The `exercise-choice` export's type is part of every
+  component, and `altcanton-contract` is a path dependency of every guest, so all seven
+  components (`counter`, `disclosure`, `iou`, `market`, `probes`, `ticket`, `token`), and
+  `counter_unchecked.wasm` beside them, are rebuilt with `just build-contracts` and
+  committed. CI's `fixtures` job checks they reproduce. Count the `Compiling <name>-guest v` lines
+  before trusting an unchanged hash.
+- **`hostile/` is not rebuilt.** `counter_without_agreement.wasm` now lacks two things the host
+  needs, and `std_counter.wasm` is refused at admission before either matters.
+  `a_component_without_the_agreement_export_is_refused_at_load` keeps passing, since the message
+  still names `agreement`; the implementation adds no new hostile fixture, because the old
+  `exercise-choice` signature is exactly what `counter_without_agreement.wasm` already carries.
+- **Package ids change** with the bytes. `fixture_package` and `fixture_source` derive from the
+  fixture, so tests follow by themselves; nothing pins a hash literally.
+- **Source bundles.** `altcanton-bundle`'s `build.rs` records `altcanton-contract`, its macros and
+  the WIT, so a bundle packed before the change no longer verifies against a tool built after it.
+  That is the intended refusal. CI packs and verifies all seven again.
+- **Docs.** `docs/contract-language.md` (included by the book's reference chapter) shows the new
+  trait signature, `self_id` in "The three concepts", and the ticket's `Transfer` as the example of
+  `archive self`. The ticket-lib module comment drops the `Transfer` translation.
+
+## 8. Questions for György
+
+- **Q1. Shape.** B: a fourth parameter, which `#[choice]` supplies when a body leaves it out (S3).
+  A makes every body write it; C makes it a ledger method. **Recommend B**: it is Daml's "always in
+  scope, written only when used", with one typed trait signature.
+- **Q2. Name in examples and docs.** `self_id`. Rust reserves `self` and the choice argument
+  already holds it. **Recommend `self_id`**; authors may name it anything.
+- **Q3. WIT version.** Keep `@0.1.0`, as the `agreement` export did (S8). **Recommend keep.**
+- **Q4. Daml's `postconsuming`.** With `self` it becomes expressible: a nonconsuming choice ending
+  in `l.archive(&self_id)`, which is what Daml compiles it to. A `#[choice(postconsuming)]` flag
+  would write that line for the author. **Recommend not now**: file it as a backlog issue if you
+  want it, since no example needs it.
+- **Q5. A Daml reading before building.** §2 could not be checked against the Daml-LF
+  specification or the Daml documentation this session. **Recommend** the implementation PR read
+  the Daml-LF spec's choice rules and Speedy's exercise start, and cite file, symbol and date per
+  the repository's rule, before it changes code. That needs `github.com/digital-asset/daml` or the
+  documentation hosts allowed for that shift.
+
+## 9. Acceptance criteria
+
+1. `Choice::exercise` takes `self_id: ContractId<Self::Tpl>` last; `#[choice]` accepts a body with
+   three or four parameters and refuses any other count, with a trybuild case.
+2. `contract.wit`'s `exercise-choice` takes `cid: string` after `code`; the interpreter passes the
+   resolved target; `guest!` and `run_choice` hand it to the body; the `probes` guest follows.
+3. `MockLedger` passes the exercised id.
+4. A host test shows a body reads its own id for a stored contract and for one created earlier in
+   the same transaction, and that a consuming body exercising `Archive` on `self_id` is rejected.
+   Each assertion is shown to fail under a sabotage (pass another id; drop the id), listed in the PR.
+5. `ticket`'s `Transfer` is nonconsuming and ends in `l.archive(&self_id)`. `ticket_purchase.rs`
+   asserts the nested `Archive` under a nonconsuming `Transfer`, and the ticket-lib unit tests pass
+   on `MockLedger`.
+6. `mock_parity.rs` gains a scenario that archives `self` from a nonconsuming choice and runs it both ways.
+7. All component fixtures are rebuilt and reproduce in CI's `fixtures` job; `just demo-tickets-up`
+   still passes its check.
+8. `docs/contract-language.md` and `CHANGELOG.md` describe the change.
