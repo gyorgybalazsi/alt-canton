@@ -617,11 +617,14 @@ mod tests {
     /// **Issue #154: a send is still live at its blockhash's last valid height.** The transaction
     /// can land in the block at `last_valid` itself, so a finalized height equal to it must keep
     /// the wait going. Under `>=` this returns `Expired` for an order that then finalizes, and a
-    /// caller that resubmits could have one batch sequenced twice.
+    /// caller that resubmits could have one batch sequenced twice. The wait walks the heights
+    /// below and at `last_valid`, so `!=` reddens it too. Its pair below shows the height is read.
     #[tokio::test]
     async fn a_send_is_not_expired_at_its_last_valid_height() {
         let last_valid = 100;
         let orderer = orderer(vec![
+            (RpcRequest::GetSignatureStatuses, unseen()),
+            (RpcRequest::GetBlockHeight, serde_json::json!(last_valid - 1)),
             (RpcRequest::GetSignatureStatuses, unseen()),
             (RpcRequest::GetBlockHeight, serde_json::json!(last_valid)),
             (RpcRequest::GetSignatureStatuses, statuses(TransactionConfirmationStatus::Finalized, None)),
