@@ -5,8 +5,8 @@ cryptography broke tomorrow, alt-canton would have no way out. Every key and sig
 Ed25519, fixed in the types and on the wire. Every view crosses the ordering service in
 plaintext.
 
-**Status:** design, 2026-12-06. Questions Q1 to Q11 in §7 wait for György. No code starts until
-he merges this document.
+**Status:** design, 2026-12-06. **György accepted every recommendation on 2026-12-06**: Q1 to Q11
+in §7 are decided as recommended, view encryption (Q6) included.
 
 **Sources.** Canton was read at `3694e3f` (2026-11-23), the commit the router and #245 designs
 read. Paths are relative to `community/base/src/main/scala/com/digitalasset/canton/`, written
