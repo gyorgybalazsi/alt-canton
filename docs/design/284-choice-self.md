@@ -38,7 +38,8 @@ nonconsuming choice that archives only on some branch.
   when signatory, observer and ensure are evaluated at creation. **Not settled by the
   documentation:** whether a choice's `controller` and `observer` expressions see `self`. We
   believe they do not (Daml-LF types them over `this` and the choice argument), and S4 keeps them
-  without it either way: adding `self` there later is possible, while taking it away is not.
+  without it either way. **György decided 2026-12-06** that the controller and choice-observer
+  rules do not get the id.
 - **The default is pre-consuming.** "If no qualifier is present, choices are *consuming*: the
   contract is archived before the evaluation of the choice body", and a `preconsuming` choice's
   contract "cannot be fetched by its contract id" in the body. So a consuming body that fetches or
