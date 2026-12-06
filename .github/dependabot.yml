@@ -21,6 +21,14 @@ updates:
     groups:
       cargo-minor-and-patch:
         update-types: [minor, patch]
+    # The Solana client crates are pinned exactly to the Agave release the
+    # validator runs (4.2.2; the test harness refuses any other), and CI does
+    # not run the Solana test groups, so a bump here would pass CI unchecked.
+    # Bump them by hand, with the validator. This suppresses security PRs for
+    # these crates too.
+    ignore:
+      - dependency-name: "solana-*"
+      - dependency-name: "litesvm"
 
   - package-ecosystem: github-actions
     directory: /
