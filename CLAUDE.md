@@ -265,6 +265,13 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   guests whose own source never changed. The guests
   also resolve from the root `Cargo.lock`, so updating a package they depend on, such as `serde`,
   can move them too.
+- **Dependabot PRs.** `.github/dependabot.yml` opens weekly grouped PRs for the root Cargo
+  workspace, GitHub Actions and `rust-toolchain.toml`. A bump that moves a guest fixture fails CI's
+  `guest fixtures reproduce` check. To finish one, check out its branch, run
+  `just build-contracts`, commit the changed fixtures, and push; CI's fixtures job and its bundle
+  step then confirm. A toolchain bump moves every fixture, and also needs the forced rebuild on a
+  Mac to match bytes and a `just build-program` run, whose `.so` files must come back unchanged.
+  `solana-programs/ordering/` has no Dependabot entry: bump it by hand, with its pins.
 - **`rust-src` and `rust-analyzer` are in the components list, for the LSP tool.** rustup
   installs both with the pin, so a bump carries them to every machine.
 - **`rust-src` would move every fixture, so `build-contracts` remaps it.** A guest that compiles
