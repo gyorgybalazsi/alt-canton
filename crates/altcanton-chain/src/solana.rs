@@ -624,4 +624,25 @@ mod tests {
             orderer.inner.resolve(Signature::default(), u64::MAX)).await.expect("resolve ends");
         assert_eq!(resolved.unwrap(), 7);
     }
+
+    /// **Issue #296: a finalized failure ends the wait with `Failed`, carrying the chain's error.**
+    /// A failed order has no sequence, so without the return `resolve` would go on to read one
+    /// and report something else, or wait for a sequence that never comes.
+    #[tokio::test]
+    async fn a_failure_seen_at_finalized_ends_the_wait_with_its_error() {
+        let failed = TransactionError::InstructionError(ORDER_INSTRUCTION, InstructionError::Custom(6000));
+        let orderer = orderer(vec![
+            (RpcRequest::GetSignatureStatuses, statuses(TransactionConfirmationStatus::Finalized, Some(failed.clone()))),
+        ]);
+        let signature = Signature::from([7; 64]);
+        let resolved = tokio::time::timeout(Duration::from_secs(5),
+            orderer.inner.resolve(signature, u64::MAX)).await.expect("resolve ends");
+        match resolved {
+            Err(OrderError::Failed { signature: reported, error }) => {
+                assert_eq!(reported, signature.to_string());
+                assert_eq!(error, failed);
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
 }
