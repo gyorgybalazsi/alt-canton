@@ -76,13 +76,21 @@ author's trait, are missing one value the host already holds.
 - **S3. `#[choice]` lets a body leave the id out** (§8 Q1, recommended). A body written
   `fn exercise(self, l, t)` gets the fourth parameter added by the macro, as `_: ContractId<..>`;
   a body written with four parameters is passed through. This is Daml's behaviour, where `self` is
-  always in scope and costs nothing unless named, and it leaves the 49 bodies that use `#[choice]`
-  (20 of them trybuild cases) unchanged. The 9 hand-written `impl Choice` blocks, in the unit tests
-  of `altcanton-contract`'s `lib.rs` and `guest.rs` and in `altcanton-contract-macros`' doc
-  examples, gain the parameter by hand, and so does the `probes` guest's hand-written
-  `exercise_choice` export. A body with any other
-  parameter count is refused by the macro with a message naming both accepted forms, and a
-  trybuild case pins it (`crates/altcanton-contract/tests/ui/`).
+  always in scope and costs nothing unless named, and it leaves the 52 bodies that use `#[choice]`
+  (20 of them trybuild cases) unchanged in source. The 3 hand-written `impl Choice` blocks, in
+  `altcanton-contract`'s `lib.rs` unit tests, gain the parameter by hand, and so does the `probes`
+  guest's hand-written `exercise_choice` export.
+
+  **The macro rule is new machinery.** Today `#[choice]` only adds derived items in front of the
+  author's (`altcanton-contract-macros/src/lib.rs`, `expand`); it never rewrites an author's fn.
+  The rule pushes one parameter onto the author's `exercise`, named absolutely,
+  `_: ::altcanton_contract::ContractId<Self::Tpl>`, so a guest that shadows the prelude still
+  compiles (`tests/pass/shadowed_prelude*.rs`). A body with any other parameter count is refused
+  with a message naming both accepted forms. On an error `dispatch` emits the original item, so
+  rustc adds E0050 for the wrong count beside the macro's own error. The trybuild case for it is
+  therefore a documented exception with a second error, as the `author_*` E0046 cases already are,
+  and `compile_fail.rs` says why. Every existing `.stderr` is regenerated and its diff read, since
+  the synthesized tokens may shift spans.
 - **S4. The WIT's `exercise-choice` export gains `cid: string`**, after `code`:
 
   ```wit
@@ -146,15 +154,21 @@ The informees do not change: the bank and the owner are the stakeholders of both
 (`surrealdb-explorer/tests/integration/canton.rs`), and the explorer's ticket query names only
 `Accept` and `TicketAgreement`, so `just demo-tickets-up`'s check should hold unchanged. The
 implementation PR runs it to confirm. `Transfer` keeps answering the new cash's id where Daml's
-answers `()`, the one remaining translation, which the module comment keeps.
+answers `()`. That and `Decimal` as `Numeric<10>` are the two translations left, which the module
+comment keeps.
 
 ## 5. What does not change
 
 - **A consuming body that uses `self` is still rejected**, as in Daml. The interpreter does not
-  mark the target inactive before the body, but Layer 1's consistency check rejects a second use
-  of a consumed contract in one transaction, and the mock rejects it as a reuse. The outcome
-  matches Daml's pre-consuming rule; the moment of rejection differs (validation, not
-  interpretation), as it already does for an id passed in as an argument. A test pins it.
+  mark the target inactive before the body. §9's check 4 (`check_view_consistency` and
+  `check_envelope_consistency` in `altcanton-validation/src/checks.rs`, which reuse Layer 1's
+  consistency walk) records a consuming exercise's target before its children, so a nested fetch,
+  exercise or archive of `self` is refused at every confirmer, for a stored contract and for one
+  created earlier in the transaction. The mock marks the contract inactive before the body and
+  rejects the archive as a reuse. The outcome matches Daml's pre-consuming rule, but the moment
+  differs: the submitter runs no consistency check, so such a transaction is ordered and then
+  rejected by the confirmers, where Daml fails it in the engine. That already holds today for an
+  id passed in as an argument. A test pins the rejection; closing the timing gap is out of scope.
 - **No wire, hash, proto or store change.** The id was always in the view as the exercise's target.
 - **No change to `signatories`, `observers`, `precond`, `agreement`, `controllers` or
   `choice-observers`.**
@@ -180,19 +194,30 @@ answers `()`, the one remaining translation, which the module comment keeps.
   `counter_unchecked.wasm` beside them, are rebuilt with `just build-contracts` and
   committed. CI's `fixtures` job checks they reproduce. Count the `Compiling <name>-guest v` lines
   before trusting an unchanged hash.
-- **`hostile/` is not rebuilt.** `counter_without_agreement.wasm` now lacks two things the host
-  needs, and `std_counter.wasm` is refused at admission before either matters.
-  `a_component_without_the_agreement_export_is_refused_at_load` keeps passing, since the message
-  still names `agreement`; the implementation adds no new hostile fixture, because the old
-  `exercise-choice` signature is exactly what `counter_without_agreement.wasm` already carries.
+- **`hostile/` keeps its two files and gains a third.** `counter_without_agreement.wasm` now lacks
+  two things the host needs, and its test keeps passing, but only because the host's own message
+  names `agreement` whichever export wasmtime reports, so it proves nothing about the new failure.
+  The common real case is a component that has `agreement` and the old `exercise-choice`: every
+  fixture committed today. So today's `counter.wasm` is kept as
+  `hostile/counter_without_self.wasm`, never rebuilt, with its own test that the load refuses it
+  and the message names `exercise-choice`. The host's message lists `exercise-choice`'s `cid` as
+  the latest change.
+- **Existing demo databases stop working.** Their contracts name packages built before the
+  change, which the new host can no longer load, so an existing contract fails at its next exercise.
+  Wipe and replay the demos; `CHANGELOG.md` says so.
 - **Package ids change** with the bytes. `fixture_package` and `fixture_source` derive from the
   fixture, so tests follow by themselves; nothing pins a hash literally.
 - **Source bundles.** `altcanton-bundle`'s `build.rs` records `altcanton-contract`, its macros and
   the WIT, so a bundle packed before the change no longer verifies against a tool built after it.
   That is the intended refusal. CI packs and verifies all seven again.
-- **Docs.** `docs/contract-language.md` (included by the book's reference chapter) shows the new
-  trait signature, `self_id` in "The three concepts", and the ticket's `Transfer` as the example of
-  `archive self`. The ticket-lib module comment drops the `Transfer` translation.
+- **Text that names the old shape.** The compiler finds the stand-in `altcanton-contract/src/bindings.rs`,
+  the `Component::exercise_choice` calls in `guest.rs`'s tests and the `run_choice` test in
+  `lib.rs`. It does not find the prose: `docs/contract-language.md` (the book's reference chapter
+  includes it) gets the new trait signature, `self_id` in "The three concepts" and the ticket's
+  `Transfer` as the example of `archive self`. Also `docs/book/src/guide/demos.md` and
+  `docs/book/src/concepts/contracts.md`, the demo narration in `demo_tickets.rs` ("the Transfer
+  that consumes it"), ticket-lib's module comment and tree diagram, and `ticket_purchase.rs`'s doc
+  comment. `tests/toolchain.rs` has its own `bindgen!` but never calls `exercise_choice`.
 
 ## 8. Questions for György
 
@@ -226,6 +251,7 @@ answers `()`, the one remaining translation, which the module comment keeps.
    asserts the nested `Archive` under a nonconsuming `Transfer`, and the ticket-lib unit tests pass
    on `MockLedger`.
 6. `mock_parity.rs` gains a scenario that archives `self` from a nonconsuming choice and runs it both ways.
-7. All component fixtures are rebuilt and reproduce in CI's `fixtures` job; `just demo-tickets-up`
-   still passes its check.
+7. All component fixtures are rebuilt and reproduce in CI's `fixtures` job;
+   `hostile/counter_without_self.wasm` is today's `counter.wasm`, refused at load by a test whose
+   assertion names `exercise-choice`; `just demo-tickets-up` still passes its check.
 8. `docs/contract-language.md` and `CHANGELOG.md` describe the change.
