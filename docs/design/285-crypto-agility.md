@@ -5,13 +5,20 @@ cryptography broke tomorrow, alt-canton would have no way out. Every key and sig
 Ed25519, fixed in the types and on the wire. Every view crosses the ordering service in
 plaintext.
 
-**Status:** design, 2026-12-06. Questions Q1 to Q9 in §7 wait for György. No code starts until
+**Status:** design, 2026-12-06. Questions Q1 to Q10 in §7 wait for György. No code starts until
 he merges this document.
 
 **Sources.** Canton was read at `3694e3f` (2026-11-23), the commit the router and #245 designs
 read. Paths are relative to `community/base/src/main/scala/com/digitalasset/canton/`, written
-`B/`. We read alt-canton at `3c1f196` (main). We could not reach Canton's online documentation
-during this shift, so every Canton claim below comes from the source.
+`B/`. We read alt-canton at `3c1f196` (main). On 2026-12-06 we also read the Canton 3.4
+documentation at `docs.canton.network`, written `D/`:
+- `global-synchronizer/reference/crypto-schemes`;
+- `overview/learn/cryptographic-keys`;
+- `global-synchronizer/production-operations/key-management`;
+- `.../production-operations/pruning`;
+- `overview/reference/pruning`.
+
+Where the source and the documentation differ, we say so.
 
 ---
 
@@ -128,8 +135,14 @@ ends in `-v1` or `-v2`, which gives a migration path if one is ever needed.
   96 and **3309** bytes.
 - `Signature(format, signature, signedBy: Fingerprint, signingAlgorithmSpec, signatureDelegation)`.
   A signature names the key that made it, because an owner can hold several keys.
-- **There is no RSA signing.** `Signing.scala` never mentions RSA. RSA appears only as an
-  encryption scheme, so the article's "RSA" applies to encryption alone.
+- **There is no RSA signing.** `Signing.scala` never mentions RSA, and `D/crypto-schemes` lists
+  RSA-2048 for encryption only. The article's "RSA" applies to encryption alone.
+- **ML-DSA is in the source but not yet in a release.** `D/crypto-schemes` lists Ed25519,
+  EC-DSA-SHA256 and EC-DSA-SHA384, and no ML-DSA. So ML-DSA-65 at `3694e3f` is unreleased as well
+  as "experimental". The article's "being added" matches this.
+- **The defaults** (`D/crypto-schemes`) are Ed25519 for signing and ECIES P-256 for encryption
+  under the software provider, and ECDSA P-256 and RSA-2048 under AWS or GCP KMS. AES-128-GCM and
+  SHA-256 are "the only supported" symmetric scheme and hash, and are not configurable.
 
 **A fingerprint hashes the key's encoding.** `B/crypto/CryptoKeys.scala`, `Fingerprint.create`:
 SHA-256 under `HashPurpose.PublicKeyFingerprint`, over the key's bytes. Canton now stores keys as
@@ -143,7 +156,18 @@ scheme. Ed25519 keys keep their raw-bytes fingerprint for backwards compatibilit
 `requiredSignatureFormats`, "to be supported by all synchronizer members". They are **static**:
 to change them, Canton creates a new physical synchronizer and upgrades onto it. Each node
 chooses from its configured set with `CryptoSchemes` (`B/crypto/CryptoSchemes.scala`, a
-`default` and an `allowed` set per kind).
+`default` and an `allowed` set per kind). `D/key-management` puts it this way: "Every
+Synchronizer imposes a minimum set of cryptographic schemes that its members must support". A
+node that does not support that set cannot connect.
+
+**A party cannot leave its root key.** A Canton namespace "is the hash of its root key"
+(`D/cryptographic-keys`), and a party id names its namespace. Node keys and intermediate
+namespace keys rotate (`rotate_node_keys`, `rotate_node_key`, and a new `NamespaceDelegation`
+before the old one is revoked). **"You cannot rotate the root namespace key."** To stop using
+one, "create a new namespace, new parties and participants in that new namespace, and transfer
+the contracts to the new parties" (`D/key-management`). That is the article's "move by an
+ordinary transfer". Canton protects the root key by keeping it offline and doing daily work with
+intermediate keys.
 
 **Keys live in topology, several per owner.**
 `B/topology/transaction/TopologyMapping.scala`:
@@ -184,8 +208,16 @@ harvest-now-decrypt-later.**
 
 **Pruning is the operator's schedule.** `DatabaseSequencerPruningScheduler` and
 `MediatorPruningScheduler` prune to `clock.now - pruningSchedule.retention`, from a configured
-schedule. We found no 30-day default in the source. The article's "30 days by default" may come
-from documentation or a deployment, which we could not reach.
+schedule. The source sets no default. **The article's 30 days is the Global Synchronizer's.**
+`D/overview/reference/pruning` says a sequencer prunes ordering-layer data once its retention
+window elapses, and that "Super Validator nodes default to 30 days". A sequencer otherwise keeps a
+member's data until that member acknowledges it. Participant pruning is the operator's schedule
+too; the guide's example retention is 90 days.
+
+**Session encryption keys** (`D/cryptographic-keys`) are reused only for the same recipients, and
+only while those recipients' public encryption keys have not been rolled. They live in memory for
+a configurable lifetime. Encryption keys exist "so that Sequencer Nodes do not see the contents
+of transaction views".
 
 ## 4. The design
 
@@ -266,6 +298,16 @@ retiring Ed25519 by building a new domain and reassigning every contract onto it
 parameter lets the same domain move: add ML-DSA, let every key rotate, then remove Ed25519.
 
 ### 4.4 Rotation and hybrids (A4)
+
+**Rotation keeps a party's id here, where Canton makes a new party.** A Canton party id is
+bound to a root key that cannot rotate (§3), so leaving a scheme means new parties and a transfer
+of every contract. alt-canton has no namespaces. Piece 5 already lets an external party rotate in
+place, under its current key's consent. This design extends that to local parties through the
+recorded owner (§4.2). Before a break the two approaches give the same result: only the key's
+holder can move. After a break they also agree: neither can tell the owner from a forger, so a
+Canton party whose root key is still Ed25519 is lost, as a key that §4.3's retirement freezes is
+here. Rotating in place spares every application a transfer, which is the reason for the
+difference (Q10).
 
 - **Member keys** rotate today with the old and new keys co-signing (`consent`, K7). That works
   unchanged across schemes. With §4.2's recorded owner, a rotation also keeps every local party
@@ -457,3 +499,4 @@ Each stage is one PR. The schedule stays György's.
 | Q7 | Wire and store compatibility? | **A clean break.** Nothing outside this repo consumes the wire, so demo databases are rebuilt, not migrated. |
 | Q8 | Session signing keys and multi-hash signatures? | **Not now.** Revisit if #274's numbers show signing cost or size dominating. |
 | Q9 | Solana ordering? | **Accept that it stays Ed25519**. Split every protocol key from the Solana keypairs (B2), and document it. |
+| Q10 | Keep a party's id across a key rotation, rather than Canton's new party plus transfer? | **Yes** (§4.4). Piece 5 already does this for external parties. It gives the same security, before and after a break, without a transfer. |
