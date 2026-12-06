@@ -503,3 +503,20 @@ async fn reassign_to_a_target_that_no_longer_vets_the_package_moves_nothing() {
     assert!(refused.message().contains("has not vetted"), "{}", refused.message());
     assert_eq!(state(&node.store, &cid).await, (ContractStatus::Active, Some(named("a")), 0));
 }
+
+/// **Issue #280: the submitter refuses to move a contract off a source that no longer vets
+/// its package**, before ordering anything, as Canton's `UnassignmentRequest` checks the
+/// source too. The contract stays on `a`.
+#[tokio::test(flavor = "multi_thread")]
+async fn reassign_off_a_source_that_no_longer_vets_the_package_moves_nothing() {
+    let (_c, uri) = surreal().await;
+    let domains = start_domains(alice_alone(), alice_alone()).await;
+    let mut node = start_node(NODE, &uri, &domains, None).await;
+    let cid = alices_counter(&mut node).await;
+    unvet_counter(&node, "a", &domains.a.0).await;
+    let refused = node.client.reassign(ReassignRequest { submitter: "alice".into(),
+        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32] }).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{}", refused.message());
+    assert!(refused.message().contains("on domain a has not vetted"), "{}", refused.message());
+    assert_eq!(state(&node.store, &cid).await, (ContractStatus::Active, Some(named("a")), 0));
+}

@@ -402,7 +402,9 @@ impl ApplyState {
         // the envelope, this node's own store, and the topology at a sequence
         // the envelope fixes. Issue #256's vetting check reads the target that
         // way, and a host that has not read the target that far abstains
-        // instead (`Judge::target_seen`). Co-hosts that disagree here
+        // instead (`Judge::target_seen`). Issue #280's reads the source, the
+        // delivering domain, at the unassignment's own sequence, which every
+        // recipient has folded in order. Co-hosts that disagree here
         // already hold different states, and writing the half onto this one
         // would apply a move to a contract it holds otherwise. It is discarded,
         // with its warning, and the stores stay as divergent as they were.
