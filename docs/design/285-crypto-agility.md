@@ -40,7 +40,7 @@ except the Solana path in the last row.
 | Topology transaction | domain topology key | `altcanton_validation::topology::{sign, verify}` |
 | Topology co-signature (consent, K7/K8) | member key, party key | `topology::{co_sign, check_co_signatures}`; `CoSignature = ([u8; 32], [u8; 64])` |
 | Confirmation request (`request_signature`) | submitting participant's member key | `signature::{request_hash, sign}`; carried on every `ViewEnvelope` and on the `InformeeTree` |
-| External party's approval (K4) | the party's own key | `signature::party_hash`; `PartySignature`; `altcanton-participant::wallet` |
+| External party's approval (K4) | the party's own key | `signature::party_hash`; `PartySignature`; `ReassignmentEnvelope.party_signature` (one optional field); `altcanton-participant::wallet` |
 | Confirmation response | confirming participant's member key | `signature::sign_response` |
 | Verdict and settlement notice (K11) | domain topology key | `signature::{sign_verdict, sign_notice}` |
 | ACS commitment | participant's member key | `signature::sign_commitment`; `commitment::check_received` |
@@ -57,7 +57,20 @@ except the Solana path in the last row.
 - `altcanton-participant`: `config.rs`'s `topology_key: Option<[u8; 32]>` and
   `run.rs`'s `default_route(.., topology_key: [u8; 32], signer: Arc<SigningKey>)`.
 - `altcanton-sync`: `topology.rs` and `testing.rs` hold `key: [u8; 32]`. `on_chain::genesis`
-  takes one.
+  takes one. The `altcanton-topology` binary (`src/bin/topology.rs`) parses keys as 32 bytes.
+- `altcanton-chain::relay`: `MemberKeys::keyed` maps each member's 32-byte key, read as a Solana
+  address, to its id. The reader and the relay use it to attribute a batch to a member.
+
+**Verification.** The topology key's signature goes through `ed25519_dalek`'s plain `verify`
+(`altcanton-validation::topology::verify`). Every other signature, co-signatures included, goes
+through `verify_strict`.
+
+**Store.** `altcanton-view` keeps the signatures so that `rebuild_topology` and the evidence
+reads can check them again:
+- topology co-signatures, as 96-byte `key ‖ signature` records (`topology.rs`,
+  `co_signatures_bytes`);
+- party evidence, as concatenated 64-byte signatures (`pipeline.rs`);
+- ACS commitment signatures (`commitment.rs`).
 
 **Wire.** Every length is fixed, and the codecs check it:
 - `topology.proto`: `Member.key`, `PartyKey.key`, `CoSignature.key` (32 bytes), and
@@ -67,14 +80,24 @@ except the Solana path in the last row.
 - `commitment.proto` (64 bytes) and `relay.proto` (`altcanton_chain::relay::signature_of`, 64).
 
 **Key files.** `--signing-keypair` (participant) and `--topology-keypair` (synchronizer) are Solana
-keypair files, and `--topology-key` is 32 bytes of hex. On a chain domain, the member key
-**is** the node's Solana keypair (`altcanton-participant/src/main.rs`), so one key both pays Solana
-fees and signs protocol messages.
+keypair files, and `--topology-key` is 32 bytes of hex. The wallet binary loads one keypair. On a
+chain domain one Solana keypair does several jobs at once:
+- A participant's member key **is** its Solana keypair (`altcanton-participant/src/main.rs`), so
+  one key pays Solana fees and signs protocol messages.
+- The synchronizer's `--keypair` is at once:
+  - the domain's topology key (T6);
+  - the mediator's genesis member key (`on_chain::genesis`);
+  - the counter's `mediator`, the only signer the ordering program lets release locks
+    (`altcanton-ordering/src/lib.rs`).
 
 **Identity.** A party id is `name::fingerprint`, with `fingerprint(key: &[u8; 32])` =
-`SHA-256(FINGERPRINT_DS ‖ key)` (`altcanton-model::ids`, K12). The hash names no scheme. **A
-rotation keeps the id** (`topology.rs`, "A rotation keeps the id it had"), so a party can change
-its key without changing its name. That matters below.
+`SHA-256(FINGERPRINT_DS ‖ key)` (`altcanton-model::ids`, K12). The hash names no scheme. **An
+external party's key rotation keeps its id** (`topology.rs`, "A rotation keeps the id it had").
+**A local party is different.** `Topology::owner_latest` finds its owner each time as the active
+member whose **current** key has the fingerprint in the party id. A host that rotates its member
+key therefore orphans every local party it created. After the rotation, every change that needs
+the owner fails `NoOwner`: a threshold change, a permission upgrade, re-hosting after a remove.
+That is harmless while nobody rotates. It blocks the migration §4 proposes.
 
 **Single points.** A domain has **one** topology key. Nothing can rotate it, and losing it
 freezes the domain's topology (`docs/book/src/pieces/topology.md`, limits). It signs every
@@ -124,8 +147,9 @@ chooses from its configured set with `CryptoSchemes` (`B/crypto/CryptoSchemes.sc
 
 **Keys live in topology, several per owner.**
 `B/topology/transaction/TopologyMapping.scala`:
-- `OwnerToKeyMapping(member, keys)` holds a member's signing **and** encryption keys, up to
-  `maxSigningKeysPerEntity`.
+- `OwnerToKeyMapping(member, keys)` holds a member's signing **and** encryption keys, a non-empty
+  list of up to `maxSigningKeysPerEntity`. Any one of the signing keys signs; there is no
+  threshold.
 - `PartyToKeyMapping(party, signingKeysWithThreshold)` holds an external party's keys **with a
   threshold**: k of n keys must sign.
 - `NamespaceDelegation` and `DecentralizedNamespaceDefinition(threshold, owners)` let a
@@ -142,8 +166,10 @@ long-term key, for example one in a KMS, authorize a short-lived key for protoco
 many messages.
 
 **Views are encrypted.** `B/protocol/messages/EncryptedViewMessage.scala`:
-- Each view is compressed (zstd) and encrypted under a symmetric key derived from fresh
-  randomness (`viewEncryptionScheme: SymmetricKeyScheme`, `Aes128Gcm`).
+- The views going to one recipient set are compressed (zstd) together and encrypted as **one**
+  ciphertext (`EncryptedMultipleViews`). The key is derived from fresh randomness
+  (`viewEncryptionScheme: SymmetricKeyScheme`, `Aes128Gcm`). The message carries their
+  `viewHashes` beside it.
 - The randomness is encrypted once per recipient participant under that participant's
   encryption key (`viewEncryptionKeyRandomness`, the `sessionKeyLookup` on the wire).
 - It is cached per recipient tree (`ConfirmationRequestSessionKeyStore`), so later views to the
@@ -185,6 +211,13 @@ is refused, so a dropped field fails to decode rather than reading as Ed25519. T
 `op` and `permission` rule in `topology.proto`. Each scheme's exact lengths are checked at
 decode, which keeps the self-defending property the measurement discipline relies on.
 
+**A co-signature names its key by fingerprint** when topology already holds that key, and carries
+the whole key only when the key is new: the new key of an admission or a rotation, which must prove
+possession. **Ed25519 verification is `verify_strict` everywhere**, the topology key's included.
+The stored encodings in §2 (`key ‖ signature` records, concatenated signatures) become
+length-prefixed `canon.rs` records. A topology store or evidence written before the change is
+rebuilt, not read (Q7).
+
 ### 4.2 Fingerprints bind the scheme (A2)
 
 `fingerprint(key: &PublicKey)` = `SHA-256(FINGERPRINT_DS_V2 ‖ scheme tag ‖ len ‖ key bytes)`,
@@ -192,14 +225,40 @@ through `canon.rs`'s writer. This is Canton's outcome (an SPKI OID inside the ha
 without DER. A new separator joins `no_domain_separator_is_a_prefix_of_another`. Party ids keep
 their shape, `name::<64 hex>`.
 
+**A local party's owner is recorded, not searched for.** The fold notes which member created a
+local party, the one whose key the fingerprint named at the party's first hosting.
+`owner_latest` then answers that member's **current** key. A host can therefore rotate without
+orphaning its parties (§2, Identity). An external party already works this way, through its
+`PartyKey`.
+
 ### 4.3 The domain says which schemes it accepts (A3)
 
-`DomainParameters` gains `signing_schemes`, a non-empty set. The fold refuses:
+`DomainParameters` gains `signing_schemes` and `encryption_schemes`, both non-empty sets. The
+fold refuses:
 - a key, a co-signature or a party key whose scheme the domain does not accept at that sequence;
-- removing a scheme while an active member key, party key or topology key still uses it. This
-  follows the guard against removing a member that still hosts a party.
+- removing a scheme while an active **member key or topology key** still uses it. The operators
+  of those keys can rotate them, and this follows the guard against removing a member that still
+  hosts a party;
+- **re-adding a scheme once it has been removed.** A removal is a retirement. Without this rule,
+  anyone who reaches the unauthenticated admin endpoint could put a broken scheme back, because
+  the topology key alone sets the domain parameters.
 
-Every check in §2 reads the set as of its own sequence, as `ledger_time_tolerance` is read today.
+**An external party's key does not block a retirement.** Its removal needs its own signature
+(`consent`), so one abandoned party could otherwise keep Ed25519 alive forever. Once its scheme
+is retired, the key verifies nothing. The party can no longer submit, confirm or rotate, so its
+contracts freeze, as they would if it lost its key. After a break, that is the outcome we want,
+because its key has to be presumed forged.
+
+Every check in §2 reads the sets as of its own sequence, as `ledger_time_tolerance` is read
+today.
+
+**The migration has to finish before a break.** Consent, not the topology key, protects a
+rotation. Once Ed25519 is forgeable, an attacker who forges a member's or party's Ed25519 key
+can rotate it to the attacker's own ML-DSA key. **The emergency path is retirement.** Removing
+Ed25519 freezes every key that has not moved and stops the forgeries. Nothing can restore those
+keys, because nothing on the ledger can tell the owner from the forger. A topology key that is
+still Ed25519 at the break is worse, since it signs verdicts. A domain should therefore rotate
+its topology key first.
 
 **This departs from Canton, on purpose (Q3).** Canton's set is static and changes through a new
 physical synchronizer. alt-canton has no synchronizer upgrade, so a static set would mean
@@ -209,20 +268,28 @@ parameter lets the same domain move: add ML-DSA, let every key rotate, then remo
 ### 4.4 Rotation and hybrids (A4)
 
 - **Member keys** rotate today with the old and new keys co-signing (`consent`, K7). That works
-  unchanged across schemes. Rotating from Ed25519 to ML-DSA is the "move by a transfer" path, and
-  since a rotation keeps the party id, nobody has to move contracts.
-- **Party keys become a set with a threshold**, as in Canton's `PartyToKeyMapping`. A party with
-  one Ed25519 key and one ML-DSA key at threshold 2 has a hybrid: a forger must break both
-  schemes. `PartySignature` becomes repeated per party, and check 0 counts distinct keys that
-  verify. A rotation needs the threshold of the current set plus every new key, which generalizes
-  today's "the current one and the new one".
+  unchanged across schemes. With §4.2's recorded owner, a rotation also keeps every local party
+  id, so nobody has to move contracts. That is the "move by a transfer" path, done in place.
+- **Party keys become a set with a threshold**, as in Canton's `PartyToKeyMapping`. Every
+  external signature becomes a list per party: `PartySignature` on a `ViewEnvelope` and
+  `ReassignmentEnvelope.party_signature`. Check 0 counts the distinct keys that verify. A rotation
+  needs the threshold of the current set plus every new key, which generalizes today's "the
+  current one and the new one". The wallet signs with as many keys as the threshold asks.
+- **A hybrid is a set whose threshold equals its size**, with keys of different schemes. A party
+  holding one Ed25519 key and one ML-DSA key at threshold 2 is safe as long as either scheme
+  holds. **At threshold 1 the same set is only as strong as Ed25519.** A forged Ed25519
+  signature then both signs and passes the rotation rule, so it can drop the ML-DSA key. That
+  is the natural state halfway through a migration, and the book has to say so.
 - **The topology key becomes rotatable**, which it is not today. A `DomainKey` mapping, signed
   by the current topology key and co-signed by the new one, takes effect from the next sequence.
   Verdicts and notices are then checked against the key in force at their sequence.
   `--topology-key` names only the genesis key. Without this step, the one key that signs all
   topology and every verdict could never leave Ed25519 (Q5).
-- **Member keys and the topology key stay single keys**, as in Canton's `OwnerToKeyMapping`,
-  where one of a member's keys signs. A hybrid for them is not proposed (Q4).
+- **Member keys and the topology key stay single keys**, rotated as above. Canton's
+  `OwnerToKeyMapping` allows several member keys, but with no threshold, so any one key signs.
+  That helps operations but gives no hybrid. A hybrid topology key, a threshold set as in
+  Canton's `DecentralizedNamespaceDefinition(threshold, owners)`, is the natural next step for
+  the most valuable key. It is Q4's alternative, not part of this build.
 
 ### 4.5 ML-DSA-65 (B)
 
@@ -241,8 +308,15 @@ which one we pick.
 The **option we recommend** is Canton's structure with a post-quantum KEM:
 - `Mapping::Member` gains an `encryption_key`, as Canton's `OwnerToKeyMapping` holds both kinds.
   The participant sets it and co-signs it, as it does its signing key.
-- The submitter compresses each `ViewEnvelope` and encrypts it under a key derived from fresh
-  32-byte randomness, with AES-256-GCM.
+- `DomainParameters.encryption_schemes` (§4.3) names the KEMs the domain accepts.
+- For each recipient set, the submitter compresses the views going to it and encrypts them as one
+  ciphertext, as Canton's `EncryptedMultipleViews` does. It uses AES-256-GCM under a key derived
+  from fresh 32-byte randomness. This covers `ViewEnvelope`s and `ReassignmentEnvelope`s alike: a
+  reassignment's view carries the whole `InputContract`.
+- **The ciphertext is bound to its place.** Its associated data is the domain, the root hash and
+  the view hashes it claims to hold. A recipient recomputes the hash of every view it decrypts
+  and rejects a mismatch. A synchronizer that swaps ciphertexts between views or requests is
+  therefore caught.
 - It encapsulates the randomness once per recipient participant, and caches the result per
   recipient set for the request, as `ConfirmationRequestSessionKeyStore` does.
 - The KEM is the **hybrid X25519 + ML-KEM-768**, under a combiner that stays secure if either half
@@ -252,16 +326,21 @@ The **option we recommend** is Canton's structure with a post-quantum KEM:
 
 **This departs from Canton's scheme choice, on purpose.** Canton's only options, ECIES P-256 and
 RSA-2048, fall to a quantum adversary. Choosing them would encrypt against today's attacker and
-leave the harvest-now threat, the one the issue is about, fully open. The structure (per-view
-randomness, per-recipient encapsulation, the cache, plaintext recipients) is Canton's. We use
+leave the harvest-now threat, the one the issue is about, fully open. The structure is Canton's:
+one ciphertext per recipient set, fresh randomness, per-recipient encapsulation, the cache, and
+plaintext recipients. We use
 AES-256 rather than Canton's AES-128 because Grover's algorithm halves symmetric key strength.
 
 **What changes for the ordering service.** The gRPC synchronizer, the relay's disk and the
 transport then see only ciphertext, recipients and sizes. A recipient that cannot decrypt (a
 wrong key, a corrupt ciphertext) treats the view as malformed and rejects it with a new reason
 code, as Canton does. The cost is one ML-KEM ciphertext (1088 bytes) plus 32 for X25519 per
-recipient participant per request, plus 28 bytes of AEAD overhead per view. Compression
+recipient participant per request, plus 28 bytes of AEAD overhead per ciphertext. Compression
 probably more than pays for that on views of any size; #274 measures it.
+
+**What stays visible.** The recipients, each ciphertext's size and the request's timing stay
+visible, as they do in Canton. The mediator's `InformeeTree` still names the informee parties.
+
 
 The **alternatives** are to keep plaintext and document that whoever runs the ordering service
 sees every payload, or to encrypt as Canton does, with classical ECIES.
@@ -272,10 +351,16 @@ Solana accounts, its transaction signatures and the relay receipt that the order
 checks through Agave's ed25519 precompile are all Ed25519. That is outside this repository's
 control. A Solana transaction is limited to 1232 bytes, so it cannot carry a 3309-byte ML-DSA
 signature. The chain sees only batch roots, so a break there lets an attacker forge ordering, not
-read or sign ledger content. Two changes keep the damage to that:
-- On a chain domain, the member key is split from the Solana fee-payer key, so a participant
+read or sign ledger content. **Stage B2 keeps the damage to that**, by splitting every
+protocol key from the Solana key that pays and orders:
+- **Each member gets a separate `chain_address`.** On a chain domain, `Mapping::Member` gains a
+  `chain_address` beside its signing key. The member co-signs it like its key. `MemberKeys` and
+  the reader attribute orders by that address, no longer by the protocol key, so a participant
   can move its protocol key to ML-DSA while Solana still needs Ed25519.
-- The relay's `Store` and `Fetch` signatures become agile like every other off-chain one.
+- **The synchronizer's keypair keeps only its Solana jobs.** It stays the counter's fee payer and
+  the `mediator` that releases locks. The topology key and the mediator's member key become keys
+  of their own, so §4.4's `DomainKey` rotation reaches a chain domain too.
+- **The relay's `Store` and `Fetch` signatures become agile**, like every other off-chain one.
 
 A deployment that needs post-quantum ordering uses gRPC ordering. The book's Solana chapter says
 so.
@@ -295,7 +380,8 @@ so.
 ## 5. Sizes
 
 These are per copy of a signature. A request's signature travels on every `ViewEnvelope` and on
-the `InformeeTree`, so it is copied once per recipient participant, plus one.
+the `InformeeTree`. That is at least one copy per recipient participant, plus one, and more when
+a participant receives several envelopes.
 
 | | Ed25519 | ML-DSA-65 | Hybrid party (both) |
 |---|---|---|---|
@@ -304,8 +390,14 @@ the `InformeeTree`, so it is copied once per recipient participant, plus one.
 
 For a two-participant transaction with two confirmers, nine signature copies travel: three of
 the request, two responses, and a verdict and a notice to each of the two participants. They grow
-from about 0.6 KB (9 × 64 B) to about 30 KB (9 × 3309 B). The topology ledger, which every participant folds from sequence 0, grows by about
-5 KB per ML-DSA key change. We expect this to matter at Canton scale. **#274's harness measures
+from about 0.6 KB (9 × 64 B) to about 30 KB (9 × 3309 B). The topology ledger is folded by
+every participant from sequence 0. Once everything is ML-DSA, each member key rotation adds
+about 12 KB to it:
+- the new key, 1952 B;
+- the topology signature, 3309 B;
+- the two co-signatures, 3309 B each, named by fingerprint as §4.1 says.
+
+It would be about 16 KB if each co-signature carried its full key. We expect this to matter at Canton scale. **#274's harness measures
 it before ML-DSA becomes any default**, and Canton's tools for it (one signature over a Merkle
 root of many messages, short-lived session keys) are ready to bring in if the numbers call for
 them.
@@ -319,23 +411,38 @@ Each stage is one PR. The schedule stays György's.
 | A1–A2 | `PublicKey`/`Signature`/`SigningScheme` in the model, on the wire and in every caller; fingerprint v2; Ed25519 only | — |
 | A3 | `signing_schemes` domain parameter and its fold checks | A1 |
 | A4a | Rotatable topology key (`DomainKey`) | A1 |
-| A4b | Party key sets with a threshold | A1 |
+| A4b | Party key sets with a threshold, recorded local-party owner | A1 |
 | B | ML-DSA-65 behind the verify dispatch; sizes measured with #274 | A1, A3 |
-| B2 | Chain domains: member key split from the Solana keypair | A1 |
-| C | View encryption (only if Q6 says so) | A1 (encryption key on `Member`) |
+| B2 | Chain domains: `chain_address` per member; topology and mediator keys split from the synchronizer's Solana keypair | A1, A4a |
+| C | View encryption, with `Member.encryption_key` and `encryption_schemes` (only if Q6 says so) | A1, A3 |
 
 **Acceptance criteria for the build:**
-1. No `[u8; 32]` key or `[u8; 64]` signature is left in the model, validation, proto or config
-   types, outside the Solana-only path.
-2. A test rotates a member, an external party and the topology key from Ed25519 to ML-DSA-65.
-   Afterwards it removes Ed25519 from the domain's schemes and runs a transaction.
-3. A test shows the fold refusing a key of an unaccepted scheme, and refusing to remove a scheme
-   that is still in use.
-4. A test shows check 0 refusing a hybrid party's request signed by only one of its two keys.
+1. No `[u8; 32]` key or `[u8; 64]` signature is left outside the Solana-only path. That covers
+   the types in the model, validation, proto, config, the store encodings, the `altcanton-topology`
+   CLI and the wallet.
+2. A test rotates the following from Ed25519 to ML-DSA-65:
+   - a member that created a local party, which can then still change that party's hosting;
+   - an external party;
+   - the topology key.
+
+   It then removes Ed25519 from the domain's schemes and runs a transaction.
+3. A test shows the fold refusing each of these:
+   - a key of a scheme the domain does not accept;
+   - removing a scheme that a member key or the topology key still uses;
+   - re-adding a retired scheme.
+
+   The same test shows that an external party left on a retired scheme can no longer submit.
+4. A test shows check 0 refusing a hybrid party's request signed by only one of its two keys. A
+   second test refuses the same for a reassignment that party submits.
 5. A sabotage row: a verifier that ignores the scheme tag makes a test fail.
-6. If Q6 is yes: a test shows the synchronizer's stored envelope bytes contain no payload
-   plaintext, and that a recipient left out of the encapsulations rejects the view.
-7. #274 reports the envelope and topology sizes with ML-DSA-65.
+6. If Q6 is yes, tests show the following:
+   - a recipient decrypts the synchronizer's stored bytes back to the views. A payload with an
+     incompressible random marker does not appear in those bytes;
+   - a recipient left out of the encapsulations rejects the view;
+   - a ciphertext swapped from another request or view is rejected.
+7. On a chain domain (B2), a test rotates a participant's protocol key to ML-DSA-65 and its
+   orders are still attributed to it.
+8. #274 reports the envelope and topology sizes with ML-DSA-65.
 
 ## 7. Questions for György
 
@@ -343,10 +450,10 @@ Each stage is one PR. The schedule stays György's.
 |---|---|---|
 | Q1 | Which signature schemes? | **Ed25519 and ML-DSA-65**, Canton's post-quantum pick. ECDSA adds hardware-module compatibility but no new hardness assumption, so it can come later. |
 | Q2 | Which ML-DSA implementation? | Whichever of `aws-lc-rs` and RustCrypto `ml-dsa` has a stable API at build time, preferring `aws-lc-rs`, which is already a dependency. Its choice stays local to one file. |
-| Q3 | Static or dynamic scheme set per domain? | **Dynamic** (§4.3). This departs from Canton because we have no synchronizer upgrade. |
-| Q4 | Hybrids where? | **Party key sets with a threshold**, as Canton's `PartyToKeyMapping`. No composite scheme, and no hybrid for member or topology keys. |
+| Q3 | Static or dynamic scheme set per domain? | **Dynamic, and a removal is final** (§4.3). External party keys do not block a removal; they freeze. This departs from Canton because we have no synchronizer upgrade. |
+| Q4 | Hybrids where? | **Party key sets with a threshold**, as Canton's `PartyToKeyMapping`. No composite scheme. Member and topology keys stay single and rotatable. The alternative is a threshold set for the topology key, as Canton's `DecentralizedNamespaceDefinition`. |
 | Q5 | Make the topology key rotatable? | **Yes**, through a `DomainKey` mapping signed by the old key and co-signed by the new one. |
 | Q6 | **Encrypt views?** This changes what the ordering service sees. | **Yes, with Canton's structure and a hybrid X25519 + ML-KEM-768 KEM** (§4.6). The alternatives are plaintext (as today) or Canton's classical ECIES. |
 | Q7 | Wire and store compatibility? | **A clean break.** Nothing outside this repo consumes the wire, so demo databases are rebuilt, not migrated. |
 | Q8 | Session signing keys and multi-hash signatures? | **Not now.** Revisit if #274's numbers show signing cost or size dominating. |
-| Q9 | Solana ordering? | **Accept that it stays Ed25519**, split the member key from the Solana keypair (B2), and document it. |
+| Q9 | Solana ordering? | **Accept that it stays Ed25519**. Split every protocol key from the Solana keypairs (B2), and document it. |
