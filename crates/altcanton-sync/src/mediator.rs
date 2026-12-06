@@ -1326,6 +1326,21 @@ where
 mod tests {
     use super::*;
 
+    /// N15's orphan deadline follows `Aggregator::on_record_time`'s rule: an item
+    /// stamped at 1 000 µs with a 5 ms timeout is still held at 6 000 µs and
+    /// released at 6 001 µs. The backstop is out of reach.
+    #[test]
+    fn an_orphan_is_released_only_past_its_record_time_deadline() {
+        let mut r = Releases::default();
+        r.orphan(Release { holder: 7, nullifiers: Vec::new() }, 1_000, 5, 0, u64::MAX);
+        r.on_record_time(6_000);
+        assert!(r.expired().is_empty(), "a record time at the deadline is still in time");
+        r.on_record_time(6_001);
+        let due = r.expired();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].holder, 7);
+    }
+
     fn root(n: usize) -> Hash {
         let mut bytes = [0u8; 32];
         bytes[..8].copy_from_slice(&(n as u64).to_le_bytes());

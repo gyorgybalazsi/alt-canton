@@ -209,7 +209,10 @@ Solana and by a new `--lock-ttl` flag on the gRPC synchronizer, **defaulting to 
 mediator's `deadline_offset` default of 20 (`crates/altcanton-sync/src/config.rs:71`). *Amended
 2026-12-06:* issue #86 moved the mediator's deadline to record time, and `D` stays in sequences, so
 the two are no longer in a fixed ratio. A lock taken over before the mediator times its request out
-is safe: N8 turns that request's approve into a `timeout` reject.
+is safe: N8 turns that request's approve into a `timeout` reject. **It costs liveness, though:** `D`
+sequences can now pass inside the confirmation timeout, under honest load or under junk traffic,
+and a takeover then rejects a request the mediator would have approved. Moving `D` to record time
+is a follow-up of its own (issue #310).
 
 **Why expiry is not optional.** The 3d accept at lines 2444-2448 already names a request whose tree
 never reaches the mediator: no aggregation starts, no verdict is ever issued, and its locks are held
@@ -220,7 +223,7 @@ omits its tree wedges a contract on the chain permanently.
 
 - *No expiry, and an admin call releases by hand:* the wedge becomes an operator task, with a new
   privileged instruction.
-- *Wall-clock expiry:* §5A rule 6 says only the sequence rule is safe to decentralize, and the
+- *Wall-clock expiry:* §5A rule 6 says only the sequence rule (the ordered rule, since issue #86) is safe to decentralize, and the
   program reads no reliable clock of its own.
 
 **What `D` costs.** A contract whose request dies holds for `D` further sequences. On a quiet
