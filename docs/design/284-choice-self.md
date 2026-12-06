@@ -3,7 +3,9 @@
 **Issue:** [#284](https://github.com/gyorgybalazsi/alt-canton/issues/284), a choice body has no
 `self` contract id.
 
-**Status:** design, 2026-12-06, awaiting György. No code starts until he merges this document.
+**Status:** design, merged at György's word on 2026-12-06. He decided that the controller and
+choice-observer rules get no contract id (§2). Q4 and Q5 are filed as #304, at low priority. Q1 to
+Q3 stand as recommended unless he says otherwise.
 
 **Sources.** The repository was read at `3c1f196` (main). The Daml model the ticket example ports
 is canton-event-graph-demo's `daml/daml/Main.daml` at `44f5bd1`. Daml is read from the Daml
