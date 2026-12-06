@@ -562,3 +562,20 @@ fn a_component_under_another_modules_name_stops_the_node_at_startup() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("configured as module token, but the component serves module counter"), "{stderr}");
 }
+
+/// Issue #245: automatic assignment is on at Canton's 60 s by default, `--auto-assign-delay`
+/// takes seconds with a fraction, and `--no-auto-assign` turns it off whatever the delay says.
+#[test]
+fn parses_the_automatic_assignment_flags() {
+    let parse = |extra: &[&str]| ParticipantConfig::parse(
+        ["--id", "p1", "--synchronizer", "http://x"].iter().chain(extra).map(|s| s.to_string()));
+    assert_eq!(parse(&[]).unwrap().auto_assign_delay, Some(std::time::Duration::from_secs(60)));
+    assert_eq!(parse(&["--auto-assign-delay", "1.5"]).unwrap().auto_assign_delay,
+        Some(std::time::Duration::from_millis(1_500)));
+    assert_eq!(parse(&["--auto-assign-delay", "0"]).unwrap().auto_assign_delay, Some(std::time::Duration::ZERO));
+    assert_eq!(parse(&["--auto-assign-delay", "5", "--no-auto-assign"]).unwrap().auto_assign_delay, None);
+    for bad in ["-1", "soon"] {
+        let err = parse(&["--auto-assign-delay", bad]).unwrap_err();
+        assert!(err.contains("--auto-assign-delay"), "{bad}: {err}");
+    }
+}

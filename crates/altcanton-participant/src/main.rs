@@ -271,12 +271,32 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     // The apply loop takes the sender itself, not a clone, so it holds the last
     // one. A broadcast channel closes only when every sender drops, and a sender
     // kept here would leave a request waiting on a loop that has stopped.
-    // Subscribed only when `--listen` is given: without it nothing would ever read
-    // it, and a live, never-read receiver would make `send`'s "nothing is
+    //
+    // **The service exists whenever something uses it**: `--listen` serves it, and
+    // issue #245's automatic assignment orders through it, so `--no-auto-assign`
+    // without `--listen` builds none. Without either, nothing would ever read its
+    // receiver, and a live, never-read receiver would make `send`'s "nothing is
     // subscribed" comment in `run.rs` false for this binary.
-    let submission_outcomes = cfg.listen.is_some().then(|| outcomes.subscribe());
+    let svc = (cfg.listen.is_some() || cfg.auto_assign_delay.is_some()).then(|| Arc::new(
+        SubmissionService::new(
+            cfg.id.clone(),
+            submit_routes,
+            submission_store,
+            cfg.components.clone(),
+            outcomes.subscribe(),
+            topologies.clone(),
+        )
+        .with_priorities(&priorities)));
+    let assigner = match (&svc, cfg.auto_assign_delay) {
+        (Some(svc), Some(delay)) => {
+            tracing::info!(node = %cfg.id, delay_ms = delay.as_millis() as u64, "automatic assignment on");
+            Some(altcanton_participant::auto_assign::spawn(svc.clone(),
+                altcanton_participant::auto_assign::Policy::new(delay)))
+        }
+        _ => None,
+    };
 
-    let mut apply = tokio::spawn(run::apply_stream(
+    let mut apply = tokio::spawn(run::apply_stream_feeding(
         streams,
         store,
         cfg.id.clone(),
@@ -284,28 +304,20 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         cfg.components.clone(),
         outcomes,
         queue_wait,
-        topologies.clone(),
+        topologies,
+        assigner,
     ));
 
     let Some(listen) = cfg.listen.clone() else {
         return apply.await?.map_err(|e| -> BoxError { e });
     };
-
-    let svc = SubmissionService::new(
-        cfg.id.clone(),
-        submit_routes,
-        submission_store,
-        cfg.components.clone(),
-        submission_outcomes.expect("--listen was Some, so outcomes was subscribed above"),
-        topologies,
-    )
-    .with_priorities(&priorities);
+    let svc = svc.expect("--listen was Some, so the service was built above");
     // Worded as a start, not a success: the bind that could still fail happens
     // inside the spawned `serve` below, after this reports.
     tracing::info!(node = %cfg.id, listen = %listen, "submission service starting");
     let addr = listen.parse()?;
     let mut serving =
-        tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc)).serve(addr));
+        tokio::spawn(Server::builder().add_service(SubmissionServer::from_arc(svc)).serve(addr));
 
     // A participant whose apply loop stopped would accept submissions whose
     // outcome it can never report, answering every one with Aborted. Stop

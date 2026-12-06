@@ -23,6 +23,10 @@ service Submission {
   // the participant orders the assignment that follows on its own.
   rpc PrepareReassign(ReassignRequest) returns (PrepareReassignResponse);
   rpc ExecuteReassign(ExecuteRequest) returns (ReassignResponse);
+  // Issue #245. Finish a contract left in transit: order the assignment of the
+  // unassignment this participant's store recorded for it. The answer's unassign
+  // is unset; assign is unset too when the contract had already arrived.
+  rpc Assign(AssignRequest) returns (ReassignResponse);
 }
 
 // The prepared unassignment. root_hash is H(its one view, its submitter), which
@@ -62,6 +66,16 @@ message ReassignRequest {
   string contract_id = 2;
   string target = 3;       // the domain to move it to
   bytes seed = 4;          // exactly 32 bytes, client-supplied
+}
+
+// Issue #245. Named by contract id: one contract per reassignment, and a
+// contract is in transit under one unassignment at a time. No seed: the
+// participant draws one for every call.
+message AssignRequest {
+  string contract_id = 1;
+  // Empty: the participant picks the first stakeholder, in party-id order, that
+  // it may submit for on the target. Otherwise such a stakeholder.
+  string submitter = 2;
 }
 
 // One half's result, in SubmitCommandsResponse's terms.

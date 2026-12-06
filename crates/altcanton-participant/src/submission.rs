@@ -63,7 +63,7 @@ use altcanton_execution::store_reader::StoreReader;
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
 use std::collections::{BTreeMap, BTreeSet};
 use altcanton_proto::participant::{
-    submission_server::Submission, Arguments, Command as ProtoCommand, HalfOutcome, Outcome,
+    submission_server::Submission, Arguments, AssignRequest, Command as ProtoCommand, HalfOutcome, Outcome,
     ExecuteRequest, PrepareReassignResponse, PrepareResponse, ReassignRequest, ReassignResponse, SubmitCommandsRequest,
     SubmitCommandsResponse,
 };
@@ -362,6 +362,20 @@ impl<O> SubmissionService<O> {
         self
     }
 
+    /// This node's id.
+    pub fn id(&self) -> &str { &self.id }
+
+    /// Every domain's topology, as the apply loop folds it.
+    pub fn topologies(&self) -> &Topologies { &self.topologies }
+
+    /// This node's store.
+    pub fn store(&self) -> &SurrealStore { &self.store }
+
+    /// This node's store, as the view layer reads it.
+    pub fn participant_store(&self) -> altcanton_view::ParticipantStore {
+        altcanton_view::ParticipantStore { inner: self.store.clone(), node: self.id.clone() }
+    }
+
     /// The same service, remembering an accepted change for `window` rather
     /// than [`crate::dedup::DEFAULT_WINDOW`].
     pub fn with_dedup_window(mut self, window: std::time::Duration) -> Self {
@@ -372,11 +386,11 @@ impl<O> SubmissionService<O> {
 
 /// One half's result, before it becomes a `HalfOutcome` on the wire. The
 /// outcome stays an `ApplyOutcome` so the retry below can read its code.
-struct Half {
-    sequence: u64,
-    root_hash: Hash,
-    verdict_sequence: u64,
-    outcome: ApplyOutcome,
+pub(crate) struct Half {
+    pub(crate) sequence: u64,
+    pub(crate) root_hash: Hash,
+    pub(crate) verdict_sequence: u64,
+    pub(crate) outcome: ApplyOutcome,
 }
 
 impl Half {
@@ -386,6 +400,37 @@ impl Half {
         HalfOutcome { sequence: r.sequence, outcome: r.outcome, reason: r.reason,
             root_hash: r.root_hash, verdict_sequence: r.verdict_sequence, domain: r.domain }
     }
+}
+
+/// Why a half has no outcome. Issue #245's automatic assignment retries an order
+/// refused as a conflict and a failed wait, and nothing else, so the three stay
+/// apart until a client's `Status` is made of them.
+#[derive(Debug)]
+pub enum HalfError {
+    /// Refused before anything was ordered.
+    Refused(Status),
+    /// The orderer refused or failed the order.
+    Order(OrderError),
+    /// Ordered, and this node's outcome never arrived.
+    Wait(Status),
+}
+
+impl From<HalfError> for Status {
+    fn from(e: HalfError) -> Status {
+        match e {
+            HalfError::Refused(s) | HalfError::Wait(s) => s,
+            HalfError::Order(e) => order_status(e),
+        }
+    }
+}
+
+/// Where a contract stands for `Assign` (issue #245).
+#[derive(Debug)]
+pub enum Transit {
+    /// In transit under this unassignment, carrying this contract.
+    InTransit(altcanton_view::Unassignment, Box<altcanton_validation::InputContract>),
+    /// Active on the target of the unassignment that put it at its counter.
+    Arrived(altcanton_view::Unassignment),
 }
 
 /// Who receives one reassignment half ordered on `domain`: **every host of
@@ -417,10 +462,11 @@ where
     /// a stakeholder on that domain, which is the set the mediator's own
     /// recipient map computes from the same informees.
     async fn order_half(&self, env: &ReassignmentEnvelope, domain: &DomainId)
-        -> Result<Half, Status>
+        -> Result<Half, HalfError>
     {
         let route = &self.routes[domain];
-        let hosts = half_recipients(&env.view.informees, &self.topologies, domain)?;
+        let hosts = half_recipients(&env.view.informees, &self.topologies, domain)
+            .map_err(HalfError::Refused)?;
         let mut tree = altcanton_validation::reassignment::informee_tree(env);
         let root_hash = tree.root_hash;
         // Piece 5-2: the mediator verifies the tree's signature before anything
@@ -437,19 +483,21 @@ where
         // Piece 4, N13: the half's one nullifier, on the domain it orders on.
         let item = OrderItem { sender: self.id.clone(), envelopes,
             nullifiers: vec![altcanton_validation::reassignment_nullifier(&env.view)], release: None, max_record_time: None };
-        let sequence = route.orderer.order(item).await.map_err(order_status)?;
+        let sequence = route.orderer.order(item).await.map_err(HalfError::Order)?;
         tracing::info!(node = %self.id, %domain, seq = sequence, root_hash = %root_hash,
             kind = if env.view.is_unassign() { "unassign" } else { "assign" },
             contract = %env.view.contract.contract_id.0, "submitted a reassignment");
-        let (verdict_sequence, outcome) = wait_for_outcome(&mut rx, domain, root_hash).await?;
+        let (verdict_sequence, outcome) = wait_for_outcome(&mut rx, domain, root_hash).await
+            .map_err(HalfError::Wait)?;
         Ok(Half { sequence, root_hash, verdict_sequence, outcome })
     }
 
     /// Piece 2c's `Reassign`: unassign, wait, assign, wait. Canton's router does
     /// the same, and like it this has no rollback: an assignment that never
-    /// succeeds leaves the contract in transit. **Nothing here finishes it**:
-    /// `Reassign` refuses a contract in transit, and no call only assigns
-    /// (issue #245, found by the router's independent review).
+    /// succeeds leaves the contract in transit, and `Reassign` refuses it from
+    /// then on. **Two things finish it** (issue #245): the automatic assignment
+    /// (`crate::auto_assign`), on every participant that hosts a stakeholder on
+    /// the target, after its delay, and `Assign`, at once.
     async fn reassign_inner(&self, req: ReassignRequest) -> Result<ReassignResponse, Status> {
         let env = self.unassignment(req).await?;
         // Piece 5-3 (K13): an external submitter signs its unassignment, and
@@ -548,6 +596,13 @@ where
     /// when that submitter is external on the source and by nothing otherwise,
     /// then reassigned as `Reassign` does. A refused attempt stays prepared.
     async fn execute_reassign_inner(&self, request: ExecuteRequest) -> Result<ReassignResponse, Status> {
+        let env = self.signed_unassignment(request)?;
+        self.run_reassignment(env).await
+    }
+
+    /// `ExecuteReassign`'s first step: the prepared unassignment, with its
+    /// submitter's signature checked and attached.
+    fn signed_unassignment(&self, request: ExecuteRequest) -> Result<ReassignmentEnvelope, Status> {
         let domain = DomainId::new(&request.domain)
             .map_err(|e| Status::invalid_argument(format!("domain: {e}")))?;
         let root_hash = Hash(request.root_hash.as_slice().try_into().map_err(|_| Status::invalid_argument(
@@ -571,7 +626,7 @@ where
         match signed {
             Ok(signature) => {
                 env.party_signature = signature;
-                self.run_reassignment(env).await
+                Ok(env)
             }
             Err(why) => {
                 self.prepared_reassign.lock().expect("not poisoned").insert((domain, root_hash), env);
@@ -606,28 +661,176 @@ where
         }
         let reassignment_id = altcanton_validation::reassignment::reassignment_id(
             &source, &target, unassign.sequence, &cid, counter);
+        // K13: the assignment carries no party signature. `reassignment_id`
+        // binds it to the unassignment the party signed.
+        let mut assign = ReassignmentEnvelope { party_signature: None, ..env };
+        assign.view.seed = seed;
+        assign.view.kind = ReassignmentKind::Assign { unassignment_seq: unassign.sequence, reassignment_id };
+        let assigned = self.assign_attempts(assign, ASSIGN_ATTEMPTS).await?;
+        Ok((unassign, Some(assigned)))
+    }
+
+    /// Order `assign`'s assignment, again while a reassigning participant
+    /// abstains as `unassignment_unknown`, at most `attempts` times, and report
+    /// the last with the number sent. `assign.view.seed` is the base seed: a
+    /// fresh seed per attempt derives from it, or the mediator answers a retry
+    /// with the first attempt's reject, since one root draws one verdict.
+    /// `Reassign`, the router and `Assign` run it with `ASSIGN_ATTEMPTS`, and
+    /// issue #245's automatic assignment with 1, under a backoff of its own.
+    pub(crate) async fn assign_attempts(&self, assign: ReassignmentEnvelope, attempts: u32)
+        -> Result<(Half, u32), HalfError>
+    {
+        let target = assign.view.target.clone();
+        let (cid, seed) = (assign.view.contract.contract_id.clone(), assign.view.seed);
         let mut attempt = 0u32;
         loop {
             attempt += 1;
-            // K13: the assignment carries no party signature. `reassignment_id`
-            // binds it to the unassignment the party signed.
-            let mut assign = ReassignmentEnvelope { party_signature: None, ..env.clone() };
-            // A fresh seed per attempt, or the mediator answers a retry with the
-            // first attempt's reject: one root draws one verdict.
-            assign.view.seed = altcanton_model::ids::derive_node_seed(&seed, attempt);
-            assign.view.kind = ReassignmentKind::Assign {
-                unassignment_seq: unassign.sequence, reassignment_id };
-            let half = self.order_half(&assign, &target).await?;
+            let mut this = assign.clone();
+            this.view.seed = altcanton_model::ids::derive_node_seed(&seed, attempt);
+            let half = self.order_half(&this, &target).await?;
             let abstained = matches!(&half.outcome,
                 ApplyOutcome::Rejected(r) if r.code == ReasonCode::UnassignmentUnknown);
-            if abstained && attempt < ASSIGN_ATTEMPTS {
+            if abstained && attempt < attempts {
                 tracing::info!(node = %self.id, attempt, contract = %cid.0,
                     "a reassigning participant has not applied the unassignment yet; assigning again");
                 tokio::time::sleep(std::time::Duration::from_millis(250 * attempt as u64)).await;
                 continue;
             }
-            return Ok((unassign, Some((half, attempt))));
+            return Ok((half, attempt));
         }
+    }
+
+    /// Where `cid` stands, as `Assign` and the automatic assignment read it
+    /// (issue #245, §4's steps 1 and 2): in transit under the unassignment the
+    /// store recorded at its counter, or arrived on that unassignment's target.
+    pub async fn transit(&self, cid: &ContractId) -> Result<Transit, Status> {
+        let pstore = altcanton_view::ParticipantStore { inner: self.store.clone(), node: self.id.clone() };
+        let internal = |e: altcanton_validation::StoreError| Status::internal(e.to_string());
+        let state = altcanton_view::reassignment_state(&pstore, cid).await.map_err(internal)?;
+        let recorded = || async {
+            altcanton_view::unassignment_of(&pstore, cid).await.map_err(internal)
+        };
+        match &state.status {
+            ContractStatus::Unknown => Err(Status::not_found(format!(
+                "this participant's store holds no contract {}", cid.0))),
+            ContractStatus::Archived => Err(Status::failed_precondition(format!(
+                "contract {} is archived", cid.0))),
+            ContractStatus::ReassignedAway { target, counter } => match recorded().await? {
+                Some(u) if u.target == *target && u.counter == *counter => {
+                    let contract = state.stored.clone().ok_or_else(|| Status::internal(format!(
+                        "contract {} is in transit, and the store holds no row for it", cid.0)))?;
+                    Ok(Transit::InTransit(u, Box::new(contract)))
+                }
+                _ => Err(Status::failed_precondition(format!(
+                    "contract {} is in transit to {target}, and this participant's store records no \
+                     unassignment for it at counter {counter}: only a store written before piece 2c \
+                     holds such a row", cid.0))),
+            },
+            ContractStatus::Active => match recorded().await? {
+                Some(u) if Some(&u.target) == state.domain.as_ref() && u.counter == state.counter =>
+                    Ok(Transit::Arrived(u)),
+                _ => Err(Status::failed_precondition(format!("contract {} is not in transit", cid.0))),
+            },
+        }
+    }
+
+    /// The stakeholder an assignment to `target` is submitted as (A9): the
+    /// first, in party-id order, that this participant may submit for there.
+    /// An external party may be chosen, because an assignment carries no party
+    /// signature (K13).
+    pub fn assigner_for(&self, contract: &altcanton_validation::InputContract, target: &DomainId)
+        -> Option<PartyId>
+    {
+        let stakeholders: BTreeSet<&PartyId> = contract.signatories.iter().chain(&contract.observers).collect();
+        stakeholders.into_iter().find(|p| self.topologies.may_submit(target, p, &self.id, LATEST)).cloned()
+    }
+
+    /// Whether this node orders on `domain`.
+    pub fn orders_on(&self, domain: &DomainId) -> bool { self.routes.contains_key(domain) }
+
+    /// The assignment of `u`'s contract, built from the store alone (A2), with
+    /// a fresh random seed (A3), after `Assign`'s steps 3 and 4: this node
+    /// orders on the target, a submitter is found, and 2c's reassigning
+    /// participants precheck passes, each side read where the confirmers read
+    /// it.
+    pub async fn assignment(&self, u: &altcanton_view::Unassignment,
+        contract: altcanton_validation::InputContract, submitter: Option<PartyId>)
+        -> Result<ReassignmentEnvelope, Status>
+    {
+        let cid = &u.contract_id;
+        let target = &u.target;
+        if !self.orders_on(target) {
+            return Err(Status::failed_precondition(format!(
+                "contract {} is in transit to domain {target}, which this participant does not order on",
+                cid.0)));
+        }
+        let submitter = match submitter {
+            Some(p) => {
+                if !contract.signatories.contains(&p) && !contract.observers.contains(&p) {
+                    return Err(Status::invalid_argument(format!(
+                        "party {} is not a stakeholder of contract {}", p.0, cid.0)));
+                }
+                if !self.topologies.may_submit(target, &p, &self.id, LATEST) {
+                    return Err(Status::failed_precondition(format!(
+                        "this participant may not submit for party {} on domain {target}", p.0)));
+                }
+                p
+            }
+            None => self.assigner_for(&contract, target).ok_or_else(|| Status::failed_precondition(format!(
+                "this participant may submit for no stakeholder of contract {} on domain {target}", cid.0)))?,
+        };
+        let pstore = altcanton_view::ParticipantStore { inner: self.store.clone(), node: self.id.clone() };
+        let target_seq = pstore.applied_seq(target).await
+            .map_err(|e| Status::internal(e.to_string()))?.max(0) as u64;
+        let (informees, threshold) = stakeholder_informees(&contract);
+        let signatories: Vec<_> = informees.iter()
+            .filter(|i| i.role == altcanton_validation::Role::Confirming).cloned().collect();
+        altcanton_validation::reassignment::check_reassigning_participants(&signatories,
+            (&self.topologies.snapshot(&u.source), u.request_seq),
+            (&self.topologies.snapshot(target), target_seq))
+            .map_err(|detail| Status::failed_precondition(format!("contract {}: {detail}", cid.0)))?;
+        let mut seed = [0u8; 32];
+        getrandom::fill(&mut seed)
+            .map_err(|e| Status::internal(format!("no randomness for an assignment seed: {e}")))?;
+        let view = ReassignmentView {
+            seed: Seed(seed),
+            kind: ReassignmentKind::Assign { unassignment_seq: u.request_seq, reassignment_id: u.reassignment_id },
+            contract, counter: u.counter, source: u.source.clone(), target: target.clone(), informees, threshold,
+        };
+        Ok(ReassignmentEnvelope { submitter, view, request_signature: [0; 64], party_signature: None })
+    }
+
+    /// Issue #245's `Assign`: finish a contract this node holds in transit.
+    async fn assign_inner(&self, req: AssignRequest) -> Result<ReassignResponse, Status> {
+        let cid = ContractId(req.contract_id);
+        let submitter = (!req.submitter.is_empty()).then_some(PartyId(req.submitter));
+        let (u, contract) = match self.transit(&cid).await? {
+            // A6: already assigned is success, and nothing is ordered.
+            Transit::Arrived(_) => return Ok(ReassignResponse { unassign: None, assign: None, assign_attempts: 0 }),
+            Transit::InTransit(u, contract) => (u, contract),
+        };
+        let env = self.assignment(&u, *contract, submitter).await?;
+        let (half, attempts) = self.assign_attempts(env, ASSIGN_ATTEMPTS).await?;
+        Ok(ReassignResponse { unassign: None, assign: Some(half.to_wire(&u.target)), assign_attempts: attempts })
+    }
+
+    /// Order `req`'s unassignment and nothing more, leaving the contract in
+    /// transit, so a test can reach that state deterministically (issue #245's
+    /// acceptance criterion 1). Behind the `testing` feature.
+    #[cfg(feature = "testing")]
+    pub async fn unassign_only(&self, req: ReassignRequest) -> Result<HalfOutcome, Status> {
+        let env = self.unassignment(req).await?;
+        let source = env.view.source.clone();
+        Ok(self.order_half(&env, &source).await?.to_wire(&source))
+    }
+
+    /// [`Self::unassign_only`] for a prepared unassignment, as `ExecuteReassign`
+    /// takes it: an external submitter's own signature attached.
+    #[cfg(feature = "testing")]
+    pub async fn execute_unassign_only(&self, request: ExecuteRequest) -> Result<HalfOutcome, Status> {
+        let env = self.signed_unassignment(request)?;
+        let source = env.view.source.clone();
+        Ok(self.order_half(&env, &source).await?.to_wire(&source))
     }
 
     /// The router's moves (G5, G8): each contract reassigned to `target` in
@@ -664,8 +867,9 @@ where
                 match (&unassign.outcome, assign) {
                     (ApplyOutcome::Applied, Some((a, _))) if a.outcome == ApplyOutcome::Applied => Ok(true),
                     (ApplyOutcome::Applied, Some((a, attempts))) => Err(what("assignment", &format!(
-                        "was rejected after {attempts} attempts ({:?}); the contract is in transit, \
-                         and no call on this node can finish its assignment yet (issue #245)", a.outcome))),
+                        "was rejected after {attempts} attempts ({:?}); the contract is in transit: \
+                         automatic assignment finishes it after its delay, or Assign finishes it now",
+                        a.outcome))),
                     (outcome, _) => Err(what("unassignment", &format!("was rejected ({outcome:?})"))),
                 }
             }
@@ -1346,6 +1550,19 @@ where
         if let Err(status) = &result {
             tracing::warn!(node = %self.id, code = ?status.code(), detail = %status.message(),
                 "execute reassign failed");
+        }
+        result.map(Response::new)
+    }
+
+    async fn assign(&self, request: Request<AssignRequest>)
+        -> Result<Response<ReassignResponse>, Status>
+    {
+        let request = request.into_inner();
+        let span = tracing::error_span!("assign", node = %self.id, contract = %request.contract_id);
+        let result = self.assign_inner(request).instrument(span).await;
+        if let Err(status) = &result {
+            tracing::warn!(node = %self.id, code = ?status.code(), detail = %status.message(),
+                "assign failed");
         }
         result.map(Response::new)
     }

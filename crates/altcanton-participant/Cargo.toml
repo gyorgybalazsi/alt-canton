@@ -38,6 +38,8 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
+# Issue #245: this crate's own `testing` feature, for its integration tests.
+altcanton-participant = { path = ".", features = ["testing"] }
 # The `disclosure` package's templates, so `examples/demo_network.rs` builds its commands from the
 # very types the `disclosure` component compiles instead of writing the package and choice names as
 # strings. An example is compiled by `cargo test`, so a dev-dependency reaches it.
@@ -67,6 +69,11 @@ serde_json = { workspace = true }
 # harness that starts it. `altcanton-chain` is a normal dependency above; this line only adds
 # the feature, and cargo builds one copy of the crate with it on for the test profile.
 altcanton-chain = { path = "../altcanton-chain", features = ["testing"] }
+
+[features]
+# Issue #245: `SubmissionService::unassign_only`, which orders an unassignment and nothing more,
+# so a test can leave a contract in transit. Taken only by this crate's own tests, below.
+testing = []
 
 [[bin]]
 name = "altcanton-participant"
