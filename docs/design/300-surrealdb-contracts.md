@@ -5,11 +5,12 @@ functions and authorization serve as a quasi smart-contract language instead of 
 WebAssembly one?
 
 **Status:** investigation report, 2026-12-06 (day shift). No code changes. The recommendation in
-§1 and the questions in §10 wait for György.
+section 1 and the questions in section 10 wait for György. Section numbers here are this
+report's own: a bare section sign in this repository names the 3d design spec.
 
 **Sources.** SurrealDB's documentation for 4.x, read on 2026-12-06: `DEFINE FUNCTION`,
 `DEFINE EXTENSION` (Surrealism), capabilities, environment variables, `BEGIN`, `SELECT`,
-numbers, and the RPC protocol (links in §11). **Probes** ran against the `surreal` 4.0.1
+numbers, and the RPC protocol (links in section 11). **Probes** ran against the `surreal` 4.0.1
 linux-amd64 release binary, the version CI uses, with the in-memory engine over HTTP `/sql`. The
 probe scripts are in the project's files under `wip/300-surrealdb-probes/`. Canton was read at
 `3694e3f`, the commit the router and reassignment designs read. The repository was read at
@@ -25,23 +26,24 @@ language. Use it for read-side logic only, as an optional, small follow-up.**
 A contract language here has one job that matters most: every confirming participant runs a view
 again, from the inputs the view carries, before anything is written, and must reach the same
 transaction tree. SurrealQL functions are built for the opposite: they run inside the store, read
-and write its records directly, and leave no tree behind. Each requirement in §2 can be bent into
+and write its records directly, and leave no tree behind. Each requirement in section 2 can be bent into
 shape (a scratch database per view, a server with functions denied, a static checker over the
 function bodies, the server version folded into the package id), but each bend rebuilds by hand
-something the Wasmtime host already guarantees, and four of them stay weaker than today's (§6).
+something the Wasmtime host already guarantees, and five of the six stay weaker than today's
+(section 6). Only isolation (W6) can match.
 Measured, the SurrealQL version of the ticket purchase is also no faster once the round trips a
-confirmer needs are counted (§5).
+confirmer needs are counted (section 5).
 
 The read side is different. A participant's projection already lives in SurrealDB, nobody else
 has to agree with a read, and Canton's own answer for reads is a set of SQL functions over a
-participant's store (the Participant Query Store, §8). A few `DEFINE FUNCTION`s that alt-canton
+participant's store (the Participant Query Store, section 8). A few `DEFINE FUNCTION`s that alt-canton
 ships with its schema, such as `fn::acs::active`, fit that precedent and could serve #260's
 read API.
 
 **SurrealDB's Wasm extensions (Surrealism) do not change the answer.** They are our current
 design, Rust compiled to Wasm, moved inside the database, with weaker guarantees: experimental,
 WASI Preview 2, a wall-clock timeout instead of fuel, and a store transaction instead of a pure
-interpreter (§3.3).
+interpreter (section 3.3).
 
 ## 2. What a write-side contract language must do here
 
@@ -50,8 +52,8 @@ These come from the issue, from the coordinator's brief and from Canton's model 
 | | Requirement | Where it holds today |
 |---|---|---|
 | W1 | **Runs from the view's inputs, before anything is written.** Canton re-interprets a view against the contracts the view carries, not against the local store: `ModelConformanceChecker.reInterpret` builds a `ReplayContractLookup` from `view.inputContracts` (`community/participant/.../protocol/validation/ModelConformanceChecker.scala:306-345`). A participant's store holds only its own projection, so it may not hold the inputs at all. | `Interpreter` runs on the view's `inputs_deep`; the store is written only after the verdict. |
-| W2 | **Deterministic across confirmers.** Same command, inputs, ledger time, seed and package give the same tree on every machine. | Admission refuses WASI, floats, SIMD and threads; clocks are frozen to the ledger time. |
-| W3 | **The host builds the action tree.** Every create, exercise, fetch and archive is a host call, so the host records it, checks its authorization as it goes, and decomposes the tree into views. The contract cannot write state any other way. | `create`, `fetch`, `exercise`, `archive` are the only imports. |
+| W2 | **Deterministic across confirmers.** Same command, inputs, ledger time, seed and package give the same tree on every machine. | Admission refuses WASI, floats, SIMD and threads. A guest has no clock; it reads the ledger time through the `ledger-time` imports. |
+| W3 | **The host builds the action tree.** Every create, exercise, fetch and archive is a host call, so the host records it, checks its authorization as it goes, and decomposes the tree into views. The contract cannot write state any other way. | The only imports that touch the ledger are `create`, `fetch` and `exercise`; `archive` is an exercise of the implicit Archive choice. |
 | W4 | **Deterministic bounds.** A body over budget is over budget on every confirmer. | Fuel, node and memory budgets per transaction (`altcanton-execution::limits`); the wall-clock deadline is only a backstop. |
 | W5 | **Code identity.** A package is hashable, vettable per domain, rebuildable from source (O2) and later upgradable (#270). | SHA-256 of the component bytes; `VettedPackage` names it and its source bundle. |
 | W6 | **Isolation.** A body touches only its inputs and what it creates. | A guest has no store access at all. |
@@ -94,12 +96,13 @@ the feature **experimental**; it needs `--allow-experimental surrealism`.
 
 `BEGIN ... CANCEL` rolls back every write, but **a cancelled script returns no results either**
 (probe P4). Since 3.0 the WebSocket RPC has `begin`, `commit` and `cancel`, so a client can run
-queries inside a transaction, read their results, and then cancel. `--deny-funcs` refuses named
+queries inside a transaction, read their results, and then cancel. **We took the RPC path from the documentation and did not run it**: it is WebSocket only, and
+every probe here used HTTP `/sql`. `--deny-funcs` refuses named
 functions or whole families server-wide, at call time, not at definition time (probe P6).
 
 ## 4. The ticket model both ways
 
-The model is PR #282's (`example-contracts/ticket-lib`): `Cash` (signatory issuer, observer
+The model is #265's, built in PR #282 (`example-contracts/ticket-lib`): `Cash` (signatory issuer, observer
 owner) with a consuming `Transfer`, `TicketOffer` (signatory organizer, observer buyer) with a
 consuming `Accept` that fetches the cash, checks its amount, transfers it and creates a
 `TicketAgreement` signed by both.
@@ -138,12 +141,14 @@ Nothing in SurrealDB knows what a signatory or a consuming choice is, so the ske
 authorizing context, the parties whose authority the body runs with.
 
 ```surql
+-- In a database that exists (DEFINE DATABASE first, on a fresh server).
 DEFINE TABLE contract SCHEMAFULL;
 DEFINE FIELD template ON contract TYPE string;
 DEFINE FIELD args ON contract TYPE object FLEXIBLE;
 DEFINE FIELD signatories ON contract TYPE array<string>;
 DEFINE FIELD observers ON contract TYPE array<string>;
 DEFINE FIELD active ON contract TYPE bool DEFAULT true;
+DEFINE TABLE node SCHEMALESS;
 
 -- create: every signatory must be in the authorizing context.
 DEFINE FUNCTION fn::ledger::create($ctx: array<string>, $id: string, $template: string,
@@ -240,20 +245,23 @@ All on `surreal` 4.0.1, in memory, on this cloud container.
 | P6 | Server started with `--deny-funcs "rand,time::now,http,sleep"` | Calls refused at run time. Defining a function that calls `rand::int` succeeds; calling it fails. `session::id()` and `$session` still answer, and `CREATE` still draws a random id. |
 | P7 | 1,000 `Accept`s in one request, after 1,000 cash and offer creates | 298 ms, so **about 0.3 ms per purchase** inside the server. |
 | P8 | A function that `UPDATE`s a contract directly | Succeeds, owner changed, no node recorded. |
-| P9 | `fn::acs::active` and the ticket query as functions over alt-canton's store shapes (§8) | Both answer as the inline query does. |
+| P9 | `fn::acs::active` and the ticket query as functions over alt-canton's store shapes (section 8), on a few hand-written records | Both answer as expected. The field and edge names match `schema.rs` and the query `demo_tickets.rs` runs; no demo-written store was used. |
 
 P7 against today's path: #283 measured check 3 at about 0.5 ms per view in Wasm. The SurrealQL
 number excludes what a confirmer would add for W1: creating or clearing a scratch database,
-writing the view's inputs into it, a round trip per view and reading the tree back. #283 also
-measured `apply_views` at about 7 ms per node, dominated by the server round trip, so the
-in-server 0.3 ms would not survive that. **No performance case either way.**
+writing the view's inputs into it, a round trip per view and reading the tree back. #283's own
+`seed` column prices the second of those: writing inputs as root creates cost about 5.4 ms per
+input (1,821 ms for 334). The probe's writes are also not representative of the real store: an
+`Accept` there makes about eight small writes in 0.3 ms, while #283 measured `apply` at about
+7 ms per node, spent inside the server, most likely on the real schema's unique edge indexes,
+projection and party upserts. **No performance case either way.**
 
 ## 6. Each requirement, judged
 
 | | SurrealQL functions | Surrealism extension | Rust + Wasm today |
 |---|---|---|---|
-| W1 inputs, before writing | Needs a scratch database per view (or per request), seeded with the view's inputs, run in an RPC transaction, read, then cancelled. Its schema and every package's functions must be installed there first. | Same, since an extension runs in the calling query's transaction. | Pure interpreter over `inputs_deep`. |
-| W2 determinism | Server-wide `--deny-funcs` for `rand`, `time`, `http`, `sleep`, `session` and more, plus a static check that every `CREATE` names an id and every `SELECT` that feeds a result has `ORDER BY` (the order without it is undefined). Floats remain available. | WASI P2 imports are not documented; we could not check whether clocks and randomness reach a guest. | Admission refuses at load. |
+| W1 inputs, before writing | Needs a scratch database per view (or per request), seeded with the view's inputs, run in an RPC transaction, read, then cancelled. Its schema and every package's functions must be installed there first. Seeding the participant's own database instead fails twice: it may already hold a record under an input's id (a contract it saw archived later, say), and nothing stops a function from reading records that are not inputs (P8). | Same, since an extension runs in the calling query's transaction. | Pure interpreter over `inputs_deep`. |
+| W2 determinism | Server-wide `--deny-funcs` for `rand`, `time`, `http`, `sleep`, `session::*` and more, though `$session` is a parameter that no capability closes (P6), plus a static check that every `CREATE` names an id and every `SELECT` that feeds a result has `ORDER BY` (the order without it is undefined). Floats remain available. | WASI P2 imports are not documented; we could not check whether clocks and randomness reach a guest. | Admission refuses at load. |
 | W3 host-built tree | By convention only, unless a static checker restricts bodies to `fn::ledger::*` (P8). | The extension calls the store itself; the same problem. | Structural. |
 | W4 deterministic bounds | `TIMEOUT` and the per-call extension timeout are wall-clock, so two confirmers can disagree on a body near the limit. `SURREAL_MAX_COMPUTATION_DEPTH` (120) is deterministic but bounds depth only. Memory limits are per query, in bytes the engine version decides. **No fuel.** | Wall-clock timeout and memory per call; no fuel documented. | Fuel per transaction; deadline only a backstop. |
 | W5 identity | Hash the normalized definitions from `INFO FOR DB`. The text's form and the functions' meaning both belong to the server version (4.0 alone changed `RETURN` inside transactions and side effects in clauses), so the package id would have to include the SurrealDB version, and every confirmer of a domain would have to run the same release. Canton pins semantics differently: a Daml-LF package records the LF version it targets. | `DIGEST` is a SHA-256 over a manifest; reproducibility of `surreal ext build` is unmeasured. | Byte-identical rebuild from a source bundle (O2), checked in CI. |
@@ -295,7 +303,9 @@ DEFINE FUNCTION fn::ticket::purchases() {
 };
 ```
 
-A real version would be per domain (offsets compare only within one), read at an offset as PQS
+The example ignores reassignment: a contract with an `unassigns` edge and no later `assigns` is not
+active on its domain, and the example still lists it. A real version would be per domain (offsets
+compare only within one), would exclude contracts in transit, would read at an offset as PQS
 does, and run as a read-only database user. That makes it a natural half of #260's read API, and
 SurrealDB Explorer and canton-event-graph-syncer could share it, as long as the shapes stay
 compatible. Package-specific queries such as `fn::ticket::purchases` are examples, not part of a
@@ -303,9 +313,9 @@ package's identity, because nothing is vetted on the read side.
 
 ## 9. The four options
 
-- **Replace the Wasm language.** No. It gives up W1, W3, W4 and W5 as they hold today and buys
+- **Replace the Wasm language.** No. It weakens W1 to W5 as they hold today and buys
   nothing measurable. It would also tie the ledger's meaning to one database release.
-- **Add a second language.** No. Every requirement in §2 would need its own machinery for
+- **Add a second language.** No. Every requirement in section 2 would need its own machinery for
   SurrealQL beside the Wasm host's: the scratch databases, the static checker, the version pin,
   a second vetting path. Canton's own polyglot work keeps one engine and adds Wasm as a target
   under it (`docs/design/2026-07-11-wasm-boundary-vs-polyglot-canton.md`).
@@ -319,8 +329,9 @@ package's identity, because nothing is vetted on the read side.
 - **Q1.** Accept the recommendation: no SurrealDB write-side language, read functions only?
   *Recommended: yes.*
 - **Q2.** If yes, where do the read functions go: into #260 as the store-side half of the read
-  API, or into a new issue of their own? *Recommended: a new issue, blocking #260, because the
-  functions are useful to the explorer before any gRPC read API exists.*
+  API, or into a new issue of their own? *Recommended: a new issue of its own, related to #260
+  but not blocking it, because the functions are useful to the explorer before any gRPC read API
+  exists, and #260 can serve them or build its own reads.*
 - **Q3.** Should Surrealism extensions be revisited once they leave experimental status? *Not
   recommended: they would still run inside a store transaction (W1, W3), so their status is not
   what rules them out.*
