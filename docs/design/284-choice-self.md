@@ -6,11 +6,11 @@
 **Status:** design, 2026-12-06, awaiting György. No code starts until he merges this document.
 
 **Sources.** The repository was read at `3c1f196` (main). The Daml model the ticket example ports
-is canton-event-graph-demo's `daml/daml/Main.daml` at `44f5bd1`. The Daml documentation hosts
-(docs.digitalasset.com, docs.daml.com) were not reachable from this session, and the Daml-LF
-specification lives in a repository outside this project's scope, so §2's statements about Daml
-are from the language as we know it, **not from a reading made today**. §8 Q5 asks whether a
-reading must come first.
+is canton-event-graph-demo's `daml/daml/Main.daml` at `44f5bd1`. Daml is read from the Daml
+Language Reference at docs.canton.network (`appdev/reference/daml-language-reference`, sections
+"`this` and `self`" and "Contract Consumption"), read 2026-12-06. Its Daml-LF Reference covers
+encodings and packages, not the choice rules, so the one statement in §2 the documentation does
+not settle is marked as such.
 
 ---
 
@@ -29,16 +29,27 @@ nonconsuming choice that archives only on some branch.
 
 ## 2. What Daml does
 
-- **Every choice body has `self : ContractId T`**, the id of the contract the choice is exercised
-  on, beside `this : T`, the contract's argument, and the choice's own argument. A Daml-LF choice
-  carries a binder for `self`, and the engine binds it to the exercised id when it starts the body.
-- **`self` is in scope in the body only.** The controller and choice-observer expressions see
-  `this` and the choice argument, not `self`, and the template-level clauses (signatory, observer,
-  ensure, agreement) cannot see it at all: no id exists when they run at creation.
-- **A consuming choice is pre-consuming.** The engine marks the contract archived before the body
-  runs, so a consuming body that fetches or exercises `self` fails as using an inactive contract.
-  Daml's surface `postconsuming` is not a protocol feature: it compiles to a nonconsuming choice
-  whose body ends in `archive self`. That is exactly the shape `Cash.Transfer` writes by hand:
+- **Every choice has `self : ContractId T`.** The reference: "Within choices, you can additionally
+  use the binding `self` to refer to the contract ID of the current contract (the one on which the
+  choice is being executed). For a contract of template `T`, the `self` binding is of type
+  `ContractId T`." `this : T`, the contract's argument, is in scope in the whole template.
+- **`self` is not in scope at the template level.** For template-local definitions the reference
+  says "Template parameters as well as `this` are in scope, but `self` is not", and no id exists
+  when signatory, observer and ensure are evaluated at creation. **Not settled by the
+  documentation:** whether a choice's `controller` and `observer` expressions see `self`. We
+  believe they do not (Daml-LF types them over `this` and the choice argument), and S4 keeps them
+  without it either way: adding `self` there later is possible, while taking it away is not.
+- **The default is pre-consuming.** "If no qualifier is present, choices are *consuming*: the
+  contract is archived before the evaluation of the choice body", and a `preconsuming` choice's
+  contract "cannot be fetched by its contract id" in the body. So a consuming body that fetches or
+  exercises `self` fails.
+- **`postconsuming` is a nonconsuming choice that archives `self` last.** The reference: "Can be
+  thought as a non-consuming choice that implicitly archives the contract after the choice has been
+  exercised", and for both `preconsuming` and `postconsuming`, "Only the controllers and
+  signatories of the contract see all consequences of the action. Other stakeholders merely see an
+  archive action", which is exactly the privacy of a nonconsuming exercise with a nested `Archive`.
+  The default `consuming` differs there: all stakeholders see all consequences.
+  `Cash.Transfer` writes the post-consuming shape by hand:
 
   ```daml
   nonconsuming choice Transfer : ()
@@ -228,14 +239,15 @@ comment keeps.
   already holds it. **Recommend `self_id`**; authors may name it anything.
 - **Q3. WIT version.** Keep `@0.1.0`, as the `agreement` export did (S8). **Recommend keep.**
 - **Q4. Daml's `postconsuming`.** With `self` it becomes expressible: a nonconsuming choice ending
-  in `l.archive(&self_id)`, which is what Daml compiles it to. A `#[choice(postconsuming)]` flag
+  in `l.archive(&self_id)`, which the reference describes it as (§2). A `#[choice(postconsuming)]` flag
   would write that line for the author. **Recommend not now**: file it as a backlog issue if you
   want it, since no example needs it.
-- **Q5. A Daml reading before building.** §2 could not be checked against the Daml-LF
-  specification or the Daml documentation this session. **Recommend** the implementation PR read
-  the Daml-LF spec's choice rules and Speedy's exercise start, and cite file, symbol and date per
-  the repository's rule, before it changes code. That needs `github.com/digital-asset/daml` or the
-  documentation hosts allowed for that shift.
+- **Q5. Daml's `preconsuming` keyword, and its privacy.** The reference (§2) separates the default
+  `consuming`, whose consequences every stakeholder sees, from `preconsuming`, whose consequences
+  only the signatories and controllers see, and other stakeholders an archive. alt-canton's
+  `consuming` is the default. `self` does not depend on this, so **recommend** leaving it out of
+  #284 and filing a backlog issue to compare alt-canton's consuming-exercise informees with the
+  reference's rule, together with Q4 if you want `postconsuming`.
 
 ## 9. Acceptance criteria
 
