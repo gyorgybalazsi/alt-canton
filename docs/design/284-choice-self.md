@@ -1,4 +1,4 @@
-# #284 — Let a choice body name its own contract
+# #284 — Give a choice body the id of the contract it is exercised on
 
 **Issue:** [#284](https://github.com/gyorgybalazsi/alt-canton/issues/284), a choice body has no
 `self` contract id.
