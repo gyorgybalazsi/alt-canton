@@ -1829,16 +1829,22 @@ against the submitters at every root view's confirmers.
 
 **Check 5 is the base case only for an honest submitter** (issue #92, settled 2026-12-06). A
 recipient takes a top to be a root when its spine is empty, and the spine is the submitter's.
-A submitter can invent an ancestor step above a real root view: the step's field hashes are
-free bytes, its subview hashes name the real view, and the root view hashes and the root hash
-are recomputed from it. Check 1 then passes, because every value it compares is the
+A submitter can invent an ancestor step above a real root view: it chooses the step's field
+hashes (the informees hash must recompute, at the mediator, from a list the mediator accepts,
+such as the submitter's own party; the other three are free), its subview hashes name the real
+view, and the root view hashes and the root hash are recomputed from it. Check 1 then passes, because every value it compares is the
 submitter's, and no recipient runs check 5 on the real view. **No hash closes this.** A flag
 in the view hash marking it a root would be the submitter's too, and it would mark the view
 "not a root". Every recipient and the mediator see one consistent tree, and the lie concerns
 a part no honest participant holds. **The gap rule carries the induction instead.** A party
 `q` the real root's action needs is not a submitter, or check 5 would not matter. `q`'s
 participant receives the view as a top below the root and rejects it under the gap rule, and
-`q` confirms the view, so the rejection is fatal. **The fabrication gains the submitter
+`q` confirms the view, so every honest confirming host of `q` rejects, and `q` settles as
+rejecting unless `t` of its hosts approve, which is the trust `q` already places in its hosts
+(piece 6: checks 5 and 6 are overrulable by an approving verdict). **One defence is lost, and
+a real parent loses it too.** At an honest root, check 5 also fires at a co-confirmer that is
+not a required authorizer, so that co-confirmer could block even when every host of `q` is
+compromised. Below a parent, fabricated or real, it does not. **The fabrication gains the submitter
 nothing a real parent would not.** A contract of its own whose choice performs the same action
 yields the same tree, with the action's authority drawn from the submitter's own parties. Canton stands
 in the same place: `TransactionViewTree.isTopLevel` reads the view's position from the tree

@@ -518,7 +518,9 @@ async fn a_non_root_top_view_skips_check_five() {
 /// required to authorize the exercise.
 ///
 /// mallory then wraps the root view in one invented ancestor step. The step's four field
-/// hashes are free bytes, and its one subview hash is the real view's. The root view
+/// hashes are mallory's choice, and its one subview hash is the real view's. (End to end,
+/// the mediator recomputes the step's informees hash, so mallory would make it a real one
+/// over her own party. No recipient can tell, which is why the test leaves it arbitrary.) The root view
 /// hashes and the root hash are recomputed from it, so check 1 passes: every value it
 /// compares is mallory's. The real view now arrives with a non-empty spine, which tells
 /// every recipient that it is not a root, and check 5 does not run on it anywhere.
@@ -528,8 +530,9 @@ async fn a_non_root_top_view_skips_check_five() {
 /// - **alice's host rejects with `Grounding`.** It hosts alice, whom the action needs,
 ///   and was not sent the parent that would authorize her.
 ///
-/// alice is a confirming party of the view, so her host's rejection decides the
-/// transaction. This is Canton's position: `TransactionViewTree.isTopLevel` reads the
+/// alice is a confirming party of the view, which the test asserts, so her host's
+/// rejection fails the transaction unless enough of her hosts approve (piece 6's
+/// threshold, under which check 6 is overrulable). This is Canton's position: `TransactionViewTree.isTopLevel` reads the
 /// view's position in the tree the submitter built, and `AuthorizationValidator` covers
 /// a view that is not top-level with `checkAuthorizersAreNotHosted` alone. §18.3 records
 /// it, and §19's point 21 records the choice.
@@ -538,6 +541,10 @@ async fn a_fabricated_parent_switches_check_five_off_and_check_six_rejects_at_th
     let views = two_views().await;
     let real_root = views[0].clone();
     let mallory = [p("mallory")];
+    assert!(real_root.informees.iter().any(|i| i.party == p("alice") && i.role == Role::Confirming),
+        "alice confirms the root view, so her host's answer counts");
+    assert!(real_root.informees.iter().any(|i| i.party == p("bob")),
+        "bob is an informee of the root view, so his host is sent it");
 
     // The control: the same view sent honestly as a root, which check 5 rejects at
     // both hosts. Without it the assertions below could pass for another reason.

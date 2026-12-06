@@ -180,11 +180,13 @@ hosted elsewhere, where its own participant judges it. That is Canton's
 `checkAuthorizersAreNotHosted` rule, and since 2026-12-04 it is all check 6 holds, as it is all
 Canton's `AuthorizationValidator` holds. Check 6 runs last, and only for a top that passed every
 other check.
+
 **Check 5 trusts the spine to say which view is a root, and the submitter builds the spine.** A
 submitter can invent a parent above a real root view, and every recipient then skips check 5 on
 it. The same rule still catches it: a party the action needs is not a submitter, its participant
-receives the view without a parent, and check 6 rejects there. Canton reads a view's position from
-the submitter's tree in the same way ([3d §18.3][3d], issue #92).
+receives the view without a parent, and check 6 rejects there if that participant is honest. Canton
+reads a view's position from the submitter's tree in the same way ([3d §18.3][3d], issue #92).
+
 Check 4 is decisive only at a contract's signatories, who both confirm and hold it (§18.1).
 
 **A store failure is not a rejection.** If the participant's own database fails during validation,
