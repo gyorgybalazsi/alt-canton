@@ -1213,7 +1213,10 @@ fn verdict_bytes(cfg: &MediatorConfig, signer: &SigningKey, verdict: &Verdict) -
 /// A remembered outcome's envelopes, each verdict and notice signed again with `signer`
 /// (#306, A4a). A replayed root is a new request at a new sequence, and its recipients check
 /// the outcome against the topology key in force there, which a rotation since the first
-/// copy may have changed. Same fields, same recipients; only the signature moves.
+/// copy may have changed. Same fields, same recipients; only the signature moves. A replay
+/// that arrives while the first verdict is still ordering is re-signed too; a participant
+/// still holding the first request then refuses that copy with a WARN, and the first verdict
+/// settles it.
 fn resign(envelopes: &[Envelope], cfg: &MediatorConfig, signer: &SigningKey) -> Vec<Envelope> {
     envelopes.iter().map(|e| {
         let payload = if let Ok(mut n) = decode_settlement_notice_bytes(&e.payload) {
@@ -1232,10 +1235,10 @@ fn resign(envelopes: &[Envelope], cfg: &MediatorConfig, signer: &SigningKey) -> 
 /// The topology key that signs the verdict and the notice for a request ordered at
 /// `seq`: the one in force there (#306, A4a), which is what a participant checks them
 /// against. A rotation ordered after the request leaves its verdict the old key's, so no
-/// verdict races a rotation. **Never missing in practice**: the admin call refuses a
-/// rotation to a key this process lacks. A restart without that key's file reaches it,
-/// and the verdict then goes out under the genesis key, which every participant refuses,
-/// so the request times out on their side; the ERROR says why.
+/// verdict races a rotation. **Not reached today**: the admin call refuses a rotation to
+/// a key this process lacks, and a restarted gRPC synchronizer starts from genesis, so it
+/// forgets the rotation along with the key. Should it be reached, the verdict goes out
+/// under the genesis key, which every participant refuses, and the ERROR says why.
 fn signer_for(cfg: &MediatorConfig, seq: u64) -> SigningKey {
     match cfg.signers.at(&cfg.parties.read().topology, seq) {
         Ok(k) => k.clone(),

@@ -325,8 +325,10 @@ pub enum TopologyRejection {
     /// A `DomainKey` removal (A4a). Removing the rotated key would put the genesis key
     /// back in force, and a domain rotates away from a key it no longer trusts.
     DomainKeyRemoved,
-    /// A `DomainKey` that names a key an active member holds (A4a). The topology key
-    /// signs what no member may, so no member's key may double as it.
+    /// A `DomainKey` that names a key an active member holds (A4a), so a rotation cannot
+    /// hand the topology key to a participant. The separate signing domains already keep the
+    /// two kinds of signature apart, and a chain domain's genesis makes its mediator a member
+    /// under the topology key, so the rule runs in this direction only.
     DomainKeyHeldByMember { member: String },
 }
 

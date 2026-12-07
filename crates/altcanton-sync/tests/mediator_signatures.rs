@@ -235,6 +235,37 @@ async fn a_verdict_is_signed_by_the_topology_key_in_force_at_its_request() {
     assert!(verify(&rotated, &notice_hash(&dom(), &n), &n.signature));
 }
 
+/// A4a, the aggregation path: a tree ordered at 0, before the rotation takes effect at 1,
+/// is answered at 1 and settled after it, and its approve and notice are still the genesis
+/// key's, because the mediator signs at the request's sequence, not the verdict's.
+#[tokio::test]
+async fn an_aggregation_that_spans_a_rotation_is_settled_under_the_old_key() {
+    let next = member_key("topology-2");
+    let mut topology = topo();
+    topology.fold(0, TopologyTransaction { op: Op::Replace, serial: 1,
+        mapping: Mapping::DomainKey { key: altcanton_validation::signature::public_key(&next) } }).unwrap();
+    let handle = SequencerHandle::spawn(1024);
+    let mut p1 = handle.subscribe("p1".into()).await;
+    let cfg = MediatorConfig { parties: topology.into(),
+        signers: altcanton_sync::TopologySigners::new(topology_key(), [next.clone()]), ..config() };
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+    let genesis = altcanton_validation::signature::public_key(&topology_key());
+
+    let t = tree();
+    send_tree(&handle, &signed_tree(t.clone(), "p1", &dom())).await;
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+        altcanton_proto::confirmation::encode_confirmation_response_bytes(
+            &signed_response(answer(&t), &dom())))]).await.unwrap();
+    let msg = next_from_mediator(&mut p1).await;
+    assert!(msg.sequence >= 1, "the verdict is ordered after the rotation took effect");
+    let v = msg.envelopes.iter().find_map(|e| decode_verdict_bytes(&e.payload).ok()).unwrap();
+    assert!(v.approve);
+    assert!(verify(&genesis, &verdict_hash(&dom(), &v), &v.signature), "the request at 0 is the genesis key's");
+    let n = msg.envelopes.iter().find_map(|e| decode_settlement_notice_bytes(&e.payload).ok()).unwrap();
+    assert!(verify(&genesis, &notice_hash(&dom(), &n), &n.signature));
+}
+
 /// A ledger time for a request built by hand (the ledger time design, L2). The mediator
 /// checks no time, and a test that runs the recipient tolerance check says so.
 const LT: i64 = 1_764_000_000_000_000;

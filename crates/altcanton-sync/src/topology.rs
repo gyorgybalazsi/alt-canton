@@ -243,6 +243,10 @@ where
         self.state.read().topology.last_serial(&mapping.key()).map_or(1, |s| s + 1)
     }
 
+    /// Two calls at once each sign with the key in force when they start, so a call ordered
+    /// just after a rotation it raced is refused by the fold as `BadSignature` and burns a
+    /// sequence; the caller orders it again.
+    ///
     /// Check the serial, refuse what the state would refuse, order, and wait
     /// for the mediator to read the sequence back. `serial` 0 fills it in,
     /// which serves only a transaction that needs no consent.
