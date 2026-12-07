@@ -31,7 +31,9 @@
 //! new build sorts into them by version with every adjacent pair an upgrade of the one below
 //! (`altcanton_model::schema::check_lineage`). A participant with no build of the module needs no
 //! directory. The bypass form loads nothing and checks nothing; the participant's own check at
-//! load still applies, as Canton's participant has the final say.
+//! load still applies, as Canton's participant has the final say. The lineage is read by one call
+//! and the vetting ordered by another, so a vetting of the module ordered in between is not
+//! checked here; the participant's check at load still catches it.
 //!
 //! `just topology` runs it with the same arguments. The synchronizer fills the serial and
 //! signs with the domain's topology key, so this client holds no topology key of its own.
@@ -226,8 +228,8 @@ async fn resolve(url: &str, op: Op, target: Target) -> Result<Mapping, BoxError>
         .map_err(|e| format!("vet: {e:#}")))?;
     if let (Op::Replace, Some(schema), Mapping::VettedPackage { participant, module, package, .. }) = (op, schema, &mapping) {
         let vetted = altcanton_sync::topology::lineage_remote(url, participant, module).await?;
-        check_lineage(module, *package, &schema, &vetted, lineage.as_deref(), load)?;
-        eprintln!("{participant}'s lineage of {module}, {} build(s), takes it as an upgrade", vetted.len());
+        let n = check_lineage(module, *package, &schema, &vetted, lineage.as_deref(), load)?;
+        eprintln!("{participant}'s lineage of {module}, {n} other build(s), takes it as an upgrade");
     }
     Ok(mapping)
 }
@@ -246,14 +248,14 @@ fn load(path: &std::path::Path, module: &str) -> Result<(PackageId, Schema), Str
 /// U3: the new build, `package` with `schema`, must sort into the participant's `vetted` builds
 /// of `module` as a lineage. Each vetted build is loaded from a `.wasm` file in `dir` whose hash
 /// is its package, and must report the version its vetting names. The new package itself, if
-/// already vetted, is not loaded twice.
+/// already vetted, is not loaded twice. Answers how many other builds it was checked against.
 fn check_lineage(module: &str, package: PackageId, schema: &Schema, vetted: &[(PackageId, Version)],
     dir: Option<&std::path::Path>, load: impl Fn(&std::path::Path, &str) -> Result<(PackageId, Schema), String>)
-    -> Result<(), String>
+    -> Result<usize, String>
 {
     let vetted: Vec<&(PackageId, Version)> = vetted.iter().filter(|(p, _)| *p != package).collect();
     if vetted.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     let Some(dir) = dir else {
         return Err(format!("vet: the participant vets {} build(s) of {module} already, so the new build is \
@@ -268,7 +270,7 @@ fn check_lineage(module: &str, package: PackageId, schema: &Schema, vetted: &[(P
         }
     }
     let mut schemas = vec![schema.clone()];
-    for (p, version) in vetted {
+    for (p, version) in &vetted {
         let path = files.get(p).ok_or_else(|| format!(
             "vet: --lineage {} holds no component of package {} ({module} {version}), which the participant vets",
             dir.display(), p.to_hex()))?;
@@ -278,7 +280,8 @@ fn check_lineage(module: &str, package: PackageId, schema: &Schema, vetted: &[(P
         }
         schemas.push(s);
     }
-    altcanton_model::schema::check_lineage(&schemas).map_err(|e| format!("vet: {e}"))
+    altcanton_model::schema::check_lineage(&schemas).map_err(|e| format!("vet: {e}"))?;
+    Ok(vetted.len())
 }
 
 /// `resolve`, with the rebuild passed in, so a test reaches the expected-package check without
@@ -373,8 +376,11 @@ mod tests {
     /// its vetting, is refused too; and a participant with no build needs no directory.
     #[test]
     fn a_new_build_is_checked_against_the_participants_lineage() {
+        struct Removed(PathBuf);
+        impl Drop for Removed { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
         let dir = std::env::temp_dir().join(format!("altcanton-vet-lineage-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let _removed = Removed(dir.clone());
         std::fs::copy(COUNTER, dir.join("counter.wasm")).unwrap();
         let (counter, base) = load(&dir.join("counter.wasm"), "counter").unwrap();
         let v = |s| Version::parse(s).unwrap();
@@ -385,19 +391,18 @@ mod tests {
         let (ok, ok_schema) = load(&patched(&scratch, &[version]), "counter").unwrap();
         let (bad, bad_schema) = load(&patched(&scratch, &[version, (b"ownercount", b"ownercoint")]), "counter").unwrap();
 
-        check_lineage("counter", ok, &ok_schema, &vetted, Some(&dir), load).unwrap();
+        assert_eq!(check_lineage("counter", ok, &ok_schema, &vetted, Some(&dir), load), Ok(1));
         let err = check_lineage("counter", bad, &bad_schema, &vetted, Some(&dir), load).unwrap_err();
         assert!(err.contains("RecordFieldsMissing"), "{err}");
         // Nothing vetted, or only the new build itself: no lineage to check, and no directory.
         check_lineage("counter", bad, &bad_schema, &[], None, load).unwrap();
-        check_lineage("counter", counter, &base, &vetted, None, load).unwrap();
+        assert_eq!(check_lineage("counter", counter, &base, &vetted, None, load), Ok(0));
         let err = check_lineage("counter", ok, &ok_schema, &vetted, None, load).unwrap_err();
         assert!(err.contains("--lineage"), "{err}");
         let err = check_lineage("counter", ok, &ok_schema, &vetted, Some(&scratch), load).unwrap_err();
         assert!(err.contains("holds no component") && err.contains(&counter.to_hex()), "{err}");
         let err = check_lineage("counter", ok, &ok_schema, &[(counter, v("0.9.0"))], Some(&dir), load).unwrap_err();
         assert!(err.contains("reports version 1.0.0"), "{err}");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

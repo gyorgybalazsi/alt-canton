@@ -245,3 +245,57 @@ fn a_recursive_type_is_compared_once() {
     tree(&mut a);
     check_upgrade(&a, &later(tree)).unwrap();
 }
+
+#[test]
+fn a_version_below_the_earlier_is_refused() {
+    let mut s = later(|_| {});
+    s.version = v("0.9.0");
+    s.types.values_mut().filter(|t| t.module == "m").for_each(|t| t.version = v("0.9.0"));
+    assert_eq!(rule(&s), UpgradeRule::UpgradeVersion);
+}
+
+/// A new field anywhere but the end moves the fields after it.
+#[test]
+fn a_new_field_in_the_middle_is_refused() {
+    let s = later(|s| record(s, "m:T").insert(1, ("note".into(), opt(Ty::Text))));
+    assert_eq!(rule(&s), UpgradeRule::RecordFieldsOrderChanged);
+}
+
+/// A dependency's type is compared by its definition, not only by its version.
+#[test]
+fn a_dependency_type_that_changed_at_a_higher_version_is_refused() {
+    let s = later(|s| {
+        s.types.get_mut("lib:Coin").unwrap().version = v("2.1.0");
+        record(s, "lib:Coin").clear();
+    });
+    assert_eq!(rule(&s), UpgradeRule::RecordFieldsMissing);
+}
+
+/// A type a schema names and does not define, which only a hand-built schema can hold.
+#[test]
+fn a_type_the_later_schema_does_not_define_is_refused() {
+    assert_eq!(rule(&later(|s| { s.types.remove("lib:Coin"); })), UpgradeRule::MissingDataCon);
+}
+
+#[test]
+fn a_lineage_of_two_modules_is_refused() {
+    let other = later(|s| s.module = "n".into());
+    assert_eq!(check_lineage([&base(), &other]).unwrap_err().rule, UpgradeRule::ModuleChanged);
+}
+
+/// A chain of 10,000 types, each holding the next, is compared without running out of stack.
+#[test]
+fn a_long_chain_of_types_is_compared_without_recursion() {
+    let chain = |s: &mut Schema| {
+        for i in 0..10_000 {
+            let next = if i + 1 < 10_000 { named(&format!("m:C{}", i + 1)) } else { Ty::Unit };
+            s.types.insert(format!("m:C{i}"), NamedType { module: "m".into(), version: s.version.clone(),
+                def: TyDef::Record(fields(&[("next", next)])) });
+        }
+        record(s, "m:Go").push(("chain".into(), named("m:C0")));
+    };
+    let mut a = base();
+    chain(&mut a);
+    let b = later(chain);
+    std::thread::Builder::new().stack_size(256 * 1024).spawn(move || check_upgrade(&a, &b)).unwrap().join().unwrap().unwrap();
+}

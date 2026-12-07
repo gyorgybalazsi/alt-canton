@@ -397,8 +397,9 @@ pub enum UpgradeRule {
     /// Not Canton's: the two builds serve different modules. Canton's lineage groups packages by
     /// name, so it never compares two names.
     ModuleChanged,
-    /// The later build's version is not above the earlier's, or two builds of one version
-    /// describe different types (`UpgradeVersion`).
+    /// The later build's version is not above the earlier's (`UpgradeVersion`), or two builds of
+    /// one version describe different types. Canton refuses two packages of one name at one
+    /// version outright; here two builds with equal schemas pass, which [`check_lineage`] says why.
     UpgradeVersion,
     MissingTemplate,
     MissingChoice,
@@ -464,7 +465,7 @@ pub fn check_upgrade(earlier: &Schema, later: &Schema) -> Result<(), UpgradeErro
     if later.version <= earlier.version {
         return Err(fail(UpgradeRule::UpgradeVersion, format!("version {}", later.version)));
     }
-    let mut cmp = Compare { earlier, later, done: BTreeSet::new() };
+    let mut cmp = Compare { earlier, later, done: BTreeSet::new(), pending: Vec::new() };
     for (name, arg) in &earlier.templates {
         let Some(new) = later.templates.get(name) else {
             return Err(fail(UpgradeRule::MissingTemplate, format!("template {name}")));
@@ -484,6 +485,11 @@ pub fn check_upgrade(earlier: &Schema, later: &Schema) -> Result<(), UpgradeErro
         cmp.ty(&sig.result, &new.result, UpgradeRule::ChoiceChangedReturnType, &format!("{at}'s result"))
             .map_err(|(r, at)| fail(r, at))?;
     }
+    // Named types are compared from a worklist, not by recursion, so a chain of thousands of
+    // types, each holding the next, cannot overflow the stack, as the decoder's own check avoids.
+    while let Some(key) = cmp.pending.pop() {
+        cmp.def(&key).map_err(|(r, at)| fail(r, at))?;
+    }
     Ok(())
 }
 
@@ -500,7 +506,7 @@ pub fn check_lineage<'a>(builds: impl IntoIterator<Item = &'a Schema>) -> Result
             if a != b {
                 return Err(UpgradeError { rule: UpgradeRule::UpgradeVersion, module: a.module.clone(),
                     earlier: a.version.clone(), later: b.version.clone(),
-                    at: format!("two builds of version {} with different schemas", a.version) });
+                    at: "a second build of the same version, whose schema differs".into() });
             }
             continue;
         }
@@ -510,11 +516,13 @@ pub fn check_lineage<'a>(builds: impl IntoIterator<Item = &'a Schema>) -> Result
 }
 
 /// One comparison of two schemas' types. A named type is compared once: `done` holds the keys
-/// already compared, or being compared, which also ends a recursive type's descent.
+/// already queued, which also ends a recursive type's descent, and `pending` those not yet
+/// compared.
 struct Compare<'a> {
     earlier: &'a Schema,
     later: &'a Schema,
     done: BTreeSet<String>,
+    pending: Vec<String>,
 }
 
 impl Compare<'_> {
@@ -534,16 +542,19 @@ impl Compare<'_> {
                 }
                 a.iter().zip(b).try_for_each(|((_, x), (_, y))| self.ty(x, y, rule, at))
             }
-            (Ty::Named(a), Ty::Named(b)) if a == b => self.named(a),
+            (Ty::Named(a), Ty::Named(b)) if a == b => {
+                if self.done.insert(a.clone()) {
+                    self.pending.push(a.clone());
+                }
+                Ok(())
+            }
             (a, b) if a == b && !matches!(a, Ty::Named(_)) => Ok(()),
             _ => Err((rule, at.to_string())),
         }
     }
 
-    fn named(&mut self, key: &str) -> Result<(), (UpgradeRule, String)> {
-        if !self.done.insert(key.to_string()) {
-            return Ok(());
-        }
+    /// A named type's two definitions, which `ty` queued.
+    fn def(&mut self, key: &str) -> Result<(), (UpgradeRule, String)> {
         // Both schemas decoded, so each defines every key it names.
         let (Some(e), Some(l)) = (self.earlier.types.get(key), self.later.types.get(key)) else {
             return Err((UpgradeRule::MissingDataCon, format!("type {key}")));

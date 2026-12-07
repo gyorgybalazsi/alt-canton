@@ -439,16 +439,17 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `--component module=path`. A new create runs the build its submitting participant vetted most
   recently for the module, and a recipient resolves the same way through the **sender's**
   vettings at the request's sequence (`Interpreter::with_vetted`, which also refuses a build whose
-  own `version()` is not its vetting's; `with_packages` checks no version). The builds a
-  registry loads for one module must form a lineage (#332 U3, `schema::check_lineage`): each an
-  upgrade of the one below it, and two at one version only with equal schemas, as `counter` and
-  `counter_unchecked` are. A test that needs another build of a module patches `counter.wasm`'s
-  data at equal length (`package_id.rs`'s `patched`) rather than adding a guest. Without vettings the registry
+  own `version()` is not its vetting's; `with_packages` checks no version). Without vettings the registry
   creates under a module's one configured build and refuses a module with several. Every view
   must run only packages each informee's host vetted, or it is rejected as `unvetted_package`,
   and the submitter checks the same before ordering. A test that submits through a participant
   starts from `altcanton_execution::testing::vet_fixtures(topology)`, which vets every fixture for
   every member; `just topology <url> add vet <participant> <module> <bundle-dir>` orders one.
+  The builds a registry loads for one module must form a lineage (#332 U3,
+  `schema::check_lineage`): each an upgrade of the one below it, and two at one version only
+  with equal schemas, as `counter` and `counter_unchecked` are. A test that needs another build
+  of a module patches `counter.wasm`'s data at equal length (`package_id.rs`'s `patched`) rather
+  than adding a guest.
 - **A vetting names the source bundle its package was rebuilt from** (the overflow guarantee
   design, O2). `VettedPackage` carries `source`, a `SourceId`, which the topology key and the
   participant sign, the wire requires at 32 bytes, and the store keeps. The fold refuses an
