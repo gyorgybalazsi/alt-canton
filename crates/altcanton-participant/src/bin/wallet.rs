@@ -4,13 +4,16 @@
 //! altcanton-wallet keygen <keypair-file>
 //! altcanton-wallet pubkey <keypair-file>
 //! altcanton-wallet id <name> <keypair-file>
-//! altcanton-wallet submit <participant-url> <keypair-file> <name> --create <module>:<template> [field[:kind]=value]...
-//! altcanton-wallet submit <participant-url> <keypair-file> <name> --exercise <contract-id> <choice> [field[:kind]=value]...
-//! altcanton-wallet reassign <participant-url> <keypair-file> <name> <contract-id> <target-domain>
+//! altcanton-wallet submit <participant-url> <keypair-file>[,<keypair-file>]... <name> --create <module>:<template> [field[:kind]=value]...
+//! altcanton-wallet submit <participant-url> <keypair-file>[,<keypair-file>]... <name> --exercise <contract-id> <choice> [field[:kind]=value]...
+//! altcanton-wallet reassign <participant-url> <keypair-file>[,<keypair-file>]... <name> <contract-id> <target-domain>
 //! ```
 //!
 //! `just party` runs it, and adds `register`. A keypair file is a Solana CLI keypair file.
 //! `<name>` is the party's plain name, completed to `name::fingerprint` with the file's key (K12).
+//! A party with a key set (#306 A4b) lists a file per key, comma-separated, and the wallet signs
+//! with each: the first names the party, as `altcanton-topology`'s `party-key` does. List only
+//! keys of a scheme the domain still accepts; a signature by a retired one is refused.
 //! A field is `name=value` or `name:kind=value`. Without a kind, a value that parses as an
 //! integer is an `int64`, `true` and `false` are a `bool`, and anything else is `text`. A kind
 //! says what the value is: `int64`, `bool`, `text`, `party`, `cid`, `timestamp` (microseconds
@@ -35,12 +38,20 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 const USAGE: &str = "usage: altcanton-wallet keygen <keypair-file>\n       \
     altcanton-wallet pubkey <keypair-file>\n       \
     altcanton-wallet id <name> <keypair-file>\n       \
-    altcanton-wallet submit <participant-url> <keypair-file> <name> --create <module>:<template> [field[:kind]=value]...\n       \
-    altcanton-wallet submit <participant-url> <keypair-file> <name> --exercise <contract-id> <choice> [field[:kind]=value]...\n       \
-    altcanton-wallet reassign <participant-url> <keypair-file> <name> <contract-id> <target-domain>";
+    altcanton-wallet submit <participant-url> <keypair-file>[,<keypair-file>]... <name> --create <module>:<template> [field[:kind]=value]...\n       \
+    altcanton-wallet submit <participant-url> <keypair-file>[,<keypair-file>]... <name> --exercise <contract-id> <choice> [field[:kind]=value]...\n       \
+    altcanton-wallet reassign <participant-url> <keypair-file>[,<keypair-file>]... <name> <contract-id> <target-domain>";
 
 fn read(path: &str) -> Result<Keypair, BoxError> {
     solana_keypair::read_keypair_file(path).map_err(|e| format!("{path}: {e}").into())
+}
+
+/// Every key of a comma-separated list of keypair files, in order (A4b), and the party the
+/// first one names.
+fn keys_of(name: &str, paths: &str) -> Result<(PartyId, Vec<SigningKey>), BoxError> {
+    let pairs = paths.split(',').map(read).collect::<Result<Vec<_>, _>>()?;
+    let party = party_of(name, &pairs[0]);
+    Ok((party, pairs.iter().map(|k| SigningKey::from_bytes(k.secret_bytes())).collect()))
 }
 
 fn party_of(name: &str, keypair: &Keypair) -> PartyId {
@@ -121,9 +132,8 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
         [cmd, path] if cmd == "pubkey" => println!("{}", read(path)?.pubkey()),
         [cmd, name, path] if cmd == "id" => println!("{}", party_of(name, &read(path)?).0),
         [cmd, url, path, name, rest @ ..] if cmd == "submit" => {
-            let keypair = read(path)?;
-            let party = party_of(name, &keypair);
-            let key = SigningKey::from_bytes(keypair.secret_bytes());
+            let (party, keys) = keys_of(name, path)?;
+            let keys: Vec<&SigningKey> = keys.iter().collect();
             let request = SubmitCommandsRequest {
                 // A new change on every call: this command is one submission, never a resend.
                 command_id: altcanton_participant::dedup::fresh_command_id(),
@@ -134,7 +144,7 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
                 domain: None,
             };
             let mut client = SubmissionClient::connect(url.clone()).await?;
-            let (reviewed, response) = wallet::submit(&mut client, request, &party, &[&key]).await?;
+            let (reviewed, response) = wallet::submit(&mut client, request, &party, &keys).await?;
             println!("prepared on domain {}, root hash {} (recomputed from {} views), ledger time {} µs",
                 reviewed.domain, reviewed.root_hash, reviewed.views.len(), reviewed.ledger_time);
             for line in wallet::summary(&reviewed) {
@@ -145,13 +155,12 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
                 if response.reason.is_empty() { String::new() } else { format!(": {}", response.reason) });
         }
         [cmd, url, path, name, contract, target] if cmd == "reassign" => {
-            let keypair = read(path)?;
-            let party = party_of(name, &keypair);
-            let key = SigningKey::from_bytes(keypair.secret_bytes());
+            let (party, keys) = keys_of(name, path)?;
+            let keys: Vec<&SigningKey> = keys.iter().collect();
             let request = ReassignRequest { submitter: party.0.clone(), contract_id: contract.clone(),
                 target: target.clone(), seed: Keypair::new().secret_bytes().to_vec() };
             let mut client = SubmissionClient::connect(url.clone()).await?;
-            let (reviewed, response) = wallet::reassign(&mut client, request, &party, &[&key]).await?;
+            let (reviewed, response) = wallet::reassign(&mut client, request, &party, &keys).await?;
             println!("prepared the unassignment of {} from {} to {}, root hash {} (recomputed)",
                 contract, reviewed.domain, target, reviewed.root_hash);
             let half = |h: Option<altcanton_proto::participant::HalfOutcome>| h.map_or("not sent".to_string(),

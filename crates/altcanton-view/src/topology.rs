@@ -197,24 +197,21 @@ pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
                     .map_err(|_| backend("a stored hosting threshold is not a u32"))?;
                 Mapping::Hosting { party: PartyId(r.str("party")?), threshold, hosts }
             }
-            // A record written before #306 A4b holds one key, `party_key`, at threshold 1.
+            // #306 A4b is a clean break: a record written before it holds `party_key`, whose
+            // co-signatures cover the retired 0x03 hash, so a rebuild could not fold it anyway.
             "party_key" => {
-                let keys = match r.opt_bytes("party_keys")? {
-                    None => PartyKeys::single(key_of(&r.bytes("party_key")?, "party key")?),
-                    Some(b) => {
-                        let threshold = u32::try_from(r.i64("party_key_threshold")?)
-                            .map_err(|_| backend("a stored party key threshold is not a u32"))?;
-                        let mut rest = b.as_slice();
-                        let mut keys = std::collections::BTreeSet::new();
-                        while !rest.is_empty() {
-                            let (k, tail) = PublicKey::read(rest)
-                                .map_err(|e| backend(format!("a stored party key does not read back: {e}")))?;
-                            keys.insert(k);
-                            rest = tail;
-                        }
-                        PartyKeys { threshold, keys }
-                    }
-                };
+                let threshold = u32::try_from(r.i64("party_key_threshold")?)
+                    .map_err(|_| backend("a stored party key threshold is not a u32"))?;
+                let b = r.bytes("party_keys")?;
+                let mut rest = b.as_slice();
+                let mut keys = std::collections::BTreeSet::new();
+                while !rest.is_empty() {
+                    let (k, tail) = PublicKey::read(rest)
+                        .map_err(|e| backend(format!("a stored party key does not read back: {e}")))?;
+                    keys.insert(k);
+                    rest = tail;
+                }
+                let keys = PartyKeys { threshold, keys };
                 Mapping::PartyKey { party: PartyId(r.str("party")?), keys }
             }
             "vetted_package" => {

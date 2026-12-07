@@ -17,7 +17,9 @@
 //!
 //! **#306 A4b: `party-key` names an external party's key set**, and `--threshold` how many of
 //! its keys must sign, every one if absent: a set of keys of two schemes at full threshold is a
-//! hybrid. A rotation is signed by every new key and the current set's threshold.
+//! hybrid. A rotation is signed by every new key and the current set's threshold. A `remove`
+//! names the active set exactly, its threshold included, so remove a set below full threshold
+//! with its `--threshold`.
 //!
 //! **Code identity C5: `vet` names the package a participant runs as a module.** The participant's
 //! own key co-signs it.

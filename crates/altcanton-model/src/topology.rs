@@ -462,7 +462,9 @@ pub struct Topology {
     /// The member that created each local party (A4b): the host whose key its
     /// fingerprint named at its first hosting. The owner of a local party is this
     /// member's **current** key, so a host can rotate its key and keep its parties.
-    owners: BTreeMap<PartyId, String>,
+    /// `None` once that member is removed: the party is orphaned for good, so a
+    /// member later admitted under the same id, with another key, never owns it.
+    owners: BTreeMap<PartyId, Option<String>>,
 }
 
 impl Topology {
@@ -550,7 +552,7 @@ impl Topology {
     /// `mapping` as a genesis entry, from sequence 0 at serial 1, replacing any
     /// genesis entry for its key.
     fn insert_genesis(&mut self, mapping: Mapping) {
-        self.record_owner(&TopologyTransaction { op: Op::Replace, serial: 1, mapping: mapping.clone() });
+        self.note_owner(&TopologyTransaction { op: Op::Replace, serial: 1, mapping: mapping.clone() });
         let order = self.next_order();
         self.history.insert(mapping.key(), vec![Entry { from: 0, order,
             tx: TopologyTransaction { op: Op::Replace, serial: 1, mapping } }]);
@@ -573,6 +575,17 @@ impl Topology {
                     *key = Some(key_of(id));
                 }
             }
+        }
+        // A4b: with keys in place, a genesis party's creator is known, so its owner
+        // survives its host's rotation as a folded party's does.
+        let genesis: Vec<(PartyId, BTreeMap<String, Permission>)> = self.history.values()
+            .filter_map(|es| match &es.first()?.tx.mapping {
+                Mapping::Hosting { party, hosts, .. } => Some((party.clone(), hosts.clone())),
+                _ => None,
+            }).collect();
+        for (party, hosts) in genesis {
+            if self.owners.contains_key(&party) { continue; }
+            if let Some(h) = self.creator(&party, &hosts) { self.owners.insert(party, Some(h)); }
         }
         self
     }
@@ -630,9 +643,11 @@ impl Topology {
     }
 
     /// The member recorded as `party`'s creator (A4b), when it is a local party
-    /// created by a fold.
+    /// whose creator is still a member. `None` otherwise: an external party, a party
+    /// whose creator was removed, or one no hosting recorded, whose owner is then
+    /// the active member its fingerprint names.
     pub fn owner_member(&self, party: &PartyId) -> Option<&str> {
-        self.owners.get(party).map(String::as_str)
+        self.owners.get(party)?.as_deref()
     }
 
     /// The topology key in force at `seq` (A4a): the last `DomainKey` that took effect
@@ -844,7 +859,7 @@ impl Topology {
     /// agree for every transaction ordered after the last one folded.
     pub fn fold(&mut self, seq: u64, tx: TopologyTransaction) -> Result<(), TopologyRejection> {
         self.check(seq, &tx)?;
-        self.record_owner(&tx);
+        self.note_owner(&tx);
         self.last = Some(seq);
         let order = self.next_order();
         self.history.entry(tx.mapping.key()).or_default()
@@ -859,25 +874,40 @@ impl Topology {
     /// a hand-made history. Never enabled by a binary.
     #[cfg(feature = "testing")]
     pub fn fold_unchecked(&mut self, seq: u64, tx: TopologyTransaction) {
-        self.record_owner(&tx);
+        self.note_owner(&tx);
         self.last = Some(seq);
         let order = self.next_order();
         self.history.entry(tx.mapping.key()).or_default()
             .push(Entry { from: seq.saturating_add(1), order, tx });
     }
 
-    /// A4b: a local party's first hosting records the host that created it, the one
-    /// whose key its fingerprint names, before `tx` joins the history.
-    fn record_owner(&mut self, tx: &TopologyTransaction) {
-        let TopologyTransaction { op: Op::Replace, mapping: Mapping::Hosting { party, hosts, .. }, .. } = tx
-            else { return };
-        if self.history.contains_key(&MappingKey::Hosting(party.clone())) || self.party_key_latest(party).is_some() {
-            return;
+    /// A4b, before `tx` joins the history: a local party's first hosting records
+    /// the host that created it, and a member's removal orphans every party it
+    /// created, for good.
+    fn note_owner(&mut self, tx: &TopologyTransaction) {
+        match tx {
+            TopologyTransaction { op: Op::Replace, mapping: Mapping::Hosting { party, hosts, .. }, .. } => {
+                if self.history.contains_key(&MappingKey::Hosting(party.clone()))
+                    || self.party_key_latest(party).is_some()
+                {
+                    return;
+                }
+                if let Some(h) = self.creator(party, hosts) { self.owners.insert(party.clone(), Some(h)); }
+            }
+            TopologyTransaction { op: Op::Remove, mapping: Mapping::Member { id, .. }, .. } => {
+                for owner in self.owners.values_mut() {
+                    if owner.as_deref() == Some(id.as_str()) { *owner = None; }
+                }
+            }
+            _ => {}
         }
-        let Some((_, fp)) = party.split() else { return };
-        let creator = hosts.keys().find(|h| matches!(self.member_key_latest(h),
-            Some(Some(ref k)) if crate::fingerprint(k) == fp));
-        if let Some(h) = creator.cloned() { self.owners.insert(party.clone(), h); }
+    }
+
+    /// The host among `hosts` whose current member key `party`'s fingerprint names.
+    fn creator(&self, party: &PartyId, hosts: &BTreeMap<String, Permission>) -> Option<String> {
+        let (_, fp) = party.split()?;
+        hosts.keys().find(|h| matches!(self.member_key_latest(h),
+            Some(Some(ref k)) if crate::fingerprint(k) == fp)).cloned()
     }
 
     /// The co-signatures `tx` needs, read off the latest state, as the fold's
@@ -1029,13 +1059,14 @@ impl Topology {
 
     /// The keys that speak for `party` itself (piece 6, H7): its own key set when
     /// it is external, otherwise the **current** key of the member recorded as its
-    /// creator (A4b), so a host's key rotation keeps its parties. A party no fold
-    /// created, a genesis one, falls back to the active member its fingerprint
-    /// names (K12). `None` when neither exists any more.
+    /// creator (A4b), so a host's key rotation keeps its parties, and nobody's once
+    /// that member is removed. A party nothing recorded, one whose genesis hosting
+    /// named no keyed creator, falls back to the active member its fingerprint names
+    /// (K12). `None` when neither exists any more.
     fn owner_latest(&self, party: &PartyId) -> Option<Quorum> {
         if let Some(k) = self.party_key_latest(party) { return Some(k.quorum()); }
-        if let Some(member) = self.owners.get(party) {
-            return match self.member_key_latest(member) {
+        if let Some(recorded) = self.owners.get(party) {
+            return match self.member_key_latest(recorded.as_deref()?) {
                 Some(Some(k)) => Some(Quorum::one(k)),
                 _ => None,
             };
@@ -1772,18 +1803,63 @@ mod tests {
     fn a_local_partys_owner_is_its_creators_current_key() {
         use Permission::{Confirmation as C, Submission as S};
         let mut t = three();
-        t.fold(4, multi(1, "alice", 1, &[("p1", S), ("p2", C)])).unwrap();
-        assert_eq!(t.owner_member(&p("alice")), Some("p1"));
+        // carol's fingerprint names p2, which sorts after p1, so the creator is found by
+        // key, not by place.
+        let carol = PartyId::with_fingerprint("carol", &key_of("p2"));
+        let hosting = |serial, hosts: &[(&str, Permission)]| TopologyTransaction { op: Op::Replace, serial,
+            mapping: Mapping::Hosting { party: carol.clone(), threshold: 1,
+                hosts: hosts.iter().map(|(h, perm)| (h.to_string(), *perm)).collect() } };
+        t.fold(4, hosting(1, &[("p1", C), ("p2", S)])).unwrap();
+        assert_eq!(t.owner_member(&carol), Some("p2"));
         let rotated = PublicKey::ed25519([42; 32]);
-        t.fold(5, member(2, "p1", Some(rotated.clone()))).unwrap();
-        // Upgrading p2 needs the owner, now p1's rotated key, and p2.
-        let upgrade = multi(2, "alice", 1, &[("p1", S), ("p2", S)]);
-        assert_eq!(t.consent(&upgrade), Ok(consent(&[key_of("p2"), rotated], &[])));
+        t.fold(5, member(2, "p2", Some(rotated.clone()))).unwrap();
+        // Upgrading p1 needs the owner, now p2's rotated key, and p1.
+        let upgrade = hosting(2, &[("p1", S), ("p2", S)]);
+        assert_eq!(t.consent(&upgrade), Ok(consent(&[key_of("p1"), rotated.clone()], &[])));
         t.fold(6, upgrade).unwrap();
+        // Unhosted and hosted again on its old hosts, carol keeps her owner.
+        t.fold(7, remove(hosting(2, &[("p1", S), ("p2", S)]), 3)).unwrap();
+        let again = hosting(4, &[("p2", S)]);
+        assert_eq!(t.consent(&again), Ok(consent(&[rotated], &[])));
+        t.fold(8, again).unwrap();
+        assert_eq!(t.owner_member(&carol), Some("p2"));
         // An external party records no owner: its keys speak for it.
-        t.fold(7, party_key(1, "bob", 9)).unwrap();
-        t.fold(8, hosting(1, "bob", "p1")).unwrap();
+        t.fold(9, party_key(1, "bob", 9)).unwrap();
+        t.fold(10, hosting_of("bob", "p1")).unwrap();
         assert_eq!(t.owner_member(&p("bob")), None);
+    }
+
+    fn hosting_of(party: &str, participant: &str) -> TopologyTransaction { hosting(1, party, participant) }
+
+    /// A4b review: a removed creator orphans its parties for good. A member admitted
+    /// later under the same id, with its own key, does not own them, so a leaked
+    /// topology key cannot remove a host and re-admit its id to take its parties.
+    #[test]
+    fn a_removed_creator_leaves_its_parties_orphaned() {
+        let mut t = ledger();
+        t.fold(5, remove(hosting(1, "alice", "p1"), 2)).unwrap();
+        t.fold(6, remove(member(1, "p1", k("p1")), 2)).unwrap();
+        assert_eq!(t.owner_member(&p("alice")), None);
+        let impostor = PublicKey::ed25519([66; 32]);
+        t.fold(7, member(3, "p1", Some(impostor))).unwrap();
+        assert_eq!(t.consent(&hosting(3, "alice", "p1")), Err(TopologyRejection::NoOwner { party: p("alice") }));
+    }
+
+    /// A4b review: a genesis party's creator is recorded once its members have keys,
+    /// so its owner too survives the creator's rotation.
+    #[test]
+    fn a_genesis_partys_owner_survives_its_creators_rotation() {
+        let keyed = |id: &str| k(id).unwrap();
+        let alice = PartyId::with_fingerprint("alice", &keyed("p1"));
+        let mut t = Topology::from_hostings([Mapping::Hosting { party: alice.clone(), threshold: 1, hosts: [
+            ("p1".to_string(), Permission::Submission), ("p2".to_string(), Permission::Confirmation)].into() }])
+            .with_member_keys(keyed);
+        assert_eq!(t.owner_member(&alice), Some("p1"));
+        let rotated = PublicKey::ed25519([42; 32]);
+        t.fold(1, member(2, "p1", Some(rotated.clone()))).unwrap();
+        let upgrade = TopologyTransaction { op: Op::Replace, serial: 2, mapping: Mapping::Hosting { party: alice,
+            threshold: 1, hosts: [("p1".to_string(), Permission::Submission), ("p2".to_string(), Permission::Submission)].into() } };
+        assert_eq!(t.consent(&upgrade), Ok(consent(&[keyed("p2"), rotated], &[])));
     }
 
     /// A genesis built from pairs holds keyless members, and nothing can be

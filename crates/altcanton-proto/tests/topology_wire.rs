@@ -137,7 +137,7 @@ fn a_short_party_key_or_co_signature_is_refused() {
     }
     assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
         Err(CodecError::BadLength { field: "PartyKey.keys", len: 33 }));
-    // A4b: one key named twice is refused, so no two encodings carry one set.
+    // A4b: one key named twice is refused, so a set never reads as smaller than it was signed.
     if let Some(topo::topology_transaction::Mapping::PartyKey(k)) = wire.mapping.as_mut() {
         k.keys[1] = k.keys[0].clone();
     }

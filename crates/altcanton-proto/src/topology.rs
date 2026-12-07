@@ -79,8 +79,9 @@ pub fn party_key_to_wire(party: &PartyId, keys: &PartyKeys) -> topo::PartyKey {
     topo::PartyKey { party: party.0.clone(), keys: keys.keys.iter().map(encode_key).collect(), threshold: keys.threshold }
 }
 
-/// A4b: the set off the wire, refusing one key named twice, so no two encodings
-/// carry one set. The fold checks the threshold against the set's size.
+/// A4b: the set off the wire, refusing one key named twice. The keys may come in any
+/// order: the signing hash sorts them, so every order signs the same set. The fold
+/// checks the threshold against the set's size.
 pub fn party_key_from_wire(k: topo::PartyKey) -> Result<Mapping, CodecError> {
     let mut keys = BTreeSet::new();
     for key in &k.keys {

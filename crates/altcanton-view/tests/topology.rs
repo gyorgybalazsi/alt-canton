@@ -143,6 +143,9 @@ async fn a_restarted_participant_rebuilds_the_same_topology_from_its_store() {
             assert_eq!(rebuilt.party_keys(&p, seq), live.party_keys(&p, seq), "{name}'s key at {seq}");
         }
         assert_eq!(rebuilt.members(seq), live.members(seq), "members at {seq}");
+        for name in ["alice", "bob", "carol"] {
+            assert_eq!(rebuilt.owner_member(&party(name)), live.owner_member(&party(name)), "{name}'s owner");
+        }
         assert_eq!(rebuilt.ledger_time_tolerance(seq), live.ledger_time_tolerance(seq), "tolerance at {seq}");
         let genesis = altcanton_validation::signature::public_key(&own(1));
         assert_eq!(rebuilt.topology_key(&genesis, seq), live.topology_key(&genesis, seq), "topology key at {seq}");
@@ -155,6 +158,7 @@ async fn a_restarted_participant_rebuilds_the_same_topology_from_its_store() {
     assert_eq!(rebuilt.hosts(&party("bob"), 4), None);
     assert_eq!(rebuilt.threshold_of(&party("carol"), 3), Some(2));
     assert_eq!(rebuilt.party_keys(&party("bob"), 2).map(|k| (k.threshold, k.keys.len())), Some((2, 2)));
+    assert_eq!(rebuilt.owner_member(&party("carol")), Some("p1"), "A4b: the creator is recorded on rebuild too");
     assert_eq!(rebuilt.ledger_time_tolerance(3), 45_000_000);
     assert_eq!(rebuilt.topology_key(&altcanton_validation::signature::public_key(&own(1)), 4),
         altcanton_validation::signature::public_key(&own(21)));

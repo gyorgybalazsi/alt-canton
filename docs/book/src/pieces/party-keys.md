@@ -20,7 +20,7 @@ A party id is `name::fingerprint`, naming the key that created the party: its ow
 
 ## Key sets and hybrids
 
-An external party holds a **set of keys with a threshold**, as Canton's `PartyToKeyMapping` does. A request, or an unassignment, in its name needs signatures by `threshold` distinct keys of the set, each of a scheme the domain accepts. Check 0 counts them, and the participant counts them the same way before it orders anything. The wallet signs with every key it is given.
+An external party holds a **set of keys with a threshold**, as Canton's `PartyToKeyMapping` does. A request, or an unassignment, in its name needs signatures by `threshold` distinct keys of the set, each of a scheme the domain accepts. Check 0 counts them, and the participant counts them the same way before it orders anything. The wallet signs with every key it is given (`altcanton-wallet` takes its keypair files comma-separated). A signature by a key whose scheme the domain has retired is refused, even when the other keys meet the threshold, so a wallet drops a key once its scheme is retired.
 
 - **A hybrid is a set whose threshold is its size**, with keys of different schemes. A party holding an Ed25519 key and an ML-DSA-65 key at threshold 2 stays safe while either scheme holds.
 - **At threshold 1 the same set is only as strong as its weakest scheme.** A forged signature under that scheme both signs requests and passes the rotation rule, so it can drop the other key. That is the natural state halfway through a migration.
