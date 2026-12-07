@@ -473,6 +473,7 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
         domain: DomainId::default_domain(),
         // K11: the topology key signs the mediator's verdicts.
         signers: SigningKey::from_bytes(signer.secret_bytes()).into(),
+        limits: altcanton_sync::MediatorLimits::default(),
     };
     let inbox = handle.subscribe(MEDIATOR.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
@@ -580,6 +581,7 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
         lock_ttl: altcanton_sync::order_locks::DEFAULT_LOCK_TTL,
         confirmation_timeout_ms: altcanton_sync::config::DEFAULT_CONFIRMATION_TIMEOUT_MS,
         deadline_backstop_ms: altcanton_sync::config::DEFAULT_DEADLINE_BACKSTOP_MS,
+        limits: altcanton_sync::MediatorLimits::default(),
         receipt_ttl: altcanton_sync::relay::DEFAULT_RECEIPT_TTL,
         pruning_interval: altcanton_sync::relay::DEFAULT_PRUNING_INTERVAL,
     };

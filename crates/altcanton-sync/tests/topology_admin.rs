@@ -45,6 +45,7 @@ async fn start_holding(next: &[&Keypair]) -> Domain {
         topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: altcanton_model::PublicKey::ed25519(signer.pubkey().to_bytes()) }),
         domain: DomainId::default_domain(),
         signers: signers.clone(),
+        limits: altcanton_sync::MediatorLimits::default(),
     };
     let inbox = handle.subscribe("mediator".into()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));

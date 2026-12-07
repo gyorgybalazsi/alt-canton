@@ -109,7 +109,8 @@ fn a_rotation_mid_request_leaves_the_old_key_counting() {
 
 fn config() -> MediatorConfig {
     MediatorConfig { mediator: "mediator".into(), parties: topo().into(), confirmation_timeout_ms: 30_000,
-        deadline_backstop_ms: 30_000, topology_key: None, domain: dom(), signers: topology_key().into() }
+        deadline_backstop_ms: 30_000, topology_key: None, domain: dom(), signers: topology_key().into(),
+        limits: altcanton_sync::MediatorLimits::default() }
 }
 
 async fn next_from_mediator(rx: &mut mpsc::Receiver<SequencedMessage>) -> SequencedMessage {

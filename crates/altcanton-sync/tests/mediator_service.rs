@@ -66,6 +66,7 @@ fn test_config() -> MediatorConfig {
         topology_key: None,
         domain: dom(),
         signers: topology_key().into(),
+        limits: altcanton_sync::MediatorLimits::default(),
     }
 }
 
@@ -733,6 +734,7 @@ fn two_party_config() -> MediatorConfig {
         topology_key: None,
         domain: dom(),
         signers: topology_key().into(),
+        limits: altcanton_sync::MediatorLimits::default(),
     }
 }
 

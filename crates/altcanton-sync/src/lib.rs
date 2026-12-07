@@ -21,9 +21,9 @@ pub mod topology;
 #[cfg(feature = "testing")]
 pub mod testing;
 
-pub use config::SyncConfig;
+pub use config::{MediatorLimits, SyncConfig};
 pub use relay::RelayService;
-pub use mediator::{check_tree, Aggregator, ConfirmationResponse, CountedResponse, Ignored,
+pub use mediator::{check_tree, check_tree_size, Aggregator, ConfirmationResponse, CountedResponse, Ignored,
     Verdict, VerdictNotOrdered, ViewResponse};
 pub use sequencer::{SequencerHandle, SYNCHRONIZER};
 pub use service::SequencerService;

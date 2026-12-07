@@ -71,6 +71,7 @@ async fn start_cold(uri: &StoreConfig) -> (ParticipantStore, SubmissionClient<Ch
         topology_key: None,
         domain: dom(),
         signers: topology_key().into(),
+        limits: altcanton_sync::MediatorLimits::default(),
     };
     let inbox = handle.subscribe("mediator".into()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));

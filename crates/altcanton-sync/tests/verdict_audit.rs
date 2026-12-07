@@ -96,6 +96,7 @@ fn config() -> MediatorConfig {
         topology_key: None,
         domain: DomainId::default_domain(),
         signers: topology_key().into(),
+        limits: altcanton_sync::MediatorLimits::default(),
     }
 }
 

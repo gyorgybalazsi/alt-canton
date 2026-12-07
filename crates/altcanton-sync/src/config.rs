@@ -64,6 +64,63 @@ pub struct SyncConfig {
     /// The one domain this process orders (D1). Stamped on every message the gRPC sequencer
     /// delivers, and on every message the mediator's chain reader builds.
     pub domain: DomainId,
+    /// What the mediator holds at most (issue #95). `--max-live-requests`,
+    /// `--max-live-bytes` and `--max-tree-views`.
+    pub limits: MediatorLimits,
+}
+
+/// **What the mediator holds at most** (issue #95). Without these, any process that
+/// reaches the sequencer opens one aggregation per distinct root and the mediator holds
+/// each until its deadline, so its memory grows with the rate a sender submits trees,
+/// times the deadline, times whatever each tree declares.
+///
+/// **Canton bounds the same memory differently, and none of these three is Canton's.**
+/// Its mediator keeps no count of pending requests at all. Every request is bounded by
+/// the synchronizer's `maxRequestSize` (10 MiB by default), and the rate a member submits
+/// at by the sequencer's traffic control (`DynamicSynchronizerParameters`, canton
+/// 3694e3f, read 2026-12-07). Neither exists here: the transport is deliberately
+/// unauthenticated and charges nobody. Its `TransactionProtocolLimits` does carry
+/// `maxTransactionRootViews` (1 000 000) and `maxTransactionSubViews` (10 000 000), and a
+/// comment in `EncryptedViewMessage.scala` says the first is not enforced on receipt.
+/// `max_tree_views` is the same kind of bound, enforced, at a default sized to what a
+/// guest can produce.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MediatorLimits {
+    /// Aggregations live at once. A tree arriving while this many are live is
+    /// rejected as `mediator_overloaded`. `--max-live-requests`, at least 1.
+    pub max_live: usize,
+    /// The encoded informee trees of every live aggregation, summed, in bytes. A tree
+    /// that would take the sum past it is rejected as `mediator_overloaded`. The
+    /// count above bounds the map; this bounds what each entry holds, which the sender
+    /// chooses, informee lists included. **The encoded bytes are a proxy, not a
+    /// measurement:** an `Aggregator` also copies each confirming party's hosts from
+    /// the topology, and the item's nullifiers wait beside it, so its memory can be a
+    /// multiple of its tree's. `--max-live-bytes`, at least 1.
+    pub max_live_bytes: usize,
+    /// Views one informee tree may carry. More is `malformed_tree`, judged before
+    /// `check_tree`'s own work, which is linear in the views. `--max-tree-views`, at
+    /// least 1.
+    pub max_tree_views: usize,
+}
+
+/// `--max-live-requests`'s default. Requests that nobody answers stay live for §13's
+/// 30 s deadline, so the mediator refuses none until they arrive at about 330 a second,
+/// three times the ~108 one-create transactions a second a participant's store applied
+/// in the scale benchmarks (#274). Answered requests settle sooner and leave more room.
+pub const DEFAULT_MAX_LIVE: usize = 10_000;
+/// `--max-live-bytes`'s default: 256 MiB of encoded trees, the same figure as a
+/// guest transaction's memory budget (`altcanton-execution::limits`).
+pub const DEFAULT_MAX_LIVE_BYTES: usize = 256 * 1024 * 1024;
+/// `--max-tree-views`'s default: a guest transaction records at most
+/// `altcanton_execution::limits::MAX_NODES` (1 000) actions and every view is rooted at
+/// one, so no honest transaction carries more views. A reassignment carries one.
+pub const DEFAULT_MAX_TREE_VIEWS: usize = 1_000;
+
+impl Default for MediatorLimits {
+    fn default() -> MediatorLimits {
+        MediatorLimits { max_live: DEFAULT_MAX_LIVE, max_live_bytes: DEFAULT_MAX_LIVE_BYTES,
+            max_tree_views: DEFAULT_MAX_TREE_VIEWS }
+    }
 }
 
 /// `--confirmation-timeout-ms`'s default: the record time, in milliseconds, a request
@@ -96,6 +153,8 @@ pub struct MediatorConfig {
     /// domain's topology key (K11), the one in force at the request's sequence
     /// (A4a). A participant verifies each against the key in force there.
     pub signers: TopologySigners,
+    /// What the mediator holds at most (issue #95).
+    pub limits: MediatorLimits,
 }
 
 impl SyncConfig {
@@ -114,6 +173,15 @@ impl SyncConfig {
         let mut pruning_interval_ms: Option<u64> = None;
         let mut chain = ChainOptions::default();
         let mut domain = DomainId::default_domain();
+        let mut limits = MediatorLimits::default();
+        // The three limits share one rule: a number of at least 1, since a zero
+        // refuses every tree.
+        fn limit(flag: &str, v: Option<String>) -> Result<usize, String> {
+            let v = v.ok_or_else(|| format!("{flag} needs a value"))?;
+            let n: usize = v.parse().map_err(|_| format!("{flag}: not a number: {v}"))?;
+            if n == 0 { return Err(format!("{flag} must be at least 1: zero refuses every tree")); }
+            Ok(n)
+        }
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
             match a.as_str() {
@@ -139,6 +207,9 @@ impl SyncConfig {
                     deadline_backstop_ms = v.parse().map_err(|_| format!("--deadline-backstop-ms: not a number: {v}"))?;
                 }
                 "--mediator" => mediator = it.next().ok_or("--mediator needs a value")?,
+                "--max-live-requests" => limits.max_live = limit(&a, it.next())?,
+                "--max-live-bytes" => limits.max_live_bytes = limit(&a, it.next())?,
+                "--max-tree-views" => limits.max_tree_views = limit(&a, it.next())?,
                 "--receipt-ttl-ms" => {
                     let v = it.next().ok_or("--receipt-ttl-ms needs a value")?;
                     let ms: u64 = v.parse().map_err(|_| format!("--receipt-ttl-ms: not a number: {v}"))?;
@@ -243,7 +314,7 @@ impl SyncConfig {
             .unwrap_or(crate::relay::DEFAULT_PRUNING_INTERVAL.as_millis() as u64);
         let chain = chain.resolve()?;
         Ok(SyncConfig { listen, topology_keypair, next_topology_keypairs, confirmation_timeout_ms, deadline_backstop_ms, lock_ttl,
-            mediator, ordering, chain, relay_keypair, batch_dir, receipt_ttl_ms, pruning_interval_ms, domain })
+            mediator, ordering, chain, relay_keypair, batch_dir, receipt_ttl_ms, pruning_interval_ms, domain, limits })
     }
 
     /// The mediator's own view of this config, with the listen address dropped.
@@ -260,6 +331,7 @@ impl SyncConfig {
             topology_key: Some(TopologyKey { domain: self.domain.clone(), key }),
             domain: self.domain.clone(),
             signers,
+            limits: self.limits,
         }
     }
 }

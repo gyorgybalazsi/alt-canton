@@ -48,6 +48,7 @@ fn config(timeout_ms: u64, backstop_ms: u64) -> MediatorConfig {
         topology_key: None,
         domain: DomainId::default_domain(),
         signers: topology_key().into(),
+        limits: altcanton_sync::MediatorLimits::default(),
     }
 }
 
