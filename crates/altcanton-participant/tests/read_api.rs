@@ -365,7 +365,7 @@ fn counter(count: i64) -> Command {
 /// c1 (node 0) returns what the nested Increment on c2 (node 1) created (node 2), and the
 /// second top's Increment on c1 (node 3) returns node 4.
 #[tokio::test(flavor = "multi_thread")]
-async fn results_follow_their_exercises_across_tops_and_nesting() {
+async fn each_exercise_keeps_its_own_result_across_tops_and_nesting() {
     let (_s, mut nodes) = start(&["alice-node"]).await;
     let alice = &mut nodes[0];
     let r = alice.submit.submit_and_wait_for_transaction(SubmitAndWaitForTransactionRequest {
