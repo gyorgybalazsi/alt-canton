@@ -782,3 +782,25 @@ async fn a_bulk_commit_writes_every_edge_and_leaves_no_lock() {
     assert_eq!(q(&store, "SELECT VALUE offset FROM ONLY fetched:['local', 2, 2]").await,
         Value::Number(surrealdb::types::Number::Int(2)));
 }
+
+/// Issue #292: the store-side check sees every record of the write before it reads a
+/// target, so `commit` refuses in preorder an action whose target a later action creates,
+/// as the per-row write did by order: an exercise of a contract its own consequence creates.
+#[tokio::test]
+async fn a_contract_created_later_in_one_commit_cannot_be_used_before_it() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    let alice = || NonEmpty::one(PartyId("alice".into()));
+    let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Fetch(Fetch { target: ContractId("c9".into()), actors: alice() }),
+        Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
+            contract_id: ContractId("c9".into()), code_ref: CodeRef::new("m", "T"),
+            signatories: alice(), observers: vec![], arguments: fm!{} }),
+    ] };
+    let err = store.commit(&tx).await.unwrap_err();
+    assert!(format!("{err:?}").contains("target contract c9 is absent or archived"), "{err:?}");
+    // The other order commits.
+    let mut ok = tx.clone();
+    ok.roots.reverse();
+    assert_eq!(store.commit(&ok).await.unwrap().offset.0, 1);
+}

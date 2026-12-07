@@ -486,7 +486,8 @@ impl Bulk {
     }
 
     /// The parties' and the records' statements alone, for a writer that checks something
-    /// against the records before it writes the edges.
+    /// against the records before it writes the edges. A check placed there sees every
+    /// record of the write at once, those of actions later in preorder included.
     pub fn write_records(&mut self, s: &mut Script, extend: &[(&str, &str)]) {
         let parties = std::mem::take(&mut self.parties);
         if !parties.is_empty() {

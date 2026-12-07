@@ -119,7 +119,10 @@ impl SurrealStore {
         // 3. Each action's row and its edges, in preorder. `ids[i]` names action i's
         //    record for the tree wiring below.
         let mut ids = Vec::with_capacity(nodes.len());
-        let mut targets = Targets::default();
+        let mut targets = Targets { creates: nodes.iter().filter_map(|n| match n.action {
+            Action::Create(c) => Some(c.contract_id.0.clone()),
+            _ => None,
+        }).collect(), ..Targets::default() };
         for n in &nodes {
             ids.push(write_action(&mut bulk, &mut targets, &dv, offset, n.index, n.action)?);
         }
@@ -161,26 +164,38 @@ impl SurrealStore {
 /// concurrent commit could have archived a target in the window between.
 #[derive(Default)]
 struct Targets {
-    /// Every target, once, in the order first seen.
+    /// Every target, once, in the order first seen, and the same set for lookup.
     all: Vec<RecordId>,
+    seen: std::collections::HashSet<String>,
+    /// Every contract this transaction creates, and those an earlier action created.
+    creates: std::collections::HashSet<String>,
+    created: std::collections::HashSet<String>,
     /// Contracts an earlier action of this transaction consumed.
     consumed: std::collections::HashSet<String>,
-    /// The first action, in preorder, that uses a contract an earlier one consumed.
-    used_after_consume: Option<String>,
+    /// The first target, in preorder, that an earlier action consumed or that a later
+    /// action creates.
+    out_of_order: Option<String>,
 }
 
 impl Targets {
+    /// Records that a create of this transaction has been written, in preorder.
+    fn create(&mut self, cid: &str) {
+        self.created.insert(cid.to_string());
+    }
+
     /// Records that an action targets `cid`, and consumes it if `consuming`. The per-row
     /// write checked each target when its action was written, so a contract consumed by
-    /// an earlier action of the same transaction read as archived to every later one. The
-    /// bulk check below reads the store before any `consumes` edge of this transaction is
-    /// written, so that case is caught here, in preorder, instead.
+    /// an earlier action of the same transaction read as archived to every later one, and
+    /// one a later action creates read as absent. The bulk check below reads the store
+    /// after every record of this transaction and before any of its `consumes` edges, so
+    /// both cases are caught here, in preorder, instead.
     fn add(&mut self, cid: &str, consuming: bool) -> RecordId {
         let c = record("created", cid);
-        if self.consumed.contains(cid) {
-            self.used_after_consume.get_or_insert_with(|| cid.to_string());
+        let early = self.creates.contains(cid) && !self.created.contains(cid);
+        if self.consumed.contains(cid) || early {
+            self.out_of_order.get_or_insert_with(|| cid.to_string());
         }
-        if !self.all.contains(&c) {
+        if self.seen.insert(cid.to_string()) {
             self.all.push(c.clone());
         }
         if consuming {
@@ -195,7 +210,7 @@ impl Targets {
     /// the records, so a target created earlier in this same transaction is active, and
     /// create-then-use still commits.
     fn check_and_lock(&self, s: &mut Script, off: &str) {
-        if let Some(cid) = &self.used_after_consume {
+        if let Some(cid) = &self.out_of_order {
             let m = s.bind(string(format!("target contract {cid} is absent or archived")));
             s.stmt(format!("THROW {m}"));
         }
@@ -240,6 +255,7 @@ fn write_action(
             let args = fieldmap_to_value(&c.arguments)?;
             let [salt, micros, at] = script::creation_values(&c.salt, c.created_at)?;
             let n = record("created", c.contract_id.0.as_str());
+            targets.create(&c.contract_id.0);
             // A second write of a contract id fails: the id is the record's key, and the
             // insert carries no `IGNORE`.
             bulk.record("created", object([
