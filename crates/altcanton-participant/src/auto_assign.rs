@@ -21,7 +21,8 @@
 //! **What it does then** ([`fire`]): re-read the store and stop unless the
 //! contract is still in transit at that counter; order one assignment; on
 //! anything but `Applied`, re-read first, so a lost race ends quietly; then
-//! retry with backoff only on `unassignment_unknown`, `timeout`, an order
+//! retry with backoff only on `unassignment_unknown`, `timeout`,
+//! `mediator_overloaded`, an order
 //! refused as a conflict, or a failed wait, and give up with one WARN on
 //! anything else.
 
