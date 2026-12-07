@@ -107,6 +107,9 @@ message HalfOutcome {
   bytes root_hash = 4;
   uint64 verdict_sequence = 5;
   string domain = 6;
+  // #260: as in SubmitCommandsResponse, set only when this participant applied the half.
+  string update_id = 7;
+  int64 ledger_offset = 8;
 }
 
 message ReassignResponse {

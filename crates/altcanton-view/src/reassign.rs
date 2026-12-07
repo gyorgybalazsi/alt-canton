@@ -179,8 +179,8 @@ pub async fn apply_reassignment(
 }
 
 /// [`apply_reassignment`], naming the parties this participant hosts on the domain at the
-/// request's sequence, which name the half's witnesses (#260, R5; `None` keeps every
-/// stakeholder), and returning the participant offset the write took (R2).
+/// request's sequence, which name the half's witnesses (#260, R5; `None`, Layer 1's
+/// and tests', names none), and returning the participant offset the write took (R2).
 #[allow(clippy::too_many_arguments)]
 pub async fn apply_reassignment_with(
     store: &ParticipantStore,
@@ -204,7 +204,7 @@ pub async fn apply_reassignment_with(
         return Ok((ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, r)), None));
     }
     let mut witnesses: Vec<String> = c.signatories.iter().chain(&c.observers)
-        .filter(|p| hosted.is_none_or(|h| h.contains(*p))).map(|p| p.0.clone()).collect();
+        .filter(|p| hosted.is_some_and(|h| h.contains(*p))).map(|p| p.0.clone()).collect();
     witnesses.sort();
     witnesses.dedup();
     let (kind, rid) = match &v.kind {

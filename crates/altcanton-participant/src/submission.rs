@@ -35,11 +35,11 @@ pub async fn wait_for_outcome(
     rx: &mut Receiver<ReportedOutcome>,
     domain: &DomainId,
     root: Hash,
-) -> Result<(u64, ApplyOutcome), Status> {
+) -> Result<(u64, ApplyOutcome, Option<i64>), Status> {
     use tokio::sync::broadcast::error::RecvError;
     loop {
         match rx.recv().await {
-            Ok((d, h, seq, outcome)) if h == root && d == *domain => return Ok((seq, outcome)),
+            Ok((d, h, seq, outcome, offset)) if h == root && d == *domain => return Ok((seq, outcome, offset)),
             Ok(_) => continue,
             // The apply loop stopped, so nothing will ever report this sequence.
             Err(RecvError::Closed) => {
@@ -394,15 +394,29 @@ pub(crate) struct Half {
     pub(crate) root_hash: Hash,
     pub(crate) verdict_sequence: u64,
     pub(crate) outcome: ApplyOutcome,
+    /// The participant offset the half took here, when this node applied it (#260).
+    pub(crate) ledger_offset: Option<i64>,
 }
 
 impl Half {
     fn to_wire(&self, domain: &DomainId) -> HalfOutcome {
-        let r = response_of(domain, self.sequence, self.root_hash, self.verdict_sequence,
-            self.outcome.clone());
+        let r = with_update(response_of(domain, self.sequence, self.root_hash, self.verdict_sequence,
+            self.outcome.clone()), self.ledger_offset);
         HalfOutcome { sequence: r.sequence, outcome: r.outcome, reason: r.reason,
-            root_hash: r.root_hash, verdict_sequence: r.verdict_sequence, domain: r.domain }
+            root_hash: r.root_hash, verdict_sequence: r.verdict_sequence, domain: r.domain,
+            update_id: r.update_id, ledger_offset: r.ledger_offset }
     }
+}
+
+/// The response, naming the update the request became here and its participant offset
+/// (#260, R10), when the apply loop reports that this node wrote one. The update id is
+/// `<domain>:<verdict sequence>` (R8).
+fn with_update(mut r: SubmitCommandsResponse, ledger_offset: Option<i64>) -> SubmitCommandsResponse {
+    if let Some(o) = ledger_offset {
+        r.update_id = format!("{}:{}", r.domain, r.verdict_sequence);
+        r.ledger_offset = o;
+    }
+    r
 }
 
 /// Why a half has no outcome. Issue #245's automatic assignment retries an order
@@ -490,9 +504,9 @@ where
         tracing::info!(node = %self.id, %domain, seq = sequence, root_hash = %root_hash,
             kind = if env.view.is_unassign() { "unassign" } else { "assign" },
             contract = %env.view.contract.contract_id.0, "submitted a reassignment");
-        let (verdict_sequence, outcome) = wait_for_outcome(&mut rx, domain, root_hash).await
+        let (verdict_sequence, outcome, ledger_offset) = wait_for_outcome(&mut rx, domain, root_hash).await
             .map_err(HalfError::Wait)?;
-        Ok(Half { sequence, root_hash, verdict_sequence, outcome })
+        Ok(Half { sequence, root_hash, verdict_sequence, outcome, ledger_offset })
     }
 
     /// Piece 2c's `Reassign`: unassign, wait, assign, wait. Canton's router does
@@ -1407,8 +1421,8 @@ where
         tracing::Span::current().record("seq", sequence);
         *sequenced_at.lock().expect("not poisoned: nothing panics holding it") = Some(sequence);
         tracing::info!(node = %self.id, domain = %p.domain, seq = sequence, root_hash = %root_hash, "submitted");
-        let (verdict_sequence, outcome) = wait_for_outcome(&mut rx, &p.domain, root_hash).await?;
-        self.with_update(response_of(&p.domain, sequence, root_hash, verdict_sequence, outcome)).await
+        let (verdict_sequence, outcome, offset) = wait_for_outcome(&mut rx, &p.domain, root_hash).await?;
+        Ok(with_update(response_of(&p.domain, sequence, root_hash, verdict_sequence, outcome), offset))
     }
 
     /// R10: a submission's response and the transaction it applied here, under `format`.
@@ -1423,24 +1437,6 @@ where
             result: Some(result), transaction }))
     }
 
-    /// The response, naming the update the request became here and its participant
-    /// offset (#260, R10), when this node wrote one: read back by the record the apply
-    /// path keyed on the verdict's sequence.
-    async fn with_update(&self, mut r: SubmitCommandsResponse) -> Result<SubmitCommandsResponse, Status> {
-        let id = format!("{}:{}", r.domain, r.verdict_sequence);
-        // The outcome stands whatever this read does: an error here must not tell a client
-        // that a committed command failed, so a failed read leaves the two fields empty.
-        match altcanton_view::reads::offset_of_update_id(&self.participant_store(), &id).await {
-            Ok(Some(o)) => {
-                r.update_id = id;
-                r.ledger_offset = o;
-            }
-            Ok(None) => {}
-            Err(e) => tracing::warn!(node = %self.id, update_id = %id, error = ?e,
-                "could not read back the applied transaction's offset"),
-        }
-        Ok(r)
-    }
 
     /// `Prepare` (K5): the request kept, and what its wallet signs over.
     async fn prepare_inner(&self, mut request: SubmitCommandsRequest) -> Result<PrepareResponse, Status> {
@@ -1971,12 +1967,12 @@ mod tests {
     #[tokio::test]
     async fn returns_the_outcome_for_its_own_root_and_ignores_the_rest() {
         let (tx, mut rx) = broadcast::channel(16);
-        tx.send((dom("a"), root(1), 11, ApplyOutcome::Skipped)).unwrap();
+        tx.send((dom("a"), root(1), 11, ApplyOutcome::Skipped, None)).unwrap();
         tx.send((dom("a"), root(2), 12,
-            ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, "nope")))).unwrap();
-        tx.send((dom("a"), root(3), 13, ApplyOutcome::Applied)).unwrap();
+            ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, "nope")), None)).unwrap();
+        tx.send((dom("a"), root(3), 13, ApplyOutcome::Applied, Some(4))).unwrap();
         assert_eq!(wait_for_outcome(&mut rx, &dom("a"), root(3)).await.unwrap(),
-            (13, ApplyOutcome::Applied));
+            (13, ApplyOutcome::Applied, Some(4)));
     }
 
     /// Piece 2a. **The same root settled on another domain is not this
@@ -1987,10 +1983,10 @@ mod tests {
     async fn the_same_root_settled_on_another_domain_is_ignored() {
         let (tx, mut rx) = broadcast::channel(16);
         tx.send((dom("b"), root(3), 7,
-            ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Timeout, "b's copy")))).unwrap();
-        tx.send((dom("a"), root(3), 13, ApplyOutcome::Applied)).unwrap();
+            ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Timeout, "b's copy")), None)).unwrap();
+        tx.send((dom("a"), root(3), 13, ApplyOutcome::Applied, Some(4))).unwrap();
         assert_eq!(wait_for_outcome(&mut rx, &dom("a"), root(3)).await.unwrap(),
-            (13, ApplyOutcome::Applied));
+            (13, ApplyOutcome::Applied, Some(4)));
     }
 
     /// The apply loop stops when a store write fails. Nothing will ever report this
@@ -2013,7 +2009,7 @@ mod tests {
     async fn lagging_past_capacity_fails_rather_than_answering_wrongly() {
         let (tx, mut rx) = broadcast::channel(2);
         for seq in 0..5u64 {
-            tx.send((dom("a"), root(seq as u8), seq, ApplyOutcome::Applied)).unwrap();
+            tx.send((dom("a"), root(seq as u8), seq, ApplyOutcome::Applied, None)).unwrap();
         }
         let err = wait_for_outcome(&mut rx, &dom("a"), root(4)).await.unwrap_err();
         assert_eq!(err.code(), tonic::Code::Internal);

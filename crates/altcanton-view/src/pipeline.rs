@@ -279,7 +279,8 @@ pub struct ApplyMeta {
     /// The contracts the subtrees declare as inputs, by id, the first copy of each.
     pub inputs: BTreeMap<ContractId, altcanton_validation::InputContract>,
     /// The parties this participant hosts on the domain at the request's sequence (R5).
-    /// `None` keeps every informee, which only tests and Layer 1's path ask for.
+    /// `None` is Layer 1's path and tests that do not read events: no party is a witness,
+    /// as R3 says, since nothing serves a Layer 1 store through the read API.
     pub hosted: Option<BTreeSet<PartyId>>,
     /// The envelope's ledger time, which the `transaction` record keeps (R9).
     pub ledger_time: Option<i64>,
@@ -369,7 +370,7 @@ fn witnesses(tx: &Transaction, meta: &ApplyMeta, snapshot: &altcanton_store::Sna
     }
     Ok((seen.into_iter().map(|set| match &meta.hosted {
         Some(h) => set.into_iter().filter(|p| h.contains(p)).collect(),
-        None => set.into_iter().collect(),
+        None => Vec::new(),
     }).collect(), targets))
 }
 

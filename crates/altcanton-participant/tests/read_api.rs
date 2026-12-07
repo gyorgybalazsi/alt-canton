@@ -80,6 +80,14 @@ async fn start(nodes: &[&str]) -> (TestServer, Vec<Node>) {
 
 /// [`start`], with domain `b`'s party map given.
 async fn start_with(nodes: &[&str], map_b: &str) -> (TestServer, Vec<Node>) {
+    start_hooked(nodes, map_b, None).await
+}
+
+/// [`start_with`], with every node's live `GetUpdates` running `hook` between its read
+/// and its wait.
+async fn start_hooked(nodes: &[&str], map_b: &str, hook: Option<altcanton_participant::ledger_api::AfterRead>)
+    -> (TestServer, Vec<Node>)
+{
     let server = TestServer::start().await;
     let map = keyed(Topology::parse(MAP).unwrap());
     let map_b = keyed(Topology::parse(map_b).unwrap());
@@ -111,7 +119,8 @@ async fn start_with(nodes: &[&str], map_b: &str) -> (TestServer, Vec<Node>) {
         let components = vec![("counter".to_string(), COUNTER_WASM.into()),
             ("disclosure".to_string(), DISCLOSURE_WASM.into())];
         let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
-        let api = Arc::new(LedgerApi::new(api_store, outcomes.subscribe()));
+        let api = LedgerApi::new(api_store, outcomes.subscribe());
+        let api = Arc::new(match &hook { Some(h) => api.with_after_read(h.clone()), None => api });
         let svc = SubmissionService::new(node.to_string(), submit_routes, svc_store.inner.clone(),
             components.clone(), outcomes.subscribe(), topologies.clone());
         tokio::spawn(run::apply_stream(streams, store, node.to_string(), routes, components, outcomes,
@@ -280,6 +289,9 @@ async fn offsets_have_no_holes_across_domains_and_the_acs_reads_back_in_time() {
     let (un, assign) = (r.unassign.unwrap(), r.assign.unwrap());
     assert_eq!((Outcome::try_from(un.outcome).unwrap(), Outcome::try_from(assign.outcome).unwrap()),
         (Outcome::Applied, Outcome::Applied), "{} {}", un.reason, assign.reason);
+    // Each half names the update it became here and the offset it took.
+    assert_eq!((un.update_id.as_str(), un.ledger_offset), (format!("a:{}", un.verdict_sequence).as_str(), 4));
+    assert_eq!((assign.update_id.as_str(), assign.ledger_offset), (format!("b:{}", assign.verdict_sequence).as_str(), 5));
 
     for n in [&mut *alice, &mut *bob] {
         wait_end(n, 5).await;
@@ -444,4 +456,39 @@ async fn the_acs_pages_past_its_page_size() {
     let ids: std::collections::BTreeSet<_> = all.iter()
         .map(|c| c.created_event.as_ref().unwrap().contract_id.clone()).collect();
     assert_eq!((all.len(), ids.len()), (130, 130));
+}
+
+/// R7's race: an update applied after a live stream's read and before it waits is still
+/// delivered, because the stream took its receiver before the first read. The hook holds
+/// the stream in exactly that gap while a submission applies.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_applied_between_the_read_and_the_wait_is_delivered() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (read_done, mut read_done_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let go = Arc::new(tokio::sync::Notify::new());
+    let first = Arc::new(AtomicBool::new(true));
+    let hook: altcanton_participant::ledger_api::AfterRead = {
+        let go = go.clone();
+        Arc::new(move || {
+            let (go, first, read_done) = (go.clone(), first.clone(), read_done.clone());
+            Box::pin(async move {
+                if first.swap(false, Ordering::SeqCst) {
+                    let _ = read_done.send(());
+                    go.notified().await;
+                }
+            })
+        })
+    };
+    let (_s, mut nodes) = start_hooked(&["alice-node"], MAP, Some(hook)).await;
+    let alice = &mut nodes[0];
+    let mut live = alice.updates.get_updates(pb::GetUpdatesRequest { begin_exclusive: 0, end_inclusive: None,
+        update_format: Some(all_of(&["alice"])) }).await.unwrap().into_inner();
+    read_done_rx.recv().await.expect("the stream read the empty ledger");
+
+    let shared = Shared { owner: "alice".into(), watcher: "bob".into(), amount: altcanton_contract::Int::new(5) };
+    let (r, _) = submit_tx(alice, "alice", Some("a"), 1, lc::create_command(&shared), None).await;
+    go.notify_one();
+    let got = tokio::time::timeout(Duration::from_secs(10), live.next()).await
+        .expect("the update applied in the gap is delivered").unwrap().unwrap().update.unwrap();
+    assert_eq!(offset_of(&got), r.ledger_offset);
 }

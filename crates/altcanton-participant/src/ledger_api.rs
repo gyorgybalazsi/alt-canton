@@ -14,6 +14,7 @@ use altcanton_proto::transaction as tx;
 use altcanton_view::reads::{self, EventFormat, Filters, Shape, TransactionFormat, UpdateFormat};
 use altcanton_view::ParticipantStore;
 use std::pin::Pin;
+use std::sync::Arc;
 use tokio::sync::broadcast::Receiver;
 use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
@@ -178,11 +179,25 @@ fn update(u: &reads::Update) -> pb::get_updates_response::Update {
 pub struct LedgerApi {
     store: ParticipantStore,
     outcomes: Receiver<ReportedOutcome>,
+    /// Behind the `testing` feature only: awaited by a live `GetUpdates` after each read
+    /// and before it waits, so a test can land an update in exactly that gap (R7).
+    after_read: Option<AfterRead>,
 }
+
+/// What a test runs between a live stream's read and its wait.
+pub type AfterRead = Arc<dyn Fn() -> Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
 impl LedgerApi {
     pub fn new(store: ParticipantStore, outcomes: Receiver<ReportedOutcome>) -> LedgerApi {
-        LedgerApi { store, outcomes }
+        LedgerApi { store, outcomes, after_read: None }
+    }
+
+    /// The `testing` feature's seam into R7's race: `hook` runs after every read of a
+    /// live `GetUpdates` and before it waits for the apply loop.
+    #[cfg(feature = "testing")]
+    pub fn with_after_read(mut self, hook: AfterRead) -> LedgerApi {
+        self.after_read = Some(hook);
+        self
     }
 
     fn store(&self) -> ParticipantStore {
@@ -270,6 +285,7 @@ impl pb::update_service_server::UpdateService for LedgerApi {
         let store = self.store();
         let (tx, rx) = tokio::sync::mpsc::channel(PAGE);
         let end_inclusive = r.end_inclusive;
+        let after_read = self.after_read.clone();
         tokio::spawn(async move {
             let mut cursor = r.begin_exclusive;
             loop {
@@ -292,6 +308,7 @@ impl pb::update_service_server::UpdateService for LedgerApi {
                     }
                 }
                 if end_inclusive.is_some_and(|x| cursor >= x) { return; }
+                if let Some(hook) = &after_read { hook().await; }
                 use tokio::sync::broadcast::error::RecvError;
                 tokio::select! {
                     m = wake.recv() => match m {
