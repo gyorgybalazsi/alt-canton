@@ -668,11 +668,11 @@ async fn an_ordered_batch_is_never_swept_even_when_stored_again() {
     assert!(net.dir.join(format!("{root}.batch")).exists());
 }
 
-/// **`track` marks a root ordered before it moves the record time**, so a sweep that reads the
-/// time first never deletes a batch an order up to that time named. Off the chain a delivery names
-/// no root and only moves the time.
+/// **`track` marks each delivered root ordered and moves the record time**, so a sweep past every
+/// deadline deletes only the root no order named. Off the chain a delivery names no root and only
+/// moves the time. (Which of the two it does first is not load-bearing, and no test pins it.)
 #[tokio::test]
-async fn the_tracked_stream_marks_each_ordered_root_before_moving_the_time() {
+async fn the_tracked_stream_marks_each_delivered_root_and_moves_the_time() {
     use altcanton_chain::Delivery;
     use altcanton_proto::SequencedMessage;
     use tokio_stream::StreamExt;

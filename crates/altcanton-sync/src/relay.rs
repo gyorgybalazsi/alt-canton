@@ -85,9 +85,10 @@ pub const DEFAULT_RECEIPT_TTL: Duration = Duration::from_millis(120_000);
 pub struct ObservedRecordTime(Arc<AtomicI64>);
 
 impl ObservedRecordTime {
-    /// Record time never goes back (L1), and neither does this.
-    pub fn observe(&self, record_time: i64) { self.0.fetch_max(record_time, Ordering::Relaxed); }
-    pub fn get(&self) -> i64 { self.0.load(Ordering::Relaxed) }
+    /// Record time never goes back (L1), and neither does this. Release and acquire, so a sweep
+    /// that reads a time also sees every ordered mark [`Orphans::ordered`] made before it.
+    pub fn observe(&self, record_time: i64) { self.0.fetch_max(record_time, Ordering::Release); }
+    pub fn get(&self) -> i64 { self.0.load(Ordering::Acquire) }
 }
 
 impl RelayService {
@@ -203,7 +204,7 @@ fn write_deadline(dir: &Path, root: &str, not_after: i64) -> std::io::Result<()>
 
 /// **Raise a root's deadline, never lower it**, before a receipt with `not_after` is signed. Two
 /// receipts for one root, from two members or one retrying, leave the later deadline, because the
-/// relay must hold the batch until the last of them expires. The caller holds the deadline lock.
+/// relay must hold the batch until the last of them expires. The caller holds the root's lock.
 fn raise_deadline(dir: &Path, root: &Hash, not_after: i64) -> std::io::Result<()> {
     let name = root.to_string();
     match read_deadline(dir, &name)? {
@@ -247,9 +248,9 @@ fn write_durably(dir: &Path, path: &Path, stem: &str, bytes: &[u8]) -> std::io::
 pub const DEFAULT_PRUNING_INTERVAL: Duration = Duration::from_secs(3_600);
 
 /// **Which stored batches no order has named, and which roots the chain has ordered** (issue
-/// #128's design, §4.3). The synchronizer's own chain reader feeds it through [`track`], marking a
-/// root ordered before it moves the observed record time, so a sweep that reads that time first
-/// and the ordered set second never misses an order stamped at or before it.
+/// #128's design, §4.3). The synchronizer's own chain reader feeds it through [`track`]. What keeps
+/// an unordered-looking root safe is its deadline: a sweep deletes only past it, and the program
+/// stamps no order of the root after it, so every such order was delivered and marked first.
 ///
 /// **The ordered set is every root the reader has delivered**, held in memory: a root stored again
 /// after it was ordered must never be swept. The reader starts from genesis at every start (T9), so

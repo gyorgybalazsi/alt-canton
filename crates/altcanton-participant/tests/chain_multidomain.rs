@@ -349,12 +349,17 @@ async fn two_chain_domains_route_reassign_and_resume() {
     assert!(batch_files(a).contains(&orphan), "the relay holds the stored batch");
     tokio::time::sleep(ORPHAN_TTL + Duration::from_secs(1)).await;
     assert!(batch_files(a).contains(&orphan), "no order on domain-a has moved its record time yet");
-    order_broadcast(&net, a, &topologies).await;
+    // The chain stamps whole seconds by its own clock, so one order may still land at or before
+    // the deadline: order again until one lands past it and the sweep follows.
     let start = Instant::now();
-    while batch_files(a).contains(&orphan) {
-        assert!(start.elapsed() < Duration::from_secs(10), "the orphan {orphan} was never swept");
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    'swept: while start.elapsed() < Duration::from_secs(30) {
+        order_broadcast(&net, a, &topologies).await;
+        for _ in 0..20 {
+            if !batch_files(a).contains(&orphan) { break 'swept; }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
+    assert!(!batch_files(a).contains(&orphan), "the orphan {orphan} was never swept");
     let left = batch_files(a);
     assert!(ordered.iter().all(|f| left.contains(f)), "an ordered batch was swept: {ordered:?} left {left:?}");
 }
