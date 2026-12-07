@@ -39,6 +39,7 @@
 - [Who stands behind a party id](theory/parties.md)
 - [What Daml's Update monad guarantees](theory/update-monad.md)
 - [How contracts tell the time](theory/ledger-time.md)
+- [How the contract language meets the Daml paper](theory/daml-paper.md)
 
 # Reference
 

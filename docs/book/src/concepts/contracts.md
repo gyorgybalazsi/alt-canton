@@ -129,6 +129,7 @@ A body depends only on the `Ledger` trait, so a contract can be unit-tested nati
 ## Further reading
 
 - [Contract language reference](../reference/contract-language.md)
+- [How the contract language meets the Daml paper](../theory/daml-paper.md)
 - [`contract.wit`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-execution/wit/contract.wit), [`wire.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-execution/src/wire.rs) (the trust boundary), [`host.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-execution/src/host.rs)
 - [WASM boundary vs. Polyglot Canton](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/2026-07-11-wasm-boundary-vs-polyglot-canton.md)
 - [Layer 2 design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-07-11-altcanton-layer2-execution-boundary-design.md)
