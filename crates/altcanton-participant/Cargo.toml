@@ -19,6 +19,9 @@ altcanton-validation = { path = "../altcanton-validation" }
 # service interprets a client's commands against this participant's own store.
 altcanton-execution = { path = "../altcanton-execution" }
 altcanton-store = { path = "../altcanton-store" }
+# #260 (R11): `ledger_client` decodes what the read API returns into a contract's own types,
+# through the `FromValue` that `#[derive(Payload)]` writes.
+altcanton-contract = { path = "../altcanton-contract" }
 # The router runs a transaction's reassignments concurrently (G5).
 futures-util = "0.3.34"
 # The participant draws its own entropy for every transaction seed.
@@ -40,10 +43,6 @@ tracing-subscriber = { workspace = true }
 [dev-dependencies]
 # Issue #245: this crate's own `testing` feature, for its integration tests.
 altcanton-participant = { path = ".", features = ["testing"] }
-# The `disclosure` package's templates, so `examples/demo_network.rs` builds its commands from the
-# very types the `disclosure` component compiles instead of writing the package and choice names as
-# strings. An example is compiled by `cargo test`, so a dev-dependency reaches it.
-altcanton-contract = { path = "../altcanton-contract" }
 # A fake `LedgerStore` for `tests/confirm.rs`, the way `altcanton-validation`'s
 # own `tests/view_checks.rs` and `tests/grounding.rs` use it.
 altcanton-testkit = { path = "../altcanton-testkit" }

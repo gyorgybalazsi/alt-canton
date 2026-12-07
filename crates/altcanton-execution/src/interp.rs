@@ -472,7 +472,11 @@ pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, c
         let body = run_choice_body(ctx, &package, &code_ref, &r.target, &contract_args, choice, &arg, body_auth).await;
         let (consequences, derived_at) = ctx.builder().pop_frame();
         let result = body?;
-        ctx.builder().record_exercise(r.target, choice.to_string(), actors, cobs, arg, consuming, consequences, derived_at);
+        {
+            let mut b = ctx.builder();
+            b.record_exercise(r.target, choice.to_string(), actors, cobs, arg, consuming, consequences, derived_at);
+            b.record_result(result.clone());
+        }
         Ok(result)
     }).await;
     ctx.depth.store(d, Ordering::Relaxed);
@@ -689,6 +693,14 @@ impl Interpreter {
     pub async fn run_core(&self, node_seed: altcanton_model::Seed, command: &Command,
         authorizers: &[PartyId], inputs: &[InputContract]) -> Result<Action, ExErr>
     {
+        self.run_core_with_results(node_seed, command, authorizers, inputs).await.map(|(a, _)| a)
+    }
+
+    /// [`Interpreter::run_core`], and each node's result in the subtree's preorder (#260,
+    /// R3): what a recipient indexes, as Canton indexes its own re-interpretation.
+    pub async fn run_core_with_results(&self, node_seed: altcanton_model::Seed, command: &Command,
+        authorizers: &[PartyId], inputs: &[InputContract]) -> Result<(Action, Vec<Option<Value>>), ExErr>
+    {
         let builder = Arc::new(Mutex::new(PartialTx::for_core(node_seed)
             .at(self.ledger_time.unwrap_or(0))));
         let reader: Arc<dyn ContractReader> = Arc::new(Layered {
@@ -703,9 +715,9 @@ impl Interpreter {
         ctx.builder().push_frame();
         let r = run_one(&ctx, authorizers, command).await;
         ctx.surface_store_failure(r)?;
-        let mut actions = Self::unwrap_builder(ctx, builder)?.finish_actions();
+        let (mut actions, results) = Self::unwrap_builder(ctx, builder)?.finish_actions_with_results();
         match actions.len() {
-            1 => Ok(actions.pop().expect("length checked")),
+            1 => Ok((actions.pop().expect("length checked"), results)),
             n => Err(ExErr::Trap(anyhow!("a core run produced {n} root actions"))),
         }
     }

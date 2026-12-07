@@ -501,6 +501,22 @@ pub fn decode_fields(bytes: &[u8]) -> Result<BTreeMap<String, Value>, ValueError
     Ok(fields)
 }
 
+/// One value from its canonical bytes, such as a choice's result (#260, R3), by the strict
+/// decoder [`decode_fields`] uses. It sits at depth 1, as [`validate_value`] places it, and
+/// it refuses what that refuses, and trailing bytes.
+pub fn decode_value(bytes: &[u8]) -> Result<Value, ValueError> {
+    if bytes.len() > MAX_CANONICAL_BYTES {
+        return Err(ValueError::TooLarge);
+    }
+    let mut r = Reader { buf: bytes, pos: 0, nodes: 0 };
+    let v = r.value(1)?;
+    if r.pos != bytes.len() {
+        return Err(ValueError::TrailingBytes(bytes.len() - r.pos));
+    }
+    validate_value(&v)?;
+    Ok(v)
+}
+
 struct Reader<'a> { buf: &'a [u8], pos: usize, nodes: usize }
 
 impl Reader<'_> {
@@ -694,6 +710,17 @@ mod tests {
 
     /// Every kind has its own tag, and the tags are V2's table: the first five unchanged.
     /// Two kinds sharing a tag would let two distinct payloads mint one contract id.
+    #[test]
+    fn a_single_value_round_trips_and_trailing_bytes_are_refused() {
+        for v in every_kind() {
+            let b = encode(&v);
+            assert_eq!(decode_value(&b).unwrap(), v);
+            let mut longer = b.clone();
+            longer.push(0);
+            assert!(matches!(decode_value(&longer), Err(ValueError::TrailingBytes(1))));
+        }
+    }
+
     #[test]
     fn every_kind_has_its_own_tag_in_table_order() {
         let tags: Vec<u8> = every_kind().iter().map(|v| encode(v)[0]).collect();

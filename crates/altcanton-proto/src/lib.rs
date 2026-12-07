@@ -30,6 +30,13 @@ pub mod commitment_proto {
     tonic::include_proto!("altcanton.commitment");
 }
 
+// A transaction is much larger than a reassignment, and prost writes the oneof as an enum by
+// value. Boxing it would mean hand-editing generated code, so the lint is allowed here.
+#[allow(clippy::large_enum_variant)]
+pub mod ledger {
+    tonic::include_proto!("altcanton.ledger");
+}
+
 pub mod crypto_proto {
     tonic::include_proto!("altcanton.crypto");
 }
