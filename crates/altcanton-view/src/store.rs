@@ -58,8 +58,34 @@ impl ParticipantStore {
     /// The schema, and nothing else. **A domain's watermark is created by its
     /// first write**, since a store does not know in advance which domains it
     /// will read, and an absent watermark reads as "nothing applied".
+    ///
+    /// **A store written before #260 is refused** (its Q5): a `transaction` or
+    /// `reassignment` record without a participant offset has no place in the read API's
+    /// order, and inventing one would invent an order across domains the store never
+    /// recorded. Start such a participant from an empty database.
     pub async fn bootstrap(&self) -> Result<(), StoreError> {
-        self.inner.bootstrap().await
+        self.inner.bootstrap().await?;
+        let mut s = Script::new();
+        let i = s.stmt("RETURN array::len((SELECT VALUE id FROM transaction WHERE ledger_offset = NONE LIMIT 1)) \
+            + array::len((SELECT VALUE id FROM reassignment WHERE ledger_offset = NONE LIMIT 1))");
+        let mut r = self.inner.run(s).await?;
+        match script::take(&mut r, i)? {
+            surrealdb::types::Value::Number(surrealdb::types::Number::Int(0)) => Ok(()),
+            _ => Err(StoreError::Backend(format!(
+                "the store of {} holds records written before participant offsets (#260); \
+                 start this participant from an empty database", self.node))),
+        }
+    }
+
+    /// The participant offset of the last update this store applied, 0 when none (#260, R2).
+    pub async fn ledger_end(&self) -> Result<i64, StoreError> {
+        let mut s = Script::new();
+        let i = s.stmt("RETURN type::record('counter', ['ledger_offset']).value ?? 0");
+        let mut r = self.inner.run(s).await?;
+        match script::take(&mut r, i)? {
+            surrealdb::types::Value::Number(surrealdb::types::Number::Int(n)) => Ok(n),
+            other => Err(StoreError::Backend(format!("the ledger offset is {other:?}"))),
+        }
     }
 
     pub async fn snapshot_for(&self, ids: &[ContractId]) -> Result<SnapshotStore, StoreError> {

@@ -1,0 +1,122 @@
+//! #260 (R11): a Rust client decodes what the read API returns into the contract's own
+//! types, through the `FromValue` that `#[derive(Payload)]` writes, so a contract and its
+//! client share one type definition. (`client` is the sequencer client; this one reads the
+//! participant.)
+//!
+//! **Helpers match events by kind and template, never by position**: under `ACS_DELTA` a
+//! non-consuming exercise leaves no event and a result never comes back, so what sits at
+//! a position depends on the shape.
+
+use altcanton_contract::{ContractId, FromValue, Template};
+use altcanton_proto::ledger::{self as pb, event::Event};
+
+/// A proto value as the contract crate's, through the model's strict arena check.
+pub fn guest_value(v: &altcanton_proto::transaction::Value) -> Result<altcanton_contract::Value, String> {
+    altcanton_proto::codec::value_from_proto(v).map(|v| v.to_guest())
+}
+
+fn same_template<T: Template>(id: Option<&altcanton_proto::transaction::CodeRef>) -> bool {
+    id.is_some_and(|c| c.module == T::MODULE && c.name == <T as Template>::NAME)
+}
+
+/// Every contract of template `T` the transaction creates, with its typed id and payload.
+pub fn created<T: Template>(tx: &pb::Transaction) -> Result<Vec<(ContractId<T>, T)>, String> {
+    let mut out = Vec::new();
+    for e in &tx.events {
+        let Some(Event::Created(c)) = &e.event else { continue };
+        if !same_template::<T>(c.template_id.as_ref()) { continue; }
+        out.push(created_event::<T>(c)?);
+    }
+    Ok(out)
+}
+
+/// One created event as `T`. Refuses an event of another template.
+pub fn created_event<T: Template>(c: &pb::CreatedEvent) -> Result<(ContractId<T>, T), String> {
+    if !same_template::<T>(c.template_id.as_ref()) {
+        return Err(format!("contract {} is not a {}:{}", c.contract_id, T::MODULE, <T as Template>::NAME));
+    }
+    let args = c.create_arguments.as_ref().ok_or("create_arguments is not set")?;
+    let payload = T::from_value(guest_value(args)?)?;
+    Ok((ContractId::new(c.contract_id.clone()), payload))
+}
+
+/// The results of every exercise of `choice` the transaction holds, decoded as `R`, in node
+/// order. Empty under `ACS_DELTA`, which carries no exercise.
+pub fn exercise_results<R: FromValue>(tx: &pb::Transaction, choice: &str) -> Result<Vec<R>, String> {
+    let mut out = Vec::new();
+    for e in &tx.events {
+        let Some(Event::Exercised(x)) = &e.event else { continue };
+        if x.choice != choice { continue; }
+        let v = x.exercise_result.as_ref()
+            .ok_or_else(|| format!("the exercise of {choice} at node {} carries no result", x.node_id))?;
+        out.push(R::from_value(guest_value(v)?)?);
+    }
+    Ok(out)
+}
+
+/// A `LEDGER_EFFECTS` format, wildcard, for `parties`: what a client asks for to get
+/// exercise results back.
+pub fn ledger_effects_for<'a>(parties: impl IntoIterator<Item = &'a str>) -> pb::TransactionFormat {
+    pb::TransactionFormat { event_format: Some(wildcard_for(parties)),
+        transaction_shape: pb::TransactionShape::LedgerEffects as i32 }
+}
+
+/// An `ACS_DELTA` format, wildcard, for `parties`.
+pub fn acs_delta_for<'a>(parties: impl IntoIterator<Item = &'a str>) -> pb::TransactionFormat {
+    pb::TransactionFormat { event_format: Some(wildcard_for(parties)),
+        transaction_shape: pb::TransactionShape::AcsDelta as i32 }
+}
+
+/// Every party in `parties`, wildcard.
+pub fn wildcard_for<'a>(parties: impl IntoIterator<Item = &'a str>) -> pb::EventFormat {
+    pb::EventFormat {
+        filters_by_party: parties.into_iter().map(|p| (p.to_string(), pb::Filters::default())).collect(),
+        filters_for_any_party: None,
+        verbose: false,
+    }
+}
+
+/// `parties`, each filtered to template `T`.
+pub fn template_for<'a, T: Template>(parties: impl IntoIterator<Item = &'a str>) -> pb::EventFormat {
+    let filter = pb::Filters { cumulative: vec![pb::CumulativeFilter { identifier_filter: Some(
+        pb::cumulative_filter::IdentifierFilter::TemplateFilter(pb::TemplateFilter {
+            template_id: Some(altcanton_proto::transaction::CodeRef {
+                module: T::MODULE.to_string(), name: <T as Template>::NAME.to_string() }),
+            include_created_event_blob: false })) }] };
+    pb::EventFormat {
+        filters_by_party: parties.into_iter().map(|p| (p.to_string(), filter.clone())).collect(),
+        filters_for_any_party: None,
+        verbose: false,
+    }
+}
+
+/// A create command for `tpl`, its code ref and arguments taken from the one value, so a
+/// client cannot pair one template's ref with another's fields.
+pub fn create_command<T: Template>(tpl: &T) -> altcanton_proto::participant::Command {
+    use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand};
+    altcanton_contract::create_args(tpl, |module, name, fields| Command { kind: Some(Kind::Create(CreateCommand {
+        code_ref: Some(altcanton_proto::transaction::CodeRef { module: module.into(), name: name.into() }),
+        arguments: Some(Arguments { fields: fields_to_proto(fields) }),
+    })) })
+}
+
+/// An exercise command of `arg` on `target`. It names the choice's template beside the
+/// choice, so the host refuses a command aimed at another package's contract.
+pub fn exercise_command<C: altcanton_contract::Choice>(target: &ContractId<C::Tpl>, arg: &C)
+    -> altcanton_proto::participant::Command
+{
+    use altcanton_proto::participant::{command::Kind, Arguments, Command, ExerciseCommand};
+    altcanton_contract::exercise_args(arg, |module, name, choice, fields| Command { kind: Some(Kind::Exercise(ExerciseCommand {
+        target: target.as_str().to_string(),
+        choice: choice.into(),
+        argument: Some(Arguments { fields: fields_to_proto(fields) }),
+        code_ref: Some(altcanton_proto::transaction::CodeRef { module: module.into(), name: name.into() }),
+    })) })
+}
+
+fn fields_to_proto(fields: std::collections::BTreeMap<String, altcanton_contract::Value>)
+    -> Vec<altcanton_proto::transaction::FieldEntry>
+{
+    altcanton_proto::codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields)
+        .expect("a guest type writes valid values"))
+}

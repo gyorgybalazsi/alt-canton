@@ -5,12 +5,13 @@
 pub mod commitment;
 pub mod dedup;
 pub mod pipeline;
+pub mod reads;
 pub mod reassign;
 pub mod store;
 pub mod topology;
 
-pub use pipeline::{apply_sequenced, apply_views, Evidence, record_skipped, snapshot_for_subtrees,
+pub use pipeline::{apply_sequenced, apply_views, apply_views_with, ApplyMeta, Evidence, record_skipped, snapshot_for_subtrees,
     ApplyOutcome};
-pub use reassign::{apply_reassignment, in_transit, reassignment_state, unassignment_of, TransitPage, Unassignment};
+pub use reassign::{apply_reassignment, apply_reassignment_with, in_transit, reassignment_state, unassignment_of, TransitPage, Unassignment};
 pub use store::ParticipantStore;
 pub use topology::{apply_topology, rebuild_topology, stored_topology};
