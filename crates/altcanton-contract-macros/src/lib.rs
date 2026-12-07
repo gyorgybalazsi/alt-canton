@@ -298,14 +298,25 @@ fn read_record(ctor: TokenStream, idents: &[TokenStream], names: &[String], tys:
 fn type_impl(input: &syn::DeriveInput, def: TokenStream) -> TokenStream {
     let name = &input.ident;
     let name_str = name.unraw().to_string();
-    let params: Vec<&syn::Ident> = input.generics.type_params().map(|p| &p.ident).collect();
+    // Every type and const parameter, in declaration order, so `Amt<2>` and `Amt<4>` are two keys.
+    let args: Vec<TokenStream> = input.generics.params.iter().filter_map(|p| match p {
+        syn::GenericParam::Type(t) => {
+            let id = &t.ident;
+            Some(quote! { <#id as ::altcanton_contract::PayloadType>::describe(b).render() })
+        }
+        syn::GenericParam::Const(c) => {
+            let id = &c.ident;
+            Some(quote! { ::altcanton_contract::__private::format!("{}", #id) })
+        }
+        syn::GenericParam::Lifetime(_) => None,
+    }).collect();
     let g = bounded(input, quote! { ::altcanton_contract::PayloadType });
     let (i, ty_g, w) = g.split_for_impl();
     quote! {
         impl #i ::altcanton_contract::PayloadType for #name #ty_g #w {
             fn describe(b: &mut ::altcanton_contract::schema::SchemaBuilder) -> ::altcanton_contract::schema::Ty {
                 let mut __args = ::altcanton_contract::__private::Vec::new();
-                #(__args.push(<#params as ::altcanton_contract::PayloadType>::describe(b));)*
+                #(__args.push(#args);)*
                 let __path = ::altcanton_contract::schema::instance_path(
                     ::altcanton_contract::schema::type_path(::core::module_path!(), #name_str), &__args);
                 b.named::<Self>(crate::__ALTCANTON_MODULE, crate::__ALTCANTON_VERSION, &__path, |b| #def)

@@ -102,6 +102,8 @@ pub enum SchemaError {
     /// A list (types, templates, choices, fields or constructors) out of canonical order, or
     /// holding one name twice.
     NotCanonical(&'static str),
+    /// A module, template, choice, field or constructor name that is not an identifier.
+    BadName(String),
     /// A named reference with no entry in the type table.
     UnknownType(String),
     /// An entry in the type table nothing reaches.
@@ -133,6 +135,7 @@ impl fmt::Display for SchemaError {
             SchemaError::NumericScale(s) => write!(f, "numeric scale {s} is above {MAX_NUMERIC_SCALE}"),
             SchemaError::TooDeep => write!(f, "a type nests deeper than {MAX_TY_DEPTH}"),
             SchemaError::NotCanonical(what) => write!(f, "the schema's {what} are out of order or repeat a name"),
+            SchemaError::BadName(n) => write!(f, "{n:?} is not a name: an identifier [A-Za-z_][A-Za-z0-9_]*"),
             SchemaError::UnknownType(k) => write!(f, "the schema names type {k:?} and does not define it"),
             SchemaError::Unreached(k) => write!(f, "the schema defines type {k:?} and nothing reaches it"),
             SchemaError::BadKey(k) => write!(f, "type key {k:?} does not start with its own module"),
@@ -169,6 +172,12 @@ impl<'a> Reader<'a> {
     fn str(&mut self) -> Result<String, SchemaError> {
         let n = self.u32()? as usize;
         String::from_utf8(self.take(n)?.to_vec()).map_err(|_| SchemaError::NotUtf8)
+    }
+    /// A field, constructor, template, choice or module name: an identifier, as a payload's
+    /// names are (`value::is_name`), so no name holds a delimiter a type's rendering uses.
+    fn name(&mut self) -> Result<String, SchemaError> {
+        let n = self.str()?;
+        if crate::value::is_name(&n) { Ok(n) } else { Err(SchemaError::BadName(n)) }
     }
     /// A count, bounded by the bytes left so a forged count cannot reserve memory.
     fn count(&mut self) -> Result<usize, SchemaError> {
@@ -213,11 +222,13 @@ impl<'a> Reader<'a> {
     /// Named entries, in the order the guest's `BTreeMap`-free writer keeps: declaration order.
     /// A name twice is refused; order is the author's and is kept.
     fn fields(&mut self, depth: usize, what: &'static str) -> Result<Vec<(String, Ty)>, SchemaError> {
+        // No `with_capacity`: a count is bounded by the bytes left, but each element is wider
+        // than a byte, and nested lists would each reserve that much at once.
         let n = self.count()?;
-        let mut out = Vec::with_capacity(n);
+        let mut out = Vec::new();
         let mut seen = BTreeSet::new();
         for _ in 0..n {
-            let name = self.str()?;
+            let name = self.name()?;
             if !seen.insert(name.clone()) {
                 return Err(SchemaError::NotCanonical(what));
             }
@@ -231,10 +242,10 @@ impl<'a> Reader<'a> {
             1 => TyDef::Variant(self.fields(0, "constructors")?),
             2 => {
                 let n = self.count()?;
-                let mut cs = Vec::with_capacity(n);
+                let mut cs = Vec::new();
                 let mut seen = BTreeSet::new();
                 for _ in 0..n {
-                    let c = self.str()?;
+                    let c = self.name()?;
                     if !seen.insert(c.clone()) {
                         return Err(SchemaError::NotCanonical("constructors"));
                     }
@@ -273,7 +284,7 @@ pub fn decode(bytes: &[u8]) -> Result<Schema, SchemaError> {
     if tag != SCHEMA_TAG {
         return Err(SchemaError::BadTag(tag));
     }
-    let module = r.str()?;
+    let module = r.name()?;
     let version_text = r.str()?;
     let version = Version::parse(&version_text)?;
 
@@ -285,7 +296,7 @@ pub fn decode(bytes: &[u8]) -> Result<Schema, SchemaError> {
             return Err(SchemaError::NotCanonical("types"));
         }
         last = Some(key.clone());
-        let m = r.str()?;
+        let m = r.name()?;
         let v = r.str()?;
         let def = r.def()?;
         if !key.strip_prefix(m.as_str()).is_some_and(|rest| rest.starts_with(':') && rest.len() > 1) {
@@ -298,7 +309,7 @@ pub fn decode(bytes: &[u8]) -> Result<Schema, SchemaError> {
     let mut templates = BTreeMap::new();
     let mut last: Option<String> = None;
     for _ in 0..r.count()? {
-        let name = r.str()?;
+        let name = r.name()?;
         if last.as_ref().is_some_and(|l| *l >= name) {
             return Err(SchemaError::NotCanonical("templates"));
         }
@@ -309,7 +320,7 @@ pub fn decode(bytes: &[u8]) -> Result<Schema, SchemaError> {
     let mut choices = BTreeMap::new();
     let mut last: Option<(String, String)> = None;
     for _ in 0..r.count()? {
-        let key = (r.str()?, r.str()?);
+        let key = (r.name()?, r.name()?);
         if last.as_ref().is_some_and(|l| *l >= key) {
             return Err(SchemaError::NotCanonical("choices"));
         }

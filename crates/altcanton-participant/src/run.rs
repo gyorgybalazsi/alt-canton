@@ -748,6 +748,8 @@ where
                     let interp = Interpreter::new(components.clone())
                         .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?
                         .with_vetted(topology.vetted_builds(&msg.sender, msg.sequence))
+                        // U1: an input's package, too, runs only at the version vetted for it.
+                        .with_package_versions(topology.package_versions(msg.sequence))
                         // The ledger time design, L2: every view re-runs at the time the
                         // submitter chose, which the root hash binds and check 1 verifies.
                         .with_ledger_time(decoded.ledger_time);

@@ -82,6 +82,10 @@ macro_rules! module {
         $crate::module!($m, "0.0.0");
     };
     ($m:literal, $v:literal) => {
+        const _: () = ::core::assert!($crate::schema::valid_module($m),
+            "module!: a module name is an identifier [A-Za-z_][A-Za-z0-9_]*");
+        const _: () = ::core::assert!($crate::schema::valid_version($v),
+            "module!: a version is dot-separated non-negative integers without leading zeros, such as 1.2.0");
         pub(crate) const __ALTCANTON_MODULE: &str = $m;
         #[doc(hidden)]
         pub(crate) const __ALTCANTON_VERSION: &str = $v;

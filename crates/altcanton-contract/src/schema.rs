@@ -235,14 +235,57 @@ pub fn type_path(module_path: &str, name: &str) -> String {
     }
 }
 
-/// The name of a generic type's instance: `Pair<int64,text>`.
+/// The name of a generic type's instance, its arguments rendered in declaration order, a type by
+/// [`Ty::render`] and a const by its value: `Pair<int64,text>`, `Amount<2>`.
 #[doc(hidden)]
-pub fn instance_path(path: String, args: &[Ty]) -> String {
+pub fn instance_path(path: String, args: &[String]) -> String {
     if args.is_empty() {
         return path;
     }
-    let args: Vec<String> = args.iter().map(Ty::render).collect();
     format!("{path}<{}>", args.join(","))
+}
+
+/// Whether `s` is a version: dot-separated non-negative integers without a leading zero, as
+/// `altcanton_model::schema::Version::parse` reads one. `module!` asserts it at compile time.
+#[doc(hidden)]
+pub const fn valid_version(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.is_empty() || b.len() > 64 {
+        return false;
+    }
+    let mut i = 0;
+    let mut start = 0;
+    while i <= b.len() {
+        if i == b.len() || b[i] == b'.' {
+            let len = i - start;
+            if len == 0 || (len > 1 && b[start] == b'0') {
+                return false;
+            }
+            start = i + 1;
+        } else if !b[i].is_ascii_digit() {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether `s` is a module name: an identifier `[A-Za-z_][A-Za-z0-9_]*`, as a payload's names
+/// are. `module!` asserts it at compile time, so no module holds a delimiter a type key uses.
+#[doc(hidden)]
+pub const fn valid_module(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.is_empty() || b[0].is_ascii_digit() {
+        return false;
+    }
+    let mut i = 0;
+    while i < b.len() {
+        if !(b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// A Rust type a payload may hold, described for the schema. `#[derive(Payload)]` implements

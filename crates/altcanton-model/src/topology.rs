@@ -58,8 +58,10 @@ use std::fmt;
 /// **`version` is the build's version, as its `version()` export declares it** (the smart
 /// contract upgrading design, U1), signed with the rest, so a module's builds order by version
 /// from the topology alone. The fold refuses a vetting that repeats the version of another
-/// active vetting of the same participant and module, Canton's `UpgradeVersion` check, and one
-/// that re-vets a package at another version. A participant refuses to run a build whose own
+/// active vetting of the same participant and module, Canton's `UpgradeVersion` check
+/// (`PackageUpgradeValidator.validateVersion` in `digital-asset/canton` at `3694e3f`, read
+/// 2026-12-07), and one that vets a package at another version than any earlier vetting of it,
+/// by any participant. A participant refuses to run a build whose own
 /// `version()` differs from its vetting's.
 ///
 /// **`DomainParameters` holds the domain's dynamic parameters** (the ledger time
@@ -297,15 +299,16 @@ pub enum TopologyRejection {
     /// (K12): a local party's first hosting under another member's key, or an
     /// external party's first key under another key.
     FingerprintMismatch { party: PartyId },
-    /// A `VettedPackage` naming a package this participant already vetted under
+    /// A `VettedPackage` naming a package some participant already vetted under
     /// another module. A package's module is a property of its bytes, which
     /// `module()` reports, so one package never serves two modules.
     PackageModuleChanged { package: PackageId, module: String },
-    /// A `VettedPackage` naming a package this participant already vetted at
+    /// A `VettedPackage` naming a package some participant already vetted at
     /// another version. A version is a property of the bytes, as a module is.
     PackageVersionChanged { package: PackageId, version: Version },
     /// A `VettedPackage` whose version another active vetting of the same
-    /// participant and module already holds (U1, Canton's `UpgradeVersion`).
+    /// participant and module already holds (U1, Canton's `UpgradeVersion`, from
+    /// `PackageUpgradeValidator.validateVersion` at `3694e3f`, read 2026-12-07).
     DuplicateVersion { module: String, version: Version, other: PackageId },
     /// A `VettedPackage` whose source is all zeros: no bundle was named (O-Q5).
     MissingSource { package: PackageId },
@@ -648,6 +651,22 @@ impl Topology {
     /// absent, and a create of it is refused.
     pub fn vetted_modules(&self, participant: &str, seq: u64) -> BTreeMap<String, PackageId> {
         self.vetted_builds(participant, seq).into_iter().map(|(m, (p, _))| (m, p)).collect()
+    }
+
+    /// The version of every package any participant has vetted at or before `seq`, active or
+    /// removed (U1). The fold keeps one version per package, so this is the version a package's
+    /// own `version()` must report wherever it runs, whoever vetted it.
+    pub fn package_versions(&self, seq: u64) -> BTreeMap<PackageId, Version> {
+        let mut out = BTreeMap::new();
+        for (k, entries) in &self.history {
+            let MappingKey::VettedPackage(_, package) = k else { continue };
+            for e in entries.iter().filter(|e| e.from <= seq) {
+                if let Mapping::VettedPackage { version, .. } = &e.tx.mapping {
+                    out.insert(*package, version.clone());
+                }
+            }
+        }
+        out
     }
 
     /// [`vetted_modules`](Self::vetted_modules), with the version each package is vetted at
@@ -1063,21 +1082,19 @@ impl Topology {
                     if self.member_key_latest(participant).is_none() {
                         return Err(UnknownMember { participant: participant.clone() });
                     }
-                    let earlier = self.history.get(&key).into_iter().flatten()
-                        .find_map(|e| match &e.tx.mapping {
-                            Mapping::VettedPackage { module: m, .. } if m != module => Some(m),
-                            _ => None,
-                        });
-                    if let Some(m) = earlier {
-                        return Err(PackageModuleChanged { package: *package, module: m.clone() });
-                    }
-                    let earlier = self.history.get(&key).into_iter().flatten()
-                        .find_map(|e| match &e.tx.mapping {
-                            Mapping::VettedPackage { version: v, .. } if v != version => Some(v),
-                            _ => None,
-                        });
-                    if let Some(v) = earlier {
-                        return Err(PackageVersionChanged { package: *package, version: v.clone() });
+                    // A package's module and version are properties of its bytes, so every
+                    // vetting of it, by any participant and at any time, must agree on both.
+                    let vettings_of_package = self.history.iter()
+                        .filter(|(k, _)| matches!(k, MappingKey::VettedPackage(_, p) if p == package))
+                        .flat_map(|(_, entries)| entries.iter());
+                    for e in vettings_of_package {
+                        let Mapping::VettedPackage { module: m, version: v, .. } = &e.tx.mapping else { continue };
+                        if m != module {
+                            return Err(PackageModuleChanged { package: *package, module: m.clone() });
+                        }
+                        if v != version {
+                            return Err(PackageVersionChanged { package: *package, version: v.clone() });
+                        }
                     }
                     // U1: two active builds of one module never share a version.
                     let twin = self.history.keys().find_map(|k| match k {
@@ -1931,6 +1948,15 @@ mod tests {
             Err(TopologyRejection::PackageVersionChanged { package: PackageId([1; 32]),
                 version: Version::parse("1.0.0").unwrap() }));
         t.fold(8, at(vet(3, "p1", "token", 1), "1.0.0")).unwrap();
+        // The bytes decide, not the participant: another participant cannot vet the same package
+        // at another version, or under another module.
+        t.fold(9, member(1, "p2", k("p2"))).unwrap();
+        assert_eq!(t.fold(10, at(vet(1, "p2", "token", 1), "2.0.0")),
+            Err(TopologyRejection::PackageVersionChanged { package: PackageId([1; 32]),
+                version: Version::parse("1.0.0").unwrap() }));
+        assert_eq!(t.fold(10, at(vet(1, "p2", "iou", 1), "1.0.0")),
+            Err(TopologyRejection::PackageModuleChanged { package: PackageId([1; 32]), module: "token".into() }));
+        t.fold(10, at(vet(1, "p2", "token", 1), "1.0.0")).unwrap();
     }
 
     /// A vetting names an active member and a module.

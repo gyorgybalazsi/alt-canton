@@ -21,6 +21,9 @@ pub struct Tree { pub label: String, pub kids: Vec<Tree> }
 #[derive(Payload)]
 pub struct Boxed<T> { pub inner: T }
 
+#[derive(Payload)]
+pub struct Amt<const S: u8> { pub v: Numeric<S> }
+
 #[template(signatory(owner))]
 pub struct Item {
     pub owner: Party,
@@ -33,6 +36,8 @@ pub struct Item {
     pub a: Boxed<Int>,
     pub b: Boxed<String>,
     pub link: Option<ContractId<Item>>,
+    pub cents: Amt<2>,
+    pub mills: Amt<3>,
 }
 
 #[derive(Payload)]
@@ -70,10 +75,13 @@ fn a_derived_schema_reads_back_kind_for_kind() {
         ("_1".into(), Ty::Int64), ("_2".into(), Ty::Date)]))));
     assert_eq!(field("a"), Ty::Named("shop:Boxed<int64>".into()));
     assert_eq!(field("b"), Ty::Named("shop:Boxed<text>".into()));
+    // A const parameter names the instance too, so two scales are two types.
+    assert_eq!(field("cents"), Ty::Named("shop:Amt<2>".into()));
+    assert_eq!(s.types["shop:Amt<3>"].def, TyDef::Record(vec![("v".into(), Ty::Numeric(3))]));
     assert_eq!(field("link"), Ty::Optional(Box::new(Ty::ContractId(Box::new(Ty::Named("shop:Item".into()))))));
     // Declaration order is kept: it is what an upgrade appends to.
     assert_eq!(item.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(),
-               ["owner", "colour", "shape", "price", "tags", "by_party", "tree", "a", "b", "link"]);
+               ["owner", "colour", "shape", "price", "tags", "by_party", "tree", "a", "b", "link", "cents", "mills"]);
 
     assert_eq!(s.types["shop:Colour"].def, TyDef::Enum(vec!["Red".into(), "Green".into()]));
     assert_eq!(s.types["shop:Shape"].def, TyDef::Variant(vec![
@@ -167,4 +175,103 @@ fn the_type_table_is_exactly_what_is_reached() {
     b.named::<u16>("m", "1.0.0", "Extra", |_| TyDef::Enum(vec!["A".into()]));
     let bytes = b.encode("m", "1.0.0", &[("T", t)], &[]);
     assert_eq!(decode(&bytes).unwrap_err(), SchemaError::Unreached("m:Extra".into()));
+}
+
+// A schema written byte by byte, so each check of the decoder meets the one fault it refuses.
+fn u32b(out: &mut Vec<u8>, n: u32) { out.extend_from_slice(&n.to_be_bytes()); }
+fn strb(out: &mut Vec<u8>, s: &str) { u32b(out, s.len() as u32); out.extend_from_slice(s.as_bytes()); }
+/// One named record `m:T` with `fields` (name, type bytes), its template `T`, and `choices`
+/// (template, name, consuming byte), each taking `T` and returning unit.
+struct Raw<'a> {
+    tag: &'a str,
+    module: &'a str,
+    types: Vec<(&'a str, &'a str, &'a str, Vec<u8>)>,
+    templates: Vec<(&'a str, Vec<u8>)>,
+    choices: Vec<(&'a str, &'a str, u8)>,
+}
+fn named(k: &str) -> Vec<u8> { let mut v = vec![13]; strb(&mut v, k); v }
+fn record(fields: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut v = vec![0];
+    u32b(&mut v, fields.len() as u32);
+    for (n, t) in fields { strb(&mut v, n); v.extend_from_slice(t); }
+    v
+}
+fn good<'a>() -> Raw<'a> {
+    Raw { tag: altcanton_model::schema::SCHEMA_TAG, module: "m",
+        types: vec![("m:T", "m", "1.0.0", record(&[("a", vec![2])]))],
+        templates: vec![("T", named("m:T"))],
+        choices: vec![("T", "C", 1)] }
+}
+impl Raw<'_> {
+    fn bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        strb(&mut out, self.tag);
+        strb(&mut out, self.module);
+        strb(&mut out, "1.0.0");
+        u32b(&mut out, self.types.len() as u32);
+        for (k, m, v, d) in &self.types { strb(&mut out, k); strb(&mut out, m); strb(&mut out, v); out.extend_from_slice(d); }
+        u32b(&mut out, self.templates.len() as u32);
+        for (n, t) in &self.templates { strb(&mut out, n); out.extend_from_slice(t); }
+        u32b(&mut out, self.choices.len() as u32);
+        for (t, c, b) in &self.choices { strb(&mut out, t); strb(&mut out, c); out.extend(named("m:T")); out.push(0); out.push(*b); }
+        out
+    }
+}
+
+#[test]
+fn the_hand_written_schema_reads() {
+    let s = decode(&good().bytes()).unwrap();
+    assert!(s.choices[&("T".to_string(), "C".to_string())].consuming);
+}
+
+/// Each check refuses its own fault. The order and uniqueness checks are what make the bytes
+/// canonical: without them one schema would have several encodings.
+#[test]
+fn every_malformation_is_refused_by_its_own_check() {
+    use SchemaError::*;
+    let refused = |r: Raw| decode(&r.bytes()).unwrap_err();
+    assert!(matches!(refused(Raw { tag: "altcanton-schema-v0", ..good() }), BadTag(_)));
+    assert!(matches!(refused(Raw { module: "a-b", ..good() }), BadName(_)));
+    // Two types, in the wrong order, and one twice.
+    let two = |a: &'static str, b: &'static str| Raw { types: vec![
+        (a, "m", "1.0.0", record(&[("x", named(b))])), (b, "m", "1.0.0", record(&[]))], ..good() };
+    assert!(decode(&Raw { templates: vec![("T", named("m:T"))], ..two("m:T", "m:U") }.bytes()).is_ok());
+    assert_eq!(refused(Raw { templates: vec![("T", named("m:U"))], ..two("m:U", "m:T") }), NotCanonical("types"));
+    assert_eq!(refused(Raw { types: vec![("m:T", "m", "1.0.0", record(&[])), ("m:T", "m", "1.0.0", record(&[]))], ..good() }),
+        NotCanonical("types"));
+    assert_eq!(refused(Raw { templates: vec![("T", named("m:T")), ("T", named("m:T"))], ..good() }), NotCanonical("templates"));
+    assert_eq!(refused(Raw { templates: vec![("U", named("m:T")), ("T", named("m:T"))], choices: vec![], ..good() }),
+        NotCanonical("templates"));
+    assert_eq!(refused(Raw { choices: vec![("T", "C", 1), ("T", "C", 1)], ..good() }), NotCanonical("choices"));
+    assert_eq!(refused(Raw { choices: vec![("T", "D", 1), ("T", "C", 1)], ..good() }), NotCanonical("choices"));
+    assert_eq!(refused(Raw { types: vec![("m:T", "m", "1.0.0", record(&[("a", vec![2]), ("a", vec![2])]))], ..good() }),
+        NotCanonical("record fields"));
+    let mut enum_twice = vec![2];
+    u32b(&mut enum_twice, 2); strb(&mut enum_twice, "A"); strb(&mut enum_twice, "A");
+    let with_enum = |d: Vec<u8>| Raw { types: vec![("m:E", "m", "1.0.0", d), ("m:T", "m", "1.0.0", record(&[("e", named("m:E"))]))], ..good() };
+    assert_eq!(refused(with_enum(enum_twice)), NotCanonical("constructors"));
+    let mut variant_twice = vec![1];
+    u32b(&mut variant_twice, 2); strb(&mut variant_twice, "A"); variant_twice.push(0); strb(&mut variant_twice, "A"); variant_twice.push(0);
+    assert_eq!(refused(with_enum(variant_twice)), NotCanonical("constructors"));
+    assert_eq!(refused(with_enum(vec![3, 0, 0, 0, 0])), UnknownDefTag(3));
+    assert!(matches!(refused(Raw { types: vec![("m:T", "m", "1.0.0", record(&[("a-b", vec![2])]))], ..good() }), BadName(_)));
+    // Type faults.
+    assert_eq!(refused(Raw { types: vec![("m:T", "m", "1.0.0", record(&[("a", vec![15])]))], ..good() }), UnknownTyTag(15));
+    assert_eq!(refused(Raw { types: vec![("m:T", "m", "1.0.0", record(&[("a", vec![3, 38])]))], ..good() }), NumericScale(38));
+    assert!(decode(&Raw { types: vec![("m:T", "m", "1.0.0", record(&[("a", vec![3, 37])]))], ..good() }.bytes()).is_ok());
+    let deep = |n: usize| { let mut t = vec![9; n]; t.push(2); t };
+    assert!(decode(&Raw { types: vec![("m:T", "m", "1.0.0", record(&[("a", deep(99))]))], ..good() }.bytes()).is_ok());
+    assert_eq!(refused(Raw { types: vec![("m:T", "m", "1.0.0", record(&[("a", deep(101))]))], ..good() }), TooDeep);
+    // Table faults.
+    assert!(matches!(refused(Raw { types: vec![("n:T", "m", "1.0.0", record(&[]))], templates: vec![("T", named("n:T"))], ..good() }), BadKey(_)));
+    assert!(matches!(refused(Raw { types: vec![("m:", "m", "1.0.0", record(&[]))], templates: vec![("T", named("m:"))], choices: vec![], ..good() }), BadKey(_)));
+    let deps = Raw { types: vec![
+        ("d:A", "d", "1.0.0", record(&[])), ("d:B", "d", "2.0.0", record(&[])),
+        ("m:T", "m", "1.0.0", record(&[("a", named("d:A")), ("b", named("d:B"))]))], ..good() };
+    assert_eq!(refused(deps), TwoVersions("d".into()));
+    assert!(matches!(refused(Raw { templates: vec![("T", vec![2])], ..good() }), NotARecord(_)));
+    let mut e = vec![2]; u32b(&mut e, 1); strb(&mut e, "A");
+    assert!(matches!(refused(Raw { types: vec![("m:T", "m", "1.0.0", e)], ..good() }), NotARecord(_)));
+    assert_eq!(refused(Raw { choices: vec![("U", "C", 1)], ..good() }), UnlistedTemplate("U".into()));
+    assert_eq!(refused(Raw { choices: vec![("T", "C", 2)], ..good() }), BadBool(2));
 }

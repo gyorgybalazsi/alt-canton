@@ -58,8 +58,22 @@ fn metered<T>(store: &wasmtime::Store<HostState>, r: wasmtime::Result<T>) -> Res
 fn component<'a>(ctx: &'a InterpCtx, package: &PackageId, code_ref: &CodeRef)
     -> Result<&'a wasmtime::component::Component, ExErr>
 {
-    ctx.registry.component(package)
-        .ok_or_else(|| ExErr::MissingModule(format!("{} (package {package})", code_ref.module)))
+    let c = ctx.registry.component(package)
+        .ok_or_else(|| ExErr::MissingModule(format!("{} (package {package})", code_ref.module)))?;
+    check_version(ctx, package, &code_ref.module)?;
+    Ok(c)
+}
+
+/// U1: a build runs only at the version its vetting names. A package no vetting names, or a
+/// context without vettings, is not checked here.
+fn check_version(ctx: &InterpCtx, package: &PackageId, module: &str) -> Result<(), ExErr> {
+    let Some(vetted) = ctx.versions.as_ref().and_then(|v| v.get(package)) else { return Ok(()) };
+    let served = identity_of(&ctx.registry, *package).map_err(ExErr::Trap)?;
+    if *vetted != served.version {
+        return Err(ExErr::MissingModule(format!(
+            "{module} (package {package} is version {}, and its vetting says {vetted})", served.version)));
+    }
+    Ok(())
 }
 
 /// The package a new contract of `code_ref` is created under (design C4(b)).
@@ -89,13 +103,7 @@ fn package_for_create(ctx: &InterpCtx, code_ref: &CodeRef) -> Result<PackageId, 
     if &served.module != module {
         return Err(ExErr::MissingModule(format!("{module} (package {package} serves module {})", served.module)));
     }
-    // U1: a build runs only at the version its vetting names.
-    if let Some(vetted) = ctx.versions.as_ref().and_then(|v| v.get(&package))
-        && *vetted != served.version
-    {
-        return Err(ExErr::MissingModule(format!(
-            "{module} (package {package} is version {}, and its vetting says {vetted})", served.version)));
-    }
+    check_version(ctx, &package, module)?;
     Ok(package)
 }
 
@@ -160,7 +168,8 @@ pub struct InterpCtx {
     /// submitting participant's vettings. `None` uses the registry's configuration.
     pub packages: Option<Arc<BTreeMap<String, PackageId>>>,
     /// The version each vetted package is vetted at (the smart contract upgrading design, U1).
-    /// A create refuses a package whose own `version()` differs. `None` checks nothing.
+    /// Every package that runs, for a create, an exercise or a fetch, is refused when its own
+    /// `version()` differs. `None` checks nothing.
     pub versions: Option<Arc<BTreeMap<PackageId, Version>>>,
     pub depth: Arc<AtomicU32>,
     /// What the whole transaction may still spend, shared by every store it starts.
@@ -567,8 +576,17 @@ impl Interpreter {
     /// (`Topology::vetted_builds`), so a create also refuses a package whose own `version()`
     /// differs from its vetting's (the smart contract upgrading design, U1).
     pub fn with_vetted(mut self, vetted: BTreeMap<String, (PackageId, Version)>) -> Self {
-        self.versions = Some(Arc::new(vetted.values().map(|(p, v)| (*p, v.clone())).collect()));
+        self = self.with_package_versions(vetted.values().map(|(p, v)| (*p, v.clone())).collect());
         self.packages = Some(Arc::new(vetted.into_iter().map(|(m, (p, _))| (m, p)).collect()));
+        self
+    }
+
+    /// Adds the version every vetted package is vetted at (`Topology::package_versions`), so a
+    /// package an exercise or a fetch runs is checked too, not only the one a create picks (U1).
+    pub fn with_package_versions(mut self, versions: BTreeMap<PackageId, Version>) -> Self {
+        let mut all = self.versions.as_deref().cloned().unwrap_or_default();
+        all.extend(versions);
+        self.versions = Some(Arc::new(all));
         self
     }
 

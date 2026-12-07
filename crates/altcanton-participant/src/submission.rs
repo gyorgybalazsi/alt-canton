@@ -1086,10 +1086,15 @@ where
         // The interpreter awaits: a guest's `fetch` reads the store through
         // `StoreReader`, and this worker serves other requests while it waits.
         let reader = Arc::new(StoreReader::new(Arc::new(self.store.clone())));
+        // U1: every package that runs, an input's included, at the version its vetting names. A
+        // version is a property of a package's bytes, so every domain's vettings agree on it.
+        let mut versions = BTreeMap::new();
+        for d in self.routes.keys() { versions.extend(self.topologies.snapshot(d).package_versions(LATEST)); }
         let interp = Interpreter::new(self.components.clone())
             .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
             .with_reader(reader)
             .with_vetted(packages)
+            .with_package_versions(versions)
             .with_ledger_time(ledger_time);
         let txn = interp.run_commands(submitters.to_vec(), seed, commands).await.map_err(status_of)?;
         let routed = self.route(txn, submitters, named, dead).await?;

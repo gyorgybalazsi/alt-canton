@@ -221,3 +221,28 @@ async fn an_existing_contract_keeps_its_build_under_any_vetting() {
         Action::Create(c) => Some(c.package), _ => None }).collect();
     assert_eq!(created, vec![counter_package()], "the successor is a new create, under the vetted build");
 }
+
+/// U1 holds for an existing contract too: the build its exercise runs is checked against the
+/// version its vetting names, not only the build a create picks.
+#[tokio::test]
+async fn an_exercise_under_a_build_vetted_at_another_version_is_refused() {
+    use altcanton_execution::interp::ExErr;
+    use altcanton_execution::reader::InMemoryContracts;
+    use altcanton_model::schema::Version;
+    use std::sync::Arc;
+    let run = |v: &'static str| async move {
+        let mut reader = InMemoryContracts::new();
+        reader.insert(counter_package(), "c0", CodeRef::new("counter", "Counter"),
+            fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}, &["alice"], &[]);
+        interp().with_package_versions([(counter_package(), Version::parse(v).unwrap())].into())
+            .with_reader(Arc::new(reader))
+            .run_commands(vec![PartyId("alice".into())], Seed([3u8; 32]), &[Command::Exercise {
+                target: "c0".into(), code_ref: None, choice: "IncrementOther".into(),
+                arg: fm!{"other" => altcanton_model::Value::ContractId("c0".into())} }])
+            .await
+    };
+    let err = run("2.0.0").await.unwrap_err();
+    assert!(matches!(&err, ExErr::MissingModule(m) if m.contains("is version 1.0.0, and its vetting says 2.0.0")),
+        "got {err:?}");
+    assert!(!matches!(run("1.0.0").await, Err(ExErr::MissingModule(_))));
+}
