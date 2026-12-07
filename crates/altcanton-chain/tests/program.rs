@@ -101,17 +101,25 @@ fn lock_address(counter: &Address, nullifier: &[u8; 32]) -> Address {
     Address::find_program_address(&[b"lock", counter.as_ref(), nullifier], &ordering_id()).0
 }
 
-/// The receipt a relay issues: its ed25519 signature over `root ‖ submitter`, in an instruction
-/// whose three index fields are `u16::MAX`.
+/// The receipt a relay issues: its ed25519 signature over `root ‖ submitter ‖ not_after`, in an
+/// instruction whose three index fields are `u16::MAX`.
 fn receipt_ix(signer: &Keypair, message: &[u8]) -> Instruction {
     let signature: [u8; 64] = signer.sign_message(message).into();
     solana_ed25519_program::new_ed25519_instruction_with_signature(
         message, &signature, &signer.pubkey().to_bytes())
 }
 
+/// A receipt that never expires, for every test that is not about the deadline.
 fn receipt_message(root: [u8; 32], submitter: &Address) -> Vec<u8> {
+    receipt_message_until(root, submitter, i64::MAX)
+}
+
+/// Issue #128, D1: the deadline is eight little-endian bytes after the submitter, built here by
+/// hand so a drift in `altcanton_chain::relay::receipt_message` shows in the cross-check below.
+fn receipt_message_until(root: [u8; 32], submitter: &Address, not_after: i64) -> Vec<u8> {
     let mut m = root.to_vec();
     m.extend_from_slice(submitter.as_ref());
+    m.extend_from_slice(&not_after.to_le_bytes());
     m
 }
 
@@ -190,6 +198,17 @@ impl Chain {
         let ixs = [receipt_ix(&self.relay, &receipt_message(root, &who.pubkey())),
             order_ix_full(&who.pubkey(), &self.counter, root, nullifiers, None,
                 solana_sdk_ids::sysvar::instructions::ID, Some(max_record_time))];
+        self.send(&who, &ixs, &[])
+    }
+
+    /// `order` from the submitter under a receipt whose deadline is `not_after` (issue #128, D1).
+    fn order_by(&mut self, root: [u8; 32], nullifiers: &[[u8; 32]], not_after: i64)
+        -> Result<litesvm::types::TransactionMetadata, TransactionError>
+    {
+        let who = self.submitter.insecure_clone();
+        let ixs = [receipt_ix(&self.relay, &receipt_message_until(root, &who.pubkey(), not_after)),
+            order_ix_full(&who.pubkey(), &self.counter, root, nullifiers, None,
+                solana_sdk_ids::sysvar::instructions::ID, None)];
         self.send(&who, &ixs, &[])
     }
 
@@ -337,8 +356,9 @@ fn the_submitters_instructions_are_the_bytes_these_tests_send() {
         order_ix_full(&submitter, &counter, root, &[n1, n2], Some((5, &pairs)),
             solana_sdk_ids::sysvar::instructions::ID, Some(-7)));
     assert_eq!(solana::lock_address(&counter, &Hash(n1)), lock_address(&counter, &n1));
-    let message = receipt_message(root, &submitter);
-    assert_eq!(altcanton_chain::relay::receipt_message(&Hash(root), &submitter).to_vec(), message);
+    let message = receipt_message_until(root, &submitter, -0x0102_0304_0506_0708);
+    assert_eq!(altcanton_chain::relay::receipt_message(&Hash(root), &submitter, -0x0102_0304_0506_0708).to_vec(),
+        message);
     let signature = relay.sign_message(&message);
     assert_eq!(solana::receipt_instruction(&relay.pubkey(), &message.clone().try_into().unwrap(), &signature),
         receipt_ix(&relay, &message));
@@ -451,6 +471,20 @@ fn a_receipt_lifted_by_another_submitter_is_rejected() {
     let ixs = [receipt_ix(&chain.relay, &receipt_message(root, &chain.submitter.pubkey())),
         order_ix(&lifter.pubkey(), &chain.counter, root)];
     assert_eq!(custom(chain.send(&lifter, &ixs, &[])), (1, WRONG_SUBMITTER));
+}
+
+/// Issue #128: a relay's receipt from before the deadline, `root ‖ submitter`, orders nothing on
+/// this program. That is what lets a relay adopt such a batch with a fresh deadline.
+#[test]
+fn a_receipt_without_a_deadline_is_rejected() {
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    let root = [1u8; 32];
+    let mut message = receipt_message(root, &submitter.pubkey());
+    message.truncate(64);
+    let ixs = [receipt_ix(&chain.relay, &message), order_ix(&submitter.pubkey(), &chain.counter, root)];
+    assert_eq!(custom(chain.send(&submitter, &ixs, &[])), (1, WRONG_RECEIPT_LENGTH));
+    assert_eq!(chain.next(), 0);
 }
 
 #[test]
@@ -868,6 +902,60 @@ fn max_record_time_is_judged_against_the_clamped_record_time() {
     chain.set_clock(2_000);
     assert_eq!(custom(chain.order_until([2u8; 32], &[], 2_500 * SECOND)), (1, ORDERED_TOO_LATE));
     assert_eq!(chain.next(), 1);
+}
+
+// Issue #128, D1: the receipt's deadline.
+
+const RECEIPT_EXPIRED: u32 = 6019;
+
+/// The submitter reads both deadline refusals by these numbers.
+#[test]
+fn the_submitters_deadline_codes_are_the_programs() {
+    use altcanton_chain::solana;
+    assert_eq!((solana::ORDERED_TOO_LATE, solana::RECEIPT_EXPIRED), (ORDERED_TOO_LATE, RECEIPT_EXPIRED));
+}
+
+/// **An order stamped after its receipt's deadline takes no sequence and no lock; one stamped at
+/// exactly the deadline is ordered**, so the comparison is `<=` (a boundary row). A relay deletes a
+/// batch nobody ordered only once the chain is past this deadline.
+#[test]
+fn an_order_past_its_receipt_deadline_is_refused_and_one_at_it_is_ordered() {
+    let mut chain = Chain::new();
+    chain.set_clock(4_000);
+    assert_eq!(custom(chain.order_by([1u8; 32], &[N1], 4_000 * SECOND - 1)), (1, RECEIPT_EXPIRED));
+    assert_eq!((chain.next(), chain.lock(&N1)), (0, None));
+    let meta = chain.order_by([1u8; 32], &[N1], 4_000 * SECOND).unwrap();
+    assert_eq!(returned(&meta), (0, 4_000 * SECOND));
+    assert!(chain.lock(&N1).is_some());
+}
+
+/// The deadline is judged against the clamped record time, as `max_record_time` is: a clock that
+/// went back cannot let an order in under a receipt the chain has already outlived.
+#[test]
+fn a_receipt_deadline_is_judged_against_the_clamped_record_time() {
+    let mut chain = Chain::new();
+    chain.set_clock(5_000);
+    chain.order([1u8; 32]).unwrap();
+    chain.set_clock(4_000);
+    assert_eq!(custom(chain.order_by([2u8; 32], &[], 4_500 * SECOND)), (1, RECEIPT_EXPIRED));
+    assert_eq!(chain.next(), 1);
+}
+
+/// The deadline is signed: a submitter that raises it after the relay signed fails the precompile,
+/// before the program runs.
+#[test]
+fn a_receipt_whose_deadline_was_changed_after_signing_is_rejected() {
+    let mut chain = Chain::new();
+    chain.set_clock(4_000);
+    let submitter = chain.submitter.insecure_clone();
+    let root = [1u8; 32];
+    let mut receipt = receipt_ix(&chain.relay, &receipt_message_until(root, &submitter.pubkey(), 3_000 * SECOND));
+    let at = receipt.data.len() - 8;
+    receipt.data[at..].copy_from_slice(&(5_000 * SECOND).to_le_bytes());
+    let ixs = [receipt, order_ix(&submitter.pubkey(), &chain.counter, root)];
+    let err = chain.send(&submitter, &ixs, &[]).unwrap_err();
+    assert!(matches!(err, TransactionError::InstructionError(0, _)), "{err:?}");
+    assert_eq!(chain.next(), 0);
 }
 
 /// L1: a clock whose seconds overflow microseconds refuses the order rather than wrapping.

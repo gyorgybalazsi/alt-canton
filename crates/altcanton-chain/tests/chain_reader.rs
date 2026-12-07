@@ -276,7 +276,7 @@ async fn send_raw(payer: &Keypair, instructions: &[Instruction]) -> Signature {
 /// An order with the relay's genuine receipt, sent by hand. `Relay.Store` would refuse a stranger,
 /// and an order needs no store to take a sequence.
 fn order_with_receipt(relay: &Keypair, submitter: &solana_address::Address, root: &Hash) -> Vec<Instruction> {
-    let receipt = relay::receipt_message(root, submitter);
+    let receipt = relay::receipt_message(root, submitter, i64::MAX);
     let signature = relay.sign_message(&receipt);
     vec![solana::receipt_instruction(&relay.pubkey(), &receipt, &signature),
         solana::order_instruction(submitter, &relay.pubkey(), root, &[], None, None)]

@@ -141,7 +141,7 @@ async fn concurrent_submits_take_distinct_contiguous_sequences() {
 struct LyingRelay { honest: RelayService, key: Arc<Keypair>, lie: Lie }
 
 #[derive(Clone, Copy)]
-enum Lie { AnotherRoot, ReceiptByAnotherKey, ShortRoot }
+enum Lie { AnotherRoot, ReceiptByAnotherKey, ShortRoot, AnotherDeadline, Expired }
 
 #[tonic::async_trait]
 impl Relay for LyingRelay {
@@ -152,11 +152,21 @@ impl Relay for LyingRelay {
             Lie::AnotherRoot => {
                 let root = Hash([9; 32]);
                 response.root = root.0.to_vec();
-                response.receipt = self.key.sign_message(&relay::receipt_message(&root, &submitter)).as_ref().to_vec();
+                response.receipt = self.key.sign_message(&relay::receipt_message(&root, &submitter, response.not_after))
+                    .as_ref().to_vec();
             }
             Lie::ReceiptByAnotherKey => {
                 let root = relay::hash_of(&response.root).unwrap();
-                response.receipt = Keypair::new().sign_message(&relay::receipt_message(&root, &submitter))
+                response.receipt = Keypair::new().sign_message(&relay::receipt_message(&root, &submitter,
+                    response.not_after)).as_ref().to_vec();
+            }
+            // The receipt the relay signed, with a later deadline reported beside it.
+            Lie::AnotherDeadline => { response.not_after += 1; }
+            // A genuine receipt, by the relay's own key, whose deadline has already passed.
+            Lie::Expired => {
+                let root = relay::hash_of(&response.root).unwrap();
+                response.not_after = 1;
+                response.receipt = self.key.sign_message(&relay::receipt_message(&root, &submitter, 1))
                     .as_ref().to_vec();
             }
             Lie::ShortRoot => { response.root.pop(); }
@@ -196,6 +206,37 @@ async fn a_receipt_by_another_key_is_refused_and_nothing_is_ordered() {
     let p1 = orderer(&net, "p1", &net.p1, &lying, &url, TIMING).await;
     let err = p1.submit("p1".into(), batch()).await.unwrap_err();
     assert!(matches!(err, OrderError::BadReceipt(_)), "{err}");
+    let honest = orderer(&net, "p1", &net.p1, &net.relay_url, &url, TIMING).await;
+    assert_eq!(honest.submit("p1".into(), batch()).await.unwrap(), 0, "the refused order must not take a sequence");
+}
+
+/// Issue #128: the deadline is signed, so a relay that reports another one beside its signature
+/// is caught before anything is sent.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_deadline_the_relay_did_not_sign_is_refused_and_nothing_is_ordered() {
+    let net = net().await;
+    let url = validator().await.rpc_url.clone();
+    let lying = lying_relay_url(&net, Lie::AnotherDeadline).await;
+    let p1 = orderer(&net, "p1", &net.p1, &lying, &url, TIMING).await;
+    let err = p1.submit("p1".into(), batch()).await.unwrap_err();
+    assert!(matches!(err, OrderError::BadReceipt(_)), "{err}");
+    let honest = orderer(&net, "p1", &net.p1, &net.relay_url, &url, TIMING).await;
+    assert_eq!(honest.submit("p1".into(), batch()).await.unwrap(), 0, "the refused order must not take a sequence");
+}
+
+/// **Issue #128, D1, on the chain through the submitter.** A genuine receipt whose deadline has
+/// passed is refused by the program, read back as `ReceiptExpired` naming that deadline, and takes
+/// no sequence. This is what makes it safe for a relay to delete a batch nobody ordered.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn an_order_past_its_receipt_deadline_is_refused_as_receipt_expired() {
+    let net = net().await;
+    let url = validator().await.rpc_url.clone();
+    let lying = lying_relay_url(&net, Lie::Expired).await;
+    let p1 = orderer(&net, "p1", &net.p1, &lying, &url, TIMING).await;
+    let err = p1.submit("p1".into(), batch()).await.unwrap_err();
+    assert!(matches!(err, OrderError::ReceiptExpired { not_after: 1 }), "{err}");
     let honest = orderer(&net, "p1", &net.p1, &net.relay_url, &url, TIMING).await;
     assert_eq!(honest.submit("p1".into(), batch()).await.unwrap(), 0, "the refused order must not take a sequence");
 }

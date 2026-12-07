@@ -128,7 +128,9 @@ pub fn order_instruction(submitter: &Address, relay: &Address, root: &Hash, null
 }
 
 /// The relay's receipt as the program demands it: one signature, every offset inline.
-pub fn receipt_instruction(relay: &Address, receipt: &[u8; 64], signature: &Signature) -> Instruction {
+pub fn receipt_instruction(relay: &Address, receipt: &[u8; relay::RECEIPT_LEN], signature: &Signature)
+    -> Instruction
+{
     let signature: [u8; 64] = (*signature).into();
     solana_ed25519_program::new_ed25519_instruction_with_signature(receipt, &signature, &relay.to_bytes())
 }
@@ -299,6 +301,8 @@ pub const NOT_THE_MEDIATOR: u32 = 6014;
 pub const STALE_RELEASE: u32 = 6015;
 /// The ledger time design's L8 error, the program's `OrderedTooLate`.
 pub const ORDERED_TOO_LATE: u32 = 6018;
+/// Issue #128's D1, the program's `ReceiptExpired`.
+pub const RECEIPT_EXPIRED: u32 = 6019;
 
 /// `order` is the transaction's second instruction, after the receipt.
 const ORDER_INSTRUCTION: u8 = 1;
@@ -310,14 +314,14 @@ impl Inner {
         max_record_time: Option<i64>, deadline: tokio::time::Instant) -> Result<u64, OrderError>
     {
         let holder = release.as_ref().map(|r| r.holder);
-        let (tx, last_valid) = tokio::time::timeout_at(deadline,
+        let (tx, last_valid, not_after) = tokio::time::timeout_at(deadline,
             self.prepare(envelopes, &nullifiers, release, max_record_time)).await
             .unwrap_or(Err(OrderError::Unresolved { signature: None }))?;
         let signature = tx.signatures[0];
         let result = tokio::time::timeout_at(deadline, self.send_and_resolve(&tx, last_valid)).await
             .unwrap_or_else(|_| Err(OrderError::Unresolved { signature: Some(signature.to_string()) }));
         match result {
-            Err(e) => Err(self.refusal(e, &nullifiers, holder, max_record_time).await),
+            Err(e) => Err(self.refusal(e, &nullifiers, holder, max_record_time, not_after).await),
             ok => ok,
         }
     }
@@ -325,7 +329,7 @@ impl Inner {
     /// A failed order whose error is one of the program's piece 4 refusals, as the `OrderError`
     /// the gRPC sequencer would give. Anything else passes through.
     async fn refusal(&self, e: OrderError, nullifiers: &[Hash], holder: Option<u64>,
-        max_record_time: Option<i64>) -> OrderError
+        max_record_time: Option<i64>, not_after: i64) -> OrderError
     {
         use solana_instruction::error::InstructionError;
         use solana_transaction_error::TransactionError;
@@ -349,6 +353,7 @@ impl Inner {
                 Some(max_record_time) => OrderError::OrderedTooLate { max_record_time },
                 None => e,
             },
+            RECEIPT_EXPIRED => OrderError::ReceiptExpired { not_after },
             _ => e,
         }
     }
@@ -389,9 +394,10 @@ impl Inner {
         Ok(ChainRelease { holder: release.holder, locks })
     }
 
-    /// Store the batch, check the receipt, and sign the order transaction.
+    /// Store the batch, check the receipt, and sign the order transaction. Also returns the
+    /// receipt's deadline, which a `ReceiptExpired` refusal names.
     async fn prepare(&self, envelopes: Vec<Envelope>, nullifiers: &[Hash], release: Option<Release>,
-        max_record_time: Option<i64>) -> Result<(Transaction, u64), OrderError>
+        max_record_time: Option<i64>) -> Result<(Transaction, u64, i64), OrderError>
     {
         let release = match release {
             Some(r) => Some(self.release_locks(&r).await?),
@@ -442,7 +448,9 @@ impl Inner {
         if relay_root != root {
             return Err(OrderError::RelayRootMismatch { ours: root, relay: relay_root });
         }
-        let receipt = relay::receipt_message(&root, &submitter);
+        // The deadline is the relay's to choose, and the signature covers it, so a relay that
+        // signed one value and reported another fails here.
+        let receipt = relay::receipt_message(&root, &submitter, response.not_after);
         let signature = relay::signature_of(&response.receipt)
             .map_err(|e| OrderError::BadReceipt(e.to_string()))?;
         // Checked here, where it costs nothing. The chain would refuse it too, after a fee.
@@ -457,7 +465,7 @@ impl Inner {
               order_instruction(&submitter, &self.relay_key, &root, nullifiers, release.as_ref(),
                   max_record_time)],
             Some(&submitter));
-        Ok((Transaction::new(&[&self.keypair], message, blockhash), last_valid))
+        Ok((Transaction::new(&[&self.keypair], message, blockhash), last_valid, response.not_after))
     }
 
     async fn send_and_resolve(&self, tx: &Transaction, last_valid: u64) -> Result<u64, OrderError> {

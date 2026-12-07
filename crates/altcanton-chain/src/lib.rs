@@ -128,6 +128,11 @@ pub enum OrderError {
     /// ordered, and the same request never will be.
     #[error("the order would be stamped after its max_record_time of {max_record_time} µs")]
     OrderedTooLate { max_record_time: i64 },
+    /// Issue #128, D1: a chain order reached the counter after the relay's receipt expired, at
+    /// `not_after`. Nothing was ordered, and a fresh store gets a fresh receipt. gRPC has no
+    /// receipt.
+    #[error("the order reached the counter after its receipt expired at {not_after} µs; store it again")]
+    ReceiptExpired { not_after: i64 },
 }
 
 /// One item an ordering authority assigns a sequence to: a batch, and piece 4's two
