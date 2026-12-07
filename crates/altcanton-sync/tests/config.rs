@@ -287,3 +287,33 @@ fn a_domain_name_with_whitespace_is_refused() {
         .unwrap_err();
     assert!(e.starts_with("--domain: "), "{e}");
 }
+
+/// Issue #95: the three limits default as `MediatorLimits::default` says, each flag
+/// sets its own field with a distinct non-default value, and the mediator's config
+/// carries them.
+#[test]
+fn the_mediator_limits_parse_and_reach_the_mediator() {
+    let base = ["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json"];
+    let cfg = SyncConfig::parse(base.map(String::from)).unwrap();
+    assert_eq!(cfg.limits, altcanton_sync::MediatorLimits { max_live: 10_000,
+        max_live_bytes: 256 * 1024 * 1024, max_tree_views: 1_000 });
+    let cfg = SyncConfig::parse(base.into_iter().chain(["--max-live-requests", "3",
+        "--max-live-bytes", "4", "--max-tree-views", "5"]).map(String::from)).unwrap();
+    let want = altcanton_sync::MediatorLimits { max_live: 3, max_live_bytes: 4, max_tree_views: 5 };
+    assert_eq!(cfg.limits, want);
+    let signer = altcanton_validation::topology::SigningKey::from_bytes(&[7; 32]);
+    assert_eq!(cfg.mediator_config(SharedTopology::default(), signer).limits, want);
+}
+
+/// A zero limit refuses every tree, so each is refused at parse, as is a value that
+/// is not a number.
+#[test]
+fn a_zero_or_unparseable_mediator_limit_is_refused() {
+    for flag in ["--max-live-requests", "--max-live-bytes", "--max-tree-views"] {
+        for value in ["0", "x"] {
+            let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
+                flag, value].map(String::from)).unwrap_err();
+            assert!(err.contains(flag), "{flag} {value}: {err}");
+        }
+    }
+}

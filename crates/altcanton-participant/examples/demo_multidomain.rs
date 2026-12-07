@@ -121,6 +121,7 @@ async fn start_domain(domain: &str, mediator: &str) -> Result<(String, altcanton
         domain: domain.clone(),
         // K11: the topology key signs the mediator's verdicts.
         signer: SigningKey::from_bytes(signer.secret_bytes()),
+        limits: altcanton_sync::MediatorLimits::default(),
     };
     let inbox = handle.subscribe(mediator.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
