@@ -222,6 +222,9 @@ fn response_of(domain: &DomainId, sequence: u64, root_hash: Hash, verdict_sequen
         root_hash: root_hash.0.to_vec(),
         verdict_sequence,
         domain: domain.as_str().to_string(),
+        // Filled by `with_update` once the write it names can be read back.
+        update_id: String::new(),
+        ledger_offset: 0,
     }
 }
 
@@ -1405,7 +1408,34 @@ where
         *sequenced_at.lock().expect("not poisoned: nothing panics holding it") = Some(sequence);
         tracing::info!(node = %self.id, domain = %p.domain, seq = sequence, root_hash = %root_hash, "submitted");
         let (verdict_sequence, outcome) = wait_for_outcome(&mut rx, &p.domain, root_hash).await?;
-        Ok(response_of(&p.domain, sequence, root_hash, verdict_sequence, outcome))
+        self.with_update(response_of(&p.domain, sequence, root_hash, verdict_sequence, outcome)).await
+    }
+
+    /// R10: a submission's response and the transaction it applied here, under `format`.
+    async fn and_transaction(&self, result: SubmitCommandsResponse,
+        format: Option<&altcanton_proto::ledger::TransactionFormat>, act_as: &[String])
+        -> Result<Response<altcanton_proto::participant::SubmitAndWaitForTransactionResponse>, Status>
+    {
+        let transaction = if result.update_id.is_empty() { None } else {
+            crate::ledger_api::applied_transaction(&self.participant_store(), result.ledger_offset, format, act_as)
+                .await?
+        };
+        Ok(Response::new(altcanton_proto::participant::SubmitAndWaitForTransactionResponse {
+            result: Some(result), transaction }))
+    }
+
+    /// The response, naming the update the request became here and its participant
+    /// offset (#260, R10), when this node wrote one: read back by the record the apply
+    /// path keyed on the verdict's sequence.
+    async fn with_update(&self, mut r: SubmitCommandsResponse) -> Result<SubmitCommandsResponse, Status> {
+        let id = format!("{}:{}", r.domain, r.verdict_sequence);
+        let offset = altcanton_view::reads::offset_of_update_id(&self.participant_store(), &id).await
+            .map_err(|e| Status::unavailable(format!("reading back the applied transaction: {e:?}")))?;
+        if let Some(o) = offset {
+            r.update_id = id;
+            r.ledger_offset = o;
+        }
+        Ok(r)
     }
 
     /// `Prepare` (K5): the request kept, and what its wallet signs over.
@@ -1630,6 +1660,34 @@ where
                 "execute failed");
         }
         result.map(Response::new)
+    }
+
+    async fn submit_and_wait_for_transaction(&self,
+        request: Request<altcanton_proto::participant::SubmitAndWaitForTransactionRequest>)
+        -> Result<Response<altcanton_proto::participant::SubmitAndWaitForTransactionResponse>, Status>
+    {
+        let r = request.into_inner();
+        let commands = r.commands.ok_or_else(|| Status::invalid_argument("commands is not set"))?;
+        let act_as = commands.act_as.clone();
+        let result = self.submit_commands(Request::new(commands)).await?.into_inner();
+        self.and_transaction(result, r.transaction_format.as_ref(), &act_as).await
+    }
+
+    async fn execute_and_wait_for_transaction(&self,
+        request: Request<altcanton_proto::participant::ExecuteAndWaitForTransactionRequest>)
+        -> Result<Response<altcanton_proto::participant::SubmitAndWaitForTransactionResponse>, Status>
+    {
+        let r = request.into_inner();
+        let execute = r.execute.ok_or_else(|| Status::invalid_argument("execute is not set"))?;
+        let domain = DomainId::new(&execute.domain)
+            .map_err(|e| Status::invalid_argument(format!("domain: {e}")))?;
+        let root = Hash(execute.root_hash.as_slice().try_into().map_err(|_| Status::invalid_argument(
+            format!("root_hash must be 32 bytes, got {}", execute.root_hash.len())))?);
+        // The submitters, read before Execute takes the prepared request away.
+        let act_as: Vec<String> = self.prepared.lock().expect("not poisoned").get(&(domain, root))
+            .map(|p| p.submitters.iter().map(|s| s.0.clone()).collect()).unwrap_or_default();
+        let result = self.execute(Request::new(execute)).await?.into_inner();
+        self.and_transaction(result, r.transaction_format.as_ref(), &act_as).await
     }
 
     async fn submit_commands(

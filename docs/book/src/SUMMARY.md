@@ -30,6 +30,7 @@
 - [Party keys and signing](pieces/party-keys.md)
 - [Multi-host parties](pieces/multi-host-parties.md)
 - [Ordering on Solana](pieces/solana-ordering.md)
+- [Reading the ledger](pieces/read-api.md)
 
 # Theory
 

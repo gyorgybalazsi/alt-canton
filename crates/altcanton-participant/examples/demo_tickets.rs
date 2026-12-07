@@ -15,6 +15,10 @@
 //! 3. Alice accepts, paying with the cash (`Accept`), through `buyer`. In one transaction the cash
 //!    passes to TicketWizard and a `TicketAgreement` both sign is created.
 //!
+//! Every id the demo needs comes back through the read API (#260): the cash and the offer from
+//! the transactions their creators submitted and waited for, the buyer's view of them from its own
+//! participant's active contracts, and the ticket from `Accept`'s exercise result.
+//!
 //! Each database then holds its own participant's projection of the same ledger. `buyer` and
 //! `organizer` see every purchase whole. `bank` sees only what touches its cash: it is no stakeholder
 //! of the offer, so it never sees `Accept`, only the fetch of its cash and the `Transfer` that
@@ -26,19 +30,23 @@
 //! Override the connection with env vars: SURREAL_URL, SURREAL_NAMESPACE, STORE_PASSWORD. Each
 //! participant signs in as its own database's user, `bank`, `organizer` or `buyer`.
 
-use altcanton_contract::{create_args, exercise_args, Int, Template as _};
+use altcanton_contract::{Int, Template as _};
 use altcanton_model::topology::{Mapping, Op};
 use altcanton_model::{DomainId, PartyId, Topology};
 use altcanton_participant::client;
+use altcanton_participant::ledger_api::LedgerApi;
+use altcanton_participant::ledger_client::{self as lc, ledger_effects_for, template_for};
 use altcanton_participant::run;
 use altcanton_participant::submission::SubmissionService;
 use altcanton_participant::topology::{Topologies, LATEST};
 use altcanton_proto::participant::submission_client::SubmissionClient;
 use altcanton_proto::participant::submission_server::SubmissionServer;
-use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateCommand, ExerciseCommand,
-    Outcome, SubmitCommandsRequest, SubmitCommandsResponse};
-use altcanton_proto::transaction as tx;
-use altcanton_proto::{codec, SequencerServer};
+use altcanton_proto::ledger::{self as pb, state_service_client::StateServiceClient,
+    state_service_server::StateServiceServer, update_service_client::UpdateServiceClient,
+    update_service_server::UpdateServiceServer};
+use altcanton_proto::participant::{Command, Outcome, SubmitAndWaitForTransactionRequest, SubmitCommandsRequest,
+    SubmitCommandsResponse};
+use altcanton_proto::SequencerServer;
 use altcanton_store::StoreConfig;
 use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::topology::{describe as topology_line, order_remote};
@@ -52,7 +60,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use ticket_lib::{Accept, Cash, Decimal, TicketOffer};
+use ticket_lib::{Accept, Cash, Decimal, TicketAgreement, TicketOffer};
+use tokio_stream::StreamExt as _;
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::{Channel, Server};
@@ -150,11 +159,19 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, nodes
     Ok(parties)
 }
 
-/// One participant: its store, its apply loop and its submission service. Returns the store and
-/// a client of the service.
+/// A participant's clients: its submission service and its read API, on one port.
+#[derive(Clone)]
+struct Api {
+    submit: SubmissionClient<Channel>,
+    state: StateServiceClient<Channel>,
+    updates: UpdateServiceClient<Channel>,
+}
+
+/// One participant: its store, its apply loop, its submission service and its read API. Returns
+/// the store and the clients.
 async fn start_node(node: &str, addr: &str, store_cfg: &StoreConfig, topology_key: altcanton_model::PublicKey,
     signer: Arc<SigningKey>, components: Vec<(String, PathBuf)>)
-    -> Result<(ParticipantStore, SubmissionClient<Channel>, Topologies), BoxError>
+    -> Result<(ParticipantStore, Api, Topologies), BoxError>
 {
     let store = ParticipantStore::connect(node, store_cfg).await?;
     store.bootstrap().await?;
@@ -165,6 +182,7 @@ async fn start_node(node: &str, addr: &str, store_cfg: &StoreConfig, topology_ke
     let t = Topologies::from_genesis([(DomainId::default_domain(), Topology::genesis())]);
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let reported = outcomes.subscribe();
+    let api = Arc::new(LedgerApi::new(ParticipantStore::connect(node, store_cfg).await?, outcomes.subscribe()));
     tokio::spawn(run::apply_stream(vec![(DomainId::default_domain(), stream)],
         ParticipantStore::connect(node, store_cfg).await?, node.to_string(),
         run::default_route(MEDIATOR.to_string(), sequencer.clone(), topology_key, signer.clone()),
@@ -177,66 +195,96 @@ async fn start_node(node: &str, addr: &str, store_cfg: &StoreConfig, topology_ke
             sequencer, signer),
         store.inner.clone(), components, reported, t.clone());
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
+        .add_service(StateServiceServer::from_arc(api.clone()))
+        .add_service(UpdateServiceServer::from_arc(api))
         .serve_with_incoming(TcpListenerStream::new(listener)));
-    let client = SubmissionClient::connect(format!("http://{svc_addr}")).await?;
-    Ok((store, client, t))
+    let channel = Channel::from_shared(format!("http://{svc_addr}"))?.connect().await?;
+    let api = Api { submit: SubmissionClient::new(channel.clone()), state: StateServiceClient::new(channel.clone()),
+        updates: UpdateServiceClient::new(channel) };
+    Ok((store, api, t))
 }
 
-async fn submit(client: &mut SubmissionClient<Channel>, act_as: &PartyId, command: Command)
-    -> Result<SubmitCommandsResponse, BoxError>
+/// Submits `command` as `act_as` and waits for the transaction it applied, under
+/// `LEDGER_EFFECTS`, so an exercise comes back with its result.
+async fn submit(api: &mut Api, act_as: &PartyId, command: Command)
+    -> Result<(SubmitCommandsResponse, pb::Transaction), BoxError>
 {
-    let resp = client.submit_commands(SubmitCommandsRequest {
-        command_id: altcanton_participant::dedup::fresh_command_id(),
-        domain: None,
-        act_as: vec![act_as.0.clone()],
-        seed: rand_seed(),
-        commands: vec![command],
+    let resp = api.submit.submit_and_wait_for_transaction(SubmitAndWaitForTransactionRequest {
+        commands: Some(SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
+            domain: None,
+            act_as: vec![act_as.0.clone()],
+            seed: rand_seed(),
+            commands: vec![command],
+        }),
+        transaction_format: Some(ledger_effects_for([act_as.0.as_str()])),
     }).await?.into_inner();
-    if resp.outcome != Outcome::Applied as i32 {
-        return Err(format!("{}'s command was not applied: {}", act_as.name(), resp.reason).into());
+    let result = resp.result.ok_or("no submission result")?;
+    if result.outcome != Outcome::Applied as i32 {
+        return Err(format!("{}'s command was not applied: {}", act_as.name(), result.reason).into());
     }
-    Ok(resp)
+    Ok((result, resp.transaction.ok_or("an applied command came back without its transaction")?))
 }
+
+/// The first characters of a contract id, enough to tell two apart on screen.
+fn short(id: &str) -> &str { &id[..id.len().min(12)] }
 
 /// A fresh seed per command, so two purchases at one price still create distinct contracts.
 fn rand_seed() -> Vec<u8> {
     altcanton_participant::dedup::fresh_command_id().into_bytes().into_iter().cycle().take(32).collect()
 }
 
-fn create<T: altcanton_contract::Template>(tpl: &T) -> Command {
-    create_args(tpl, |module, name, fields| Command { kind: Some(Kind::Create(CreateCommand {
-        code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-        arguments: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
-    })) })
-}
-
-/// Wait until `store` has applied through `target`.
-async fn wait_for(store: &ParticipantStore, name: &str, target: i64) -> Result<(), BoxError> {
+/// Waits until `name`'s participant has applied `update_id`: an update id names one transaction
+/// on every participant that holds it, so another participant's id finds this one's copy.
+async fn wait_for(api: &mut Api, name: &str, update_id: &str) -> Result<(), BoxError> {
+    let any = pb::UpdateFormat { include_transactions: Some(pb::TransactionFormat {
+        event_format: Some(pb::EventFormat { filters_by_party: Default::default(),
+            filters_for_any_party: Some(pb::Filters::default()), verbose: false }),
+        transaction_shape: pb::TransactionShape::LedgerEffects as i32 }), include_reassignments: None };
     for _ in 0..100 {
-        if store.applied_seq(&DomainId::default_domain()).await? >= target {
-            return Ok(());
+        match api.updates.get_update_by_id(pb::GetUpdateByIdRequest { update_id: update_id.to_string(),
+            update_format: Some(any.clone()) }).await
+        {
+            Ok(_) => return Ok(()),
+            Err(s) if s.code() == tonic::Code::NotFound => tokio::time::sleep(Duration::from_millis(100)).await,
+            Err(s) => return Err(s.into()),
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    Err(format!("{name} stopped at seq {} instead of {target}; see the log for why",
-        store.applied_seq(&DomainId::default_domain()).await?).into())
+    Err(format!("{name} never applied {update_id}; see the log for why").into())
 }
 
-/// The one active contract of a template in `store` whose `field` names `party`. The response to
-/// a submission carries only the outcome, so the demo reads the id from the buyer's own graph,
-/// as a client reads its active contracts.
-async fn active_for(store: &ParticipantStore, template: &str, field: &str, party: &PartyId)
-    -> Result<String, BoxError>
+/// Whether `party`'s participant lists `id` among its active contracts of template `T`.
+async fn is_active<T: altcanton_contract::Template>(api: &mut Api, party: &PartyId, id: &altcanton_contract::ContractId<T>)
+    -> Result<bool, BoxError>
 {
-    let mut r = store.inner.db.query(format!(
-        "SELECT VALUE contract_id FROM created WHERE template_name = $t \
-         AND create_arguments.{field} = $p AND array::len(<-consumes) = 0"))
-        .bind(("t", template.to_string())).bind(("p", party.0.clone())).await?;
-    let ids: Vec<String> = r.take(0)?;
-    match ids.as_slice() {
-        [one] => Ok(one.clone()),
-        other => Err(format!("expected one active {template} for {}, found {}", party.name(), other.len()).into()),
+    let end = api.state.get_ledger_end(pb::GetLedgerEndRequest {}).await?.into_inner().offset;
+    let mut s = api.state.get_active_contracts(pb::GetActiveContractsRequest { active_at_offset: end,
+        event_format: Some(template_for::<T>([party.0.as_str()])), include_incomplete_reassignments: false })
+        .await?.into_inner();
+    while let Some(m) = s.next().await {
+        let Some(pb::get_active_contracts_response::ContractEntry::ActiveContract(c)) = m?.contract_entry else { continue };
+        if c.created_event.is_some_and(|e| e.contract_id == id.as_str()) { return Ok(true); }
     }
+    Ok(false)
+}
+
+/// The `Accept` exercises `api`'s participant shows any of its parties, with each one's result.
+async fn purchases(api: &mut Api) -> Result<Vec<(i64, altcanton_contract::ContractId<TicketAgreement>)>, BoxError> {
+    let end = api.state.get_ledger_end(pb::GetLedgerEndRequest {}).await?.into_inner().offset;
+    let any = pb::UpdateFormat { include_transactions: Some(pb::TransactionFormat {
+        event_format: Some(pb::EventFormat { filters_by_party: Default::default(),
+            filters_for_any_party: Some(pb::Filters::default()), verbose: false }),
+        transaction_shape: pb::TransactionShape::LedgerEffects as i32 }), include_reassignments: None };
+    let mut s = api.updates.get_updates(pb::GetUpdatesRequest { begin_exclusive: 0, end_inclusive: Some(end),
+        update_format: Some(any) }).await?.into_inner();
+    let mut out = Vec::new();
+    while let Some(m) = s.next().await {
+        let Some(pb::get_updates_response::Update::Transaction(t)) = m?.update else { continue };
+        for id in lc::exercise_results::<altcanton_contract::ContractId<TicketAgreement>>(&t, "Accept")? {
+            out.push((t.offset, id));
+        }
+    }
+    Ok(out)
 }
 
 #[tokio::main]
@@ -262,14 +310,14 @@ async fn main() -> Result<(), BoxError> {
     let components = vec![(Cash::MODULE.to_string(), PathBuf::from(wasm_path()))];
 
     let mut stores = BTreeMap::new();
-    let mut clients = BTreeMap::new();
+    let mut apis = BTreeMap::new();
     let mut topologies = Vec::new();
     for (node, _) in NODES {
         let signer = Arc::new(SigningKey::from_bytes(members[node].secret_bytes()));
-        let (store, client, t) = start_node(node, &addr, &store_cfg(node), topology_key.clone(), signer,
+        let (store, api, t) = start_node(node, &addr, &store_cfg(node), topology_key.clone(), signer,
             components.clone()).await?;
         stores.insert(node, store);
-        clients.insert(node, client);
+        apis.insert(node, api);
         topologies.push(t);
     }
     println!();
@@ -280,34 +328,53 @@ async fn main() -> Result<(), BoxError> {
         let amount = Decimal::from_int(Int::new(price));
         println!("ticket {} of {}, price {amount}", i + 1, PRICES.len());
 
-        let issued = submit(clients.get_mut("bank").expect("a node"), bank,
-            create(&Cash { issuer: bank.0.as_str().into(), owner: alice.0.as_str().into(), amount })).await?;
-        println!("  seq {:<3} ScroogeBank issues Alice {amount} in cash, through bank", issued.sequence);
+        let (issued, t) = submit(apis.get_mut("bank").expect("a node"), bank,
+            lc::create_command(&Cash { issuer: bank.0.as_str().into(), owner: alice.0.as_str().into(), amount })).await?;
+        let cash = lc::created::<Cash>(&t)?.pop().ok_or("the issue created no Cash")?.0;
+        println!("  {} ScroogeBank issues Alice {amount} in cash, through bank, at bank's offset {}",
+            issued.update_id, issued.ledger_offset);
 
-        let offered = submit(clients.get_mut("organizer").expect("a node"), wizard,
-            create(&TicketOffer { organizer: wizard.0.as_str().into(), buyer: alice.0.as_str().into(), price: amount })).await?;
-        println!("  seq {:<3} TicketWizard offers Alice a ticket at {amount}, through organizer", offered.sequence);
+        let (offered, t) = submit(apis.get_mut("organizer").expect("a node"), wizard,
+            lc::create_command(&TicketOffer { organizer: wizard.0.as_str().into(), buyer: alice.0.as_str().into(),
+                price: amount })).await?;
+        let offer = lc::created::<TicketOffer>(&t)?.pop().ok_or("the offer created no TicketOffer")?.0;
+        println!("  {} TicketWizard offers Alice a ticket at {amount}, through organizer, at its offset {}",
+            offered.update_id, offered.ledger_offset);
 
-        // Alice observes both contracts, so her own participant holds them once it has applied
-        // both verdicts.
-        let buyer = &stores["buyer"];
-        wait_for(buyer, "buyer", issued.verdict_sequence.max(offered.verdict_sequence) as i64).await?;
-        let cash = active_for(buyer, Cash::NAME, "owner", alice).await?;
-        let offer = active_for(buyer, TicketOffer::NAME, "buyer", alice).await?;
-        let accept = exercise_args(&Accept { cash_id: altcanton_contract::ContractId::new(cash) },
-            |module, name, choice, fields| Command { kind: Some(Kind::Exercise(ExerciseCommand {
-                target: offer.clone(),
-                choice: choice.into(),
-                argument: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
-                code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
-            })) });
-        let accepted = submit(clients.get_mut("buyer").expect("a node"), alice, accept).await?;
-        println!("  seq {:<3} Alice accepts, through buyer: the cash passes to TicketWizard and a \
-                  ticket both sign is created\n", accepted.sequence);
-        for (node, store) in &stores {
-            wait_for(store, node, accepted.verdict_sequence as i64).await?;
+        // Alice observes both contracts, so her own participant lists them as active once it has
+        // applied both transactions, which it finds by their update ids.
+        let buyer = apis.get_mut("buyer").expect("a node");
+        wait_for(buyer, "buyer", &issued.update_id).await?;
+        wait_for(buyer, "buyer", &offered.update_id).await?;
+        if !is_active(buyer, alice, &cash).await? || !is_active(buyer, alice, &offer).await? {
+            return Err("buyer does not list Alice's cash and offer as active".into());
+        }
+        let (accepted, t) = submit(buyer, alice, lc::exercise_command(&offer, &Accept { cash_id: cash })).await?;
+        let ticket = lc::exercise_results::<altcanton_contract::ContractId<TicketAgreement>>(&t, "Accept")?;
+        let [ticket] = ticket.as_slice() else { return Err("Accept came back without one result".into()) };
+        let (_, agreement) = lc::created::<TicketAgreement>(&t)?.into_iter().find(|(id, _)| id == ticket)
+            .ok_or("Accept's result names no ticket it created")?;
+        println!("  {} Alice accepts, through buyer, at its offset {}: the cash passes to TicketWizard and \
+                  ticket {} is created, signed by {} and {}\n", accepted.update_id, accepted.ledger_offset, short(ticket.as_str()),
+            PartyId(agreement.organizer.0.clone()).name(), PartyId(agreement.owner.0.clone()).name());
+        for (node, api) in apis.iter_mut() {
+            wait_for(api, node, &accepted.update_id).await?;
         }
     }
+
+    // An update id names a transaction on every participant; an offset is one participant's own.
+    println!("Each participant's purchases, read through its own read API, at its own offsets:");
+    for (node, n) in [("bank", 0), ("organizer", PRICES.len()), ("buyer", PRICES.len())] {
+        let seen = purchases(apis.get_mut(node).expect("a node")).await?;
+        println!("  {node}: {} Accept exercises", seen.len());
+        for (offset, ticket) in &seen {
+            println!("    offset {offset:<3} ticket {}", short(ticket.as_str()));
+        }
+        if seen.len() != n {
+            return Err(format!("{node}'s read API shows {} purchases, and this demo expects {n}", seen.len()).into());
+        }
+    }
+    println!();
 
     // Each participant's projection, read rather than assumed.
     println!("Each participant's projection, by the explorer's ticket query:");

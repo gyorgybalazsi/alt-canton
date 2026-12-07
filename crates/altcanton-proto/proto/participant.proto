@@ -3,6 +3,7 @@ package altcanton.participant;
 
 import "transaction.proto";
 import "confirmation.proto";
+import "ledger.proto";
 
 // A client submits commands to one participant. The participant interprets them
 // against its own view, submits the result for global ordering, and reports what
@@ -27,6 +28,26 @@ service Submission {
   // unassignment this participant's store recorded for it. The answer's unassign
   // is unset; assign is unset too when the contract had already arrived.
   rpc Assign(AssignRequest) returns (ReassignResponse);
+  // #260 (R10). SubmitCommands, then the transaction as this participant applied it, read
+  // back from its own store. Without a format, Canton's default: ACS_DELTA, wildcard for
+  // every act_as party. An exercise's result comes back under LEDGER_EFFECTS.
+  rpc SubmitAndWaitForTransaction(SubmitAndWaitForTransactionRequest) returns (SubmitAndWaitForTransactionResponse);
+  // The same for Execute (the design's Q3).
+  rpc ExecuteAndWaitForTransaction(ExecuteAndWaitForTransactionRequest) returns (SubmitAndWaitForTransactionResponse);
+}
+
+message SubmitAndWaitForTransactionRequest {
+  SubmitCommandsRequest commands = 1;
+  altcanton.ledger.TransactionFormat transaction_format = 2;
+}
+message ExecuteAndWaitForTransactionRequest {
+  ExecuteRequest execute = 1;
+  altcanton.ledger.TransactionFormat transaction_format = 2;
+}
+// `transaction` is unset when nothing applied here: a rejected request, or a skipped one.
+message SubmitAndWaitForTransactionResponse {
+  SubmitCommandsResponse result = 1;
+  altcanton.ledger.Transaction transaction = 2;
 }
 
 // The prepared unassignment. root_hash is H(its one view, its submitter), which
@@ -163,6 +184,10 @@ message SubmitCommandsResponse {
   // Piece 2a. The domain the request was ordered on. Each domain numbers from
   // 0, so `sequence` and `verdict_sequence` name a position only beside it.
   string domain = 6;
+  // #260 (R10). The update this request became here, `<domain>:<verdict_sequence>`, and
+  // the participant offset its write took. Both unset when nothing applied here.
+  string update_id = 7;
+  int64 ledger_offset = 8;
 }
 
 // Mirrors altcanton_view::ApplyOutcome. UNSPECIFIED holds tag 0 deliberately:
