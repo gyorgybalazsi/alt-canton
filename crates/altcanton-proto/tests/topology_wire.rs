@@ -245,6 +245,8 @@ fn domain_parameters_refuse_an_unknown_signing_scheme() {
         signing_schemes: tags };
     assert_eq!(domain_parameters_from_wire(wire(vec![1, 9])),
         Err(altcanton_proto::codec::CodecError::UnknownScheme { field: "DomainParameters.signing_schemes", tag: 9 }));
+    assert_eq!(domain_parameters_from_wire(wire(vec![1, 2, 1])),
+        Err(altcanton_proto::codec::CodecError::DuplicateScheme { tag: 1 }));
     assert!(matches!(domain_parameters_from_wire(wire(vec![])),
         Ok(Mapping::DomainParameters { signing_schemes, .. }) if signing_schemes.is_empty()));
 }

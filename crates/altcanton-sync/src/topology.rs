@@ -190,6 +190,9 @@ where
         // the answer names the rule it broke, consent included. The topology
         // signature is this process's own, so the dry run skips it.
         let mut dry = self.state.read().topology.clone();
+        altcanton_validation::topology::check_topology_key_scheme(
+            &altcanton_validation::signature::public_key(&SigningKey::from_bytes(self.signer.secret_bytes())),
+            &signed.tx).map_err(|e| Status::failed_precondition(e.to_string()))?;
         consent_and_fold(&mut dry, &self.domain, dry_seq, &signed)
             .map_err(|e| Status::failed_precondition(e.to_string()))?;
         let seq = self.orderer

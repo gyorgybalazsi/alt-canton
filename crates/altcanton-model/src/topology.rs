@@ -675,7 +675,10 @@ impl Topology {
 
     /// Whether the domain accepts `scheme` as of `seq`.
     pub fn accepts(&self, scheme: SigningScheme, seq: u64) -> bool {
-        self.signing_schemes(seq).contains(&scheme)
+        match self.active_at(&MappingKey::DomainParameters, seq).map(|t| &t.mapping) {
+            Some(Mapping::DomainParameters { signing_schemes, .. }) => signing_schemes.contains(&scheme),
+            _ => scheme == SigningScheme::Ed25519,
+        }
     }
 
     /// The signing schemes once every fold so far takes effect. The fold's checks and
@@ -1970,6 +1973,27 @@ mod tests {
             "removing the parameters would bring back the default, Ed25519");
         assert_eq!(t.fold(9, schemes(3, &[])), Err(NoSigningSchemes));
         t.fold(9, schemes(3, &[MlDsa65])).unwrap();
+    }
+
+    /// A3: in one batch, the fold reads what came before in it. A retirement then a key
+    /// of the retired scheme refuses the key; the key then the retirement refuses the
+    /// retirement.
+    #[test]
+    fn a_retirement_and_a_key_in_one_batch_are_judged_in_order() {
+        use SigningScheme::*;
+        let start = || {
+            let mut t = Topology::genesis();
+            t.fold(2, schemes(1, &[Ed25519, MlDsa65])).unwrap();
+            t.fold(3, member(1, "p2", Some(ml_dsa(2)))).unwrap();
+            t
+        };
+        let mut t = start();
+        t.fold(4, schemes(2, &[MlDsa65])).unwrap();
+        assert_eq!(t.fold(4, member(1, "p1", k("p1"))), Err(TopologyRejection::UnacceptedScheme { scheme: Ed25519 }));
+        let mut t = start();
+        t.fold(4, member(1, "p1", k("p1"))).unwrap();
+        assert_eq!(t.fold(4, schemes(2, &[MlDsa65])),
+            Err(TopologyRejection::SchemeInUse { scheme: Ed25519, member: "p1".into() }));
     }
 
     /// A3: a scheme retired by the default's own replacement counts as retired too.

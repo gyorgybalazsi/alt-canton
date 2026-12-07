@@ -101,7 +101,10 @@ pub fn signing_hash(domain: &DomainId, tx: &TopologyTransaction) -> Hash {
             out.extend_from_slice(&ledger_time_tolerance_micros.to_be_bytes());
             out.extend_from_slice(&reconciliation_interval_secs.to_be_bytes());
             put_u32(&mut out, signing_schemes.len() as u32);
-            for scheme in signing_schemes { put_u32(&mut out, scheme.tag()); }
+            // By tag, ascending, whatever order the enum's variants are declared in.
+            let mut tags: Vec<u32> = signing_schemes.iter().map(|s| s.tag()).collect();
+            tags.sort_unstable();
+            for tag in tags { put_u32(&mut out, tag); }
         }
     }
     hash_with(TOPOLOGY_DS, &out)
@@ -143,9 +146,10 @@ pub enum TopologyCheckError {
     UnexpectedSignature { key: Fingerprint },
     /// Piece 5's step 3: a required key's co-signature does not verify.
     BadCoSignature { key: Fingerprint },
-    /// A3: a co-signature by a key whose scheme the domain no longer accepts. A
-    /// retired scheme's keys verify nothing, so a party left on one is frozen.
-    RetiredSigner { key: Fingerprint },
+    /// A3: a co-signature by a key whose scheme the domain does not accept: one it
+    /// retired, so a party left there can no longer change its key, or one it never
+    /// accepted, such as a new key brought in before its scheme is.
+    UnacceptedSigner { key: Fingerprint },
     /// A3: a `DomainParameters` that would stop accepting the topology key's own scheme.
     /// The domain rotates its topology key first (stage A4a).
     TopologyKeyScheme,
@@ -165,8 +169,8 @@ impl fmt::Display for TopologyCheckError {
                 write!(f, "key {key} co-signed, and this transaction does not ask it to"),
             TopologyCheckError::BadCoSignature { key } =>
                 write!(f, "the co-signature by key {key} does not verify"),
-            TopologyCheckError::RetiredSigner { key } =>
-                write!(f, "key {key} co-signed, and the domain no longer accepts its scheme"),
+            TopologyCheckError::UnacceptedSigner { key } =>
+                write!(f, "key {key} co-signed, and the domain does not accept its scheme"),
             TopologyCheckError::TopologyKeyScheme =>
                 write!(f, "the domain cannot stop accepting its topology key's scheme"),
             TopologyCheckError::Refused(r) => write!(f, "{r}"),
@@ -221,13 +225,25 @@ pub fn consent_and_fold(
     for co in &signed.co_signatures {
         let fp = co.signed_by();
         if !accepted.contains(&allowed[&fp].scheme()) {
-            return Err(TopologyCheckError::RetiredSigner { key: fp });
+            return Err(TopologyCheckError::UnacceptedSigner { key: fp });
         }
         if !crate::signature::verify(&allowed[&fp], &hash, co) {
             return Err(TopologyCheckError::BadCoSignature { key: fp });
         }
     }
     topology.fold(seq, signed.tx.clone()).map_err(TopologyCheckError::Refused)
+}
+
+/// A3: `tx` leaves the domain accepting its topology key's own scheme. Only a check that
+/// holds that key can run it: `check_and_fold`, and the admin call's dry run, so an
+/// operator's mistake costs no sequence.
+pub fn check_topology_key_scheme(topology_key: &PublicKey, tx: &TopologyTransaction)
+    -> Result<(), TopologyCheckError>
+{
+    match Topology::signing_schemes_after(tx) {
+        Some(s) if !s.contains(&topology_key.scheme()) => Err(TopologyCheckError::TopologyKeyScheme),
+        _ => Ok(()),
+    }
 }
 
 /// The design's section 4, in order: the broadcast rule, the signature, piece
@@ -247,9 +263,7 @@ pub fn check_and_fold(
 ) -> Result<(), TopologyCheckError> {
     if !broadcast { return Err(TopologyCheckError::NotBroadcast); }
     if !verify(topology_key, domain, signed) { return Err(TopologyCheckError::BadSignature); }
-    if Topology::signing_schemes_after(&signed.tx).is_some_and(|s| !s.contains(&topology_key.scheme())) {
-        return Err(TopologyCheckError::TopologyKeyScheme);
-    }
+    check_topology_key_scheme(topology_key, &signed.tx)?;
     consent_and_fold(topology, domain, seq, signed)
 }
 
@@ -431,6 +445,19 @@ mod tests {
         assert!(t.accepts(SigningScheme::MlDsa65, 1));
     }
 
+    /// A3: the one retirement a checked domain can make today. ML-DSA-65 is added beside
+    /// Ed25519 and taken out again, and from then on no `DomainParameters` brings it back.
+    #[test]
+    fn a_domain_can_retire_a_scheme_it_added_and_never_take_it_back() {
+        let d = domain("a");
+        let mut t = Topology::genesis();
+        fold(&mut t, &d, 0, &signed(&d, schemes(1, &[SigningScheme::Ed25519, SigningScheme::MlDsa65]), &[])).unwrap();
+        fold(&mut t, &d, 1, &signed(&d, schemes(2, &[SigningScheme::Ed25519]), &[])).unwrap();
+        assert!(t.accepts(SigningScheme::MlDsa65, 1) && !t.accepts(SigningScheme::MlDsa65, 2));
+        assert_eq!(fold(&mut t, &d, 2, &signed(&d, schemes(3, &[SigningScheme::Ed25519, SigningScheme::MlDsa65]), &[])),
+            Err(TopologyCheckError::Refused(TopologyRejection::RetiredScheme { scheme: SigningScheme::MlDsa65 })));
+    }
+
     /// A3: once a party's scheme is retired, its key co-signs nothing, so it cannot
     /// remove or rotate its key: the party is frozen. The retirement here is folded
     /// past the topology key's check, which an Ed25519 topology key would refuse until
@@ -443,7 +470,7 @@ mod tests {
         t.fold(1, schemes(1, &[SigningScheme::MlDsa65])).unwrap();
         let bob = crate::signature::public_key(&own(21)).fingerprint();
         assert_eq!(fold(&mut t, &d, 2, &signed(&d, party_key(Op::Remove, 2, "bob", &own(21)), &[&own(21)])),
-            Err(TopologyCheckError::RetiredSigner { key: bob }));
+            Err(TopologyCheckError::UnacceptedSigner { key: bob }));
     }
 
     /// A hosting and a vetting never share a signing hash. Before #321 both

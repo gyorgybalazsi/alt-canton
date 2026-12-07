@@ -100,10 +100,16 @@ pub fn domain_parameters_to_wire(ledger_time_tolerance_micros: i64, reconciliati
 /// empty set of signing schemes included, which is what a dropped field reads as.
 /// A tag that names no scheme is the codec's.
 pub fn domain_parameters_from_wire(p: topo::DomainParameters) -> Result<Mapping, CodecError> {
-    let signing_schemes = p.signing_schemes.iter()
-        .map(|&tag| SigningScheme::from_tag(tag)
-            .ok_or(CodecError::UnknownScheme { field: "DomainParameters.signing_schemes", tag }))
-        .collect::<Result<_, _>>()?;
+    // A tag sent twice is refused, never merged, as a hosting's host is (piece 6, H1),
+    // so one transaction has one encoding.
+    let mut signing_schemes = BTreeSet::new();
+    for &tag in &p.signing_schemes {
+        let scheme = SigningScheme::from_tag(tag)
+            .ok_or(CodecError::UnknownScheme { field: "DomainParameters.signing_schemes", tag })?;
+        if !signing_schemes.insert(scheme) {
+            return Err(CodecError::DuplicateScheme { tag });
+        }
+    }
     Ok(Mapping::DomainParameters { ledger_time_tolerance_micros: p.ledger_time_tolerance_micros,
         reconciliation_interval_secs: p.reconciliation_interval_secs, signing_schemes })
 }

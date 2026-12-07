@@ -166,6 +166,21 @@ pub fn verify(key: &PublicKey, hash: &Hash, signature: &Signature) -> bool {
     }
 }
 
+#[cfg(test)]
+mod ml_dsa_fails_closed {
+    use super::*;
+
+    /// The crypto agility design, A3: an ML-DSA-65 key and signature are carried, and a
+    /// well-formed pair naming its key still never verifies before stage B.
+    #[test]
+    fn no_ml_dsa_65_signature_verifies_before_stage_b() {
+        let key = PublicKey::new(SigningScheme::MlDsa65, vec![7; SigningScheme::MlDsa65.key_len()]).unwrap();
+        let sig = Signature::new(SigningScheme::MlDsa65, key.fingerprint(),
+            vec![9; SigningScheme::MlDsa65.signature_len()]).unwrap();
+        assert!(!verify(&key, &Hash([1; 32]), &sig));
+    }
+}
+
 /// Sign every field of `verdict` but its signature, in place.
 pub fn sign_verdict(key: &SigningKey, domain: &DomainId, verdict: &mut Verdict) {
     verdict.signature = sign(key, &verdict_hash(domain, verdict));

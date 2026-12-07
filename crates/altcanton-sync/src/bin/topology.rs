@@ -167,9 +167,15 @@ fn parse(args: &[String]) -> Result<(String, Op, Target, Vec<PathBuf>), String> 
                 .ok_or_else(|| format!("domain-parameters: the reconciliation interval is not a positive whole number of seconds: {ivl}"))?,
             signing_schemes: match rest.first() {
                 None => altcanton_model::topology::default_signing_schemes(),
-                Some(list) => list.split(',').map(|n| altcanton_model::SigningScheme::parse(n)
-                    .ok_or_else(|| format!("domain-parameters: {n:?} is not a signing scheme (ed25519, ml-dsa-65)")))
-                    .collect::<Result<_, _>>()?,
+                Some(list) => {
+                    let mut set = std::collections::BTreeSet::new();
+                    for n in list.split(',') {
+                        let s = altcanton_model::SigningScheme::parse(n)
+                            .ok_or_else(|| format!("domain-parameters: {n:?} is not a signing scheme (ed25519, ml-dsa-65)"))?;
+                        if !set.insert(s) { return Err(format!("domain-parameters: {n} is named twice")); }
+                    }
+                    set
+                }
             } },
         _ => return Err(USAGE.into()),
     };
@@ -426,6 +432,7 @@ mod tests {
         assert_eq!(schemes("http://x add domain-parameters 45 5 ml-dsa-65"), Ok([MlDsa65].into()));
         assert!(schemes("http://x add domain-parameters 45 5 rsa").unwrap_err().contains("not a signing scheme"));
         assert!(schemes("http://x add domain-parameters 45 5 ed25519 extra").is_err());
+        assert!(schemes("http://x add domain-parameters 45 5 ed25519,ed25519").unwrap_err().contains("twice"));
     }
 
     #[test]

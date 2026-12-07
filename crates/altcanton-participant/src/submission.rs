@@ -630,8 +630,12 @@ where
                 "no prepared reassignment with root hash {root_hash} on domain {domain}")))?;
         let key = self.topologies.snapshot(&domain).party_key(&env.submitter, LATEST);
         let hash = altcanton_validation::signature::party_hash(&domain, &root_hash);
+        let accepted = self.topologies.snapshot(&domain).signing_schemes(LATEST);
         let signed = match (key, signatures.as_slice()) {
             (None, []) => Ok(None),
+            // A3: the reassignment check refuses a key whose scheme the domain does not accept.
+            (Some(key), _) if !accepted.contains(&key.scheme()) => Err(format!("submitter {}'s key is {}, \
+                which the domain does not accept", env.submitter.0, key.scheme())),
             (Some(key), [(party, sig)]) if *party == env.submitter
                 && altcanton_validation::signature::verify(&key, &hash, sig) => Ok(Some(sig.clone())),
             (key, _) => Err(format!("{} party signatures, and the unassignment takes {}: its submitter's \
@@ -1507,7 +1511,13 @@ where
         let refusal = if signatures.len() != external.len() {
             Some(format!("{} party signatures for {} external submitters", signatures.len(), external.len()))
         } else {
+            let topology = self.topologies.snapshot(&domain);
             external.iter().find_map(|(party, key)| {
+                // A3: check 0 refuses a key whose scheme the domain does not accept.
+                if !topology.accepts(key.scheme(), LATEST) {
+                    return Some(format!("external submitter {}'s key is {}, which the domain does not accept",
+                        party.0, key.scheme()));
+                }
                 let ok = signatures.iter().any(|(signer, sig)| signer == party
                     && altcanton_validation::signature::verify(key, &hash, sig));
                 (!ok).then(|| format!("no signature by external submitter {} verifies", party.0))
