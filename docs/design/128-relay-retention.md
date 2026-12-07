@@ -3,8 +3,8 @@
 **Issue:** [#128](https://github.com/gyorgybalazsi/alt-canton/issues/128), the relay's batch
 directory grows for ever.
 
-**Status:** design, 2026-12-07. No code starts until György merges this document. Draft PR #312
-(orphan deletion) waits on it and is rebuilt on §4 once it lands.
+**Status:** design, 2026-12-07. **György chose every recommendation on 2026-12-07**: Q1 to Q9 in
+§8 are decided as recommended. Draft PR #312 (orphan deletion) is rebuilt on §4 as R2.
 
 **Sources.** The repository was read at `f82628e` (main). Canton was read in its published
 documentation on 2026-12-07, not in its source: the pruning reference
@@ -314,7 +314,7 @@ Each is one PR. R2 and R3 can run in parallel after R1; R4 needs both.
 - **`ChainDomain` (seventh group):** an order made after its receipt expired is refused, and the
   domain keeps running over a swept orphan.
 
-## 8. Questions for György
+## 8. Questions for György, decided 2026-12-07 as recommended
 
 **Q1. Receipt deadline in the program (D1). Recommended: yes.** It is the only way to make orphan
 deletion safe, and it is Canton's max sequencing time. The alternative, never deleting orphans,
