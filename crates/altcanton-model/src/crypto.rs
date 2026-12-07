@@ -8,9 +8,12 @@
 //! signature lengths, and [`PublicKey::new`] and [`Signature::new`] check them,
 //! so a value of either type always has its scheme's exact length.
 //!
-//! **Only Ed25519 exists in this stage.** Tag 2 is reserved for ML-DSA-65
-//! (stage B). Tag 0 is never a scheme, so a dropped wire field fails to decode
-//! rather than reading as Ed25519, as `topology.proto`'s `op` rule reads.
+//! **Only Ed25519 verifies in this stage.** ML-DSA-65 is tag 2 since stage A3,
+//! so a domain's `signing_schemes` can name it and a key can carry it, but
+//! `altcanton-validation::signature::verify` refuses every ML-DSA-65 signature
+//! until stage B puts the scheme behind it: it fails closed. Tag 0 is never a
+//! scheme, so a dropped wire field fails to decode rather than reading as
+//! Ed25519, as `topology.proto`'s `op` rule reads.
 
 use crate::canon::{put_bytes, put_u32};
 use sha2::{Digest, Sha256};
@@ -20,32 +23,43 @@ use std::fmt;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum SigningScheme {
     Ed25519,
+    /// FIPS 204's ML-DSA-65. Its keys and signatures are carried and sized, and
+    /// none verifies before stage B.
+    MlDsa65,
 }
 
 impl SigningScheme {
+    /// Every scheme, in tag order.
+    pub const ALL: [SigningScheme; 2] = [SigningScheme::Ed25519, SigningScheme::MlDsa65];
+
+    /// The scheme `as_str` names.
+    pub fn parse(s: &str) -> Option<SigningScheme> {
+        SigningScheme::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
     /// The scheme's tag on the wire, in the store and inside a fingerprint.
     /// Never 0.
     pub fn tag(self) -> u32 {
-        match self { SigningScheme::Ed25519 => 1 }
+        match self { SigningScheme::Ed25519 => 1, SigningScheme::MlDsa65 => 2 }
     }
 
     /// The scheme a tag names, or `None` for 0 and every unknown tag.
     pub fn from_tag(tag: u32) -> Option<SigningScheme> {
-        match tag { 1 => Some(SigningScheme::Ed25519), _ => None }
+        match tag { 1 => Some(SigningScheme::Ed25519), 2 => Some(SigningScheme::MlDsa65), _ => None }
     }
 
     /// A public key's exact length under this scheme.
     pub fn key_len(self) -> usize {
-        match self { SigningScheme::Ed25519 => 32 }
+        match self { SigningScheme::Ed25519 => 32, SigningScheme::MlDsa65 => 1952 }
     }
 
     /// A signature's exact length under this scheme.
     pub fn signature_len(self) -> usize {
-        match self { SigningScheme::Ed25519 => 64 }
+        match self { SigningScheme::Ed25519 => 64, SigningScheme::MlDsa65 => 3309 }
     }
 
     pub fn as_str(self) -> &'static str {
-        match self { SigningScheme::Ed25519 => "ed25519" }
+        match self { SigningScheme::Ed25519 => "ed25519", SigningScheme::MlDsa65 => "ml-dsa-65" }
     }
 }
 
@@ -137,7 +151,10 @@ impl PublicKey {
     /// The 32 bytes of an Ed25519 key, `None` for any other scheme. The Solana
     /// path, which only Ed25519 reaches, reads a key through this.
     pub fn as_ed25519(&self) -> Option<[u8; 32]> {
-        match self.scheme { SigningScheme::Ed25519 => self.bytes.as_slice().try_into().ok() }
+        match self.scheme {
+            SigningScheme::Ed25519 => self.bytes.as_slice().try_into().ok(),
+            SigningScheme::MlDsa65 => None,
+        }
     }
 
     /// The canonical bytes: the scheme's tag, then the length-prefixed key.
@@ -175,7 +192,7 @@ impl PublicKey {
     /// `ed25519:` and 64 hex characters. The command lines read a key this way.
     pub fn parse(s: &str) -> Result<PublicKey, String> {
         let (scheme, hex) = s.split_once(':').ok_or_else(|| format!("{s:?} is not <scheme>:<hex>"))?;
-        let scheme = [SigningScheme::Ed25519].into_iter().find(|k| k.as_str() == scheme)
+        let scheme = SigningScheme::parse(scheme)
             .ok_or_else(|| format!("{scheme:?} is not a signing scheme"))?;
         if hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(format!("{hex:?} is not hex"));
@@ -310,7 +327,11 @@ mod tests {
     #[test]
     fn tag_zero_and_an_unknown_tag_name_no_scheme() {
         assert_eq!(SigningScheme::from_tag(0), None);
-        assert_eq!(SigningScheme::from_tag(2), None);
+        assert_eq!(SigningScheme::from_tag(3), None);
+        for s in SigningScheme::ALL {
+            assert_eq!(SigningScheme::from_tag(s.tag()), Some(s));
+            assert_eq!(SigningScheme::parse(s.as_str()), Some(s));
+        }
         assert_eq!(SigningScheme::from_tag(SigningScheme::Ed25519.tag()), Some(SigningScheme::Ed25519));
     }
 
@@ -325,6 +346,11 @@ mod tests {
         assert!(Signature::new(e, fp, vec![1; 64]).is_ok());
         assert!(Signature::new(e, fp, vec![1; 63]).is_err());
         assert!(Signature::new(e, fp, vec![1; 65]).is_err());
+        let m = SigningScheme::MlDsa65;
+        assert!(PublicKey::new(m, vec![1; 1952]).is_ok());
+        assert!(PublicKey::new(m, vec![1; 32]).is_err());
+        assert!(Signature::new(m, fp, vec![1; 3309]).is_ok());
+        assert!(Signature::new(m, fp, vec![1; 64]).is_err());
     }
 
     /// A2: the fingerprint hashes the canonical key, its tag included, under

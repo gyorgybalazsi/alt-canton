@@ -44,6 +44,8 @@ pub struct ChainDomainConfig {
     pub lock_ttl: u64,
     pub confirmation_timeout_ms: u64,
     pub deadline_backstop_ms: u64,
+    /// What the mediator holds at most (issue #95).
+    pub limits: crate::config::MediatorLimits,
     /// `--receipt-ttl-ms`: how long a relay receipt stays orderable (issue #128's design, D1).
     pub receipt_ttl: std::time::Duration,
     /// `--pruning-interval-ms`: how often the relay sweeps batches no order named (D3, Q5).
@@ -132,6 +134,7 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
         topology_key: Some(key),
         domain: cfg.domain.clone(),
         signer: SigningKey::from_bytes(topology_keypair.secret_bytes()),
+        limits: cfg.limits,
     };
     let mediator = tokio::spawn(async move {
         crate::mediator::run(orderer, mediator_cfg, inbox).await.map_err(BoxError::from)

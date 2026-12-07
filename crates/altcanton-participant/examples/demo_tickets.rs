@@ -105,6 +105,7 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
         topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: key.clone() }),
         domain: DomainId::default_domain(),
         signer: SigningKey::from_bytes(signer.secret_bytes()),
+        limits: altcanton_sync::MediatorLimits::default(),
     };
     // Subscribe, then spawn: delivery is live-only.
     let inbox = handle.subscribe(MEDIATOR.to_string()).await;

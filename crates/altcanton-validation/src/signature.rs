@@ -161,6 +161,23 @@ pub fn verify(key: &PublicKey, hash: &Hash, signature: &Signature) -> bool {
             VerifyingKey::from_bytes(&k).is_ok_and(|k|
                 k.verify_strict(&hash.0, &ed25519_dalek::Signature::from_bytes(&s)).is_ok())
         }
+        // Stage B puts ML-DSA-65 here. Until then no such signature verifies.
+        SigningScheme::MlDsa65 => false,
+    }
+}
+
+#[cfg(test)]
+mod ml_dsa_fails_closed {
+    use super::*;
+
+    /// The crypto agility design, A3: an ML-DSA-65 key and signature are carried, and a
+    /// well-formed pair naming its key still never verifies before stage B.
+    #[test]
+    fn no_ml_dsa_65_signature_verifies_before_stage_b() {
+        let key = PublicKey::new(SigningScheme::MlDsa65, vec![7; SigningScheme::MlDsa65.key_len()]).unwrap();
+        let sig = Signature::new(SigningScheme::MlDsa65, key.fingerprint(),
+            vec![9; SigningScheme::MlDsa65.signature_len()]).unwrap();
+        assert!(!verify(&key, &Hash([1; 32]), &sig));
     }
 }
 

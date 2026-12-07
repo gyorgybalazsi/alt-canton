@@ -91,7 +91,10 @@ fn history() -> Vec<(u64, Vec<SignedTopologyTransaction>)> {
         (2, vec![signed(Op::Replace, 1, hosting("alice", "p1"), 13, &[7]),
                  signed(Op::Replace, 1, hosting("bob", "p2"), 14, &[8, 9]),
                  signed(Op::Replace, 1, carol(), 17, &[7, 8, 10]),
-                 signed(Op::Replace, 1, Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000, reconciliation_interval_secs: 7 }, 20, &[])]), // not the default 60, which a dropped column reads as
+                 signed(Op::Replace, 1, Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000, reconciliation_interval_secs: 7,
+                     // Two schemes, not the default Ed25519 alone, so a dropped column cannot pass.
+                     signing_schemes: [altcanton_model::SigningScheme::Ed25519, altcanton_model::SigningScheme::MlDsa65].into() },
+                     20, &[])]), // not the default 60, which a dropped column reads as
         (3, vec![signed(Op::Remove, 2, hosting("bob", "p2"), 15, &[9])]),
     ]
 }

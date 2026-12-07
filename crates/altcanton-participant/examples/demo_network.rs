@@ -473,6 +473,7 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
         domain: DomainId::default_domain(),
         // K11: the topology key signs the mediator's verdicts.
         signer: SigningKey::from_bytes(signer.secret_bytes()),
+        limits: altcanton_sync::MediatorLimits::default(),
     };
     let inbox = handle.subscribe(MEDIATOR.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
@@ -580,6 +581,7 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
         lock_ttl: altcanton_sync::order_locks::DEFAULT_LOCK_TTL,
         confirmation_timeout_ms: altcanton_sync::config::DEFAULT_CONFIRMATION_TIMEOUT_MS,
         deadline_backstop_ms: altcanton_sync::config::DEFAULT_DEADLINE_BACKSTOP_MS,
+        limits: altcanton_sync::MediatorLimits::default(),
         receipt_ttl: altcanton_sync::relay::DEFAULT_RECEIPT_TTL,
         pruning_interval: altcanton_sync::relay::DEFAULT_PRUNING_INTERVAL,
     };
@@ -715,7 +717,8 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
     // The topology key alone sets a domain's parameters.
     let parameters = Mapping::DomainParameters {
         ledger_time_tolerance_micros: altcanton_model::topology::DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
-        reconciliation_interval_secs: RECONCILIATION_INTERVAL_SECS };
+        reconciliation_interval_secs: RECONCILIATION_INTERVAL_SECS,
+        signing_schemes: altcanton_model::topology::default_signing_schemes() };
     let (seq, serial) = order_remote(url, Op::Replace, &parameters, &[]).await?;
     println!("  {} at sequence {seq}, serial {serial}", topology_line(&parameters));
     for (mapping, consent) in &mappings {
@@ -1170,7 +1173,8 @@ where
     // that pays fees and logs for as long as the demo runs.
     let parameters = Mapping::DomainParameters {
         ledger_time_tolerance_micros: altcanton_model::topology::DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
-        reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS };
+        reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS,
+        signing_schemes: altcanton_model::topology::default_signing_schemes() };
     let (seq, _) = order_remote(&admin.url, Op::Replace, &parameters, &[]).await?;
     println!("seq {seq}: the reconciliation interval goes back to {} s while the demo waits.",
         altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS);

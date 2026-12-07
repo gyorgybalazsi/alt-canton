@@ -238,6 +238,13 @@ The mediator learns the transaction from the informee tree, and checks it before
 4. **Answerability**: every view has a confirming party, its threshold equals the number of
    confirming parties, and every confirming party has at least its host threshold of confirming
    hosts as of the request's own sequence.
+5. **Its limits** (issue #95): a tree with more views than `--max-tree-views` (1,000 by default,
+   a guest transaction's whole action budget) is `malformed_tree`, checked before steps 2 to 4.
+   A well-formed tree that arrives while the mediator already runs `--max-live-requests`
+   aggregations (10,000), or whose bytes would take the live trees past `--max-live-bytes`
+   (256 MiB), is rejected at once as `mediator_overloaded`. Canton's mediator keeps no such count,
+   and bounds the same memory through its request size limit and the sequencer's traffic
+   control, which this transport does not have.
 
 Topology is always read **at the request's sequence, never later**, so a submitter cannot move the
 expected set of voters by waiting.

@@ -38,6 +38,7 @@ async fn start() -> Domain {
         topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: altcanton_model::PublicKey::ed25519(signer.pubkey().to_bytes()) }),
         domain: DomainId::default_domain(),
         signer: altcanton_validation::topology::SigningKey::from_bytes(signer.secret_bytes()),
+        limits: altcanton_sync::MediatorLimits::default(),
     };
     let inbox = handle.subscribe("mediator".into()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));

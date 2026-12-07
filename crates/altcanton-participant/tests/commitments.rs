@@ -60,6 +60,7 @@ async fn start_domain(map: &Topology) -> String {
         topology_key: None,
         domain: dom(),
         signer: altcanton_validation::testing::topology_key(),
+        limits: altcanton_sync::MediatorLimits::default(),
     };
     let inbox = handle.subscribe(MEDIATOR.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));

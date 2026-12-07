@@ -63,6 +63,8 @@ pub enum CodecError {
     /// A key's or a signature's scheme tag that names no scheme, 0 included
     /// (#285 A1). Carries the field's path and the tag.
     UnknownScheme { field: &'static str, tag: u32 },
+    /// A domain's signing schemes name one scheme twice (#306, A3).
+    DuplicateScheme { tag: u32 },
 }
 
 impl std::fmt::Display for CodecError {
@@ -85,6 +87,7 @@ impl std::fmt::Display for CodecError {
             CodecError::UnknownPermission(n) => write!(f, "host permission {n} is not 1, 2 or 3"),
             CodecError::DuplicateHost(h) => write!(f, "host {h} is named twice"),
             CodecError::UnknownScheme { field, tag } => write!(f, "{field} names scheme {tag}, which is no signing scheme"),
+            CodecError::DuplicateScheme { tag } => write!(f, "the domain's signing schemes name scheme {tag} twice"),
         }
     }
 }
