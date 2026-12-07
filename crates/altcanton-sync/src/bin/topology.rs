@@ -4,7 +4,7 @@
 //! ```text
 //! altcanton-topology <synchronizer-url> add|remove member <id> [<key>] [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove hosting <party> <host>[,<host>]... [--threshold <n>] [--sign <keypair>]...
-//! altcanton-topology <synchronizer-url> add|remove party-key <party> <key> [--sign <keypair>]...
+//! altcanton-topology <synchronizer-url> add|remove party-key <party> <key>[,<key>]... [--threshold <n>] [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add domain-key <key> [--sign <keypair>]
@@ -14,6 +14,10 @@
 //! signs with the key in force and co-signs with the new one, so it must already hold the new
 //! key's keypair file (`--next-topology-keypair`); a `--sign` with that file co-signs from here
 //! instead. A topology key is never removed.
+//!
+//! **#306 A4b: `party-key` names an external party's key set**, and `--threshold` how many of
+//! its keys must sign, every one if absent: a set of keys of two schemes at full threshold is a
+//! hybrid. A rotation is signed by every new key and the current set's threshold.
 //!
 //! **Code identity C5: `vet` names the package a participant runs as a module.** The participant's
 //! own key co-signs it.
@@ -35,7 +39,7 @@
 //! itself, and signs it with each file.
 //!
 //! **K12: a plain party name is completed** to `name::fingerprint` with the key that creates the
-//! party: a `party-key`'s own key, or a hosting's first `--sign` key, which is the participant's
+//! party: a `party-key`'s first key as listed, or a hosting's first `--sign` key, which is the participant's
 //! for a local party. A name that already carries `::` is passed as given.
 //!
 //! **Piece 6: a hosting names every host at once** (H1), each `<participant>` or
@@ -56,7 +60,7 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove member <id> [<key>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove hosting <party> <host>[,<host>]... [--threshold <n>] [--sign <keypair>]...\n       \
-    altcanton-topology <synchronizer-url> add|remove party-key <party> <key> [--sign <keypair>]...\n       \
+    altcanton-topology <synchronizer-url> add|remove party-key <party> <key>[,<key>]... [--threshold <n>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove domain-parameters <tolerance-seconds> <reconciliation-interval-seconds> [<scheme>[,<scheme>]...]\n       \
@@ -140,8 +144,8 @@ fn parse(args: &[String]) -> Result<(String, Op, Target, Vec<PathBuf>), String> 
         "remove" => Op::Remove,
         other => return Err(format!("not add or remove: {other}\n{USAGE}")),
     };
-    if threshold.is_some() && rest.first() != Some(&"hosting") {
-        return Err(format!("--threshold applies to a hosting only\n{USAGE}"));
+    if threshold.is_some() && !matches!(rest.first(), Some(&"hosting") | Some(&"party-key")) {
+        return Err(format!("--threshold applies to a hosting or a party key only\n{USAGE}"));
     }
     let mapping = match rest {
         ["member", id] => Mapping::Member { id: id.to_string(), key: None },
@@ -150,7 +154,22 @@ fn parse(args: &[String]) -> Result<(String, Op, Target, Vec<PathBuf>), String> 
             let t = threshold.unwrap_or(1);
             Mapping::Hosting { party: PartyId(party.to_string()), threshold: t, hosts: hosts(list, t)? }
         }
-        ["party-key", party, k] => Mapping::PartyKey { party: PartyId(party.to_string()), key: key(k, "party key")? },
+        ["party-key", party, list] => {
+            let mut keys = std::collections::BTreeSet::new();
+            let mut first = None;
+            for k in list.split(',') {
+                let k = key(k, "party key")?;
+                first.get_or_insert_with(|| k.clone());
+                if !keys.insert(k) { return Err(format!("party-key: a key is named twice in {list}")); }
+            }
+            let threshold = threshold.unwrap_or(keys.len() as u32);
+            // K12: a plain name takes the first key's fingerprint, the key that creates the party.
+            let party = match first {
+                Some(k) if !party.contains("::") => PartyId::with_fingerprint(party, &k),
+                _ => PartyId(party.to_string()),
+            };
+            Mapping::PartyKey { party, keys: altcanton_model::topology::PartyKeys { threshold, keys } }
+        }
         ["vet", participant, module, dir] if std::path::Path::new(dir).is_dir() =>
             return Ok((url, op, Target::Bundle { participant: participant.to_string(), module: module.to_string(),
                 dir: PathBuf::from(dir), expect: None }, signers)),
@@ -229,7 +248,6 @@ fn complete(mapping: Mapping, first_signer: Option<PublicKey>) -> Mapping {
     match mapping {
         Mapping::Hosting { party, threshold, hosts } =>
             Mapping::Hosting { party: named(party, first_signer.as_ref()), threshold, hosts },
-        Mapping::PartyKey { party, key } => Mapping::PartyKey { party: named(party, Some(&key)), key },
         member => member,
     }
 }
@@ -274,7 +292,8 @@ mod tests {
         let (url, op, mapping, signers) =
             parse(&args(&format!("http://x --sign a.json add party-key bob {k} --sign b.json"))).unwrap();
         assert_eq!((url.as_str(), op), ("http://x", Op::Replace));
-        assert_eq!(mapping, Target::Ready(Mapping::PartyKey { party: PartyId("bob".into()), key: PublicKey::ed25519([7; 32]) }));
+        assert_eq!(mapping, Target::Ready(Mapping::PartyKey { party: PartyId::with_fingerprint("bob", &PublicKey::ed25519([7; 32])),
+            keys: altcanton_model::topology::PartyKeys::single(PublicKey::ed25519([7; 32])) }));
         assert_eq!(signers, vec![PathBuf::from("a.json"), PathBuf::from("b.json")]);
     }
 
@@ -283,7 +302,8 @@ mod tests {
     fn a_key_may_name_its_scheme() {
         let k = PublicKey::ed25519([7; 32]);
         let (_, _, mapping, _) = parse(&args(&format!("http://x add party-key bob {k}"))).unwrap();
-        assert_eq!(mapping, Target::Ready(Mapping::PartyKey { party: PartyId("bob".into()), key: k }));
+        assert_eq!(mapping, Target::Ready(Mapping::PartyKey { party: PartyId::with_fingerprint("bob", &k),
+            keys: altcanton_model::topology::PartyKeys::single(k) }));
         assert!(parse(&args(&format!("http://x add party-key bob nope:{}", "07".repeat(32)))).is_err());
     }
 
@@ -300,8 +320,6 @@ mod tests {
         let full = PartyId::with_fingerprint("alice", &PublicKey::ed25519([5; 32])).0;
         assert_eq!(complete(hosting(&full), Some(PublicKey::ed25519([4; 32]))), hosting(&full), "a full id is kept");
         assert_eq!(complete(hosting("alice"), None), hosting("alice"), "no signer, nothing to complete with");
-        assert_eq!(complete(Mapping::PartyKey { party: PartyId("bob".into()), key: PublicKey::ed25519([6; 32]) }, Some(PublicKey::ed25519([4; 32]))),
-            Mapping::PartyKey { party: PartyId::with_fingerprint("bob", &PublicKey::ed25519([6; 32])), key: PublicKey::ed25519([6; 32]) });
     }
 
     /// The bypass form: a hex package or a component file, with the source id the operator vouches
@@ -328,7 +346,7 @@ mod tests {
     #[test]
     fn a_host_named_twice_or_a_stray_threshold_is_refused() {
         assert!(parse(&args("http://x add hosting alice p1,p1:observe")).unwrap_err().contains("named twice"));
-        assert!(parse(&args("http://x add member p1 --threshold 2")).unwrap_err().contains("hosting only"));
+        assert!(parse(&args("http://x add member p1 --threshold 2")).unwrap_err().contains("a hosting or a party key only"));
         assert!(parse(&args("http://x add hosting alice p1 --threshold")).unwrap_err().contains("needs a number"));
     }
 
@@ -448,6 +466,23 @@ mod tests {
     #[test]
     fn a_party_key_needs_its_key() {
         assert!(parse(&args("http://x add party-key bob")).is_err());
+    }
+
+    /// #306 A4b: a key set at every key by default, a hybrid, or at `--threshold`; its id
+    /// names the first key listed, and a key named twice is refused.
+    #[test]
+    fn a_party_key_set_takes_its_threshold_and_names_its_first_key() {
+        let (a, b) = (PublicKey::ed25519([7; 32]), PublicKey::ed25519([3; 32]));
+        let keys = |extra: &str| match parse(&args(&format!("http://x add party-key bob {a},{b}{extra}"))) {
+            Ok((_, _, Target::Ready(Mapping::PartyKey { party, keys }), _)) => (party, keys),
+            other => panic!("not a party key: {other:?}"),
+        };
+        let (party, set) = keys("");
+        assert_eq!(party, PartyId::with_fingerprint("bob", &a));
+        assert_eq!((set.threshold, set.keys), (2, [a.clone(), b.clone()].into()));
+        assert_eq!(keys(" --threshold 1").1.threshold, 1);
+        assert!(parse(&args(&format!("http://x add party-key bob {a},{a}"))).unwrap_err().contains("twice"));
+        assert!(parse(&args(&format!("http://x add member p1 {a} --threshold 1"))).is_err());
     }
 
     /// #306 A4a: `domain-key` names the next topology key, and a topology key is never removed.

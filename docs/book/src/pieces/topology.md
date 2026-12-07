@@ -28,12 +28,12 @@ A transaction is `{op, serial, mapping}`, with `op` replace or remove. The domai
 | host a party for the first time | every host, and the party's key if it has one |
 | change a hosting | the party's owner for a new threshold or an upgraded permission, with the upgraded host; the owner **or** the host to remove or downgrade it |
 | unhost a party | the owner, **or** its host when it has only one |
-| set or remove a party key | the new key, and the current one on rotation or removal |
+| set or remove a party's keys | every new key, and the current set's threshold on rotation or removal |
 | vet or unvet a package | the participant |
 | set the domain parameters | nobody beyond the topology key |
 | rotate the topology key | the new topology key |
 
-A party's **owner** is its own key for an external party, and for a local one the member key its fingerprint names. So a leaked topology key cannot admit a member under someone else's key, place a party on a participant that did not agree, re-key a party, or change what a participant runs.
+A party's **owner** is its own key set for an external party, at that set's threshold. For a local one it is the **current** key of the member that created it, which the fold records at the party's first hosting: the member whose key the fingerprint names then. A host can therefore rotate its member key and still change its parties' hostings; before the [crypto agility design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/285-crypto-agility.md)'s A4b, the owner was searched for by fingerprint, and a rotation orphaned every party the host had created. So a leaked topology key cannot admit a member under someone else's key, place a party on a participant that did not agree, re-key a party, or change what a participant runs.
 
 **Ordering a change.** The synchronizer holds the topology key and serves `TopologyAdmin`. `Prepare` returns the next serial and the domain. The client hashes and co-signs the transaction itself, so a synchronizer cannot trick a member into signing something else. `Order` dry-runs the fold, signs, orders a broadcast, and answers once its own mediator has folded it, so `Ok` means the change takes effect from the next sequence.
 

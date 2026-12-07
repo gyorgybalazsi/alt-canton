@@ -55,7 +55,7 @@ fn unassign(counter: u64) -> ReassignmentEnvelope {
     let c = contract();
     let (informees, threshold) = stakeholder_informees(&c);
     ReassignmentEnvelope {
-        request_signature: altcanton_model::Signature::unsigned(), party_signature: None,
+        request_signature: altcanton_model::Signature::unsigned(), party_signatures: Vec::new(),
         submitter: p("alice"),
         view: ReassignmentView {
             seed: Seed([3; 32]),
@@ -370,7 +370,7 @@ mod signatures {
     /// p1, keyed, hosts alice (local) and carol (external), from 1.
     fn topo() -> Topology {
         let mut t = Topology::parse("alice=p1").unwrap().with_member_keys(|_| altcanton_validation::signature::public_key(&p1()));
-        for mapping in [Mapping::PartyKey { party: carol(), key: altcanton_validation::signature::public_key(&carol_key()) },
+        for mapping in [Mapping::PartyKey { party: carol(), keys: altcanton_model::topology::PartyKeys::single(altcanton_validation::signature::public_key(&carol_key())) },
             Mapping::single_host(carol(), "p1")]
         {
             t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
@@ -385,7 +385,7 @@ mod signatures {
         env.submitter = submitter;
         let root = root_hash_of(&env);
         env.request_signature = sign(&p1(), &request_hash(domain, &root));
-        env.party_signature = party.map(|k| sign(k, &party_hash(domain, &root)));
+        env.party_signatures = party.into_iter().map(|k| sign(k, &party_hash(domain, &root))).collect();
         (env, root)
     }
 
@@ -411,7 +411,7 @@ mod signatures {
         let a = dom("a");
         let cases = [
             ("did not sign the unassignment", signed(unassign(1), carol(), &a, None)),
-            ("does not verify against its key", signed(unassign(1), carol(), &a, Some(&p1()))),
+            ("not its own", signed(unassign(1), carol(), &a, Some(&p1()))),
             ("only an external submitter's", signed(unassign(1), p("alice"), &a, Some(&p1()))),
             ("only an external submitter's", signed(assign(1, 4), carol(), &a, Some(&carol_key()))),
         ];
@@ -428,6 +428,24 @@ mod signatures {
         assert!(check(&env, root, &a).unwrap_err().contains("request signature does not verify"));
     }
 
+    /// The crypto agility design's AC4 (A4b): carol as a hybrid, two keys at threshold 2,
+    /// cannot unassign with one of her keys' signatures, and can with both.
+    #[test]
+    fn a_hybrid_partys_unassignment_signed_by_one_of_its_two_keys_is_refused() {
+        use altcanton_model::topology::PartyKeys;
+        let a = dom("a");
+        let second = key(4);
+        let mut t = topo();
+        t.fold_unchecked(1, TopologyTransaction { op: Op::Replace, serial: 2, mapping: Mapping::PartyKey {
+            party: carol(), keys: PartyKeys { threshold: 2, keys: [altcanton_validation::signature::public_key(&carol_key()),
+                altcanton_validation::signature::public_key(&second)].into() } } });
+        let (mut env, root) = signed(unassign(1), carol(), &a, Some(&carol_key()));
+        let r = check_reassignment_signatures(&env, root, "p1", &a, &t, 9).unwrap_err();
+        assert!(r.detail.contains("signed with 1 of its keys, and its threshold is 2"), "{r}");
+        env.party_signatures.push(sign(&second, &party_hash(&a, &root)));
+        check_reassignment_signatures(&env, root, "p1", &a, &t, 9).unwrap();
+    }
+
     /// The crypto agility design, A3: an unassignment checks the external submitter's key,
     /// and the sender's, against the schemes the domain accepts at its sequence. Folded
     /// unchecked, because no domain whose keys can sign reaches these states before
@@ -441,7 +459,7 @@ mod signatures {
         let mut t = topo();
         let ml_dsa = PublicKey::new(SigningScheme::MlDsa65, vec![7; SigningScheme::MlDsa65.key_len()]).unwrap();
         t.fold_unchecked(1, TopologyTransaction { op: Op::Replace, serial: 2,
-            mapping: Mapping::PartyKey { party: carol(), key: ml_dsa } });
+            mapping: Mapping::PartyKey { party: carol(), keys: altcanton_model::topology::PartyKeys::single(ml_dsa) } });
         let r = check_reassignment_signatures(&env, root, "p1", &a, &t, 9).unwrap_err();
         assert!(r.detail.contains("is ml-dsa-65, which the domain does not accept"), "{r}");
 

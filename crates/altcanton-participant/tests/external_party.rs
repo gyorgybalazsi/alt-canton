@@ -41,8 +41,16 @@ fn carol() -> PartyId { PartyId::with_fingerprint("carol", &altcanton_validation
 /// p1 hosts alice, local, and carol, whose key is on the domain. Carol's mappings are folded at
 /// 0, so they take effect from 1 (T2): each test orders alice's request at 0 first.
 fn topology() -> Topology {
+    topology_with(altcanton_model::topology::PartyKeys::single(altcanton_validation::signature::public_key(&carol_key())))
+}
+
+/// Carol's second key, for the hybrid of #306 A4b.
+fn carol_second_key() -> SigningKey { member_key("carol's second wallet") }
+
+/// [`topology`], with carol holding `keys`.
+fn topology_with(keys: altcanton_model::topology::PartyKeys) -> Topology {
     let mut t = altcanton_execution::testing::vet_fixtures(keyed(Topology::parse("alice=p1").unwrap()));
-    for mapping in [Mapping::PartyKey { party: carol(), key: altcanton_validation::signature::public_key(&carol_key()) },
+    for mapping in [Mapping::PartyKey { party: carol(), keys },
         Mapping::single_host(carol(), NODE)]
     {
         t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
@@ -53,7 +61,12 @@ fn topology() -> Topology {
 /// The default domain with its mediator, p1's apply loop, and p1's submission service, after
 /// alice's request at 0, so carol is hosted.
 async fn start(uri: &StoreConfig) -> (ParticipantStore, SubmissionClient<Channel>) {
-    let (store, mut client) = start_cold(uri).await;
+    start_with(uri, topology()).await
+}
+
+/// [`start`] on `map`.
+async fn start_with(uri: &StoreConfig, map: Topology) -> (ParticipantStore, SubmissionClient<Channel>) {
+    let (store, mut client) = start_cold_with(uri, map).await;
     let r = client.submit_commands(create_counter(&PartyId("alice".into()), 0)).await.unwrap().into_inner();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     (store, client)
@@ -61,7 +74,10 @@ async fn start(uri: &StoreConfig) -> (ParticipantStore, SubmissionClient<Channel
 
 /// [`start`], with nothing ordered yet.
 async fn start_cold(uri: &StoreConfig) -> (ParticipantStore, SubmissionClient<Channel>) {
-    let map = topology();
+    start_cold_with(uri, topology()).await
+}
+
+async fn start_cold_with(uri: &StoreConfig, map: Topology) -> (ParticipantStore, SubmissionClient<Channel>) {
     let handle = SequencerHandle::spawn_on(dom(), "mediator", 1024);
     let cfg = MediatorConfig {
         mediator: "mediator".into(),
@@ -133,7 +149,7 @@ async fn an_external_party_submits_through_prepare_and_execute() {
     let (_c, uri) = surreal().await;
     let (store, mut client) = start(&uri).await;
 
-    let (reviewed, r) = wallet::submit(&mut client, create_counter(&carol(), 1), &carol(), &carol_key())
+    let (reviewed, r) = wallet::submit(&mut client, create_counter(&carol(), 1), &carol(), &[&carol_key()])
         .await.unwrap();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     assert_eq!(r.root_hash, reviewed.root_hash.0.to_vec(), "the request committed is the one signed");
@@ -151,6 +167,33 @@ async fn an_external_party_submits_through_prepare_and_execute() {
     let hash = altcanton_validation::signature::party_hash(&dom(), &reviewed.root_hash);
     assert!(altcanton_validation::signature::verify(&altcanton_validation::signature::public_key(&carol_key()), &hash, &sig),
         "the stored signature is carol's over this request");
+}
+
+/// **#306 A4b: a hybrid carol, two keys at threshold 2, needs both to sign.** `Execute`
+/// refuses either key alone, the rule check 0 applies at every recipient, and the request
+/// commits with both, the store keeping both signatures.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hybrid_external_party_submits_with_both_of_its_keys() {
+    let (_c, uri) = surreal().await;
+    let keys = altcanton_model::topology::PartyKeys { threshold: 2, keys: [&carol_key(), &carol_second_key()]
+        .map(altcanton_validation::signature::public_key).into() };
+    let (store, mut client) = start_with(&uri, topology_with(keys)).await;
+    let prepared = client.prepare(create_counter(&carol(), 1)).await.unwrap().into_inner();
+    let reviewed = wallet::review(&prepared).unwrap();
+    for one in [carol_key(), carol_second_key()] {
+        let refused = client.execute(wallet::execute_request(&reviewed, &carol(), &[&one]).unwrap())
+            .await.unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{}", refused.message());
+        assert!(refused.message().contains("signed with 1 of its keys, and its threshold is 2"), "{}", refused.message());
+    }
+    let both = wallet::execute_request(&reviewed, &carol(), &[&carol_key(), &carol_second_key()]).unwrap();
+    let r = client.execute(both).await.unwrap().into_inner();
+    assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    let stored = query(&store.inner, &format!(
+        "SELECT party_signatures FROM transaction WHERE offset = {}", r.verdict_sequence)).await;
+    let rows = altcanton_store::script::rows(&stored).unwrap();
+    let sigs = altcanton_model::Signature::read_all(&rows[0].bytes("party_signatures").unwrap()).unwrap();
+    assert_eq!(sigs.len(), 2, "both of carol's signatures are kept");
 }
 
 /// **A participant cannot submit for an external party on its own** (K5), and a local party's
@@ -178,17 +221,17 @@ async fn execute_refuses_any_signature_but_the_external_submitters_own() {
     let prepared = client.prepare(create_counter(&carol(), 1)).await.unwrap().into_inner();
     let reviewed = wallet::review(&prepared).unwrap();
 
-    let mut unsigned = wallet::execute_request(&reviewed, &carol(), &carol_key()).unwrap();
+    let mut unsigned = wallet::execute_request(&reviewed, &carol(), &[&carol_key()]).unwrap();
     unsigned.party_signatures.clear();
-    let forged = wallet::execute_request(&reviewed, &carol(), &member_key("p1")).unwrap();
-    let mut doubled = wallet::execute_request(&reviewed, &carol(), &carol_key()).unwrap();
+    let forged = wallet::execute_request(&reviewed, &carol(), &[&member_key("p1")]).unwrap();
+    let mut doubled = wallet::execute_request(&reviewed, &carol(), &[&carol_key()]).unwrap();
     doubled.party_signatures.push(doubled.party_signatures[0].clone());
     for (what, request) in [("no signature", unsigned), ("p1's key", forged), ("signed twice", doubled)] {
         let refused = client.execute(request).await.unwrap_err();
         assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{what}: {}", refused.message());
     }
 
-    let honest = wallet::execute_request(&reviewed, &carol(), &carol_key()).unwrap();
+    let honest = wallet::execute_request(&reviewed, &carol(), &[&carol_key()]).unwrap();
     let r = client.execute(honest.clone()).await.unwrap().into_inner();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let again = client.execute(honest).await.unwrap_err();
@@ -215,7 +258,7 @@ async fn a_repeated_prepare_of_one_change_is_answered_from_the_table() {
     assert!(refused.message().contains("already prepared with another request"), "{}", refused.message());
 
     let reviewed = wallet::review(&second).unwrap();
-    let r = client.execute(wallet::execute_request(&reviewed, &carol(), &carol_key()).unwrap())
+    let r = client.execute(wallet::execute_request(&reviewed, &carol(), &[&carol_key()]).unwrap())
         .await.unwrap().into_inner();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let again = client.prepare(request).await.unwrap_err();
@@ -259,7 +302,7 @@ async fn a_request_its_own_node_refuses_is_reported_to_its_client() {
     let (_c, uri) = surreal().await;
     let (_store, mut client) = start_cold(&uri).await;
     let (_, r) = tokio::time::timeout(std::time::Duration::from_secs(60),
-        wallet::submit(&mut client, create_counter(&carol(), 1), &carol(), &carol_key()))
+        wallet::submit(&mut client, create_counter(&carol(), 1), &carol(), &[&carol_key()]))
         .await.expect("the client hears an outcome").unwrap();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Rejected);
     assert!(r.reason.contains("is not hosted by the sender p1 with permission to submit at sequence 0"), "{}", r.reason);

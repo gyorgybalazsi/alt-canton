@@ -234,7 +234,7 @@ fn carol() -> altcanton_model::PartyId {
 fn with_carol() -> Topology {
     use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
     let mut t = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=alice-node").unwrap()));
-    for mapping in [Mapping::PartyKey { party: carol(), key: altcanton_validation::signature::public_key(&carol_key()) },
+    for mapping in [Mapping::PartyKey { party: carol(), keys: altcanton_model::topology::PartyKeys::single(altcanton_validation::signature::public_key(&carol_key())) },
         Mapping::single_host(carol(), NODE)]
     {
         t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
@@ -258,7 +258,7 @@ async fn an_external_party_reassigns_through_its_wallet() {
     let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(), domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
         commands: vec![create("counter", "Counter", vec![entry("owner", altcanton_model::Value::Party(carol().0)),
             entry("count", altcanton_model::Value::Int64(0))])] };
-    let (reviewed, r) = wallet::submit(&mut client, request, &carol(), &carol_key()).await.unwrap();
+    let (reviewed, r) = wallet::submit(&mut client, request, &carol(), &[&carol_key()]).await.unwrap();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let altcanton_validation::CoreKind::Create(created) = &reviewed.views[0].core[0].kind else {
         panic!("carol's request creates");
@@ -274,14 +274,14 @@ async fn an_external_party_reassigns_through_its_wallet() {
     let prepared = client.prepare_reassign(request(3)).await.unwrap().into_inner();
     let reviewed = wallet::review_reassign(&prepared).unwrap();
     let forged = wallet::execute_reassign_request(&reviewed,
-        &carol(), &altcanton_validation::testing::member_key(NODE)).unwrap();
+        &carol(), &[&altcanton_validation::testing::member_key(NODE)]).unwrap();
     let mut unsigned = forged.clone();
     unsigned.party_signatures.clear();
     for (what, req) in [("the node's key", forged), ("no signature", unsigned)] {
         let refused = client.execute_reassign(req).await.unwrap_err();
         assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{what}: {}", refused.message());
     }
-    let r = client.execute_reassign(wallet::execute_reassign_request(&reviewed, &carol(), &carol_key()).unwrap())
+    let r = client.execute_reassign(wallet::execute_reassign_request(&reviewed, &carol(), &[&carol_key()]).unwrap())
         .await.unwrap().into_inner();
     let un = r.unassign.expect("an unassignment outcome");
     assert_eq!((Outcome::try_from(un.outcome).unwrap(), un.domain.as_str()), (Outcome::Applied, "a"),
@@ -509,7 +509,7 @@ async fn an_external_submitters_input_is_not_moved_by_the_router() {
         domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
         commands: vec![create("counter", "Counter", vec![entry("owner", altcanton_model::Value::Party(carol().0)),
             entry("count", altcanton_model::Value::Int64(0))])] };
-    let (reviewed, r) = wallet::submit(&mut client, request, &carol(), &carol_key()).await.unwrap();
+    let (reviewed, r) = wallet::submit(&mut client, request, &carol(), &[&carol_key()]).await.unwrap();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let altcanton_validation::CoreKind::Create(created) = &reviewed.views[0].core[0].kind else {
         panic!("carol's request creates");
@@ -552,7 +552,7 @@ async fn execute_moves_the_inputs_after_the_wallet_signs() {
     let state = altcanton_view::reassignment_state(&store, &x).await.unwrap();
     assert_eq!(state.domain, Some(named("a")), "Prepare moves nothing");
     let reviewed = wallet::review(&prepared).unwrap();
-    let r = client.execute(wallet::execute_request(&reviewed, &carol(), &carol_key()).unwrap())
+    let r = client.execute(wallet::execute_request(&reviewed, &carol(), &[&carol_key()]).unwrap())
         .await.unwrap().into_inner();
     assert_eq!((Outcome::try_from(r.outcome).unwrap(), r.domain.as_str()), (Outcome::Applied, "b"),
         "{}", r.reason);
@@ -574,7 +574,7 @@ async fn execute_skips_an_input_already_on_the_target() {
         target: "b".into(), seed: vec![2; 32] }).await.unwrap().into_inner();
     assert_eq!(Outcome::try_from(moved.assign.expect("assigned").outcome).unwrap(), Outcome::Applied);
     let reviewed = wallet::review(&prepared).unwrap();
-    let r = client.execute(wallet::execute_request(&reviewed, &carol(), &carol_key()).unwrap())
+    let r = client.execute(wallet::execute_request(&reviewed, &carol(), &[&carol_key()]).unwrap())
         .await.unwrap().into_inner();
     assert_eq!((Outcome::try_from(r.outcome).unwrap(), r.domain.as_str()), (Outcome::Applied, "b"),
         "{}", r.reason);
@@ -599,7 +599,7 @@ async fn an_input_moved_since_routing_is_refused_before_ordering() {
         target: "b".into(), seed: vec![2; 32] }).await.unwrap().into_inner();
     assert_eq!(Outcome::try_from(moved.assign.expect("assigned").outcome).unwrap(), Outcome::Applied);
     let reviewed = wallet::review(&prepared).unwrap();
-    let err = client.execute(wallet::execute_request(&reviewed, &carol(), &carol_key()).unwrap())
+    let err = client.execute(wallet::execute_request(&reviewed, &carol(), &[&carol_key()]).unwrap())
         .await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
     assert!(err.message().contains("no longer sits on domain a"), "{}", err.message());
@@ -628,7 +628,7 @@ async fn a_stale_ledger_time_moves_nothing() {
     let prepared = client.prepare(alice_and_carol_fetch(&x, "b", 1)).await.unwrap().into_inner();
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     let reviewed = wallet::review(&prepared).unwrap();
-    let err = client.execute(wallet::execute_request(&reviewed, &carol(), &carol_key()).unwrap())
+    let err = client.execute(wallet::execute_request(&reviewed, &carol(), &[&carol_key()]).unwrap())
         .await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::Aborted, "{err:?}");
     assert!(err.message().contains("nothing moved") && err.message().contains("Prepare the request again"),

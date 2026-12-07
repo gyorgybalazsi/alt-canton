@@ -134,7 +134,7 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
                 domain: None,
             };
             let mut client = SubmissionClient::connect(url.clone()).await?;
-            let (reviewed, response) = wallet::submit(&mut client, request, &party, &key).await?;
+            let (reviewed, response) = wallet::submit(&mut client, request, &party, &[&key]).await?;
             println!("prepared on domain {}, root hash {} (recomputed from {} views), ledger time {} µs",
                 reviewed.domain, reviewed.root_hash, reviewed.views.len(), reviewed.ledger_time);
             for line in wallet::summary(&reviewed) {
@@ -151,7 +151,7 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
             let request = ReassignRequest { submitter: party.0.clone(), contract_id: contract.clone(),
                 target: target.clone(), seed: Keypair::new().secret_bytes().to_vec() };
             let mut client = SubmissionClient::connect(url.clone()).await?;
-            let (reviewed, response) = wallet::reassign(&mut client, request, &party, &key).await?;
+            let (reviewed, response) = wallet::reassign(&mut client, request, &party, &[&key]).await?;
             println!("prepared the unassignment of {} from {} to {}, root hash {} (recomputed)",
                 contract, reviewed.domain, target, reviewed.root_hash);
             let half = |h: Option<altcanton_proto::participant::HalfOutcome>| h.map_or("not sent".to_string(),

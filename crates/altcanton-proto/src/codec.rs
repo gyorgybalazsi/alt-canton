@@ -65,6 +65,8 @@ pub enum CodecError {
     UnknownScheme { field: &'static str, tag: u32 },
     /// A domain's signing schemes name one scheme twice (#306, A3).
     DuplicateScheme { tag: u32 },
+    /// A party's key set names one key twice (#306, A4b). Carries the party.
+    DuplicatePartyKey(String),
 }
 
 impl std::fmt::Display for CodecError {
@@ -86,6 +88,7 @@ impl std::fmt::Display for CodecError {
             CodecError::BadValue { field, error } => write!(f, "payload field `{field}` is not a value: {error}"),
             CodecError::UnknownPermission(n) => write!(f, "host permission {n} is not 1, 2 or 3"),
             CodecError::DuplicateHost(h) => write!(f, "host {h} is named twice"),
+            CodecError::DuplicatePartyKey(p) => write!(f, "party {p}'s key set names one key twice"),
             CodecError::UnknownScheme { field, tag } => write!(f, "{field} names scheme {tag}, which is no signing scheme"),
             CodecError::DuplicateScheme { tag } => write!(f, "the domain's signing schemes name scheme {tag} twice"),
         }

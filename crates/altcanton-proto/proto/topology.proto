@@ -38,7 +38,9 @@ message Member  { string id = 1; altcanton.crypto.PublicKey key = 2; }
 message Hosting { string party = 1; reserved 2; uint32 threshold = 3; repeated HostEntry hosts = 4; }
 message HostEntry { string participant = 1; uint32 permission = 2; }
 // Piece 5, K4 and K6: an external party's own key, required.
-message PartyKey { string party = 1; altcanton.crypto.PublicKey key = 2; }
+// #306 A4b: a party's keys are a set, and a request needs `threshold` of them
+// (Canton's PartyToKeyMapping). Field 2, the single key, is retired.
+message PartyKey { string party = 1; reserved 2; repeated altcanton.crypto.PublicKey keys = 3; uint32 threshold = 4; }
 // Code identity C5: participant will run package (32 bytes, the SHA-256 of a
 // component) as module, and creates package for module from the next sequence.
 // package and source are 32 bytes each. source is the SHA-256 of the source bundle the

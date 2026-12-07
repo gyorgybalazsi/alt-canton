@@ -299,32 +299,68 @@ pub fn check_submitters(env: &crate::ViewEnvelope, sender: &str, domain: &Domain
                 to submit at sequence {seq}", s.0));
         }
     }
-    // Piece 5-3 (K4): an external submitter signs too, with its own key. The
-    // signatures present must be exactly the external submitters', so the
-    // store holds no signature nobody checked.
-    let mut signed: std::collections::BTreeMap<&PartyId, &crate::signature::Signature> = Default::default();
+    // Piece 5-3 (K4): an external submitter signs too, with its own keys, as many
+    // as its threshold asks (A4b). The signatures present must be exactly the
+    // external submitters', so the store holds no signature nobody checked.
+    let mut signed: std::collections::BTreeMap<&PartyId, Vec<&crate::signature::Signature>> = Default::default();
     for (party, signature) in &env.party_signatures {
-        if signed.insert(party, signature).is_some() {
-            return reject(format!("party {} signed twice", party.0));
-        }
+        signed.entry(party).or_default().push(signature);
     }
+    let hash = crate::signature::party_hash(domain, &env.root_hash);
     for s in &env.submitters {
-        let Some(key) = topo.party_key(s, seq) else { continue };
-        let Some(signature) = signed.remove(s) else {
+        let Some(keys) = topo.party_keys(s, seq) else { continue };
+        let Some(signatures) = signed.remove(s) else {
             return reject(format!("external submitter {} did not sign the request", s.0));
         };
-        // A3: a party whose scheme is retired can no longer submit; its contracts freeze.
-        if !topo.accepts(key.scheme(), seq) {
-            return reject(format!("external submitter {}'s key is {}, which the domain does not \
-                accept at sequence {seq}", s.0, key.scheme()));
-        }
-        if !verify(&key, &crate::signature::party_hash(domain, &env.root_hash), signature) {
-            return reject(format!("external submitter {}'s signature does not verify against its key \
-                at sequence {seq}", s.0));
-        }
+        check_party_quorum(s, &keys, &signatures, &hash, topo, seq).or_else(reject)?;
     }
     if let Some(party) = signed.keys().next() {
         return reject(format!("party {} signed, and it is not an external submitter", party.0));
+    }
+    Ok(())
+}
+
+/// An external party's signatures over `hash` meet its key set as of `seq` (the crypto
+/// agility design's A4b, Canton's `PartyToKeyMapping` threshold): each is by a key of the
+/// set, no key signs twice, each verifies, and at least `threshold` of them do.
+///
+/// **A signature by a key of a scheme the domain no longer accepts is refused**, not
+/// skipped (A3): a party left on a retired scheme can no longer act, and its contracts
+/// freeze. Check 0 and the reassignment check share this, so the two cannot drift.
+pub fn check_party_quorum(party: &PartyId, keys: &altcanton_model::topology::PartyKeys,
+    signatures: &[&crate::signature::Signature], hash: &crate::Hash, topo: &altcanton_model::Topology, seq: u64)
+    -> Result<(), String>
+{
+    // A set left without `threshold` keys of an accepted scheme is frozen, whatever signed.
+    let usable = keys.keys.iter().filter(|k| topo.accepts(k.scheme(), seq)).count();
+    if (usable as u64) < u64::from(keys.threshold)
+        && let Some(retired) = keys.keys.iter().find(|k| !topo.accepts(k.scheme(), seq))
+    {
+        return Err(format!("external submitter {}'s key is {}, which the domain does not accept \
+            at sequence {seq}", party.0, retired.scheme()));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for signature in signatures {
+        let fp = signature.signed_by();
+        let Some(key) = keys.keys.iter().find(|k| k.fingerprint() == fp) else {
+            return Err(format!("external submitter {} signed with a key that is not its own at sequence {seq}",
+                party.0));
+        };
+        if !seen.insert(fp) {
+            return Err(format!("external submitter {}'s key {} signed twice", party.0, fp));
+        }
+        if !topo.accepts(key.scheme(), seq) {
+            return Err(format!("external submitter {}'s key is {}, which the domain does not accept \
+                at sequence {seq}", party.0, key.scheme()));
+        }
+        if !crate::signature::verify(key, hash, signature) {
+            return Err(format!("external submitter {}'s signature does not verify against its key \
+                at sequence {seq}", party.0));
+        }
+    }
+    if (seen.len() as u64) < u64::from(keys.threshold) {
+        return Err(format!("external submitter {} signed with {} of its keys, and its threshold is {} \
+            at sequence {seq}", party.0, seen.len(), keys.threshold));
     }
     Ok(())
 }
@@ -512,7 +548,7 @@ mod tests {
         let alice = PartyId::with_fingerprint("alice", &crate::signature::public_key(&key("p1")));
         let mut t = Topology::genesis();
         for mapping in [Mapping::Member { id: "p1".into(), key: Some(crate::signature::public_key(&key("p1"))) },
-            Mapping::PartyKey { party: carol(), key: crate::signature::public_key(&carol_key()) },
+            Mapping::PartyKey { party: carol(), keys: altcanton_model::topology::PartyKeys::single(crate::signature::public_key(&carol_key())) },
             Mapping::single_host(carol(), "p1"),
             Mapping::single_host(alice, "p1")]
         {
@@ -550,7 +586,7 @@ mod tests {
         let other_domain = DomainId::new("domain-b").unwrap();
         let cases = [
             ("did not sign", vec![]),
-            ("does not verify", vec![carol_signs(&key("p1"), &dom())]),
+            ("not its own", vec![carol_signs(&key("p1"), &dom())]),
             ("does not verify", vec![carol_signs(&carol_key(), &other_domain)]),
             ("signed twice", vec![carol_signs(&carol_key(), &dom()), carol_signs(&carol_key(), &dom())]),
         ];
@@ -591,10 +627,37 @@ mod tests {
         let mut t = with_carol();
         let ml_dsa = PublicKey::new(SigningScheme::MlDsa65, vec![7; SigningScheme::MlDsa65.key_len()]).unwrap();
         t.fold_unchecked(1, TopologyTransaction { op: Op::Replace, serial: 2,
-            mapping: Mapping::PartyKey { party: carol(), key: ml_dsa } });
+            mapping: Mapping::PartyKey { party: carol(), keys: altcanton_model::topology::PartyKeys::single(ml_dsa) } });
         let r = check_submitters(&e, "p1", &dom(), &t, 2).unwrap_err();
         assert!(r.detail.contains("carol"), "{r}");
         assert!(r.detail.contains("is ml-dsa-65, which the domain does not accept"), "{r}");
+    }
+
+    /// The crypto agility design's AC4 (A4b): carol as a hybrid, two keys at threshold 2,
+    /// is refused when only one of them signed, either one, and passes with both. At
+    /// threshold 1 either key alone passes.
+    #[test]
+    fn check_0_refuses_a_hybrid_party_signed_by_one_of_its_two_keys() {
+        use altcanton_model::topology::{Mapping, Op, PartyKeys, TopologyTransaction};
+        let second = SigningKey::from_bytes(&[33; 32]);
+        let with = |threshold| {
+            let mut t = with_carol();
+            t.fold_unchecked(0, TopologyTransaction { op: Op::Replace, serial: 2, mapping: Mapping::PartyKey {
+                party: carol(), keys: PartyKeys { threshold, keys: [crate::signature::public_key(&carol_key()),
+                    crate::signature::public_key(&second)].into() } } });
+            t
+        };
+        let both = vec![carol_signs(&carol_key(), &dom()), carol_signs(&second, &dom())];
+        check_submitters(&external(both.clone()), "p1", &dom(), &with(2), 1).unwrap();
+        for one in [&both[..1], &both[1..]] {
+            let r = check_submitters(&external(one.to_vec()), "p1", &dom(), &with(2), 1).unwrap_err();
+            assert_eq!(r.code, ReasonCode::SubmitterAuthentication, "{r}");
+            assert!(r.detail.contains("signed with 1 of its keys, and its threshold is 2"), "{r}");
+            check_submitters(&external(one.to_vec()), "p1", &dom(), &with(1), 1).unwrap();
+        }
+        // One key signing twice is one key, not two.
+        let twice = vec![both[0].clone(), both[0].clone()];
+        assert!(check_submitters(&external(twice), "p1", &dom(), &with(2), 1).unwrap_err().detail.contains("signed twice"));
     }
 
     /// A party signature nobody asked for is refused, so nothing unchecked is
