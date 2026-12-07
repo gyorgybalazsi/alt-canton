@@ -3,7 +3,8 @@
 **Issue:** [#270](https://github.com/gyorgybalazsi/alt-canton/issues/270), smart contract upgrading,
 as Canton does it.
 
-**Status:** design, for György's review. Nothing is built until he merges it. §5 (consent) and §8's
+**Status:** design, for György's review. Nothing is built until he merges it. He decided Q1 (§5)
+on 2026-12-07: Canton's rule, a template policy, and the external party's own consent. §8's
 questions are his to decide.
 
 **Sources.** The repository was read at `f82628e` (main). Canton is read from
@@ -334,17 +335,44 @@ case does the person who signed see, at signing, that the contract can change un
   *Against:* a template-level flag Canton lacks (a strict extension: `"vetted"` is Canton's
   behaviour).
 
-### Recommendation: A + D, with C for external parties as Q1's stricter choice
+### Decision: A + D, and C for external signatories
 
-Build Canton's rule (A), and let the template author declare the policy at signing (D), with
-`"vetted"` the default so a template written without thinking about it behaves as in Canton. That
-answers the legal concern where it is cheapest: the terms are fixed when the signatory signs, and a
-template that must not change says `"none"`.
+**György decided on 2026-12-07 (Q1): the strong option for external parties.** So:
 
-If György wants external parties not to depend on their hosts' vetting, add C **for external
-signatories only**: their contracts run a later build only with their own signed consent. Local
-parties keep A, so the topology cost stays proportional to the external parties, which sign their
-submissions themselves already. We have no Canton precedent for this and mark it as a departure.
+- **A** stays the rule for local parties: their hosts' vetting is their consent, as in Canton.
+- **D**: a template declares `upgrades = "vetted"` (the default) or `"none"` in its first build.
+  A `"none"` contract never leaves its creation build, whatever anyone vets or consents to.
+- **C, for external signatories only.** An external party's contracts run a build other than their
+  creation build only with that party's own signed consent. This is a departure from Canton, which
+  has no such rule, and we mark it as one.
+
+**C in detail.**
+
+- **The mapping.** `UpgradeConsent { party, module, package }`, keyed by party and package, added
+  and removed like other topology transactions. Only the party's active `PartyKey` can sign it
+  (`consent` in `altcanton-model::topology`): no host, and not the topology key, can sign it for
+  the party. The fold refuses it for a party that has no `PartyKey`, and refuses a package that is
+  not vetted as that module by at least one of the party's hosts at the sequence it takes effect.
+- **The rule.** When an action runs a contract under a build other than its creation build, every
+  signatory that has a `PartyKey` must have an active `UpgradeConsent` for that module and build at
+  the request's sequence. This applies at every depth: root exercises, nested exercises and
+  fetches inside a body. A consent names one build, so 1.2.0 needs a consent of its own even when
+  the party consented to 1.1.0.
+- **Who checks.** Every confirmer checks the views it receives, from the topology alone, so all of
+  them reach the same answer. The submitter checks before ordering. A missing consent rejects the
+  view with a new reason code, `upgrade_consent` (27 to 28 with U5's `upgrade_validation`).
+- **The preference avoids it.** U6's choice skips, for each module, a build that an external
+  signatory of the command's input contracts has not consented to. So a submitter falls back to the
+  newest build that every party involved has accepted, and a rejection happens only for contracts
+  reached during the run that the preference could not see.
+- **Withdrawal.** Removing the mapping takes effect at its sequence. Contracts that already ran
+  under 1.1.0 keep their history. Their later actions need either a consent again or a build the
+  party still accepts, and the creation build always qualifies.
+- **What the party's signature already covers.** When the external party submits, its wallet signs
+  the root hash, which covers U6's preference map. So its own submissions are consented to
+  directly, and C covers the remaining case: someone else acts on a contract it signed.
+- **Cost.** One topology transaction per external party per build it accepts, not one per contract.
+  Local parties add nothing.
 
 ## 6. Scale
 
@@ -370,13 +398,14 @@ Each part is its own PR, in order.
    contracts, plus a downgrade with `None` and one with `Some`.
 4. **U6 + U7.** The preference map in the request and its root hash, `package` on `Exercise` and
    `Fetch` in the view hash, the vetting check over packages that ran, the explorer's projection.
-5. **§5's consent**, as György decides: D's template policy, and C if chosen.
+5. **§5's consent**: D's template policy, then C's `UpgradeConsent` mapping, its fold checks, the
+   confirmer and submitter checks, `upgrade_consent`, and the preference's skip.
 6. **Docs.** A book chapter on upgrading (#261 holds the Daml comparison page), and a demo step:
    vet 1.1.0 and exercise its new choice on a 1.0.0 contract.
 
 ## 8. Questions for György
 
-- **Q1. Consent.** A + D (recommended), A + D + C for external signatories, A alone, or C for all
+- **Q1. Consent. Decided 2026-12-07: A + D + C for external signatories.** The other choices were A + D, A alone, or C for all
   parties.
 - **Q2. D's default policy.** `"vetted"`, Canton's behaviour (recommended), or `"none"`, which
   makes every upgrade opt-in by the template author.
@@ -410,4 +439,9 @@ Each part is its own PR, in order.
   the version and the participant still checks the lineage.
 - The request names the build each module runs, every confirmer re-runs with it, the view names
   the build of every exercise and fetch, and the vetting check covers exactly the builds that ran.
-- §5's chosen consent rule is enforced by every confirmer and tested both ways.
+- A `"none"` template's contract never runs a build other than its creation build.
+- A contract with an external signatory runs under 1.1.0 only while that party's `UpgradeConsent`
+  for 1.1.0 is active. Without it, every confirmer rejects with `upgrade_consent`, the preference
+  falls back to a build the party accepts, and the same contract with only local signatories
+  upgrades on its hosts' vetting alone.
+- Only the party's own key can sign an `UpgradeConsent`. A host-signed one is refused by the fold.
