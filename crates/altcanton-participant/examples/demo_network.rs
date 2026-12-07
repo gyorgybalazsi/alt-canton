@@ -581,6 +581,7 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
         confirmation_timeout_ms: altcanton_sync::config::DEFAULT_CONFIRMATION_TIMEOUT_MS,
         deadline_backstop_ms: altcanton_sync::config::DEFAULT_DEADLINE_BACKSTOP_MS,
         receipt_ttl: altcanton_sync::relay::DEFAULT_RECEIPT_TTL,
+        pruning_interval: altcanton_sync::relay::DEFAULT_PRUNING_INTERVAL,
     };
     let Running { serving, reading, mediator: mediating } = on_chain::start(&mediator, domain, listener).await?;
     // Any of the three ending stops the domain, so each says how it ended, an `Ok` included.
