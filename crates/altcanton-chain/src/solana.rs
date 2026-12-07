@@ -608,6 +608,48 @@ mod tests {
             Timing { finality_timeout: Duration::from_secs(5), poll_interval: Duration::from_millis(1) }).unwrap()
     }
 
+    /// `getSignatureStatuses` for a signature the cluster has not seen.
+    fn unseen() -> serde_json::Value {
+        serde_json::to_value(Response { context: RpcResponseContext { slot: 1, api_version: None },
+            value: vec![None::<TransactionStatus>] }).unwrap()
+    }
+
+    /// **Issue #154: a send is still live at its blockhash's last valid height.** The transaction
+    /// can land in the block at `last_valid` itself, so a finalized height equal to it must keep
+    /// the wait going. Under `>=` this returns `Expired` for an order that then finalizes, and a
+    /// caller that resubmits could have one batch sequenced twice. The wait walks the heights
+    /// below and at `last_valid`, so `!=` reddens it too. Its pair below shows the height is read.
+    #[tokio::test]
+    async fn a_send_is_not_expired_at_its_last_valid_height() {
+        let last_valid = 100;
+        let orderer = orderer(vec![
+            (RpcRequest::GetSignatureStatuses, unseen()),
+            (RpcRequest::GetBlockHeight, serde_json::json!(last_valid - 1)),
+            (RpcRequest::GetSignatureStatuses, unseen()),
+            (RpcRequest::GetBlockHeight, serde_json::json!(last_valid)),
+            (RpcRequest::GetSignatureStatuses, statuses(TransactionConfirmationStatus::Finalized, None)),
+            (RpcRequest::GetTransaction, ordered(7)),
+        ]);
+        let resolved = tokio::time::timeout(Duration::from_secs(5),
+            orderer.inner.resolve(Signature::default(), last_valid)).await.expect("resolve ends");
+        assert_eq!(resolved.unwrap(), 7);
+    }
+
+    /// **Issue #154: one block past the last valid height, the send has expired.** Under `==` a
+    /// poll that first sees a height past `last_valid` would never report `Expired`; here the
+    /// next poll would answer the mock's default status instead.
+    #[tokio::test]
+    async fn a_send_is_expired_one_block_past_its_last_valid_height() {
+        let last_valid = 100;
+        let orderer = orderer(vec![
+            (RpcRequest::GetSignatureStatuses, unseen()),
+            (RpcRequest::GetBlockHeight, serde_json::json!(last_valid + 1)),
+        ]);
+        let resolved = tokio::time::timeout(Duration::from_secs(5),
+            orderer.inner.resolve(Signature::default(), last_valid)).await.expect("resolve ends");
+        assert!(matches!(resolved, Err(OrderError::Expired { .. })), "{resolved:?}");
+    }
+
     /// **Issue #159: the `Finalized` guard is what keeps a fork's failure from ending the wait.**
     /// The order fails on a fork that is later abandoned, and lands and succeeds on the one that
     /// finalizes. `sequence_of` reads at finalized too, but only on the success path, so without the
