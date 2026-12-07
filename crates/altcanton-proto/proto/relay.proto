@@ -11,6 +11,9 @@ service Relay {
   rpc Store(StoreRequest) returns (StoreResponse);
   // A member asks for its own leaf and the broadcast leaf of one ordered root.
   rpc Fetch(FetchRequest) returns (FetchResponse);
+  // A member says it will never need its own leaf of a sequence below `next` (issue #128's
+  // design, D4). The relay keeps the largest `next` per member, durably.
+  rpc Acknowledge(AcknowledgeRequest) returns (AcknowledgeResponse);
 }
 
 // `salts` holds one 32-byte salt per leaf, in leaf order: the broadcast leaf first, then every
@@ -34,3 +37,11 @@ message FetchRequest { bytes root = 1; string member = 2; bytes signature = 3; }
 message FetchResponse { Leaf own = 1; Leaf broadcast = 2; uint64 topology_seq = 3; }
 message Leaf { bytes salt = 1; repeated Delivered envelopes = 2; repeated bytes siblings = 3; }
 message Delivered { uint32 broadcasts_before = 1; repeated string recipients = 2; bytes payload = 3; }
+
+// `signature` is the member's over "altcanton-relay-ack-v1" ‖ counter ‖ member ‖ next, with `next`
+// eight little-endian bytes. The counter's address binds the acknowledgement to one domain.
+message AcknowledgeRequest { string member = 1; uint64 next = 2; bytes signature = 3; }
+// `next` is what the relay now holds for the member: the largest it has accepted.
+message AcknowledgeResponse { uint64 next = 1; }
+// The relay's `<batch-dir>/acks` file: the largest acknowledged `next` per member.
+message StoredAcknowledgements { map<string, uint64> next = 1; }

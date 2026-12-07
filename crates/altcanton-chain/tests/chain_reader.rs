@@ -12,7 +12,8 @@ use altcanton_chain::solana::{self, counter_address, SolanaOrderer, Timing};
 use altcanton_chain::{Delivery, Orderer};
 use altcanton_proto::relay_proto::relay_client::RelayClient;
 use altcanton_proto::relay_proto::relay_server::{Relay, RelayServer};
-use altcanton_proto::relay_proto::{FetchRequest, FetchResponse, StoreRequest, StoreResponse};
+use altcanton_proto::relay_proto::{AcknowledgeRequest, AcknowledgeResponse, FetchRequest, FetchResponse,
+    StoreRequest, StoreResponse};
 use altcanton_proto::Envelope;
 use altcanton_sync::RelayService;
 use altcanton_validation::batch::{Batch, Delivered, Members, BROADCAST};
@@ -803,6 +804,12 @@ impl Relay for Adversary {
             _ => 0,
         };
         Ok(tonic::Response::new(FetchResponse { own, broadcast, topology_seq }))
+    }
+
+    async fn acknowledge(&self, request: tonic::Request<AcknowledgeRequest>)
+        -> Result<tonic::Response<AcknowledgeResponse>, tonic::Status>
+    {
+        self.honest.acknowledge(request).await
     }
 }
 

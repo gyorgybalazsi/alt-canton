@@ -15,6 +15,14 @@ use std::collections::BTreeMap;
 pub const STORE_DS: &[u8] = b"altcanton-relay-store-v1";
 /// The prefix a member signs before a root and its own id, to fetch its leaf.
 pub const FETCH_DS: &[u8] = b"altcanton-relay-fetch-v1";
+/// The prefix a member signs before a counter, its own id and a sequence, to acknowledge that it
+/// will never need its own leaf below that sequence (issue #128's design, D4).
+pub const ACK_DS: &[u8] = b"altcanton-relay-ack-v1";
+
+/// The relay's three separators. **None may be a prefix of another**, or one signed message
+/// could pass for another kind; `altcanton-validation`'s own check cannot see these, so the test
+/// below runs the same rule over them.
+pub const SEPARATORS: [&[u8]; 3] = [STORE_DS, FETCH_DS, ACK_DS];
 
 /// What a submitter signs to store a batch.
 pub fn store_message(root: &Hash) -> Vec<u8> {
@@ -28,6 +36,21 @@ pub fn fetch_message(root: &Hash, member: &str) -> Vec<u8> {
     let mut m = FETCH_DS.to_vec();
     m.extend_from_slice(&root.0);
     m.extend_from_slice(member.as_bytes());
+    m
+}
+
+/// What a member signs to acknowledge `next` on one domain: `ACK_DS ‖ counter ‖ member ‖ next`,
+/// with `next` eight little-endian bytes.
+///
+/// **The counter binds the acknowledgement to one domain.** One participant key can serve two
+/// chain domains, and an acknowledgement without it could be replayed from one domain's relay to
+/// the other's, moving that relay's prune point past where the participant really is. The counter
+/// and `next` have fixed widths, so the id between them needs no length prefix.
+pub fn ack_message(counter: &Address, member: &str, next: u64) -> Vec<u8> {
+    let mut m = ACK_DS.to_vec();
+    m.extend_from_slice(counter.as_ref());
+    m.extend_from_slice(member.as_bytes());
+    m.extend_from_slice(&next.to_le_bytes());
     m
 }
 
@@ -243,4 +266,36 @@ pub fn leaf_from_wire(leaf: relay_proto::Leaf) -> Result<DeliveryProof, WireErro
         }).collect(),
         siblings: leaf.siblings.iter().map(|s| hash_of(s)).collect::<Result<_, _>>()?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rule `no_domain_separator_is_a_prefix_of_another` holds over the hashes, here over the
+    /// relay's signed messages: a message under one separator never starts with another's.
+    #[test]
+    fn no_relay_separator_is_a_prefix_of_another() {
+        for (i, a) in SEPARATORS.iter().enumerate() {
+            for (j, b) in SEPARATORS.iter().enumerate() {
+                if i != j {
+                    assert!(!b.starts_with(a), "{} is a prefix of {}",
+                        String::from_utf8_lossy(a), String::from_utf8_lossy(b));
+                }
+            }
+        }
+    }
+
+    /// **The acknowledgement's bytes differ for each field**, so a signature over one counter,
+    /// member or sequence passes for none other.
+    #[test]
+    fn an_acknowledgement_binds_its_counter_member_and_sequence() {
+        let (c1, c2) = (Address::from([1u8; 32]), Address::from([2u8; 32]));
+        let base = ack_message(&c1, "p1", 7);
+        assert!(base.starts_with(ACK_DS));
+        assert_ne!(base, ack_message(&c2, "p1", 7));
+        assert_ne!(base, ack_message(&c1, "p2", 7));
+        assert_ne!(base, ack_message(&c1, "p1", 8));
+        assert_eq!(&base[base.len() - 8..], &7u64.to_le_bytes());
+    }
 }

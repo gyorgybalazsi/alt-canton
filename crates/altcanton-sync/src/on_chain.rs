@@ -106,6 +106,8 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     let svc = RelayService::new(cfg.relay_keypair, members.clone(), cfg.batch_dir)
         .with_receipt_ttl(cfg.receipt_ttl).with_observed(ObservedRecordTime::default());
     svc.adopt_undated().await?;
+    // R3: the members' acknowledgements, read now so a damaged file stops the domain at start.
+    let acknowledged = svc.acknowledgements().load().await?;
     let orphans = svc.orphans();
     let candidates = orphans.scan().await?;
     let stream = reader::read(reading_config, Start::Genesis).await?;
@@ -149,7 +151,7 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
             orphans.sweep().await;
         }
     });
-    tracing::info!(node = SYNCHRONIZER, %listen, domain = %cfg.domain, candidates,
+    tracing::info!(node = SYNCHRONIZER, %listen, domain = %cfg.domain, candidates, acknowledged,
         pruning_interval_ms = interval.as_millis() as u64, "relay listening");
     // `serve_with_incoming` ignores the builder's TCP options, so the incoming stream sets
     // TCP_NODELAY itself, as `serve(addr)` did by default before the listener was bound here.
