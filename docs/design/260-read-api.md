@@ -4,7 +4,9 @@
 data and the participant has no read API. [#316](https://github.com/gyorgybalazsi/alt-canton/issues/316)
 (explicit disclosure) is blocked by it.
 
-**Status:** design, for György's review on 2026-12-07. Nothing is built until he merges it.
+**Status:** design. György decided all seven questions on 2026-12-07, each as recommended (§10):
+Canton's default shape for `SubmitAndWaitForTransaction`, so a result comes back under
+`LEDGER_EFFECTS` only. Nothing is built until he merges it.
 
 **Sources.** The repository was read at `f82628e` (main). Canton was read on 2026-12-07 at
 `digital-asset/canton` `3694e3f`: the Ledger API v2 protos under
@@ -397,7 +399,9 @@ completion stream; `GetUpdateByHash`; `OffsetCheckpoint`; the paged RPCs (`GetAc
 `descending_order`; `GetConnectedSynchronizers`; a JSON API; code generation for clients in other
 languages.
 
-## 10. Questions for György
+## 10. Questions for György, decided 2026-12-07
+
+György chose the recommended option for each question below.
 
 **Q1. One participant offset across domains, or one offset per domain?** (recommended: **(a)**)
 - **(a) One participant offset, Canton's** (R2). A client follows one stream and resumes from one
@@ -407,6 +411,8 @@ languages.
   A client of a multi-domain participant must order events across domains on its own,
   which it cannot do correctly, and the API stops looking like Canton's.
 
+**Decided: (a).**
+
 **Q2. What does `SubmitAndWaitForTransaction` return when the client names no format?**
 (recommended: **(a)**)
 - **(a) Canton's default:** `ACS_DELTA`, wildcard for every `act_as` party. A client that wants
@@ -414,10 +420,14 @@ languages.
 - (b) `LEDGER_EFFECTS` by default, so results come back without asking. Friendlier for the demo,
   but a Canton client would get a different shape from the same call.
 
+**Decided: (a).**
+
 **Q3. Add `ExecuteAndWaitForTransaction` for external parties now?** (recommended: **(a) yes**)
 - **(a) Yes.** It is `Execute` followed by the same read-back as R10, so it adds one RPC and no new
   logic, and an external party gets typed results too.
 - (b) Later, as its own issue.
+
+**Decided: (a).**
 
 **Q4. Return contracts in transit in the ACS (`include_incomplete_reassignments`)?**
 (recommended: **(b) later**)
@@ -426,12 +436,16 @@ languages.
   `UNIMPLEMENTED`. Since #245 a transit finishes on its own within a couple of minutes, so a client
   that takes the ACS and then follows the stream sees the assignment arrive.
 
+**Decided: (b).**
+
 **Q5. Do stores written before this change get offsets?** (recommended: **(a)**)
 - **(a) No migration.** At startup a store holding any `transaction` without `ledger_offset` is
   refused with a message to start from an empty database. Every store in this repository is a demo
   or a test, and each demo starts from a fresh one.
 - (b) Backfill at startup, in `(domain, offset)` order. The order across domains would be invented,
   since the store never recorded which domain applied first.
+
+**Decided: (a).**
 
 **Q6. What is an update's id?** (recommended: **(a)**)
 - **(a) `<domain>:<sequence>`** (R8). Unique in every store by construction, the same on every
@@ -442,12 +456,16 @@ languages.
   refuses a request whose root this store already holds, at confirmation so that every participant
   answers alike: a protocol change, and a new reason code.
 
+**Decided: (a).**
+
 **Q7. How do the three parts become PRs, given you merge each one?** (recommended: **(a)**)
 - **(a) One build issue and one PR, with R-1, R-2 and R-3 as separate commits** reviewed in order.
   Nothing stacks on unmerged work, and tomorrow's demo needs only one merge. The cost is one large
   review.
 - (b) Three issues and three PRs, each based on the previous one's branch, rebased onto `main` after
   each squash merge. Smaller reviews, but the demo waits on three merges in order.
+
+**Decided: (a).**
 
 ## 11. Acceptance criteria
 
