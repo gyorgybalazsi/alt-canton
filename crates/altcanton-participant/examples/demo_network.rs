@@ -715,7 +715,8 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
     // The topology key alone sets a domain's parameters.
     let parameters = Mapping::DomainParameters {
         ledger_time_tolerance_micros: altcanton_model::topology::DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
-        reconciliation_interval_secs: RECONCILIATION_INTERVAL_SECS };
+        reconciliation_interval_secs: RECONCILIATION_INTERVAL_SECS,
+        signing_schemes: altcanton_model::topology::default_signing_schemes() };
     let (seq, serial) = order_remote(url, Op::Replace, &parameters, &[]).await?;
     println!("  {} at sequence {seq}, serial {serial}", topology_line(&parameters));
     for (mapping, consent) in &mappings {
@@ -1170,7 +1171,8 @@ where
     // that pays fees and logs for as long as the demo runs.
     let parameters = Mapping::DomainParameters {
         ledger_time_tolerance_micros: altcanton_model::topology::DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
-        reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS };
+        reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS,
+        signing_schemes: altcanton_model::topology::default_signing_schemes() };
     let (seq, _) = order_remote(&admin.url, Op::Replace, &parameters, &[]).await?;
     println!("seq {seq}: the reconciliation interval goes back to {} s while the demo waits.",
         altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS);

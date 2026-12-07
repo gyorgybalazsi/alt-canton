@@ -48,7 +48,10 @@ message VettedPackage { string participant = 1; string module = 2; bytes package
 // topology key alone. ledger_time_tolerance_micros must be positive, so a dropped
 // field decodes as 0 and the fold refuses it. reconciliation_interval_secs is the
 // ACS commitments design's A1, positive for the same reason.
-message DomainParameters { int64 ledger_time_tolerance_micros = 1; uint64 reconciliation_interval_secs = 2; }
+// signing_schemes (#306, A3): the scheme tags the domain accepts, never empty; the fold
+// refuses an empty set, which is what a dropped field reads as.
+message DomainParameters { int64 ledger_time_tolerance_micros = 1; uint64 reconciliation_interval_secs = 2;
+                           repeated uint32 signing_schemes = 3; }
 
 // Piece 3's admin call (T6). The synchronizer holds its domain's topology key,
 // so it fills the serial, signs, and orders the transaction as a broadcast on

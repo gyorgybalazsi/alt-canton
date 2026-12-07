@@ -282,6 +282,11 @@ pub fn check_submitters(env: &crate::ViewEnvelope, sender: &str, domain: &Domain
     let Some(key) = topo.member_key(sender, seq) else {
         return reject(format!("sender {sender} has no member key at sequence {seq}"));
     };
+    // A3: a key signs only under a scheme the domain accepts at the request's sequence.
+    if !topo.accepts(key.scheme(), seq) {
+        return reject(format!("sender {sender}'s key is {}, which the domain does not accept \
+            at sequence {seq}", key.scheme()));
+    }
     if !verify(&key, &request_hash(domain, &env.root_hash), &env.request_signature) {
         return reject(format!("the request signature does not verify against {sender}'s key \
             at sequence {seq}"));
@@ -308,6 +313,11 @@ pub fn check_submitters(env: &crate::ViewEnvelope, sender: &str, domain: &Domain
         let Some(signature) = signed.remove(s) else {
             return reject(format!("external submitter {} did not sign the request", s.0));
         };
+        // A3: a party whose scheme is retired can no longer submit; its contracts freeze.
+        if !topo.accepts(key.scheme(), seq) {
+            return reject(format!("external submitter {}'s key is {}, which the domain does not \
+                accept at sequence {seq}", s.0, key.scheme()));
+        }
         if !verify(&key, &crate::signature::party_hash(domain, &env.root_hash), signature) {
             return reject(format!("external submitter {}'s signature does not verify against its key \
                 at sequence {seq}", s.0));
@@ -552,6 +562,39 @@ mod tests {
         // The participant's request signature over the party hash is not carol's.
         let forged = (carol(), sign(&key("p1"), &crate::signature::party_hash(&dom(), &Hash([5; 32]))));
         assert!(check_submitters(&external(vec![forged]), "p1", &dom(), &with_carol(), 1).is_err());
+    }
+
+    /// The crypto agility design, A3: check 0 reads the schemes the domain accepts at
+    /// the request's sequence, for the sender's key and an external submitter's. Both
+    /// histories are folded unchecked: before stage A4a and B no domain whose keys can
+    /// sign reaches them.
+    ///
+    /// Retiring Ed25519 after sequence 1 stops p1 from sending from sequence 2. A key
+    /// of a scheme the domain never accepted stops carol, with the acceptance named,
+    /// not with a signature that fails to verify.
+    #[test]
+    fn check_0_refuses_a_key_whose_scheme_the_domain_does_not_accept() {
+        use altcanton_model::topology::{Mapping, Op, TopologyTransaction, DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
+            DEFAULT_RECONCILIATION_INTERVAL_SECS};
+        use altcanton_model::{PublicKey, SigningScheme};
+        let e = external(vec![carol_signs(&carol_key(), &dom())]);
+        let mut t = with_carol();
+        t.fold_unchecked(1, TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::DomainParameters {
+            ledger_time_tolerance_micros: DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
+            reconciliation_interval_secs: DEFAULT_RECONCILIATION_INTERVAL_SECS,
+            signing_schemes: [SigningScheme::MlDsa65].into() } });
+        check_submitters(&e, "p1", &dom(), &t, 1).unwrap();
+        let r = check_submitters(&e, "p1", &dom(), &t, 2).unwrap_err();
+        assert_eq!(r.code, ReasonCode::SubmitterAuthentication, "{r}");
+        assert!(r.detail.contains("sender p1's key is ed25519, which the domain does not accept"), "{r}");
+
+        let mut t = with_carol();
+        let ml_dsa = PublicKey::new(SigningScheme::MlDsa65, vec![7; SigningScheme::MlDsa65.key_len()]).unwrap();
+        t.fold_unchecked(1, TopologyTransaction { op: Op::Replace, serial: 2,
+            mapping: Mapping::PartyKey { party: carol(), key: ml_dsa } });
+        let r = check_submitters(&e, "p1", &dom(), &t, 2).unwrap_err();
+        assert!(r.detail.contains("carol"), "{r}");
+        assert!(r.detail.contains("is ml-dsa-65, which the domain does not accept"), "{r}");
     }
 
     /// A party signature nobody asked for is refused, so nothing unchecked is

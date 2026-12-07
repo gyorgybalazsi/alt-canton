@@ -53,7 +53,9 @@ const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove mem
     altcanton-topology <synchronizer-url> add|remove party-key <party> <key> [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> [--sign <keypair>]...\n       \
-    altcanton-topology <synchronizer-url> add|remove domain-parameters <tolerance-seconds> <reconciliation-interval-seconds>\n\n\
+    altcanton-topology <synchronizer-url> add|remove domain-parameters <tolerance-seconds> <reconciliation-interval-seconds> [<scheme>[,<scheme>]...]\n\n\
+    The schemes are the signing schemes the domain accepts, ed25519 or ml-dsa-65, ed25519 alone\n\
+    when left out. A scheme taken out of the set is retired, and the domain never accepts it again.\n\
     A ledger time tolerance must cover how far a domain's record time trails the time its\n\
     participants read: on Solana a finalized block time trails the cluster by seconds, and\n\
     its record times are whole seconds, so keep it well above 10 s there. 60 s is the default.";
@@ -158,10 +160,23 @@ fn parse(args: &[String]) -> Result<(String, Op, Target, Vec<PathBuf>), String> 
         // form naming both remains (the ACS commitments design, A1).
         ["ledger-time-tolerance", ..] =>
             return Err(format!("ledger-time-tolerance: use domain-parameters <tolerance-seconds> <interval-seconds>, which sets both\n{USAGE}")),
-        ["domain-parameters", tol, ivl] => Mapping::DomainParameters { ledger_time_tolerance_micros: tolerance(tol)?,
+        ["domain-parameters", tol, ivl, rest @ ..] if rest.len() <= 1 => Mapping::DomainParameters {
+            ledger_time_tolerance_micros: tolerance(tol)?,
             reconciliation_interval_secs: ivl.parse::<u64>().ok()
                 .filter(|s| (1..=altcanton_model::topology::MAX_RECONCILIATION_INTERVAL_SECS).contains(s))
-                .ok_or_else(|| format!("domain-parameters: the reconciliation interval is not a positive whole number of seconds: {ivl}"))? },
+                .ok_or_else(|| format!("domain-parameters: the reconciliation interval is not a positive whole number of seconds: {ivl}"))?,
+            signing_schemes: match rest.first() {
+                None => altcanton_model::topology::default_signing_schemes(),
+                Some(list) => {
+                    let mut set = std::collections::BTreeSet::new();
+                    for n in list.split(',') {
+                        let s = altcanton_model::SigningScheme::parse(n)
+                            .ok_or_else(|| format!("domain-parameters: {n:?} is not a signing scheme (ed25519, ml-dsa-65)"))?;
+                        if !set.insert(s) { return Err(format!("domain-parameters: {n} is named twice")); }
+                    }
+                    set
+                }
+            } },
         _ => return Err(USAGE.into()),
     };
     Ok((url, op, Target::Ready(mapping), signers))
@@ -397,10 +412,27 @@ mod tests {
     fn domain_parameters_set_the_tolerance_and_the_reconciliation_interval() {
         let (_, _, mapping, _) = parse(&args("http://x add domain-parameters 45 5")).unwrap();
         assert_eq!(mapping, Target::Ready(Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000,
-            reconciliation_interval_secs: 5 }));
+            reconciliation_interval_secs: 5, signing_schemes: altcanton_model::topology::default_signing_schemes() }));
         assert!(parse(&args("http://x add domain-parameters 45 0")).unwrap_err().contains("positive"));
         let too_long = altcanton_model::topology::MAX_RECONCILIATION_INTERVAL_SECS + 1;
         assert!(parse(&args(&format!("http://x add domain-parameters 45 {too_long}"))).unwrap_err().contains("positive"));
+    }
+
+    /// The crypto agility design, A3: the schemes the domain accepts, Ed25519 alone when the
+    /// form leaves them out.
+    #[test]
+    fn domain_parameters_may_name_the_signing_schemes() {
+        use altcanton_model::SigningScheme::{Ed25519, MlDsa65};
+        let schemes = |line: &str| match parse(&args(line)) {
+            Ok((_, _, Target::Ready(Mapping::DomainParameters { signing_schemes, .. }), _)) => Ok(signing_schemes),
+            Ok(_) => panic!("not a DomainParameters"),
+            Err(e) => Err(e),
+        };
+        assert_eq!(schemes("http://x add domain-parameters 45 5 ml-dsa-65,ed25519"), Ok([Ed25519, MlDsa65].into()));
+        assert_eq!(schemes("http://x add domain-parameters 45 5 ml-dsa-65"), Ok([MlDsa65].into()));
+        assert!(schemes("http://x add domain-parameters 45 5 rsa").unwrap_err().contains("not a signing scheme"));
+        assert!(schemes("http://x add domain-parameters 45 5 ed25519 extra").is_err());
+        assert!(schemes("http://x add domain-parameters 45 5 ed25519,ed25519").unwrap_err().contains("twice"));
     }
 
     #[test]

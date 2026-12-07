@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# `Topology::fold_unchecked`, for a test that needs a history no fold reaches yet. Never
+# enabled by a binary.
+testing = []
+
 [dependencies]
 # A client calls altcanton_contract::create_args, which hands it guest Values, and a
 # Command wants a FieldMap. The edge runs this way round because the reverse would

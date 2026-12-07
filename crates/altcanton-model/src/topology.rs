@@ -20,7 +20,7 @@
 //! The accessors live here rather than in the synchronizer because
 //! participants need the same state, to learn who else is an informee.
 
-use crate::{PackageId, PartyId, PublicKey, SourceId};
+use crate::{PackageId, PartyId, PublicKey, SigningScheme, SourceId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -69,7 +69,19 @@ pub enum Mapping {
     /// The ACS commitments design adds `reconciliation_interval_secs`: the spacing of the
     /// record-time grid commitments are exchanged on, Canton's
     /// `DynamicSynchronizerParameters.reconciliationInterval`. Positive, in whole seconds.
-    DomainParameters { ledger_time_tolerance_micros: i64, reconciliation_interval_secs: u64 },
+    ///
+    /// The crypto agility design's A3 adds `signing_schemes`: the schemes a key on this
+    /// domain may use, as of each sequence. Never empty. A scheme taken out of the set is
+    /// retired, and the fold never lets it back in.
+    DomainParameters { ledger_time_tolerance_micros: i64, reconciliation_interval_secs: u64,
+        signing_schemes: BTreeSet<SigningScheme> },
+}
+
+/// The signing schemes a domain accepts before any `DomainParameters` names them, and
+/// again after one is removed (the crypto agility design, A3): Ed25519 alone, the only
+/// scheme that verified before the set existed.
+pub fn default_signing_schemes() -> BTreeSet<SigningScheme> {
+    BTreeSet::from([SigningScheme::Ed25519])
 }
 
 /// What a host may do for a party (piece 6, H2), Canton's
@@ -290,6 +302,16 @@ pub enum TopologyRejection {
     /// A reconciliation interval of zero seconds would put every instant on the
     /// commitment grid (the ACS commitments design, A1).
     BadReconciliationInterval,
+    /// A `DomainParameters` whose `signing_schemes` is empty: no key could sign anything (A3).
+    NoSigningSchemes,
+    /// A key whose scheme the domain does not accept (A3).
+    UnacceptedScheme { scheme: SigningScheme },
+    /// A `DomainParameters` that takes out a scheme an active member's key still uses (A3).
+    /// The member can rotate its key first, as it can stop hosting before it leaves.
+    SchemeInUse { scheme: SigningScheme, member: String },
+    /// A `DomainParameters` that puts back a scheme the domain has retired (A3). A retirement
+    /// is final, so a leaked topology key alone cannot bring back a broken scheme.
+    RetiredScheme { scheme: SigningScheme },
 }
 
 impl fmt::Display for TopologyRejection {
@@ -333,6 +355,11 @@ impl fmt::Display for TopologyRejection {
             BadTolerance { micros } =>
                 write!(f, "a ledger time tolerance of {micros} µs, and it must be positive"),
             BadReconciliationInterval => write!(f, "a reconciliation interval outside 1 s to {MAX_RECONCILIATION_INTERVAL_SECS} s"),
+            NoSigningSchemes => write!(f, "a domain must accept at least one signing scheme"),
+            UnacceptedScheme { scheme } => write!(f, "the domain does not accept {scheme} keys"),
+            SchemeInUse { scheme, member } =>
+                write!(f, "member {member}'s key still uses {scheme}, so the domain cannot retire it"),
+            RetiredScheme { scheme } => write!(f, "{scheme} is retired here, and a retired scheme never comes back"),
         }
     }
 }
@@ -439,7 +466,7 @@ impl Topology {
         assert!((1..=MAX_RECONCILIATION_INTERVAL_SECS).contains(&secs), "a reconciliation interval of {secs} s");
         self.insert_genesis(Mapping::DomainParameters {
             ledger_time_tolerance_micros: DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
-            reconciliation_interval_secs: secs });
+            reconciliation_interval_secs: secs, signing_schemes: default_signing_schemes() });
         self
     }
 
@@ -636,6 +663,59 @@ impl Topology {
         }
     }
 
+    /// The signing schemes the domain accepts as of `seq` (the crypto agility design, A3).
+    /// [`default_signing_schemes`] until a `DomainParameters` takes effect, and again after
+    /// one is removed. Every signature check reads it at its own sequence.
+    pub fn signing_schemes(&self, seq: u64) -> BTreeSet<SigningScheme> {
+        match self.active_at(&MappingKey::DomainParameters, seq).map(|t| &t.mapping) {
+            Some(Mapping::DomainParameters { signing_schemes, .. }) => signing_schemes.clone(),
+            _ => default_signing_schemes(),
+        }
+    }
+
+    /// Whether the domain accepts `scheme` as of `seq`.
+    pub fn accepts(&self, scheme: SigningScheme, seq: u64) -> bool {
+        match self.active_at(&MappingKey::DomainParameters, seq).map(|t| &t.mapping) {
+            Some(Mapping::DomainParameters { signing_schemes, .. }) => signing_schemes.contains(&scheme),
+            _ => scheme == SigningScheme::Ed25519,
+        }
+    }
+
+    /// The signing schemes once every fold so far takes effect. The fold's checks and
+    /// the co-signature check read this.
+    pub fn signing_schemes_latest(&self) -> BTreeSet<SigningScheme> {
+        Self::schemes_of(self.active_latest(&MappingKey::DomainParameters))
+    }
+
+    /// The set a `DomainParameters` transaction leaves in force: its own on a replace,
+    /// the default on a remove.
+    fn schemes_of(tx: Option<&TopologyTransaction>) -> BTreeSet<SigningScheme> {
+        match tx {
+            Some(TopologyTransaction { op: Op::Replace,
+                mapping: Mapping::DomainParameters { signing_schemes, .. }, .. }) => signing_schemes.clone(),
+            _ => default_signing_schemes(),
+        }
+    }
+
+    /// The set `tx` leaves in force once folded: `None` when it is no `DomainParameters`.
+    /// The topology key's check reads it, because only that check knows the key.
+    pub fn signing_schemes_after(tx: &TopologyTransaction) -> Option<BTreeSet<SigningScheme>> {
+        matches!(tx.mapping, Mapping::DomainParameters { .. }).then(|| Self::schemes_of(Some(tx)))
+    }
+
+    /// Every scheme this domain has retired: each one a `DomainParameters` took out of the
+    /// set in force before it, genesis's default included.
+    fn retired_schemes(&self) -> BTreeSet<SigningScheme> {
+        let mut retired = BTreeSet::new();
+        let mut before = default_signing_schemes();
+        for e in self.history.get(&MappingKey::DomainParameters).into_iter().flatten() {
+            let after = Self::schemes_of(Some(&e.tx));
+            retired.extend(before.difference(&after).copied());
+            before = after;
+        }
+        retired
+    }
+
     /// Whether no party has ever been hosted here, as of any sequence.
     pub fn is_empty(&self) -> bool {
         !self.history.keys().any(|k| matches!(k, MappingKey::Hosting(_)))
@@ -664,6 +744,19 @@ impl Topology {
         self.history.entry(tx.mapping.key()).or_default()
             .push(Entry { from: seq.saturating_add(1), order, tx });
         Ok(())
+    }
+
+    /// Record `tx` from `seq + 1` **without the fold's checks**, behind the `testing`
+    /// feature. A test reaches a state no fold reaches yet with it: before stage A4a
+    /// rotates the topology key and stage B verifies ML-DSA-65, no domain whose keys
+    /// can sign can retire Ed25519, so check 0's refusal of a retired party key needs
+    /// a hand-made history. Never enabled by a binary.
+    #[cfg(feature = "testing")]
+    pub fn fold_unchecked(&mut self, seq: u64, tx: TopologyTransaction) {
+        self.last = Some(seq);
+        let order = self.next_order();
+        self.history.entry(tx.mapping.key()).or_default()
+            .push(Entry { from: seq.saturating_add(1), order, tx });
     }
 
     /// The co-signatures `tx` needs, read off the latest state, as the fold's
@@ -862,6 +955,9 @@ impl Topology {
                 {
                     return Err(MemberVetsPackage { member: id.clone(), package });
                 }
+                if let Mapping::DomainParameters { .. } = &tx.mapping {
+                    self.check_schemes(&default_signing_schemes())?;
+                }
             }
             Op::Replace => match &tx.mapping {
                 Mapping::Hosting { party, threshold, hosts } => {
@@ -931,6 +1027,7 @@ impl Topology {
                     if self.party_key_latest(party).is_none() && crate::fingerprint(party_key) != fp {
                         return Err(FingerprintMismatch { party: party.clone() });
                     }
+                    self.check_accepted(party_key)?;
                 }
                 Mapping::VettedPackage { participant, module, package, source } => {
                     if *source == SourceId([0; 32]) {
@@ -948,7 +1045,7 @@ impl Topology {
                         return Err(PackageModuleChanged { package: *package, module: m.clone() });
                     }
                 }
-                Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs } => {
+                Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs, signing_schemes } => {
                     if *ledger_time_tolerance_micros <= 0 {
                         return Err(BadTolerance { micros: *ledger_time_tolerance_micros });
                     }
@@ -956,6 +1053,7 @@ impl Topology {
                         || *reconciliation_interval_secs > MAX_RECONCILIATION_INTERVAL_SECS {
                         return Err(BadReconciliationInterval);
                     }
+                    self.check_schemes(signing_schemes)?;
                 }
                 Mapping::Member { id, key: member_key } => {
                     let Some(k) = member_key else { return Err(MissingKey { member: id.clone() }) };
@@ -966,8 +1064,38 @@ impl Topology {
                     if let Some(holder) = holder {
                         return Err(DuplicateKey { member: id.clone(), holder });
                     }
+                    self.check_accepted(k)?;
                 }
             },
+        }
+        Ok(())
+    }
+
+    /// A3: a new key's scheme is one the domain accepts.
+    fn check_accepted(&self, key: &PublicKey) -> Result<(), TopologyRejection> {
+        if self.signing_schemes_latest().contains(&key.scheme()) { return Ok(()); }
+        Err(TopologyRejection::UnacceptedScheme { scheme: key.scheme() })
+    }
+
+    /// A3: a change of the domain's schemes to `new` names at least one, brings back no
+    /// retired scheme, and retires none an active member's key still uses. A party's own
+    /// key does not hold a retirement back: its removal needs the party's consent, so one
+    /// abandoned party could otherwise keep a scheme alive forever. The topology key's
+    /// own scheme is `altcanton-validation`'s check, which holds that key.
+    fn check_schemes(&self, new: &BTreeSet<SigningScheme>) -> Result<(), TopologyRejection> {
+        use TopologyRejection::*;
+        if new.is_empty() { return Err(NoSigningSchemes); }
+        let old = self.signing_schemes_latest();
+        let retired = self.retired_schemes();
+        if let Some(scheme) = new.difference(&old).find(|s| retired.contains(s)) {
+            return Err(RetiredScheme { scheme: *scheme });
+        }
+        for scheme in old.difference(new) {
+            let user = self.history.keys().find_map(|k| match self.active_latest(k)?.mapping {
+                Mapping::Member { ref id, key: Some(ref key) } if key.scheme() == *scheme => Some(id.clone()),
+                _ => None,
+            });
+            if let Some(member) = user { return Err(SchemeInUse { scheme: *scheme, member }); }
         }
         Ok(())
     }
@@ -1779,13 +1907,103 @@ mod tests {
     fn params(serial: u32, micros: i64) -> TopologyTransaction {
         TopologyTransaction { op: Op::Replace, serial,
             mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: micros,
-                reconciliation_interval_secs: DEFAULT_RECONCILIATION_INTERVAL_SECS } }
+                reconciliation_interval_secs: DEFAULT_RECONCILIATION_INTERVAL_SECS,
+                signing_schemes: default_signing_schemes() } }
     }
 
     fn interval(serial: u32, secs: u64) -> TopologyTransaction {
         TopologyTransaction { op: Op::Replace, serial,
             mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
-                reconciliation_interval_secs: secs } }
+                reconciliation_interval_secs: secs, signing_schemes: default_signing_schemes() } }
+    }
+
+    fn schemes(serial: u32, set: &[SigningScheme]) -> TopologyTransaction {
+        TopologyTransaction { op: Op::Replace, serial,
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
+                reconciliation_interval_secs: DEFAULT_RECONCILIATION_INTERVAL_SECS,
+                signing_schemes: set.iter().copied().collect() } }
+    }
+
+    fn ml_dsa(seed: u8) -> PublicKey {
+        PublicKey::new(SigningScheme::MlDsa65, vec![seed; SigningScheme::MlDsa65.key_len()]).unwrap()
+    }
+
+    /// The crypto agility design, A3: Ed25519 alone until a `DomainParameters` names the
+    /// set, and each check reads the set as of its own sequence.
+    #[test]
+    fn the_signing_schemes_are_ed25519_until_a_domain_parameters_names_them() {
+        use SigningScheme::*;
+        let mut t = Topology::genesis();
+        assert_eq!(t.signing_schemes(0), BTreeSet::from([Ed25519]));
+        t.fold(4, schemes(1, &[Ed25519, MlDsa65])).unwrap();
+        assert!(!t.accepts(MlDsa65, 4), "a set takes effect from the sequence after its own");
+        assert!(t.accepts(MlDsa65, 5));
+        t.fold(6, schemes(2, &[MlDsa65])).unwrap();
+        assert!(t.accepts(Ed25519, 6));
+        assert!(!t.accepts(Ed25519, 7));
+        assert!(t.accepts(Ed25519, 5), "an earlier request is judged by its own sequence");
+    }
+
+    /// A3, acceptance criterion 3's fold half: a key of a scheme the domain does not accept,
+    /// an empty set, removing a scheme an active member key uses, and re-adding a retired
+    /// scheme, by a replace or by removing the parameters, are each refused.
+    #[test]
+    fn the_fold_guards_the_domains_signing_schemes() {
+        use SigningScheme::*;
+        use TopologyRejection::*;
+        let mut t = Topology::genesis();
+        assert_eq!(t.fold(2, member(1, "p2", Some(ml_dsa(2)))), Err(UnacceptedScheme { scheme: MlDsa65 }));
+        assert_eq!(t.fold(2, schemes(1, &[])), Err(NoSigningSchemes));
+        t.fold(2, member(1, "p1", k("p1"))).unwrap();
+        t.fold(3, schemes(1, &[Ed25519, MlDsa65])).unwrap();
+        t.fold(4, member(1, "p2", Some(ml_dsa(2)))).unwrap();
+        // An external party's first key, of the newly accepted scheme.
+        let erin = PartyId::with_fingerprint("erin", &ml_dsa(5));
+        t.fold(5, TopologyTransaction { op: Op::Replace, serial: 1,
+            mapping: Mapping::PartyKey { party: erin.clone(), key: ml_dsa(5) } }).unwrap();
+        assert_eq!(t.fold(6, schemes(2, &[MlDsa65])), Err(SchemeInUse { scheme: Ed25519, member: "p1".into() }));
+        t.fold(6, member(2, "p1", Some(ml_dsa(1)))).unwrap();
+        // bob, external under Ed25519, does not hold the retirement back.
+        t.fold(7, party_key(1, "bob", 9)).unwrap();
+        t.fold(8, schemes(2, &[MlDsa65])).unwrap();
+        assert_eq!(t.fold(9, member(1, "p3", k("p3"))), Err(UnacceptedScheme { scheme: Ed25519 }));
+        assert_eq!(t.fold(9, party_key(2, "bob", 8)), Err(UnacceptedScheme { scheme: Ed25519 }));
+        assert_eq!(t.fold(9, schemes(3, &[Ed25519, MlDsa65])), Err(RetiredScheme { scheme: Ed25519 }));
+        assert_eq!(t.fold(9, remove(schemes(2, &[MlDsa65]), 3)), Err(RetiredScheme { scheme: Ed25519 }),
+            "removing the parameters would bring back the default, Ed25519");
+        assert_eq!(t.fold(9, schemes(3, &[])), Err(NoSigningSchemes));
+        t.fold(9, schemes(3, &[MlDsa65])).unwrap();
+    }
+
+    /// A3: in one batch, the fold reads what came before in it. A retirement then a key
+    /// of the retired scheme refuses the key; the key then the retirement refuses the
+    /// retirement.
+    #[test]
+    fn a_retirement_and_a_key_in_one_batch_are_judged_in_order() {
+        use SigningScheme::*;
+        let start = || {
+            let mut t = Topology::genesis();
+            t.fold(2, schemes(1, &[Ed25519, MlDsa65])).unwrap();
+            t.fold(3, member(1, "p2", Some(ml_dsa(2)))).unwrap();
+            t
+        };
+        let mut t = start();
+        t.fold(4, schemes(2, &[MlDsa65])).unwrap();
+        assert_eq!(t.fold(4, member(1, "p1", k("p1"))), Err(TopologyRejection::UnacceptedScheme { scheme: Ed25519 }));
+        let mut t = start();
+        t.fold(4, member(1, "p1", k("p1"))).unwrap();
+        assert_eq!(t.fold(4, schemes(2, &[MlDsa65])),
+            Err(TopologyRejection::SchemeInUse { scheme: Ed25519, member: "p1".into() }));
+    }
+
+    /// A3: a scheme retired by the default's own replacement counts as retired too.
+    #[test]
+    fn a_scheme_the_first_parameters_leave_out_is_retired() {
+        use SigningScheme::*;
+        let mut t = Topology::genesis();
+        t.fold(2, schemes(1, &[MlDsa65])).unwrap();
+        assert_eq!(t.fold(3, schemes(2, &[MlDsa65, Ed25519])),
+            Err(TopologyRejection::RetiredScheme { scheme: Ed25519 }));
     }
 
     /// A1: 60 s until a `DomainParameters` takes effect, from the sequence after its own, and a
