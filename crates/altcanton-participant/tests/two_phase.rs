@@ -1502,3 +1502,57 @@ async fn an_observing_host_answers_only_for_the_parties_it_confirms() {
 /// A ledger time for a request built by hand (the ledger time design, L2). The mediator
 /// checks no time, and a test that runs the recipient tolerance check says so.
 const LT: i64 = 1_764_000_000_000_000;
+
+/// #260, R3's per-top shift. Three tops, and the verdict drops the middle one: the
+/// write stores the first and third, and each exercise's result must land on its own
+/// node. The kept tops' results are concatenated in preorder, so the third top's
+/// result sits right after the first top's two nodes, never at the dropped top's place.
+#[tokio::test]
+async fn a_dropped_middle_top_leaves_the_others_results_on_their_own_nodes() {
+    let a1 = input("alice", 30);
+    let mut own = own_contracts();
+    own.insert(fixture_package("disclosure"), &a1.contract_id.0, CodeRef::new("disclosure", "Private"),
+        private_args("alice", 30), &["alice"], &[]);
+    let mut ix = index();
+    ix.insert(a1.clone());
+    let tx = interp().with_reader(Arc::new(own))
+        .run_commands(vec![p("alice"), p("bob")], Seed([11u8; 32]),
+            &[reveal(&a0(), "bob"), reveal(&b0(), "alice"), reveal(&a1.contract_id.0, "bob")]).await
+        .unwrap();
+    let views = decompose(&tx, &ix).unwrap();
+    // alice alone: she is a plain informee of bob's Reveal, so this node holds the middle
+    // top without answering for it, and a verdict that credits it nothing drops it
+    // (design section 5) rather than proving tampering.
+    let who = hosted(&["alice"]);
+    let env = envelope_for(&views, &submitters(), LT, &who);
+    assert_eq!(env.tops.len(), 3, "one top per Reveal");
+    let mut store = sound_store();
+    store.insert_active(&a1.contract_id.0, &["alice"], &[]);
+    let mut state = ApplyState::new();
+    state.on_envelope("node", &dom(), &env, &interp(), &InMemoryContracts::new(), &who, &store, None, None).await
+        .unwrap().expect("this node confirms");
+
+    let middle = altcanton_validation::hash::view_hash(&views[1]);
+    let all = honest_counted(&state, &env.root_hash);
+    let counted: Vec<CountedResponse> = all.iter().filter(|c| c.view_hash != middle).cloned().collect();
+    assert!(counted.len() < all.len(), "the fixture must omit the middle top");
+    let settled = state.on_verdict(&dom(), &approve_verdict(env.root_hash, counted)).expect("pending");
+    assert!(settled.rejected.is_none(), "{:?}", settled.rejected);
+    assert_eq!(settled.subtrees.len(), 2, "the first and third tops are written");
+
+    // Each kept top is the exercise (node 0 of the top) over the create it returns.
+    let created = |a: &Action| match a {
+        Action::Exercise(x) => match &x.consequences[0] {
+            Action::Create(c) => altcanton_model::Value::ContractId(c.contract_id.0.clone()),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    };
+    let results = &settled.meta.results;
+    assert_eq!(results.len(), 4, "two nodes per kept top: {results:?}");
+    assert_eq!(results[0], Some(created(&settled.subtrees[0])));
+    assert_eq!(results[1], None, "a create has no result");
+    assert_eq!(results[2], Some(created(&settled.subtrees[1])),
+        "the third top's result lands on its own exercise");
+    assert_ne!(created(&settled.subtrees[0]), created(&settled.subtrees[1]));
+}

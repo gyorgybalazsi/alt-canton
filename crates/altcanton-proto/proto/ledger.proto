@@ -1,0 +1,192 @@
+syntax = "proto3";
+package altcanton.ledger;
+
+import "transaction.proto";
+
+// #260: a participant's ledger, read the way Canton's Ledger API v2 reads it
+// (`state_service.proto`, `update_service.proto`, `transaction.proto`,
+// `transaction_filter.proto`, `event.proto`, read at digital-asset/canton 3694e3f on
+// 2026-12-07). The services and fields carry Canton's names; the messages are ours, and
+// docs/design/260-read-api.md §5 names every departure. Times are microseconds since the
+// epoch, as everywhere on this wire. An offset is this participant's, one counter across
+// every domain it reads, from 1; 0 is before the ledger.
+service StateService {
+  // The active contracts at an offset, one entry per contract and domain it is active on.
+  // A client then follows UpdateService.GetUpdates from the same offset.
+  rpc GetActiveContracts(GetActiveContractsRequest) returns (stream GetActiveContractsResponse);
+  rpc GetLedgerEnd(GetLedgerEndRequest) returns (GetLedgerEndResponse);
+}
+
+service UpdateService {
+  // The updates after begin_exclusive, through end_inclusive when it is set, and then
+  // every later one as it is applied when it is not.
+  rpc GetUpdates(GetUpdatesRequest) returns (stream GetUpdatesResponse);
+  rpc GetUpdateByOffset(GetUpdateByOffsetRequest) returns (GetUpdateResponse);
+  rpc GetUpdateById(GetUpdateByIdRequest) returns (GetUpdateResponse);
+}
+
+// Which events a party sees. A filter must name a party or use filters_for_any_party.
+// Every record value is labelled, so `verbose` has nothing to switch: accepted, ignored.
+message EventFormat {
+  map<string, Filters> filters_by_party = 1;
+  Filters filters_for_any_party = 2;
+  bool verbose = 3;
+}
+// No filter at all is a wildcard, as in Canton.
+message Filters { repeated CumulativeFilter cumulative = 1; }
+message CumulativeFilter {
+  oneof identifier_filter {
+    WildcardFilter wildcard_filter = 1;
+    TemplateFilter template_filter = 2;
+  }
+}
+message WildcardFilter { bool include_created_event_blob = 1; }   // the blob is #316
+// Matches the template in every package that defines it, as Canton's package-name
+// reference does.
+message TemplateFilter {
+  altcanton.transaction.CodeRef template_id = 1;
+  bool include_created_event_blob = 2;
+}
+
+enum TransactionShape {
+  TRANSACTION_SHAPE_UNSPECIFIED = 0;
+  // Creates and archives, seen by stakeholders.
+  TRANSACTION_SHAPE_ACS_DELTA = 1;
+  // Creates and exercises, seen by witnesses, each exercise with its result.
+  TRANSACTION_SHAPE_LEDGER_EFFECTS = 2;
+}
+message TransactionFormat {
+  EventFormat event_format = 1;
+  TransactionShape transaction_shape = 2;
+}
+// An unset field leaves that kind of update out.
+message UpdateFormat {
+  TransactionFormat include_transactions = 1;
+  EventFormat include_reassignments = 2;
+}
+
+message GetActiveContractsRequest {
+  int64 active_at_offset = 1;
+  EventFormat event_format = 2;
+  // Contracts in transit; true is refused with UNIMPLEMENTED for now (the design's Q4).
+  bool include_incomplete_reassignments = 3;
+}
+message GetActiveContractsResponse {
+  oneof contract_entry { ActiveContract active_contract = 1; }
+}
+message ActiveContract {
+  // Its offset and node id are the contract's latest activation on `domain`.
+  CreatedEvent created_event = 1;
+  string domain = 2;
+  uint64 reassignment_counter = 3;
+}
+
+message GetLedgerEndRequest {}
+message GetLedgerEndResponse {
+  int64 offset = 1;
+  repeated DomainTime domain_times = 2;
+}
+message DomainTime { string domain = 1; int64 record_time = 2; }
+
+message GetUpdatesRequest {
+  int64 begin_exclusive = 1;
+  optional int64 end_inclusive = 2;
+  UpdateFormat update_format = 3;
+}
+message GetUpdatesResponse {
+  oneof update {
+    Transaction transaction = 1;
+    Reassignment reassignment = 2;
+  }
+}
+message GetUpdateByOffsetRequest { int64 offset = 1; UpdateFormat update_format = 2; }
+message GetUpdateByIdRequest { string update_id = 1; UpdateFormat update_format = 2; }
+message GetUpdateResponse {
+  oneof update {
+    Transaction transaction = 1;
+    Reassignment reassignment = 2;
+  }
+}
+
+message Transaction {
+  // `<domain>:<sequence>`, the sequence its verdict landed at.
+  string update_id = 1;
+  // Set only for a requested party among the submitters, on the submitting participant.
+  string command_id = 2;
+  int64 effective_at = 3;   // the ledger time
+  repeated Event events = 4;
+  int64 offset = 5;
+  string domain = 6;
+  int64 record_time = 7;
+  bytes transaction_hash = 8;   // the root hash
+}
+message Event {
+  oneof event {
+    CreatedEvent created = 1;
+    ArchivedEvent archived = 2;
+    ExercisedEvent exercised = 3;
+  }
+}
+message CreatedEvent {
+  int64 offset = 1;
+  int32 node_id = 2;
+  string contract_id = 3;
+  bytes package = 4;
+  altcanton.transaction.CodeRef template_id = 5;
+  altcanton.transaction.Value create_arguments = 6;
+  repeated string witness_parties = 7;
+  repeated string signatories = 8;
+  repeated string observers = 9;
+  int64 created_at = 10;
+}
+message ArchivedEvent {
+  int64 offset = 1;
+  int32 node_id = 2;
+  string contract_id = 3;
+  bytes package = 4;
+  altcanton.transaction.CodeRef template_id = 5;
+  repeated string witness_parties = 6;
+}
+message ExercisedEvent {
+  int64 offset = 1;
+  int32 node_id = 2;
+  string contract_id = 3;
+  bytes package = 4;
+  altcanton.transaction.CodeRef template_id = 5;
+  string choice = 6;
+  altcanton.transaction.Value choice_argument = 7;
+  repeated string acting_parties = 8;
+  bool consuming = 9;
+  repeated string witness_parties = 10;
+  int32 last_descendant_node_id = 11;
+  altcanton.transaction.Value exercise_result = 12;
+}
+
+message Reassignment {
+  string update_id = 1;
+  int64 offset = 2;
+  string domain = 3;
+  int64 record_time = 4;
+  string submitter = 5;
+  oneof event {
+    UnassignedEvent unassigned = 6;
+    AssignedEvent assigned = 7;
+  }
+}
+message UnassignedEvent {
+  bytes reassignment_id = 1;
+  string contract_id = 2;
+  bytes package = 3;
+  altcanton.transaction.CodeRef template_id = 4;
+  string source = 5;
+  string target = 6;
+  uint64 reassignment_counter = 7;
+  repeated string witness_parties = 8;
+}
+message AssignedEvent {
+  bytes reassignment_id = 1;
+  string source = 2;
+  string target = 3;
+  uint64 reassignment_counter = 4;
+  CreatedEvent created_event = 5;
+}

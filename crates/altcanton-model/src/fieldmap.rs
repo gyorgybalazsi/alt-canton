@@ -100,6 +100,34 @@ impl Value {
             G::Enum(c) => Value::Enum(c),
         })
     }
+
+    /// The host's value as a guest type's, kind for kind: the way back for a client that
+    /// reads a value off the ledger and decodes it with the contract's own `FromValue`
+    /// (#260, R11). Infallible, since every host value has a guest form.
+    pub fn to_guest(&self) -> altcanton_contract::Value {
+        use altcanton_contract::Value as G;
+        let map = |m: &BTreeMap<String, Value>| -> BTreeMap<String, G> {
+            m.iter().map(|(k, v)| (k.clone(), v.to_guest())).collect()
+        };
+        match self {
+            Value::Unit => G::Unit,
+            Value::Bool(b) => G::Bool(*b),
+            Value::Int64(x) => G::Int64(*x),
+            Value::Numeric(n) => G::Numeric { mantissa: n.mantissa(), scale: n.scale() },
+            Value::Text(s) => G::Text(s.clone()),
+            Value::Timestamp(t) => G::Timestamp(*t),
+            Value::Date(d) => G::Date(*d),
+            Value::Party(s) => G::Party(s.clone()),
+            Value::ContractId(s) => G::ContractId(s.clone()),
+            Value::List(xs) => G::List(xs.iter().map(Value::to_guest).collect()),
+            Value::Optional(x) => G::Optional(x.as_ref().map(|x| Box::new(x.to_guest()))),
+            Value::TextMap(m) => G::TextMap(map(m)),
+            Value::Record(m) => G::Record(map(m)),
+            Value::GenMap(es) => G::GenMap(es.iter().map(|(k, v)| (k.to_guest(), v.to_guest())).collect()),
+            Value::Variant(c, x) => G::Variant(c.clone(), Box::new(x.to_guest())),
+            Value::Enum(c) => G::Enum(c.clone()),
+        }
+    }
 }
 
 #[cfg(test)]
