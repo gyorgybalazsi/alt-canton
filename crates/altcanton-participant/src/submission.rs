@@ -222,7 +222,7 @@ fn response_of(domain: &DomainId, sequence: u64, root_hash: Hash, verdict_sequen
         root_hash: root_hash.0.to_vec(),
         verdict_sequence,
         domain: domain.as_str().to_string(),
-        // Filled by `with_update` once the write it names can be read back.
+        // Filled by `with_update` from the offset the apply loop reports (#260, R10).
         update_id: String::new(),
         ledger_offset: 0,
     }
@@ -1436,7 +1436,6 @@ where
         Ok(Response::new(altcanton_proto::participant::SubmitAndWaitForTransactionResponse {
             result: Some(result), transaction }))
     }
-
 
     /// `Prepare` (K5): the request kept, and what its wallet signs over.
     async fn prepare_inner(&self, mut request: SubmitCommandsRequest) -> Result<PrepareResponse, Status> {

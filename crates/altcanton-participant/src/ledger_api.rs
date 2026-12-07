@@ -179,8 +179,8 @@ fn update(u: &reads::Update) -> pb::get_updates_response::Update {
 pub struct LedgerApi {
     store: ParticipantStore,
     outcomes: Receiver<ReportedOutcome>,
-    /// Behind the `testing` feature only: awaited by a live `GetUpdates` after each read
-    /// and before it waits, so a test can land an update in exactly that gap (R7).
+    /// Set only behind the `testing` feature: awaited by `GetUpdates` right after each read
+    /// of the ledger end, so a test can land an update between that read and the wait (R7).
     after_read: Option<AfterRead>,
 }
 
@@ -192,8 +192,8 @@ impl LedgerApi {
         LedgerApi { store, outcomes, after_read: None }
     }
 
-    /// The `testing` feature's seam into R7's race: `hook` runs after every read of a
-    /// live `GetUpdates` and before it waits for the apply loop.
+    /// The `testing` feature's seam into R7's race: `hook` runs after every read of the
+    /// ledger end in `GetUpdates`, before the stream reads up to it and waits.
     #[cfg(feature = "testing")]
     pub fn with_after_read(mut self, hook: AfterRead) -> LedgerApi {
         self.after_read = Some(hook);
@@ -293,6 +293,9 @@ impl pb::update_service_server::UpdateService for LedgerApi {
                     Ok(e) => end_inclusive.map_or(e, |x| x.min(e)),
                     Err(e) => { let _ = tx.send(Err(store_status(e))).await; return; }
                 };
+                // The race's gap opens here: a write after this read of the end is seen
+                // only through the receiver taken before it.
+                if let Some(hook) = &after_read { hook().await; }
                 // Bounded by the end it observed: one worker commits offsets in order, so
                 // nothing at or below it is still missing (R2).
                 while cursor < end {
@@ -308,7 +311,6 @@ impl pb::update_service_server::UpdateService for LedgerApi {
                     }
                 }
                 if end_inclusive.is_some_and(|x| cursor >= x) { return; }
-                if let Some(hook) = &after_read { hook().await; }
                 use tokio::sync::broadcast::error::RecvError;
                 tokio::select! {
                     m = wake.recv() => match m {

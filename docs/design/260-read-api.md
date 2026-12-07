@@ -213,8 +213,9 @@ every view it applies (`confirm.rs`, check 3), so the same source is available h
   every participant, after its write commits, so a second signal would say the same thing. The race
   rule holds unchanged: the stream takes its receiver (`resubscribe`) before its first read, and a
   lagged receiver only means several writes landed, which the next read covers. A test holds the
-  stream between its read and its wait while an update applies, and fails if the receiver is taken
-  after the read.
+  stream right after its first read of the ledger end while an update applies, and fails if the
+  receiver is taken anywhere after that point (a receiver taken in the instant between the read
+  and the hook is beyond what a test can schedule).
 
 - **R8. An update's id is where it was ordered: `<domain>:<sequence>`**, the sequence being the
   one that delivered the verdict, which the `transaction` and `reassignment` records are keyed by.
