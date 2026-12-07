@@ -381,6 +381,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   is `counter` built with std at e74638b, kept as the real-world refusal; never rebuild it.
   `hostile/counter_without_agreement.wasm` is `counter` as main built it at e064c5d, before the
   `agreement` export, kept as the component an older WIT produced; never rebuild it either.
+  `hostile/counter_without_self.wasm` is `counter` as main built it at f82628e, before
+  `exercise-choice` took `cid` (#284); never rebuild it.
 - **A guest's limits are per transaction.** `altcanton-execution::limits` holds the transaction's
   shared fuel, node, memory and deadline budget; a store charges its fuel after every call.
   `tests/guest_limits.rs` drives each through a probe choice, so a regression fails a test.

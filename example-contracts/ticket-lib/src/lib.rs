@@ -155,6 +155,28 @@ mod tests {
             TicketAgreement { organizer: wizard, owner: alice });
     }
 
+    /// A consuming choice's contract is archived before its body runs, as Daml's default
+    /// (pre-consuming) choice's is, so a body that archives `self_id` again is refused, and the
+    /// failed command leaves the cash where it was (#284, S7 and §5).
+    #[derive(Payload)]
+    pub struct Burn;
+    #[choice(controller(owner))]
+    impl Choice for Burn {
+        fn exercise(self, l: &dyn Ledger, _c: Cash, self_id: ContractId<Cash>) -> Update<()> {
+            l.archive(&self_id)
+        }
+    }
+
+    #[test]
+    fn a_consuming_body_cannot_archive_its_own_contract() {
+        let l = MockLedger::new();
+        let (bank, alice) = (p("ScroogeBank"), p("Alice"));
+        let cash = l.create_as(std::slice::from_ref(&bank),
+            &Cash { issuer: bank.clone(), owner: alice.clone(), amount: dec(1) }).unwrap();
+        assert!(l.exercise_as(&[alice], &cash, Burn).is_err());
+        assert!(l.is_active(&cash), "the refused command restores the cash");
+    }
+
     /// The assertion: cash of another amount is refused, and nothing moves.
     #[test]
     fn cash_of_another_amount_is_refused() {

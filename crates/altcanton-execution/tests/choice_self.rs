@@ -72,6 +72,9 @@ async fn a_body_reads_the_id_of_a_stored_contract() {
     let e = only_exercise(&tx);
     assert_eq!((e.target.0.as_str(), e.consuming), (STORED, false));
     assert_eq!(peeked(e), STORED);
+    // The control for the rejections below: the same contract, used through `self_id` from a
+    // nonconsuming body, is valid, so their rejection comes from the self-archive.
+    validate(&tx, &stored()).expect("the fact store never fails").expect("Peek is valid");
 }
 
 #[tokio::test]
@@ -82,6 +85,7 @@ async fn a_body_reads_the_id_of_a_contract_created_earlier_in_the_transaction() 
     let Action::Create(c) = &tx.roots[0] else { panic!("expected the create first") };
     assert_eq!(c.contract_id.0, id);
     assert_eq!(peeked(only_exercise(&tx)), id);
+    validate(&tx, &InMemoryContracts::new()).expect("the fact store never fails").expect("Peek is valid");
 }
 
 fn assert_inconsistent(tx: &Transaction, store: &InMemoryContracts) {

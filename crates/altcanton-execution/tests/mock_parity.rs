@@ -182,9 +182,12 @@ async fn a_nonconsuming_choice_archives_self_alike_both_ways() {
     let moved = l.exercise_as(&["alice".into()], &t, Transfer { new_owner: "bob".into() }).unwrap();
     let mock = (Outcome::Committed { created: vec![paid(l.get::<Cash>(&moved).unwrap())], input_active: l.is_active(&t) }, None);
 
-    let mut facts = InMemoryContracts::new();
-    let args = create_args(&cash(), |_, _, fields| altcanton_model::FieldMap::from_guest(fields).unwrap());
-    facts.insert(fixture_package("ticket"), "2#0", CodeRef::new("ticket", "Cash"), args, &["bank"], &["alice"]);
+    let facts = || {
+        let mut r = InMemoryContracts::new();
+        let args = create_args(&cash(), |_, _, fields| altcanton_model::FieldMap::from_guest(fields).unwrap());
+        r.insert(fixture_package("ticket"), "2#0", CodeRef::new("ticket", "Cash"), args, &["bank"], &["alice"]);
+        r
+    };
     let cmd = exercise_args(&Transfer { new_owner: "bob".into() }, |module, name, choice, fields| Command::Exercise {
         target: "2#0".into(),
         code_ref: Some(CodeRef::new(module, name)),
@@ -192,9 +195,12 @@ async fn a_nonconsuming_choice_archives_self_alike_both_ways() {
         arg: altcanton_model::FieldMap::from_guest(fields).unwrap(),
     });
     let tx = Interpreter::new(vec![("ticket".into(), "tests/fixtures/ticket.wasm".into())]).unwrap()
-        .with_reader(Arc::new(facts))
+        .with_reader(Arc::new(facts()))
         .run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[cmd]).await
         .unwrap();
+    // Committed means the consistency and authorization walk accepts it, as on the mock.
+    altcanton_validation::validate(&tx, &facts()).expect("the fact store never fails")
+        .expect("Transfer archiving its own cash must be a valid transaction");
     let Action::Exercise(e) = &tx.roots[0] else { panic!("expected an exercise root") };
     let [Action::Create(c), Action::Exercise(a)] = e.consequences.as_slice() else {
         panic!("expected a create and an Archive under Transfer, got {:?}", e.consequences)

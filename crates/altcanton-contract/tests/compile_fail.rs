@@ -45,7 +45,8 @@
 //! still finds the trait implemented; the first error is the guard, the second is its consequence.
 //! `author_exercise_parameter_count` is the other exception: its second error is rustc's E0050 for
 //! the `exercise` the macro refused to complete (#284, S3), and its impl is otherwise whole, so no
-//! E0046 follows.
+//! E0046 follows. It passes five parameters; two, or any other count but three and four, take the
+//! same arm.
 //!
 //! Each case's expected output lives beside it in `tests/ui/<case>.stderr`. Regenerate with
 //! `TRYBUILD=overwrite cargo test -p altcanton-contract --test compile_fail`, then read the diff:
