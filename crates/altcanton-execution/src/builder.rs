@@ -1,7 +1,7 @@
 use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, derive_contract_id, derive_node_seed, derive_salt};
 use altcanton_model::fieldmap::{canonical_bytes, FieldMap};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone)]
 pub struct LocalContract {
@@ -57,12 +57,16 @@ pub struct PartialTx {
     /// Layer 2's own tests leave unset. Both participant paths set it, and check 2
     /// refuses a create stamped with any time but the envelope's.
     created_at: i64,
+    /// Each recorded exercise's result (#260, R3), keyed by its path: the positions of the
+    /// frames above it, then its own. A rejected exercise records none, and an abandoned
+    /// frame leaves no key behind, so no result can land on another node.
+    results: BTreeMap<Vec<u32>, altcanton_model::Value>,
 }
 
 impl PartialTx {
     pub fn new(submitters: Vec<PartyId>, seed: altcanton_model::Seed) -> Self {
         Self { submitters, root: FrameSeed::Derived(seed), frames: Vec::new(), locals: HashMap::new(),
-            created_at: 0 }
+            created_at: 0, results: BTreeMap::new() }
     }
     /// Every create this run records is stamped `created_at`, and its id commits to it.
     pub fn at(mut self, created_at: i64) -> Self { self.created_at = created_at; self }
@@ -70,7 +74,7 @@ impl PartialTx {
     /// and submitters reach only `finish`, which a core run never calls.
     pub fn for_core(node_seed: altcanton_model::Seed) -> Self {
         Self { submitters: Vec::new(), root: FrameSeed::Given(node_seed),
-            frames: Vec::new(), locals: HashMap::new(), created_at: 0 }
+            frames: Vec::new(), locals: HashMap::new(), created_at: 0, results: BTreeMap::new() }
     }
     pub fn push_frame(&mut self) {
         let (seed, position) = match self.frames.last() {
@@ -128,7 +132,40 @@ impl PartialTx {
             "the exercise lands at {position}, and its body derived from {derived_at:?}");
         self.top().actions.push(Action::Exercise(Exercise { target, choice, actors, choice_observers, argument, consuming, consequences }));
     }
+    /// The result of the exercise `record_exercise` just recorded on the top frame.
+    pub fn record_result(&mut self, result: altcanton_model::Value) {
+        let mut path: Vec<u32> = self.frames.iter().filter_map(|f| f.position).collect();
+        let last = self.frames.last().expect("no active frame").actions.len();
+        assert!(matches!(self.frames.last().and_then(|f| f.actions.last()), Some(Action::Exercise(_))),
+            "a result follows the exercise it belongs to");
+        path.push(last as u32 - 1);
+        self.results.insert(path, result);
+    }
     pub fn local(&self, id: &ContractId) -> Option<&LocalContract> { self.locals.get(&id.0) }
+    /// [`PartialTx::finish_actions`], and each action's result in preorder: `Some` for
+    /// every exercise that recorded one, `None` for a create, a fetch, and an exercise
+    /// that recorded none.
+    pub fn finish_actions_with_results(mut self) -> (Vec<Action>, Vec<Option<altcanton_model::Value>>) {
+        let mut results = std::mem::take(&mut self.results);
+        let actions = self.finish_actions();
+        fn walk(actions: &[Action], path: &mut Vec<u32>,
+            results: &mut BTreeMap<Vec<u32>, altcanton_model::Value>, out: &mut Vec<Option<altcanton_model::Value>>) {
+            for (i, a) in actions.iter().enumerate() {
+                path.push(i as u32);
+                match a {
+                    Action::Exercise(ex) => {
+                        out.push(results.remove(path.as_slice()));
+                        walk(&ex.consequences, path, results, out);
+                    }
+                    _ => out.push(None),
+                }
+                path.pop();
+            }
+        }
+        let mut out = Vec::new();
+        walk(&actions, &mut Vec::new(), &mut results, &mut out);
+        (actions, out)
+    }
     /// The root frame's actions. A view core's run ends here: it has no
     /// transaction seed and no submitters to record.
     pub fn finish_actions(mut self) -> Vec<Action> {
@@ -370,6 +407,32 @@ mod tests {
         let expected = derive_contract_id(&altcanton_model::derive_salt(&derive_node_seed(&given, 0)), 0, &PackageId([7; 32]), &CodeRef::new("m", "T"),
             &canonical_bytes(&fm!{"n" => 1i64}), &[p("alice")], &[]);
         assert_eq!(id, expected);
+    }
+
+    /// Results land on their own exercise in preorder, whatever the nesting: a root
+    /// exercise, a create, and a nested exercise inside a second root exercise.
+    #[test]
+    fn results_are_indexed_in_preorder() {
+        use altcanton_model::Value;
+        let mut b = PartialTx::new(vec![p("alice")], altcanton_model::Seed([3u8; 32]));
+        b.push_frame();                                   // root
+        b.push_frame();                                   // body of root 0
+        let (c, at) = b.pop_frame();
+        b.record_exercise(ContractId("a".into()), "A".into(), NonEmpty::one(p("alice")), vec![], fm!{}, true, c, at);
+        b.record_result(Value::Int64(1));
+        b.record_create(PackageId([7; 32]), CodeRef::new("m", "T"), fm!{"n" => 1i64}, NonEmpty::one(p("alice")), vec![]);
+        b.push_frame();                                   // body of root 2
+        b.record_fetch(ContractId("f".into()), NonEmpty::one(p("alice")));
+        b.push_frame();                                   // body of the nested exercise
+        let (c, at) = b.pop_frame();
+        b.record_exercise(ContractId("n".into()), "N".into(), NonEmpty::one(p("alice")), vec![], fm!{}, false, c, at);
+        b.record_result(Value::Int64(3));
+        let (c, at) = b.pop_frame();
+        b.record_exercise(ContractId("b".into()), "B".into(), NonEmpty::one(p("alice")), vec![], fm!{}, true, c, at);
+        b.record_result(Value::Int64(2));
+        let (actions, results) = b.finish_actions_with_results();
+        assert_eq!(actions.len(), 3);
+        assert_eq!(results, vec![Some(Value::Int64(1)), None, Some(Value::Int64(2)), None, Some(Value::Int64(3))]);
     }
 
     /// A core holds one topmost action. A second one has no seed to take, and
