@@ -7,7 +7,7 @@ import "sequencer.proto";
 // holds the payloads that root commits to. `altcanton_validation::batch` defines the commitment.
 service Relay {
   // A member hands over one batch. The relay recomputes the root, writes the batch to disk, and
-  // signs `root ‖ submitter`, the receipt the ordering program demands.
+  // signs `root ‖ submitter ‖ not_after`, the receipt the ordering program demands.
   rpc Store(StoreRequest) returns (StoreResponse);
   // A member asks for its own leaf and the broadcast leaf of one ordered root.
   rpc Fetch(FetchRequest) returns (FetchResponse);
@@ -23,7 +23,9 @@ message StoreRequest {
   // Piece 3, T8: the topology sequence the batch's member list was read at. The root binds it.
   uint64 topology_seq = 5;
 }
-message StoreResponse { bytes root = 1; bytes receipt = 2; }
+// `not_after` is the receipt's deadline, in microseconds since the Unix epoch: the receipt signs
+// `root ‖ submitter ‖ not_after`, and the ordering program refuses an order stamped after it.
+message StoreResponse { bytes root = 1; bytes receipt = 2; int64 not_after = 3; }
 
 // `signature` is the member's over "altcanton-relay-fetch-v1" ‖ root ‖ member.
 message FetchRequest { bytes root = 1; string member = 2; bytes signature = 3; }

@@ -121,8 +121,9 @@ async fn a_stored_batch_is_fetched_back_and_verifies_against_the_root() {
             .await.unwrap().into_inner();
         assert_eq!(relay::hash_of(&stored.root).unwrap(), root);
         let receipt = relay::signature_of(&stored.receipt).unwrap();
-        assert!(receipt.verify(net.relay.pubkey().as_ref(), &relay::receipt_message(&root, &submitter.pubkey())),
-            "the receipt must be the relay's signature over root and this submitter");
+        assert!(receipt.verify(net.relay.pubkey().as_ref(),
+            &relay::receipt_message(&root, &submitter.pubkey(), stored.not_after)),
+            "the receipt must be the relay's signature over root, this submitter and the deadline it reports");
     }
 
     let fetched = client.fetch(fetch_request(&net.bob, &root, "p2")).await.unwrap().into_inner();
@@ -235,8 +236,9 @@ async fn a_store_writes_the_batch_under_its_root() {
     let (mut client, _serving) = net.serve().await;
     let root = store_fixture(&net, &mut client).await;
     assert!(net.dir.join(format!("{root}.batch")).is_file());
+    assert!(net.dir.join(format!("{root}.until")).is_file(), "the deadline sits beside the batch");
     let names: Vec<_> = std::fs::read_dir(&net.dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(names.len(), 1, "no temporary file may remain: {names:?}");
+    assert_eq!(names.len(), 2, "the batch, its deadline, and no temporary file: {names:?}");
 }
 
 #[tokio::test]
@@ -479,7 +481,137 @@ async fn concurrent_stores_of_one_batch_all_get_receipts() {
         store.await.unwrap().expect("every concurrent store of one batch gets its receipt");
     }
     let names: Vec<_> = std::fs::read_dir(&net.dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(names.len(), 1, "one batch file and no temporary file: {names:?}");
+    assert_eq!(names.len(), 2, "one batch file, its deadline, and no temporary file: {names:?}");
     let fetched = client.clone().fetch(fetch_request(&net.alice, &root, "p1")).await.unwrap().into_inner();
     batch::verify(&root, &net.keys.members(), "p1", &relay::leaf_from_wire(fetched.own.unwrap()).unwrap()).unwrap();
+}
+
+// Issue #128, R1: the receipt's deadline and the file that records it.
+
+fn now_micros() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as i64
+}
+
+fn deadline_on_disk(net: &Net, root: &Hash) -> Option<i64> {
+    std::fs::read(net.dir.join(format!("{root}.until"))).ok()
+        .map(|b| i64::from_le_bytes(b.as_slice().try_into().unwrap()))
+}
+
+/// **A receipt's deadline is its TTL past this host's clock, and the file beside the batch holds
+/// it before the receipt is returned.** The TTL is far from the default, so a relay that ignored
+/// `with_receipt_ttl` fails.
+#[tokio::test]
+async fn a_receipt_carries_its_deadline_and_the_relay_records_it() {
+    let net = Net::new();
+    let ttl = std::time::Duration::from_secs(7_000);
+    let (mut client, _serving) = serve_at(RelayService::new(net.relay.clone(),
+        MemberView::fixed(net.keys.clone()), net.dir.clone()).with_receipt_ttl(ttl)).await;
+    let root = root_of(&net, &envelopes(), &salts());
+    let before = now_micros();
+    let stored = client.store(store_request(&net.bob, &net.bob, &root, envelopes(), &salts()))
+        .await.unwrap().into_inner();
+    let after = now_micros();
+    let ttl = ttl.as_micros() as i64;
+    assert!(stored.not_after >= before + ttl && stored.not_after <= after + ttl, "{}", stored.not_after);
+    assert_eq!(deadline_on_disk(&net, &root), Some(stored.not_after));
+}
+
+/// **A second receipt for one root raises the recorded deadline, and an earlier one never lowers
+/// it**: the relay must hold the batch until the last receipt it signed expires.
+#[tokio::test]
+async fn a_root_keeps_the_latest_deadline_any_receipt_named() {
+    let net = Net::new();
+    let root = root_of(&net, &envelopes(), &salts());
+    let store = |ttl_s: u64| {
+        let service = RelayService::new(net.relay.clone(), MemberView::fixed(net.keys.clone()), net.dir.clone())
+            .with_receipt_ttl(std::time::Duration::from_secs(ttl_s));
+        let request = store_request(&net.bob, &net.bob, &root, envelopes(), &salts());
+        async move {
+            let (mut client, _serving) = serve_at(service).await;
+            client.store(request).await.unwrap().into_inner().not_after
+        }
+    };
+    let first = store(1_000).await;
+    let later = store(5_000).await;
+    assert!(later > first);
+    assert_eq!(deadline_on_disk(&net, &root), Some(later));
+    let earlier = store(10).await;
+    assert!(earlier < later);
+    assert_eq!(deadline_on_disk(&net, &root), Some(later), "an earlier deadline must not lower the record");
+}
+
+/// **A deadline stays ahead of the chain's record time, not just this host's clock**, so a relay
+/// whose clock runs behind the cluster never signs a receipt that is already expired.
+#[tokio::test]
+async fn a_chain_ahead_of_the_relays_clock_lifts_the_deadline() {
+    let net = Net::new();
+    let observed = altcanton_sync::relay::ObservedRecordTime::default();
+    let ahead = now_micros() + 3_600_000_000;
+    observed.observe(ahead);
+    observed.observe(ahead - 1); // record time never goes back, and neither does the observation
+    let ttl = std::time::Duration::from_secs(60);
+    let (mut client, _serving) = serve_at(RelayService::new(net.relay.clone(),
+        MemberView::fixed(net.keys.clone()), net.dir.clone()).with_receipt_ttl(ttl).with_observed(observed)).await;
+    let root = root_of(&net, &envelopes(), &salts());
+    let stored = client.store(store_request(&net.bob, &net.bob, &root, envelopes(), &salts()))
+        .await.unwrap().into_inner();
+    assert_eq!(stored.not_after, ahead + 60_000_000);
+}
+
+/// **A batch stored before receipts carried a deadline gets one at start**, and a batch that has
+/// one keeps it. Without adoption, no later sweep could ever delete the first kind.
+#[tokio::test]
+async fn a_batch_without_a_deadline_is_adopted_and_one_with_a_deadline_is_kept() {
+    let net = Net::new();
+    let root = store_fixture(&net, &mut net.serve().await.0).await;
+    let dated = deadline_on_disk(&net, &root).unwrap();
+    // A batch written by the relay before R1: its file, no deadline beside it.
+    let undated = Hash([0xAB; 32]);
+    std::fs::copy(net.dir.join(format!("{root}.batch")), net.dir.join(format!("{undated}.batch"))).unwrap();
+
+    let ttl = std::time::Duration::from_secs(9_000);
+    let service = RelayService::new(net.relay.clone(), MemberView::fixed(net.keys.clone()), net.dir.clone())
+        .with_receipt_ttl(ttl);
+    let before = now_micros();
+    assert_eq!(service.adopt_undated().await.unwrap(), 1);
+    let adopted = deadline_on_disk(&net, &undated).expect("adopted");
+    assert!(adopted >= before + ttl.as_micros() as i64, "{adopted}");
+    assert_eq!(deadline_on_disk(&net, &root), Some(dated), "a dated batch keeps its deadline");
+    assert_eq!(service.adopt_undated().await.unwrap(), 0, "adoption happens once");
+    // Only the two batches and their two deadlines: no temporary file left behind.
+    assert_eq!(std::fs::read_dir(&net.dir).unwrap().count(), 4);
+
+    // A deadline file that cannot be read is neither adopted over nor fatal.
+    let torn = Hash([0xCD; 32]);
+    std::fs::copy(net.dir.join(format!("{root}.batch")), net.dir.join(format!("{torn}.batch"))).unwrap();
+    std::fs::write(net.dir.join(format!("{torn}.until")), [1, 2, 3]).unwrap();
+    assert_eq!(service.adopt_undated().await.unwrap(), 0);
+    assert_eq!(std::fs::read(net.dir.join(format!("{torn}.until"))).unwrap(), vec![1, 2, 3]);
+}
+
+/// **Concurrent stores of one root under different TTLs leave the largest deadline any of them
+/// returned.** The raise is read-then-write, so without the deadline lock a store with an earlier
+/// deadline can read the old value and land last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_stores_with_different_deadlines_keep_the_latest() {
+    let net = Net::new();
+    let root = root_of(&net, &envelopes(), &salts());
+    // Eight services over one directory, each with its own TTL, so the stores' deadlines differ.
+    let mut clients = Vec::new();
+    for i in 1..=8u64 {
+        clients.push(serve_at(RelayService::new(net.relay.clone(), MemberView::fixed(net.keys.clone()),
+            net.dir.clone()).with_receipt_ttl(std::time::Duration::from_secs(1_000 * i))).await);
+    }
+    // Twenty rounds: without the lock, three runs of five rounds failed two times in three.
+    for round in 0..20 {
+        let _ = std::fs::remove_file(net.dir.join(format!("{root}.until")));
+        let stores = clients.iter().map(|(client, _)| {
+            let mut client = client.clone();
+            let request = store_request(&net.alice, &net.alice, &root, envelopes(), &salts());
+            tokio::spawn(async move { client.store(request).await.unwrap().into_inner().not_after })
+        }).collect::<Vec<_>>();
+        let mut latest = i64::MIN;
+        for store in stores { latest = latest.max(store.await.unwrap()); }
+        assert_eq!(deadline_on_disk(&net, &root), Some(latest), "round {round}");
+    }
 }

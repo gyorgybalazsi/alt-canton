@@ -21,8 +21,10 @@ const OFFSETS_START: usize = 2;
 const OFFSETS_LEN: usize = 14;
 /// The precompile's marker for "resolve this offset inside the ed25519 instruction itself".
 const INLINE: u16 = u16::MAX;
-/// `root ‖ submitter`, the exact message a relay signs.
-const RECEIPT_LEN: usize = 64;
+/// `root ‖ submitter ‖ not_after`, the exact message a relay signs. `not_after` is an `i64`,
+/// little-endian, in microseconds since the Unix epoch: the last record time at which the relay
+/// still promises to hold the batch (issue #128's design, D1).
+const RECEIPT_LEN: usize = 72;
 
 #[program]
 pub mod altcanton_ordering {
@@ -59,8 +61,15 @@ pub mod altcanton_ordering {
             Err(e) => return Err(e.into()),
         }
 
+        // The ledger time design's L1: the cluster's clock in microseconds, never below the
+        // counter's last stamp. **Computed before the receipt check**, which compares it with the
+        // receipt's deadline.
+        let now = Clock::get()?.unix_timestamp.checked_mul(1_000_000)
+            .ok_or(OrderingError::ClockOutOfRange)?;
+        let record_time = now.max(ctx.accounts.counter.record_time);
+
         // Rules 1 and 2: the submitter signed (the accounts struct), and the relay's receipt for
-        // this root and this submitter sits in an earlier instruction.
+        // this root and this submitter sits in an earlier instruction, its deadline not passed.
         let current = load_current_index_checked(&sysvar)? as usize;
         let receipt = (0..current)
             .map(|i| load_instruction_at_checked(i, &sysvar))
@@ -69,14 +78,10 @@ pub mod altcanton_ordering {
             .find(|ix| ix.program_id == solana_sdk_ids::ed25519_program::ID)
             .ok_or(OrderingError::MissingReceipt)?;
         check_receipt(&receipt.data, &ctx.accounts.counter.relay, &batch_root,
-            &ctx.accounts.submitter.key())?;
+            &ctx.accounts.submitter.key(), record_time)?;
 
-        // The ledger time design's L1: the cluster's clock in microseconds, never below the
-        // counter's last stamp. L8: a request past its `max_record_time` takes no sequence and no
-        // lock. The mediator's release orders carry no ledger time, so theirs is `None`.
-        let now = Clock::get()?.unix_timestamp.checked_mul(1_000_000)
-            .ok_or(OrderingError::ClockOutOfRange)?;
-        let record_time = now.max(ctx.accounts.counter.record_time);
+        // L8: a request past its `max_record_time` takes no sequence and no lock. The mediator's
+        // release orders carry no ledger time, so theirs is `None`.
         if let Some(latest) = max_record_time {
             require!(record_time <= latest, OrderingError::OrderedTooLate);
         }
@@ -189,7 +194,14 @@ fn u16_at(data: &[u8], at: usize) -> Result<u16> {
 
 /// Every pin the design lists. The index pins are what stop a receipt pointing its offsets at
 /// another instruction's key and message.
-fn check_receipt(data: &[u8], relay: &Pubkey, root: &[u8; 32], submitter: &Pubkey) -> Result<()> {
+///
+/// **The deadline is issue #128's D1**: a relay deletes a batch nobody ordered once the chain's
+/// record time has passed its receipt's `not_after`, which is safe only because no order can land
+/// after it. `record_time` is the stamp this order would take, so the comparison is the one
+/// `max_record_time` uses.
+fn check_receipt(data: &[u8], relay: &Pubkey, root: &[u8; 32], submitter: &Pubkey, record_time: i64)
+    -> Result<()>
+{
     require!(data.len() >= OFFSETS_START + OFFSETS_LEN, OrderingError::MalformedReceipt);
     require!(data[0] == 1, OrderingError::WrongSignatureCount);
     let o = OFFSETS_START;
@@ -204,7 +216,9 @@ fn check_receipt(data: &[u8], relay: &Pubkey, root: &[u8; 32], submitter: &Pubke
     let message = data.get(message_offset..message_offset + RECEIPT_LEN)
         .ok_or(OrderingError::MalformedReceipt)?;
     require!(&message[..32] == root, OrderingError::WrongRoot);
-    require!(&message[32..] == submitter.as_ref(), OrderingError::WrongSubmitter);
+    require!(&message[32..64] == submitter.as_ref(), OrderingError::WrongSubmitter);
+    let not_after = i64::from_le_bytes(message[64..72].try_into().expect("eight bytes"));
+    require!(record_time <= not_after, OrderingError::ReceiptExpired);
     Ok(())
 }
 
@@ -283,7 +297,7 @@ pub enum OrderingError {
     WrongSignatureCount,
     #[msg("the receipt's offsets must all point into its own instruction")]
     ReceiptNotInline,
-    #[msg("the receipt's message must be exactly root and submitter")]
+    #[msg("the receipt's message must be exactly root, submitter and deadline")]
     WrongReceiptLength,
     #[msg("the receipt is not signed by this counter's relay")]
     WrongRelay,
@@ -309,4 +323,7 @@ pub enum OrderingError {
     ClockOutOfRange,
     #[msg("the request reached the counter after its max_record_time")]
     OrderedTooLate,
+    /// Issue #128, D1. Last, so no earlier variant is renumbered.
+    #[msg("the order reached the counter after its receipt's deadline")]
+    ReceiptExpired,
 }
