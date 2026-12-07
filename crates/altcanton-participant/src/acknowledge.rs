@@ -55,6 +55,9 @@ pub async fn run<W, F>(
     F: Future<Output = Result<i64, String>>,
 {
     let mut held = 0u64;
+    // Consecutive `PermissionDenied` answers. One is ordinary; many mean this node's id is no
+    // member the relay knows, and it then never acknowledges at all.
+    let mut refused = 0u32;
     let mut tick = tokio::time::interval(interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -72,14 +75,30 @@ pub async fn run<W, F>(
         if next <= held { continue; }
         match client.acknowledge(request(&keypair, &counter, &id, next)).await {
             Ok(answer) => {
+                refused = 0;
                 held = answer.into_inner().next;
                 tracing::debug!(node = %id, %domain, next, held, "relay accepted an acknowledgement");
             }
-            // A node reading from genesis is no member below its own admission, and a relay that
-            // has not folded that far yet says so; both pass as the node reads on.
-            Err(e) if matches!(e.code(), Code::PermissionDenied | Code::FailedPrecondition) => {
+            // The relay checks the key at `next - 1`. A node whose watermark sits just before its
+            // own admission took effect is no member there yet, and passes it as it applies on.
+            // **Refused for long, it is misconfigured** (an id the topology does not admit), and it
+            // would hold the relay's prune point back for the whole retention period, so it warns
+            // at the fifth refusal in a row and every sixtieth after.
+            Err(e) if e.code() == Code::PermissionDenied => {
+                refused = refused.saturating_add(1);
+                if refused == 5 || refused.is_multiple_of(60) {
+                    tracing::warn!(node = %id, %domain, next, refused, error = %e,
+                        "the relay keeps refusing this node's acknowledgements as from no member; \
+                         check that --id is the member id the domain's topology admits");
+                } else {
+                    tracing::debug!(node = %id, %domain, next, error = %e,
+                        "the relay took no acknowledgement from this node as a member yet");
+                }
+            }
+            // The relay has not folded that far yet; it catches up by reading the chain.
+            Err(e) if e.code() == Code::FailedPrecondition => {
                 tracing::debug!(node = %id, %domain, next, error = %e,
-                    "the relay did not take an acknowledgement yet; trying again at the next interval");
+                    "the relay has not folded far enough to take an acknowledgement yet");
             }
             Err(e) => tracing::warn!(node = %id, %domain, next, error = %e,
                 "the relay refused an acknowledgement; trying again at the next interval"),
