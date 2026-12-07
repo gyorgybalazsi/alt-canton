@@ -75,10 +75,16 @@ struct Node {
 /// The sequencer delivers live only, so every node subscribes before anything submits:
 /// `start` connects every node's streams first, then serves.
 async fn start(nodes: &[&str]) -> (TestServer, Vec<Node>) {
+    start_with(nodes, MAP).await
+}
+
+/// [`start`], with domain `b`'s party map given.
+async fn start_with(nodes: &[&str], map_b: &str) -> (TestServer, Vec<Node>) {
     let server = TestServer::start().await;
     let map = keyed(Topology::parse(MAP).unwrap());
-    let domains = [("a", "med-a", start_domain("a", "med-a", &map).await),
-        ("b", "med-b", start_domain("b", "med-b", &map).await)];
+    let map_b = keyed(Topology::parse(map_b).unwrap());
+    let domains = [("a", "med-a", start_domain("a", "med-a", &map).await, map.clone()),
+        ("b", "med-b", start_domain("b", "med-b", &map_b).await, map_b)];
     let mut out = Vec::new();
     for node in nodes {
         let uri = server.database(&node.replace('-', "_")).await;
@@ -90,7 +96,7 @@ async fn start(nodes: &[&str]) -> (TestServer, Vec<Node>) {
         let mut routes = BTreeMap::new();
         let mut submit_routes = BTreeMap::new();
         let mut genesis = Vec::new();
-        for (name, mediator, addr) in &domains {
+        for (name, mediator, addr, map) in &domains {
             let mut c = client::connect(addr.clone()).await.unwrap();
             let stream = run::subscribe(&mut c, node).await.unwrap().map(|i| i.map(Delivery::from));
             streams.push((named(name), stream));
@@ -289,7 +295,9 @@ async fn offsets_have_no_holes_across_domains_and_the_acs_reads_back_in_time() {
             .filter(|c| c.created_event.as_ref().unwrap().contract_id == moved)
             .map(|c| (c.domain.clone(), c.reassignment_counter)).collect::<Vec<_>>();
         let watch = wildcard_for(["alice", "bob"]);
+        assert!(acs(n, 0, watch.clone()).await.is_empty(), "nothing is active before the first update");
         assert_eq!(at(&acs(n, 1, watch.clone()).await), vec![("a".to_string(), 0)]);
+        assert_eq!(acs(n, 2, watch.clone()).await.len(), 2);
         assert_eq!(acs(n, 3, watch.clone()).await.len(), 3);
         assert_eq!(at(&acs(n, 4, watch.clone()).await), vec![]);
         assert_eq!(at(&acs(n, 5, watch.clone()).await), vec![("b".to_string(), 1)]);
@@ -401,4 +409,39 @@ async fn a_store_written_before_offsets_is_refused_at_startup() {
     altcanton_store::testing::query(&store.inner, "CREATE transaction:['a', 7] SET domain = 'a'").await;
     let err = store.bootstrap().await.unwrap_err();
     assert!(err.to_string().contains("before participant offsets"), "{err}");
+}
+
+/// R2: a request ordered and rejected takes no offset. bob has no participant on `b`, so
+/// alice-node abstains on the unassignment and the mediator rejects it; the next update
+/// still takes offset 2.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_request_takes_no_offset() {
+    let (_s, mut nodes) = start_with(&["alice-node"], "alice=alice-node").await;
+    let alice = &mut nodes[0];
+    let shared = |amount| Shared { owner: "alice".into(), watcher: "bob".into(),
+        amount: altcanton_contract::Int::new(amount) };
+    let (_, t) = submit_tx(alice, "alice", Some("a"), 1, lc::create_command(&shared(1)), None).await;
+    let id = lc::created::<Shared>(&t.unwrap()).unwrap()[0].0.clone();
+    let r = alice.submit.reassign(ReassignRequest { submitter: "alice".into(), contract_id: id.as_str().into(),
+        target: "b".into(), seed: vec![2; 32] }).await.unwrap().into_inner();
+    let un = r.unassign.unwrap();
+    assert_eq!(Outcome::try_from(un.outcome).unwrap(), Outcome::Rejected, "{}", un.reason);
+    assert_eq!(ledger_end(alice).await, 1);
+    let (r, _) = submit_tx(alice, "alice", Some("a"), 3, lc::create_command(&shared(2)), None).await;
+    assert_eq!(r.ledger_offset, 2);
+}
+
+/// R6's paging: more active contracts than one page holds come back once each.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_acs_pages_past_its_page_size() {
+    let (_s, mut nodes) = start(&["alice-node"]).await;
+    let alice = &mut nodes[0];
+    let creates = (0..130).map(|i| lc::create_command(&Private { owner: "alice".into(),
+        amount: altcanton_contract::Int::new(i) })).collect();
+    let r = alice.submit.submit_commands(request("alice", Some("a"), 1, creates)).await.unwrap().into_inner();
+    assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    let all = acs(alice, r.ledger_offset, wildcard_for(["alice"])).await;
+    let ids: std::collections::BTreeSet<_> = all.iter()
+        .map(|c| c.created_event.as_ref().unwrap().contract_id.clone()).collect();
+    assert_eq!((all.len(), ids.len()), (130, 130));
 }

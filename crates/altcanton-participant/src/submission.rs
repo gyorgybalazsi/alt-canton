@@ -1413,12 +1413,11 @@ where
 
     /// R10: a submission's response and the transaction it applied here, under `format`.
     async fn and_transaction(&self, result: SubmitCommandsResponse,
-        format: Option<&altcanton_proto::ledger::TransactionFormat>, act_as: &[String])
+        format: &altcanton_view::reads::TransactionFormat)
         -> Result<Response<altcanton_proto::participant::SubmitAndWaitForTransactionResponse>, Status>
     {
         let transaction = if result.update_id.is_empty() { None } else {
-            crate::ledger_api::applied_transaction(&self.participant_store(), result.ledger_offset, format, act_as)
-                .await?
+            crate::ledger_api::applied_transaction(&self.participant_store(), result.ledger_offset, format).await?
         };
         Ok(Response::new(altcanton_proto::participant::SubmitAndWaitForTransactionResponse {
             result: Some(result), transaction }))
@@ -1429,11 +1428,16 @@ where
     /// path keyed on the verdict's sequence.
     async fn with_update(&self, mut r: SubmitCommandsResponse) -> Result<SubmitCommandsResponse, Status> {
         let id = format!("{}:{}", r.domain, r.verdict_sequence);
-        let offset = altcanton_view::reads::offset_of_update_id(&self.participant_store(), &id).await
-            .map_err(|e| Status::unavailable(format!("reading back the applied transaction: {e:?}")))?;
-        if let Some(o) = offset {
-            r.update_id = id;
-            r.ledger_offset = o;
+        // The outcome stands whatever this read does: an error here must not tell a client
+        // that a committed command failed, so a failed read leaves the two fields empty.
+        match altcanton_view::reads::offset_of_update_id(&self.participant_store(), &id).await {
+            Ok(Some(o)) => {
+                r.update_id = id;
+                r.ledger_offset = o;
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(node = %self.id, update_id = %id, error = ?e,
+                "could not read back the applied transaction's offset"),
         }
         Ok(r)
     }
@@ -1668,9 +1672,9 @@ where
     {
         let r = request.into_inner();
         let commands = r.commands.ok_or_else(|| Status::invalid_argument("commands is not set"))?;
-        let act_as = commands.act_as.clone();
+        let format = crate::ledger_api::submission_format(r.transaction_format.as_ref(), &commands.act_as)?;
         let result = self.submit_commands(Request::new(commands)).await?.into_inner();
-        self.and_transaction(result, r.transaction_format.as_ref(), &act_as).await
+        self.and_transaction(result, &format).await
     }
 
     async fn execute_and_wait_for_transaction(&self,
@@ -1686,8 +1690,9 @@ where
         // The submitters, read before Execute takes the prepared request away.
         let act_as: Vec<String> = self.prepared.lock().expect("not poisoned").get(&(domain, root))
             .map(|p| p.submitters.iter().map(|s| s.0.clone()).collect()).unwrap_or_default();
+        let format = crate::ledger_api::submission_format(r.transaction_format.as_ref(), &act_as)?;
         let result = self.execute(Request::new(execute)).await?.into_inner();
-        self.and_transaction(result, r.transaction_format.as_ref(), &act_as).await
+        self.and_transaction(result, &format).await
     }
 
     async fn submit_commands(

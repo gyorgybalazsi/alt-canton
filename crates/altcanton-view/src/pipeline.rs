@@ -283,12 +283,16 @@ pub struct ApplyMeta {
     pub hosted: Option<BTreeSet<PartyId>>,
     /// The envelope's ledger time, which the `transaction` record keeps (R9).
     pub ledger_time: Option<i64>,
+    /// Tops whose results did not cover their nodes, written without results.
+    pub uncovered: usize,
 }
 
 impl ApplyMeta {
     /// Adds one top the write will store, in the order the subtrees are passed. A top
     /// whose results do not cover its every node adds `None` for each, so the next top's
-    /// results still land on its own nodes (R3's per-top shift).
+    /// results still land on its own nodes (R3's per-top shift), and counts in `uncovered`:
+    /// every written top ran check 3, so a count above zero is a defect the writer reports
+    /// rather than a case to expect.
     pub fn push_top(&mut self, subtree: &Action, results: Vec<Option<altcanton_model::Value>>,
         inputs: Vec<altcanton_validation::InputContract>)
     {
@@ -296,6 +300,7 @@ impl ApplyMeta {
         if results.len() == n {
             self.results.extend(results);
         } else {
+            self.uncovered += 1;
             self.results.extend(std::iter::repeat_n(None, n));
         }
         for c in inputs {

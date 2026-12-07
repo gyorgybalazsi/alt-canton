@@ -583,6 +583,13 @@ where
                                         if changes.iter().any(|c| !c.local.is_empty()) {
                                             commitments.mark(&store, domain, msg.sequence).await?;
                                         }
+                                        if settled.meta.uncovered > 0 {
+                                            // Every written top ran check 3 here, so its results
+                                            // cover it; the write goes ahead without them (#260, R3).
+                                            tracing::error!(node = %id, seq = msg.sequence,
+                                                tops = settled.meta.uncovered,
+                                                "written tops whose exercise results do not cover their nodes");
+                                        }
                                         let outcome = altcanton_view::apply_views_with(
                                             &store,
                                             domain,

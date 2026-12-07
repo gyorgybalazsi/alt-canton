@@ -338,17 +338,25 @@ fn one(u: &reads::Update) -> pb::GetUpdateResponse {
     }) }
 }
 
+/// The format a submission waits for its transaction under (R10). Without one, Canton's
+/// default: `ACS_DELTA`, wildcard for every `act_as`. Parsed before anything is submitted,
+/// so a malformed format never answers an error for a command that committed.
+pub fn submission_format(format: Option<&pb::TransactionFormat>, act_as: &[String])
+    -> Result<TransactionFormat, Status>
+{
+    match format {
+        Some(f) => transaction_format_of(f),
+        None => Ok(TransactionFormat { event_format: EventFormat::wildcard_for(act_as.iter().cloned().map(PartyId)),
+            shape: Shape::AcsDelta }),
+    }
+}
+
 /// The transaction a submission applied here, read back by its offset under `format`
 /// (R10). Without a format, Canton's default: `ACS_DELTA`, wildcard for every `act_as`.
-pub async fn applied_transaction(store: &ParticipantStore, offset: i64, format: Option<&pb::TransactionFormat>,
-    act_as: &[String]) -> Result<Option<pb::Transaction>, Status>
+pub async fn applied_transaction(store: &ParticipantStore, offset: i64, format: &TransactionFormat)
+    -> Result<Option<pb::Transaction>, Status>
 {
-    let format = match format {
-        Some(f) => transaction_format_of(f)?,
-        None => TransactionFormat { event_format: EventFormat::wildcard_for(act_as.iter().cloned().map(PartyId)),
-            shape: Shape::AcsDelta },
-    };
-    let t = reads::transaction_by(store, reads::TransactionKey::Offset(offset), &format).await
+    let t = reads::transaction_by(store, reads::TransactionKey::Offset(offset), format).await
         .map_err(store_status)?;
     Ok(t.as_ref().map(transaction))
 }

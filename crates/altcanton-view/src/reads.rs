@@ -212,11 +212,16 @@ pub struct UpdateFormat {
 
 /// Canton's `GetLedgerEnd`: the last offset applied, and each domain's latest record time.
 pub async fn ledger_end(store: &ParticipantStore) -> Result<(i64, Vec<(DomainId, i64)>), StoreError> {
-    let end = store.ledger_end().await?;
+    // One script, so the offset and the domain times are read in one transaction.
     let mut s = Script::new();
+    let e = s.stmt("RETURN type::record('counter', ['ledger_offset']).value ?? 0");
     let i = s.stmt("SELECT domain, record_time FROM counter WHERE name = 'applied_seq' AND record_time != NONE \
         ORDER BY domain");
     let mut r = store.inner.run(s).await?;
+    let end = match script::take(&mut r, e)? {
+        surrealdb::types::Value::Number(surrealdb::types::Number::Int(n)) => n,
+        other => return Err(backend(format!("ledger end {other:?}"))),
+    };
     let v = script::take(&mut r, i)?;
     let mut times = Vec::new();
     for row in script::rows(&v)? {

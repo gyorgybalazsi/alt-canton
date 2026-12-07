@@ -77,6 +77,7 @@ DEFINE INDEX IF NOT EXISTS transaction_ledger_offset ON transaction FIELDS ledge
 DEFINE INDEX IF NOT EXISTS reassignment_ledger_offset ON reassignment FIELDS ledger_offset;
 DEFINE INDEX IF NOT EXISTS reassignment_contract ON reassignment FIELDS contract_id;
 DEFINE INDEX IF NOT EXISTS created_ledger_offset ON created FIELDS ledger_offset;
+DEFINE INDEX IF NOT EXISTS created_contract ON created FIELDS contract_id;
 DEFINE INDEX IF NOT EXISTS exercised_ledger_offset ON exercised FIELDS ledger_offset;
 DEFINE INDEX IF NOT EXISTS exercised_contract ON exercised FIELDS contract_id;
 ";

@@ -165,9 +165,8 @@ pub async fn validate_envelope_with_results(
         // failure below can fold into exactly this top's views and no others.
         let first = out.len();
         let subtree_outcome = whole_subtree_checks(&top.view, top.spine.is_empty(), env,
-            domain, interp, own, store, ordered.map(|o| (o.topology, o.sequence))).await?;
+            domain, interp, own, store, ordered.map(|o| (o.topology, o.sequence)), &mut results[t]).await?;
         push_view_verdicts(&top.view, &mut out);
-        let subtree_outcome = subtree_outcome.map(|r| { results[t] = r; });
         if let Err(r) = subtree_outcome {
             for verdict in &mut out[first..] { fail(verdict, &r); }
             // Piece 6, H9: a top that failed only check 5 still runs the
@@ -267,6 +266,9 @@ pub async fn validate_envelope_with_results(
 /// already covers the whole subtree, so each runs once and its answer belongs to
 /// every view in that subtree. Check 7 does not recurse and runs in the caller's
 /// walk; checks 6 and 8 run there too, check 6 last and only for a passing top.
+///
+/// Check 3's results (#260, R3) land in `results` as soon as it passes, so a top that then
+/// fails only check 5, which an approving verdict may still write (H9), keeps them.
 #[allow(clippy::too_many_arguments)]
 async fn whole_subtree_checks(
     v: &View,
@@ -277,7 +279,8 @@ async fn whole_subtree_checks(
     own: &dyn ContractReader,
     store: &(dyn LedgerStore + Sync),
     vetting: Option<(&Topology, u64)>,
-) -> Result<Result<Vec<Option<altcanton_model::Value>>, ViewRejection>, StoreError> {
+    results: &mut Vec<Option<altcanton_model::Value>>,
+) -> Result<Result<(), ViewRejection>, StoreError> {
     // §19 point 12: a view that does not reassemble gets its own code. It failed
     // neither its hash nor its conformance check, because neither ran.
     let subtree = match v.subtree() {
@@ -315,7 +318,7 @@ async fn whole_subtree_checks(
     // A store failure under re-interpretation is no verdict on the view, so it
     // stops the node like every other store failure here (§19 point 18), rather
     // than rejecting a view that may be valid.
-    let results = match check_view_conformance_with_results(interp, v).await {
+    *results = match check_view_conformance_with_results(interp, v).await {
         Ok(results) => results,
         Err(ConformanceError::Store(e)) => return Err(e),
         Err(e) => return Ok(Err(ViewRejection::new(ReasonCode::Conformance, format!("{e:?}")))),
@@ -338,7 +341,7 @@ async fn whole_subtree_checks(
     if is_root && let Err(r) = check_view_root_authorization(&subtree, &env.submitters) {
         return Ok(Err(r));
     }
-    Ok(Ok(results))
+    Ok(Ok(()))
 }
 
 /// Every view of this subtree, parent before its own subviews — `push_view`'s
