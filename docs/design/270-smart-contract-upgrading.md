@@ -67,7 +67,19 @@ carries package ids only.
 | A variant or enum only appends constructors; an existing constructor's payload stays compatible | `VariantRemovedVariant`, `VariantChangedVariantType`, `VariantVariantsOrderChanged`, `EnumRemovedVariant`, `EnumVariantsOrderChanged` |
 | A record stays a record, a variant a variant | `MismatchDataConsVariety` |
 | A key is neither added nor removed, and its type stays compatible | `TemplateAddedKey`, `TemplateRemovedKey`, `TemplateChangedKeyType` |
-| Interfaces and exceptions cannot be upgraded; an interface instance is never removed | `TriedToUpgradeIface`, `TriedToUpgradeException`, `MissingImplementation` |
+| A data constructor is not removed; a serializable type stays serializable; a type keeps its parameter count and kinds | `MissingDataCon`, `DatatypeBecameUnserializable`, `DifferentParamsCount`, `DifferentParamsKinds` |
+| An interface instance is never removed | `MissingImplementation` |
+
+**Interfaces and exceptions.** The documentation says neither can be upgraded, and `UpgradeError`
+has `TriedToUpgradeIface` and `TriedToUpgradeException`, but at `3694e3f` the `fail` calls in
+`checkContinuedIfaces` and `checkContinuedExceptions` are commented out behind a compiler warning
+flag, so the participant does not refuse them.
+
+**"Compatible" is nominal in Canton.** `checkIdentifiers` accepts a named type when its qualified
+name is unchanged and it comes from a package of the same name at an equal or higher version;
+structure is checked once per type definition, not at each use. Our schemas inline named types
+(U2), so U3 defines compatibility structurally, by name and then by the record, variant and enum
+rules above.
 
 A template argument and a choice argument are records, so the record rules cover them
 (`TemplateBody`, `TemplateChoiceInput` origins). **The documentation adds that a choice may not
@@ -145,7 +157,13 @@ text, timestamp, date, party, contract id, list, optional, text map, gen map, re
 enum).
 
 `#[derive(Payload)]` gains a `PayloadType` trait that describes the type, and `guest!` assembles
-the schema from its `templates:` and `choices:` lists, so an author writes nothing. **A schema
+the schema from its `templates:` and `choices:` lists, so an author writes nothing. **The schema also covers the types a build uses from other modules.** A
+component that calls `token` compiles some version of `token-lib`'s types; the schema records
+them under `token`'s module name together with the version that `token-lib`'s `module!`
+declares. That is this build's declared dependency, which Canton gets from the archive's static
+links and which U4 and U6 need.
+
+**A schema
 cannot lie to anyone but its own package.** A wrong schema lets an incompatible build pass the
 check, but the host still translates payloads by the target's schema and the guest still decodes
 strictly, so the failure is a rejected transaction, never a corrupted contract. And O2's source
@@ -160,13 +178,18 @@ case does.
 
 It runs where Canton's does, over the lineage, in two places:
 
-- **The `vet` tool** (`altcanton-topology ... add vet`). It already rebuilds the bundle and loads
-  the result; it then reads the participant's active vettings of the module, loads their
-  components (from the participant's component directory, a new `--lineage <dir>` argument),
-  sorts the lineage with the new build by version and checks every adjacent pair. It orders
-  nothing on a failure.
-- **The participant's `ComponentRegistry` at start**, over the builds it loads per module, so a
-  participant has the final say even when a vetting was ordered by another tool.
+- **The `vet` tool** (`altcanton-topology ... add vet`). Its bundle form already rebuilds the bundle
+  and loads the result. It then reads the participant's active vettings of the module from the
+  synchronizer, loads their components from a directory the operator names (`--lineage <dir>`:
+  the tool talks to the synchronizer, not to the participant), sorts the lineage with the new build
+  by version and checks every adjacent pair. It orders nothing on a failure. The bypass form
+  (`vet ... <package> <source-hex>`) loads nothing, so it must name the version itself and skips
+  the check; the participant's own check below still applies.
+- **The participant's `ComponentRegistry`**, over the builds it loads per module, so a participant
+  has the final say even when a vetting was ordered by another tool. At start, an incompatible
+  lineage among its configured components stops it, as a component with the wrong `module()` does
+  today. A vetting that arrives later for a build that fails the check is logged as an error and
+  the build is not run: views that need it are rejected as for a missing module.
 
 **The synchronizer's fold does not run it**, deliberately: the fold has no component bytes, and in
 Canton the topology carries ids while the participant checks compatibility. The issue suggested
@@ -178,13 +201,23 @@ When an action runs a contract under a build other than its creation build, the 
 the contract argument from the creation build's schema to the target's, in
 `altcanton-execution`, before the guest sees it. Upgrading appends `None` for each optional field
 the earlier type lacks, recursively. Downgrading drops a trailing field only when it is `None`; a
-`Some`, or a variant or enum constructor the target lacks, rejects the transaction. Choice
-arguments and results that cross between packages (a `market` v1 body exercising a `token` v2
-choice) are translated the same way, by the schemas of the two sides.
+`Some`, or a variant or enum constructor the target lacks, rejects the transaction. Choice arguments, results and fetched payloads that cross between packages (a `market` 1.0.0 body
+exercising a `token` 1.1.0 choice) are translated the same way: from the caller's view of
+`token`'s types, which U2's schema records, to the running build's, and back for the result.
+
+**Creation builds stay loaded.** U4 reads the creation build's schema and §5's option D reads its
+policy, even when that build is no longer vetted (U7). So a participant keeps every build it has
+vetted loaded, as Canton keeps every uploaded package in its store ("Uploaded packages cannot be
+removed"). A confirmer that lacks a creation build rejects as `MissingModule` does today.
 
 **A contract id is authenticated before the translation**, against its creation package and stored
 arguments, exactly as today, so T3 does not change. The stored payload and its projection stay in
 the creation build's shape, as Canton's Ledger API returns a contract in its creation version.
+
+**This departs from Canton on purpose.** Canton's typed-normal-form hashing authenticates after
+the translation: `unpackValidateDstContract` hashes the translated argument under the package
+*name*. Our id commits to the creation package id (T3), which every recipient can recompute from
+the view's input contract without a translation, so we keep it.
 
 ### U5. The metadata check
 
@@ -208,7 +241,26 @@ exercises alike:
   Canton's `packageIdPreference` rides in the view. Every confirmer re-interprets with that map,
   so all run the same code, and the vetting check rejects a choice an informee's host has not
   vetted. A client that is refused may retry with a lower build.
-- One build per module per transaction, as Canton allows one package per name.
+- One build per module per transaction. **This is stricter than Canton**: Daml code is statically
+  linked, so `fetchTemplate` runs the package its `templateId` names and one transaction can run
+  several versions of one name; only the preference set is one per name
+  (`buildPackageNameMap`'s `toNonConflictingMap`). A guest has no static links, so the map is the
+  only thing naming a build, and one entry per module keeps it unambiguous.
+- **Declared dependencies filter the choice**, as Canton's preference drops a candidate whose
+  dependencies are not vetted: a build is eligible only if its version is at least every version
+  that the other chosen builds declare for its module (U2). Without that, a `market` 2.0.0 that
+  calls a choice new in `token` 1.1.0 could be paired with `token` 1.0.0 and fail at run time.
+- **The parties known before the run are a lower bound.** Informees of new creates and choice
+  observers appear only after interpretation, so a choice that one of their hosts has not vetted
+  is refused by the vetting check. The submitter re-runs the preference with those parties added
+  and submits again, once; a second refusal reaches the client.
+- **The map is in every view, under its view hash**, as Canton's `packageIdPreference` is in each
+  view's `RootAction`, so a confirmer that sees only a subview re-runs with the same map. A
+  confirmer rejects a map with two entries for one module, an entry whose package is not a build
+  of that module, and a run that reaches a module the map lacks.
+- **The recipient rule goes.** Today a recipient resolves builds through the sender's vettings
+  (`with_packages(topology.vetted_modules(&msg.sender, ...))` in the participant's apply loop).
+  The map replaces it, and so does it replace `vetted_modules` for the submitter.
 - **`Exercise` and `Fetch` gain `package`**, the build that ran, covered by the view hash, so
   conformance compares it and the explorer can show "created under 1.0.0, exercised under 1.1.0".
 
@@ -223,8 +275,10 @@ exercises alike:
 
 #256 made a reassignment check that the target domain's hosts vet the contract's package. Under
 SCU the question becomes whether they must vet the creation build or only some compatible build.
-We have not read Canton's reassignment code for this, so §8 Q5 recommends keeping #256's rule until
-the build reads it.
+**#256's rule conflicts with U7**: once 1.0.0 is unvetted everywhere, its contracts can run under
+1.1.0 but never be reassigned. So we propose relaxing it to "the target's hosts vet a build of the
+contract's module at a version no lower than its creation build". We have not read Canton's
+reassignment vetting, so the build reads it first (§8 Q5).
 
 ### U9. Interfaces are not a prerequisite
 
@@ -243,7 +297,10 @@ contract runs code other than its creation build", whatever that code adds.
 and every host of every informee must have vetted the package that runs (§2). So no contract runs
 1.1.0 until every host of every signatory has vetted 1.1.0, and those hosts confirm the
 transaction. **In Canton, consent to an upgrade is the vetting by each signatory's hosting
-participants.** The operator answers for what it vets, as it answers for every confirmation it
+participants.** The same holds here: `projection.rs` makes a target's signatories informees and
+confirmers of every exercise and fetch, and `check_view_vetting` requires every host of every
+informee to vet, so under piece 6's threshold hosting one host that has not vetted blocks the
+upgrade rather than being outvoted. The operator answers for what it vets, as it answers for every confirmation it
 gives on a party's behalf.
 
 **Where that leaves a gap.** For a party hosted on its own participant, the party and the operator
@@ -327,8 +384,9 @@ Each part is its own PR, in order.
   highest version vetted by every host involved, carried in the request (recommended).
 - **Q4. Where the compatibility check runs (U3).** On the participant, at `vet` and at load, as
   Canton (recommended), rather than in the synchronizer's fold as the issue suggested.
-- **Q5. Reassignment (U8).** Keep #256's rule for now (recommended) and read Canton's reassignment
-  vetting before changing it.
+- **Q5. Reassignment (U8).** Relax #256's rule to "a build at a version no lower than the creation
+  build's" (recommended, so unvetting an old build does not strand its contracts), after the build
+  reads Canton's reassignment vetting; or keep #256's rule and accept that.
 - **Q6. Interfaces (U9).** Build SCU without waiting for #264 (recommended).
 
 ## 9. Acceptance criteria
@@ -342,8 +400,14 @@ Each part is its own PR, in order.
   `None`, and a new 1.1.0 choice runs on it.
 - A downgrade succeeds when every dropped field is `None` and is rejected with
   `upgrade_validation` otherwise.
-- An exercise under a build whose signatories, non-signatory observers or precondition differ for
-  the contract is rejected with `upgrade_validation`.
+- An exercise under a build whose signatories or non-signatory observers differ for the contract,
+  or whose precondition fails for it, is rejected with `upgrade_validation`.
+- The preference picks the highest version every involved host vets, respects declared
+  dependencies and a client's override, and a confirmer rejects a map with two entries for a
+  module, a package that is not a build of its module, or a missing module.
+- A 1.0.0 contract is exercised after every host has unvetted 1.0.0 and vetted 1.1.0.
+- A vetting that repeats an active version is refused by the fold; the bypass `vet` form names
+  the version and the participant still checks the lineage.
 - The request names the build each module runs, every confirmer re-runs with it, the view names
   the build of every exercise and fetch, and the vetting check covers exactly the builds that ran.
 - §5's chosen consent rule is enforced by every confirmer and tested both ways.
