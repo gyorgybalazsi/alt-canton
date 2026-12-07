@@ -22,7 +22,7 @@ fn unknown_arg_errors() {
 fn the_four_settings_parse_with_their_defaults() {
     let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json"]
         .map(String::from)).unwrap();
-    assert_eq!(cfg.deadline_offset, 20);
+    assert_eq!(cfg.confirmation_timeout_ms, 30_000);
     assert_eq!(cfg.deadline_backstop_ms, 30_000);
     assert_eq!(cfg.mediator, "mediator");
     assert_eq!(cfg.topology_keypair, Some(std::path::PathBuf::from("t.json")));
@@ -30,16 +30,16 @@ fn the_four_settings_parse_with_their_defaults() {
 
 /// **Every setting carries a value that is not its default, and no two are
 /// equal.** The test above asserts the defaults, and a default is exactly what a
-/// broken parse arm produces. Measured: with `--deadline-offset` assigning to
+/// broken parse arm produces. Measured: with `--deadline-offset` (now `--confirmation-timeout-ms`) assigning to
 /// `deadline_backstop_ms`, the other seven tests in this file stayed green, and
 /// this one and its sibling below were the two that failed. Distinct non-default
 /// values are what tell the two flags apart.
 #[test]
 fn each_setting_takes_the_value_its_own_flag_carries() {
     let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
-        "--deadline-offset", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0"]
+        "--confirmation-timeout-ms", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0"]
         .map(String::from)).unwrap();
-    assert_eq!(cfg.deadline_offset, 7);
+    assert_eq!(cfg.confirmation_timeout_ms, 7);
     assert_eq!(cfg.deadline_backstop_ms, 1234);
     assert_eq!(cfg.mediator, "m0");
     assert_eq!(cfg.listen, "127.0.0.1:9000");
@@ -51,18 +51,37 @@ fn each_setting_takes_the_value_its_own_flag_carries() {
 #[test]
 fn the_mediator_config_carries_the_settings_and_not_the_listen_address() {
     let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
-        "--deadline-offset", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0"]
+        "--confirmation-timeout-ms", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0"]
         .map(String::from)).unwrap();
     let signer = altcanton_validation::topology::SigningKey::from_bytes(&[7; 32]);
     let public = signer.verifying_key().to_bytes();
     let m = cfg.mediator_config(SharedTopology::default(), signer);
-    assert_eq!(m.deadline_offset, 7);
+    assert_eq!(m.confirmation_timeout_ms, 7);
     assert_eq!(m.deadline_backstop_ms, 1234);
     assert_eq!(m.mediator, "m0");
     let key = m.topology_key.expect("the mediator checks topology against the key");
     assert_eq!((key.domain.as_str(), key.key), ("default", public));
     // K11: the key that signs the domain's topology signs its verdicts too.
     assert_eq!((m.domain.as_str(), m.signer.verifying_key().to_bytes()), ("default", public));
+}
+
+/// Issue #86: a zero timeout would time out every request at the next later record time,
+/// before any response could count, so it is refused at parse.
+#[test]
+fn a_zero_confirmation_timeout_is_refused() {
+    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
+        "--confirmation-timeout-ms", "0"].map(String::from)).unwrap_err();
+    assert!(err.contains("--confirmation-timeout-ms"), "{err}");
+    SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
+        "--confirmation-timeout-ms", "1"].map(String::from)).expect("1 ms is the floor");
+}
+
+/// Issue #86: the sequence-count deadline is gone, and its flag with it.
+#[test]
+fn the_old_deadline_offset_flag_is_refused() {
+    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
+        "--deadline-offset", "20"].map(String::from)).unwrap_err();
+    assert!(err.contains("--deadline-offset"), "{err}");
 }
 
 /// T6: the gRPC path's topology key signs every topology transaction, and nothing else can.

@@ -976,7 +976,7 @@ async fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for(
         (p("bob"), "p2".to_string()),
         (p("carol"), "skewed-node".to_string()),
     ]);
-    let agg = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &tree, &topo, 10, 5, 1_000, 500);
+    let agg = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &tree, &topo, 10, 0, 5, 1_000, 500);
     assert!(agg.recipients().contains_key("p1") && agg.recipients().contains_key("p2"),
         "the honest recipients are addressed, or this fixture proves nothing");
     assert!(!agg.recipients().contains_key("skewed-node"),

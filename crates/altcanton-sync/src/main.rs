@@ -136,7 +136,7 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
         .map_err(|e| format!("--listen {}: {e}", cfg.listen))?;
 
     let domain = ChainDomainConfig { mediator: cfg.mediator.clone(), domain: cfg.domain.clone(),
-        relay_keypair, batch_dir, lock_ttl: cfg.lock_ttl, deadline_offset: cfg.deadline_offset,
+        relay_keypair, batch_dir, lock_ttl: cfg.lock_ttl, confirmation_timeout_ms: cfg.confirmation_timeout_ms,
         deadline_backstop_ms: cfg.deadline_backstop_ms };
     let Running { serving, mut reading, mut mediator } = on_chain::start(&chain, domain, listener).await?;
     tokio::select! {

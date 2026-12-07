@@ -34,7 +34,7 @@ The domain keeps a contract's moves unlinkable across domains' lock sets, and th
 
 **Why the verdict carries the release:** an approving verdict can be ordered only while its request still holds every lock, so no second request on the same contract can have been ordered in between. If a lock was taken over, the release is stale, and the mediator resends the verdict without it, as a `timeout` reject.
 
-**Expiry.** A request whose tree never reaches the mediator would hold its locks forever. So a lock may be taken over once the domain is `D` sequences past it, 40 by default, twice the mediator's 20-sequence deadline. And the mediator orders a release for any item that took locks but started no aggregation, once its deadline passes.
+**Expiry.** A request whose tree never reaches the mediator would hold its locks forever. So a lock may be taken over once the domain is `D` sequences past it, 40 by default. And the mediator orders a release for any item that took locks but started no aggregation, once its deadline passes: the item's record time plus the confirmation timeout, or the wall-clock backstop on a quiet network.
 
 ## On Solana
 

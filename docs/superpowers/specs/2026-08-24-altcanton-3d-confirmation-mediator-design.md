@@ -26,6 +26,12 @@ judged exactly those edges, and is gone, as Canton's `AuthorizationValidator` ho
 `checkAuthorizersAreNotHosted`. §9's check 6, §16's authorization tests and §18.5 and §18.6 change
 with it.
 
+**Amended again on 2026-12-06: §13's deadline is measured in record time** (issue #86, decided
+by the pilot on 2026-12-04). A sequence-count deadline let any sender time out every live request
+by submitting cheap messages. The deadline is now the request's record time plus a confirmation
+timeout, as Canton's mediator times a request out by sequencer time. §10, §13 and §5A's sixth
+point change with it.
+
 **Both reviews found their sharpest defects in the code, not in the prose** — a detached
 `tokio::spawn`, an optional flag, a truncated `counted` list. §20's note about a gap-finding pass
 applies to this amendment too, and the remaining questions want a spike rather than a fourth round.
@@ -273,10 +279,11 @@ participants.
 which is true while one sequencer decides. Keep that assumption inside the sequencer client,
 so a later finality gate has exactly one place to sit.
 
-**6. Only the sequence-based deadline is safe to decentralize.** §10 gives the mediator a
+**6. Only the ordered deadline is safe to decentralize.** §10 gives the mediator a
 wall-clock backstop. That is sound while exactly one mediator decides. Several mediators
 reading their own clocks could reach different verdicts, so a decentralized phase drops the
-clock and keeps the sequence rule.
+clock and keeps the ordered rule. Since issue #86 that rule reads the record time the ordering
+authority stamps on every message, which every mediator sees alike.
 
 **7. Conflict detection may move to order time.** A transaction may publish one blinded
 nullifier per contract it consumes, and the ordering layer may hold the set and reject a
@@ -1079,14 +1086,20 @@ every view approves.
 waiting, which releases every participant's locks sooner. The verdict then names one reason
 from one participant, even where several would have rejected.
 
-**The deadline comes from the synchronizer's configuration**, as a sequence offset and a
-wall-clock backstop. Canton keeps it as a domain parameter. A submitter that named its own
-deadline could hold locks across the network for as long as it liked.
+**The deadline comes from the synchronizer's configuration**, as a confirmation timeout in
+record time and a wall-clock backstop. Canton keeps it as a domain parameter. A submitter that
+named its own deadline could hold locks across the network for as long as it liked.
 
-**The sequence rule is deterministic and the timer covers the quiet network.** A
-sequence-based deadline fires when the sequencer has assigned N further sequences, which a
-test drives exactly. On a network with no further traffic it would never fire, so the timer
-exists for that case alone.
+**The record-time rule is deterministic and the timer covers the quiet network** (issue #86). A
+request times out at the first message whose record time is strictly past the request's own
+record time plus the timeout, so a response stamped exactly at the deadline still counts. Canton
+does the same: `MediatorState.pendingTimedoutRequest` times out the deadlines strictly before an
+event's timestamp, and `ConfirmationRequestAndResponseProcessor` accepts a response while
+`ts <= participantResponseDeadline` (canton `3694e3f`, read 2026-12-06). Junk traffic cannot hurry
+it, because record time runs at the ordering authority's clock however many messages are ordered.
+An earlier revision counted sequences instead, and twenty one-byte submits timed out every live
+request. A test drives the rule exactly. On a network with no further traffic it would never
+fire, so the timer exists for that case alone.
 
 **A timeout is a reject**, carrying its own reason code.
 
@@ -1270,7 +1283,7 @@ and stops reading, so entries after it in the same batch were never used and nev
 own-answer check must not read their absence as a dropped response.
 
 **A request whose informee tree never reaches the mediator leaves these locks held.** No
-aggregation starts, so neither §13's sequence deadline nor its wall-clock backstop exists to fire.
+aggregation starts, so neither §13's record-time deadline nor its wall-clock backstop exists to fire.
 **This is §10's silent mediator reached by another route**, and §10's recovery — restart the
 participant — is the only one that applies. §19's seventeenth point records why B2 builds no
 second answer, and §20 carries the gap.
@@ -1330,7 +1343,9 @@ rather than assuming it. And the first run after a fixture rebuild pays the cold
 ## 13. Configuration
 
 **The synchronizer gains four settings.** The party-to-participant map, the deadline's
-sequence offset, the deadline's wall-clock backstop, and the mediator's recipient identifier.
+confirmation timeout (`--confirmation-timeout-ms`, 30 s by default as in Canton, in record time
+since issue #86; it was a sequence offset before), the deadline's wall-clock backstop, and the
+mediator's recipient identifier.
 
 **The map's flag is `--party-map`, in both binaries.** §19's fourteenth point renames the
 synchronizer's `--parties` to it. The participant's `--parties` already names the parties that
@@ -1452,7 +1467,7 @@ moved to a different position derives a different id.
 **The sequencer.** A submitter that addresses the informee tree to a name the mediator does not
 subscribe under, **asserted to stall rather than to reject**. An earlier revision asserted a
 timeout reject, and §10 is why that was wrong: a mediator that never receives a tree starts no
-aggregation, so neither the sequence deadline nor the wall-clock backstop exists to fire, and
+aggregation, so neither the record-time deadline nor the wall-clock backstop exists to fire, and
 nobody times out the mediator. The test pins the stall so that whoever closes it has to change
 this line deliberately. §20 carries the gap. **The four delivery tests
 below already exist**, added by PR #73 in `altcanton-sync/tests/sequencer_core.rs`: one sequence

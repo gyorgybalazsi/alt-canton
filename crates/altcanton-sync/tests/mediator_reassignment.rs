@@ -60,14 +60,14 @@ fn a_reassignment_tree_passes_the_mediators_checks() {
 /// The observer's host receives the verdict too: it applies the half.
 #[test]
 fn every_stakeholders_host_is_a_recipient() {
-    let agg = Aggregator::start("m", &altcanton_model::DomainId::default_domain(), &informee_tree(&env()), &topo(), 5, 10, 0, 1000);
+    let agg = Aggregator::start("m", &altcanton_model::DomainId::default_domain(), &informee_tree(&env()), &topo(), 5, 0, 10, 0, 1000);
     let hosts: Vec<&String> = agg.recipients().keys().collect();
     assert_eq!(hosts, vec!["p1", "p2"]);
 }
 
 #[test]
 fn the_signatorys_approve_settles_an_approve() {
-    let mut agg = Aggregator::start("m", &altcanton_model::DomainId::default_domain(), &informee_tree(&env()), &topo(), 5, 10, 0, 1000);
+    let mut agg = Aggregator::start("m", &altcanton_model::DomainId::default_domain(), &informee_tree(&env()), &topo(), 5, 0, 10, 0, 1000);
     respond(&mut agg, &answer(true, None), &topo());
     assert!(agg.verdict().unwrap().approve);
 }
@@ -76,7 +76,7 @@ fn the_signatorys_approve_settles_an_approve() {
 /// the verdict carries the abstain's code for the client to read.
 #[test]
 fn one_abstain_settles_a_reject_carrying_its_code() {
-    let mut agg = Aggregator::start("m", &altcanton_model::DomainId::default_domain(), &informee_tree(&env()), &topo(), 5, 10, 0, 1000);
+    let mut agg = Aggregator::start("m", &altcanton_model::DomainId::default_domain(), &informee_tree(&env()), &topo(), 5, 0, 10, 0, 1000);
     respond(&mut agg, &answer(false, Some(ReasonCode::UnassignmentUnknown)), &topo());
     let v = agg.verdict().expect("an abstain settles");
     assert!(!v.approve);
