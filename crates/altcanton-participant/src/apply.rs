@@ -14,7 +14,7 @@
 //! live-only, so a restart already loses everything in flight. Persisting this
 //! buys nothing until durable catch-up exists, and §17 keeps that out of scope.
 
-use crate::confirm::{validate_envelope, views_in_order};
+use crate::confirm::{validate_envelope_with_results, views_in_order};
 use altcanton_execution::interp::Interpreter;
 use altcanton_model::transaction::Action;
 use altcanton_model::{ContractId, DomainId, PartyId};
@@ -56,6 +56,12 @@ pub struct PassedTop {
     pub subtree: Action,
     /// What this top writes, if the verdict lets it. §19 point 5.
     pub effects: TopEffects,
+    /// Each node's result in the subtree's preorder, from this participant's own check 3
+    /// (#260, R3). Empty when check 3 did not run to a pass.
+    pub results: Vec<Option<altcanton_model::Value>>,
+    /// The contracts the subtree declares as inputs (`inputs_deep`), so the write can name
+    /// an exercise's template and informees for a target this store does not hold (R4, R5).
+    pub inputs: Vec<altcanton_validation::InputContract>,
 }
 
 /// The parties this participant hosts on the delivering domain, as of the
@@ -136,6 +142,12 @@ pub struct Pending {
     pub discarded: Vec<ViewRejection>,
     /// What it told the mediator, so §11's own-answer check can compare.
     pub sent: Vec<ViewResponse>,
+    /// The envelope's ledger time, which the `transaction` record keeps (#260, R9).
+    /// `None` for a reassignment half.
+    pub ledger_time: Option<i64>,
+    /// Every party this participant hosts on the domain at the request's sequence, which
+    /// names the witnesses of what it writes (#260, R5).
+    pub hosted: BTreeSet<PartyId>,
     /// Every view this participant holds, with the confirming parties that
     /// view declares. §11's second audit check quantifies over exactly this,
     /// and §19 point 15 is the accept: a view it does not hold reaches it as a
@@ -227,8 +239,8 @@ impl ApplyState {
             return Ok(refusal(node, env, &hosted.confirming, &r));
         }
 
-        let verdicts = validate_envelope(env, domain, interp, own, &hosted.all, &self.locks, store, declared,
-            ordered).await?;
+        let (verdicts, mut results) = validate_envelope_with_results(env, domain, interp, own, &hosted.all,
+            &self.locks, store, declared, ordered).await?;
 
         // The tops every one of whose views passed, reassembled, and the
         // contracts those tops consume. `at` walks the verdict list in the
@@ -241,7 +253,7 @@ impl ApplyState {
         let mut discarded = Vec::new();
         let mut lock_ids: Vec<ContractId> = Vec::new();
         let mut at = 0usize;
-        for top in &env.tops {
+        for (ti, top) in env.tops.iter().enumerate() {
             let n = views_in_order(&top.view).len();
             let all_ok = verdicts[at..at + n].iter().all(|v| v.outcome.is_ok());
             let effects = effects_of(&top.view);
@@ -254,7 +266,8 @@ impl ApplyState {
             match top.view.subtree() {
                 Ok(sub) if all_ok || writable => {
                     let views = verdicts[at..at + n].iter().map(|v| v.view_hash).collect();
-                    let t = PassedTop { views, subtree: sub, effects };
+                    let t = PassedTop { views, subtree: sub, effects,
+                        results: std::mem::take(&mut results[ti]), inputs: top.view.inputs_deep() };
                     // H9: an overrulable top may be written, so it locks what
                     // it consumes exactly as a passed one does.
                     lock_ids.extend(consumed_and_held(&top.view, store)?);
@@ -322,6 +335,8 @@ impl ApplyState {
             overrulable,
             discarded,
             sent: sent.clone(),
+            ledger_time: Some(env.ledger_time),
+            hosted: hosted.all.clone(),
             confirming_by_view,
             dropped,
             reassignment: None,
@@ -445,6 +460,8 @@ impl ApplyState {
             overrulable: Vec::new(),
             discarded: if writes { Vec::new() } else { outcome.clone().err().into_iter().collect() },
             sent: answer(&outcome).map(|r| r.views).unwrap_or_default(),
+            ledger_time: None,
+            hosted: hosted.clone(),
             confirming_by_view: BTreeMap::from([(vh, reassignment::confirming(&env.view))]),
             dropped: Vec::new(),
             reassignment: writes.then(|| (env.clone(), seq)),
@@ -624,6 +641,9 @@ pub struct Settled {
     /// And the external submitters' own, beside it.
     pub party_signatures: Vec<(PartyId, Signature)>,
     pub subtrees: Vec<Action>,
+    /// What the write needs beside the subtrees (#260): their results and inputs, the
+    /// ledger time and the hosted parties at the request's sequence.
+    pub meta: altcanton_view::ApplyMeta,
     /// One per view this participant's own checks rejected, carrying its gate.
     /// The caller writes one warning each, per §11.
     pub discarded: Vec<ViewRejection>,
@@ -720,6 +740,8 @@ impl ApplyState {
                 passed.push((t, Some(r)));
             }
         }
+        let mut meta = altcanton_view::ApplyMeta { ledger_time: p.ledger_time, hosted: Some(p.hosted),
+            ..Default::default() };
         let subtrees = if rejected.is_some() { Vec::new() } else {
             let mut subtrees = Vec::new();
             for (t, overrule) in passed {
@@ -729,6 +751,7 @@ impl ApplyState {
                 } else {
                     overruled.extend(overrule);
                     written.push(t.effects);
+                    meta.push_top(&t.subtree, t.results, t.inputs);
                     subtrees.push(t.subtree);
                 }
             }
@@ -754,6 +777,7 @@ impl ApplyState {
             request_signature: p.request_signature,
             party_signatures: p.party_signatures,
             subtrees,
+            meta,
             discarded,
             overruled,
             tolerated,

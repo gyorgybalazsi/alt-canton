@@ -490,6 +490,18 @@ async fn a_root_action_whose_actor_is_not_a_submitter_reports_root_authorization
     assert!(out.iter().all(|v| !v.blocking), "check 5 alone does not block (H9)");
 }
 
+/// #260, R3: a top that fails only check 5 may still be written (H9), so it keeps the
+/// results its check 3 produced, which the write stores on its exercises.
+#[tokio::test]
+async fn a_top_rejected_only_at_check_five_keeps_its_exercise_results() {
+    let env = envelope_for(&two_views().await, &[p("mallory")], LT, &hosted(&["alice"]));
+    let (out, results) = altcanton_participant::confirm::validate_envelope_with_results(&env, &dom(), &interp(),
+        &InMemoryContracts::new(), &hosted(&["alice"]), &LockRegistry::new(), &sound_store(), None, None).await
+        .expect("the store is sound");
+    assert_eq!(code_of(&out[0]), ReasonCode::RootAuthorization);
+    assert!(results[0].first().is_some_and(Option::is_some), "the root exercise's result: {results:?}");
+}
+
 /// The other side of check 5's guard. Addressed to bob, the inner view is the
 /// top and its spine is not empty, so §9's base case does not apply to it: its
 /// actor bob is not a submitter, and check 5 would reject it if it ran.

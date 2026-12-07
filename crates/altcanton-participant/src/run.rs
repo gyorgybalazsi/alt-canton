@@ -44,7 +44,9 @@ pub const QUEUE: usize = 1024;
 /// ordered it, its root hash, the sequence its verdict landed at, and what this
 /// node did. **The domain is part of the key**, because a root hash names no
 /// domain and a waiting client must not take another domain's answer as its own.
-pub type ReportedOutcome = (DomainId, Hash, u64, ApplyOutcome);
+/// Last, the participant offset the write took (#260, R10), `None` when nothing was
+/// written here.
+pub type ReportedOutcome = (DomainId, Hash, u64, ApplyOutcome, Option<i64>);
 
 // `Send + Sync` so callers can spawn the loop onto another task.
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -518,6 +520,8 @@ where
                                         "applying a view whose input a view this node will \
                                          not write created");
                                 }
+                                // The offset the write below takes, which the client hears (R10).
+                                let mut ledger_offset = None;
                                 let outcome = match &settled.rejected {
                                     Some(r) => {
                                         // **`gate` as well as `reason`, and the
@@ -549,11 +553,13 @@ where
                                         if !change.local.is_empty() {
                                             commitments.mark(&store, domain, msg.sequence).await?;
                                         }
-                                        let outcome = altcanton_view::apply_reassignment(
+                                        let outcome = altcanton_view::apply_reassignment_with(
                                             &store, domain, msg.sequence, *request_seq,
                                             settled.root_hash, env, cursor, Some(msg.record_time),
+                                            settled.meta.hosted.as_ref(),
                                         )
                                         .await
+                                        .map(|(o, lo)| { ledger_offset = lo; o })
                                         .map_err(|e| {
                                             tracing::error!(node = %id, seq = msg.sequence,
                                                 error = ?e, "store error");
@@ -603,7 +609,14 @@ where
                                         if changes.iter().any(|c| !c.local.is_empty()) {
                                             commitments.mark(&store, domain, msg.sequence).await?;
                                         }
-                                        let outcome = altcanton_view::apply_views(
+                                        if settled.meta.uncovered > 0 {
+                                            // Every written top ran check 3 here, so its results
+                                            // cover it; the write goes ahead without them (#260, R3).
+                                            tracing::error!(node = %id, seq = msg.sequence,
+                                                tops = settled.meta.uncovered,
+                                                "written tops whose exercise results do not cover their nodes");
+                                        }
+                                        let outcome = altcanton_view::apply_views_with(
                                             &store,
                                             domain,
                                             msg.sequence,
@@ -624,8 +637,10 @@ where
                                             settled.discarded.len() + settled.dropped_views,
                                             cursor,
                                             Some(msg.record_time),
+                                            settled.meta,
                                         )
                                         .await
+                                        .map(|(o, lo)| { ledger_offset = lo; o })
                                         .map_err(|e| {
                                             tracing::error!(node = %id, seq = msg.sequence,
                                                 error = ?e, "store error");
@@ -651,7 +666,7 @@ where
                                         outcome
                                     }
                                 };
-                                let _ = outcomes.send((domain.clone(), settled.root_hash, msg.sequence, outcome));
+                                let _ = outcomes.send((domain.clone(), settled.root_hash, msg.sequence, outcome, ledger_offset));
                             }
                             // Not a verdict. §7.1's settlement notice is the
                             // other thing the mediator sends, and it is
@@ -746,7 +761,7 @@ where
                         // `Prepare` and the order is the honest way to get here.
                         if msg.sender == id {
                             let _ = outcomes.send((domain.clone(), decoded.root_hash, msg.sequence,
-                                ApplyOutcome::Rejected(r)));
+                                ApplyOutcome::Rejected(r), None));
                         }
                         continue;
                     }
@@ -833,7 +848,7 @@ where
                              this node was addressed no verdict and wrote nothing")),
                         None => ApplyOutcome::Skipped,
                     };
-                    let _ = outcomes.send((domain.clone(), notice.root_hash, msg.sequence, outcome));
+                    let _ = outcomes.send((domain.clone(), notice.root_hash, msg.sequence, outcome, None));
                 }
                 // **The watermark moves for every delivered sequence, and this
                 // is the line that does it.** A confirmation request neither
