@@ -61,6 +61,8 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
 - A night shift gets only well-specified issues with clear acceptance criteria, which need no
   question to György. Exploratory or judgment-heavy work goes to a day shift, and an issue
   labelled `design decision` counts as judgment-heavy.
+- A day shift is not design-only. Besides its designs, fill it with well-specified builds, so
+  the whole of 9 am to 4 pm is used.
 - An approved scope is closed. Nothing is added to it, and only György can break it. Never decide
   on your own that something is urgent enough to add.
 
