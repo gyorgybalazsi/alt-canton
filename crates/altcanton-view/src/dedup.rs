@@ -152,12 +152,13 @@ pub async fn record_pending(store: &SurrealStore, command_id: &str, act_as: &[St
 {
     let mut s = Script::new();
     let r = record(&mut s, command_id, act_as);
+    let c = s.bind(string(command_id));
     let d = s.bind(string(domain));
     let h = s.bind(bytes(root_hash.to_vec()));
     let m = s.bind(max_record_time.map(int).unwrap_or(surrealdb::types::Value::None));
     let at = s.bind(int(at));
     s.stmt(format!(
-        "UPSERT {r} CONTENT {{ state: 'pending', domain: {d}, root_hash: {h}, max_record_time: {m}, \
+        "UPSERT {r} CONTENT {{ state: 'pending', command_id: {c}, domain: {d}, root_hash: {h}, max_record_time: {m}, \
          watermark: type::record('counter', ['applied_seq', {d}]).value, at: {at} }} RETURN NONE"));
     store.run(s).await.map(|_| ())
 }

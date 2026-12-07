@@ -17,7 +17,8 @@
 
 use crate::store::ParticipantStore;
 use altcanton_store::commit::RESERVED_CREATED;
-use altcanton_store::script::{bytes, creation_values, fieldmap_canon, fieldmap_to_value, int, opt, string, strings, Script};
+use altcanton_store::script::{bytes, creation_values, fieldmap_canon, fieldmap_to_value, int, opt, string, strings,
+    value_canon, value_to_projection, Script};
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{ContractId, DomainId, PartyId};
 use altcanton_validation::projection::projection_for;
@@ -25,7 +26,7 @@ use altcanton_validation::{
     check_consistency_tolerant, check_root_authorization, ContractStatus, LedgerStore, ReasonCode,
     StoreError, ViewRejection,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ApplyOutcome {
@@ -196,7 +197,8 @@ pub async fn apply_sequenced(
     }
 
     // Apply: materialize the witnessed sub-DAG.
-    write_projection(store, domain, seq, tx, &witnessed, &snapshot, None, None, None).await?;
+    write_projection(store, domain, seq, tx, &witnessed, &snapshot, None, None, None,
+        &ApplyMeta::default()).await?;
     Ok(ApplyOutcome::Applied)
 }
 
@@ -265,6 +267,121 @@ impl Evidence {
     }
 }
 
+/// What a write records beside the subtrees themselves (#260): each node's result, the
+/// declared inputs, the hosted parties that name each event's witnesses, and the ledger
+/// time. `Default` is a write that knows none of them: results absent, every informee a
+/// witness, no ledger time.
+#[derive(Clone, Debug, Default)]
+pub struct ApplyMeta {
+    /// One entry per node of the stored subtrees, in their joint preorder. Shorter than
+    /// the node count means no results; [`ApplyMeta::push_top`] keeps the two aligned.
+    pub results: Vec<Option<altcanton_model::Value>>,
+    /// The contracts the subtrees declare as inputs, by id, the first copy of each.
+    pub inputs: BTreeMap<ContractId, altcanton_validation::InputContract>,
+    /// The parties this participant hosts on the domain at the request's sequence (R5).
+    /// `None` keeps every informee, which only tests and Layer 1's path ask for.
+    pub hosted: Option<BTreeSet<PartyId>>,
+    /// The envelope's ledger time, which the `transaction` record keeps (R9).
+    pub ledger_time: Option<i64>,
+}
+
+impl ApplyMeta {
+    /// Adds one top the write will store, in the order the subtrees are passed. A top
+    /// whose results do not cover its every node adds `None` for each, so the next top's
+    /// results still land on its own nodes (R3's per-top shift).
+    pub fn push_top(&mut self, subtree: &Action, results: Vec<Option<altcanton_model::Value>>,
+        inputs: Vec<altcanton_validation::InputContract>)
+    {
+        let n = node_count(subtree);
+        if results.len() == n {
+            self.results.extend(results);
+        } else {
+            self.results.extend(std::iter::repeat_n(None, n));
+        }
+        for c in inputs {
+            self.inputs.entry(c.contract_id.clone()).or_insert(c);
+        }
+    }
+}
+
+fn node_count(a: &Action) -> usize {
+    match a {
+        Action::Exercise(ex) => 1 + ex.consequences.iter().map(node_count).sum::<usize>(),
+        _ => 1,
+    }
+}
+
+/// Each node's witnesses, in preorder (R5): its informees, with every stored ancestor's,
+/// restricted to the hosted parties. A target's stakeholders come from a create in the
+/// same subtrees, the declared inputs, then the store.
+///
+/// Beside them, each exercise's target stakeholders, which `ACS_DELTA` reads to show an
+/// archive to its stakeholders alone.
+#[allow(clippy::type_complexity)]
+fn witnesses(tx: &Transaction, meta: &ApplyMeta, snapshot: &altcanton_store::SnapshotStore)
+    -> Result<(Vec<Vec<PartyId>>, Vec<Vec<PartyId>>), StoreError>
+{
+    let local = altcanton_validation::projection::index_local_stakeholders(tx);
+    let stakeholders = |cid: &ContractId| -> Result<(Vec<PartyId>, Vec<PartyId>), StoreError> {
+        if let Some(c) = meta.inputs.get(cid) {
+            return Ok((c.signatories.clone(), c.observers.clone()));
+        }
+        // `index_local_stakeholders` keeps its fields to the crate, so the create is
+        // found again here.
+        if local.contains_key(&cid.0) {
+            for (_, a) in tx.preorder() {
+                if let Action::Create(c) = a && c.contract_id == *cid {
+                    return Ok((c.signatories.to_vec(), c.observers.clone()));
+                }
+            }
+        }
+        let i = snapshot.contract_info(cid)?;
+        Ok((i.signatories, i.observers))
+    };
+    let nodes = tx.preorder_nodes();
+    let mut seen: Vec<BTreeSet<PartyId>> = Vec::with_capacity(nodes.len());
+    let mut targets: Vec<Vec<PartyId>> = Vec::with_capacity(nodes.len());
+    for n in &nodes {
+        let mut set: BTreeSet<PartyId> = n.parent.map(|p| seen[p].clone()).unwrap_or_default();
+        let mut target = Vec::new();
+        match n.action {
+            Action::Create(c) => { set.extend(c.signatories.iter().cloned()); set.extend(c.observers.iter().cloned()); }
+            Action::Exercise(e) => {
+                let (sigs, obs) = stakeholders(&e.target)?;
+                target = sigs.iter().chain(&obs).cloned().collect::<BTreeSet<_>>().into_iter().collect();
+                set.extend(sigs);
+                if e.consuming { set.extend(obs); }
+                set.extend(e.actors.iter().cloned());
+                set.extend(e.choice_observers.iter().cloned());
+            }
+            Action::Fetch(f) => {
+                set.extend(stakeholders(&f.target)?.0);
+                set.extend(f.actors.iter().cloned());
+            }
+        }
+        seen.push(set);
+        targets.push(target);
+    }
+    Ok((seen.into_iter().map(|set| match &meta.hosted {
+        Some(h) => set.into_iter().filter(|p| h.contains(p)).collect(),
+        None => set.into_iter().collect(),
+    }).collect(), targets))
+}
+
+/// The template an exercise's target was created under, from a create in the same
+/// subtrees or the declared inputs (R4). `None` leaves the write to read it from the
+/// stored contract.
+fn target_template(tx: &Transaction, meta: &ApplyMeta, target: &ContractId)
+    -> Option<(altcanton_model::PackageId, altcanton_model::CodeRef)>
+{
+    for (_, a) in tx.preorder() {
+        if let Action::Create(c) = a && c.contract_id == *target {
+            return Some((c.package, c.code_ref.clone()));
+        }
+    }
+    meta.inputs.get(target).map(|c| (c.package, c.code_ref.clone()))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn apply_views(
     store: &ParticipantStore,
@@ -278,8 +395,28 @@ pub async fn apply_views(
     cursor: Option<&str>,
     record_time: Option<i64>,
 ) -> Result<ApplyOutcome, StoreError> {
+    apply_views_with(store, domain, seq, root_hash, evidence, submitters, subtrees, discarded, cursor,
+        record_time, ApplyMeta::default()).await.map(|(o, _)| o)
+}
+
+/// [`apply_views`], with what the write records beside the subtrees (#260), returning the
+/// participant offset the write took, if it wrote a transaction.
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_views_with(
+    store: &ParticipantStore,
+    domain: &DomainId,
+    seq: u64,
+    root_hash: altcanton_validation::Hash,
+    evidence: Evidence,
+    submitters: &[PartyId],
+    subtrees: Vec<Action>,
+    discarded: usize,
+    cursor: Option<&str>,
+    record_time: Option<i64>,
+    meta: ApplyMeta,
+) -> Result<(ApplyOutcome, Option<i64>), StoreError> {
     if let Position::AlreadyPassed = check_watermark(store, domain, seq).await? {
-        return Ok(ApplyOutcome::Skipped);
+        return Ok((ApplyOutcome::Skipped, None));
     }
     let outcome = if discarded == 0 {
         ApplyOutcome::Applied
@@ -288,7 +425,7 @@ pub async fn apply_views(
     };
     if subtrees.is_empty() {
         set_applied(store, domain, seq, cursor, record_time).await?;
-        return Ok(outcome);
+        return Ok((outcome, None));
     }
 
     // A transaction whose roots are this participant's own subtrees. The seed
@@ -305,7 +442,7 @@ pub async fn apply_views(
     if let Err(r) = check_payloads(&tx, &witnessed) {
         tracing::debug!(node = %store.node, seq, gate = "payload", reason = %r, "rejecting");
         set_applied(store, domain, seq, cursor, record_time).await?;
-        return Ok(ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, r)));
+        return Ok((ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, r)), None));
     }
     // An id this store already holds would violate the uniqueness constraint
     // at write time, which stops the node. Reject instead. §9's check 2
@@ -317,16 +454,16 @@ pub async fn apply_views(
             let reason = format!("contract {} already exists in this store", cid.0);
             tracing::debug!(node = %store.node, seq, gate = "duplicate_contract", reason = %reason, "rejecting");
             set_applied(store, domain, seq, cursor, record_time).await?;
-            return Ok(ApplyOutcome::Rejected(ViewRejection::new(
+            return Ok((ApplyOutcome::Rejected(ViewRejection::new(
                 ReasonCode::DuplicateContract,
                 reason,
-            )));
+            )), None));
         }
     }
 
-    write_projection(store, domain, seq, &tx, &witnessed, &snapshot,
-        Some((root_hash, evidence)), cursor, record_time).await?;
-    Ok(outcome)
+    let offset = write_projection(store, domain, seq, &tx, &witnessed, &snapshot,
+        Some((root_hash, evidence)), cursor, record_time, &meta).await?;
+    Ok((outcome, Some(offset)))
 }
 
 /// Where a delivered sequence sits against this store's watermark.
@@ -466,11 +603,17 @@ async fn write_projection(
     request: Option<(altcanton_validation::Hash, Evidence)>,
     cursor: Option<&str>,
     record_time: Option<i64>,
-) -> Result<(), StoreError> {
+    meta: &ApplyMeta,
+) -> Result<i64, StoreError> {
     let mut sc = Script::transaction();
     let d = sc.bind(string(domain.as_str()));
     let off = sc.bind(int(seq as i64));
     let nodes = tx.preorder_nodes();
+    let (witnesses, target_stakeholders) = witnesses(tx, meta, snapshot)?;
+    // R2: the participant offset, one counter across every domain. One worker applies
+    // every domain in order (`run.rs`), so the counter has one writer and offsets commit
+    // in order; it moves inside this transaction, so it rolls back with it.
+    let lo = next_ledger_offset(&mut sc);
     // Contracts this transaction creates and P witnesses. They are absent from
     // the snapshot, because the snapshot only prefetches ids the transaction does
     // not create, but P does hold them once this write lands — so an action
@@ -499,17 +642,26 @@ async fn write_projection(
             let sig = sc.bind(bytes(evidence.request_signature.canonical()));
             let signers = sc.bind(strings(signers));
             let psigs = sc.bind(bytes(signatures));
+            let submitters = sc.bind(strings(tx.submitters.iter().map(|p| p.0.clone())));
+            let lt = sc.bind(opt(meta.ledger_time.map(int)));
+            let rt = sc.bind(opt(record_time.map(int)));
             sc.stmt(format!(
                 "CREATE {t} CONTENT {{ domain: {d}, offset: {off}, root_hash: {rh}, \
-                 request_signature: {sig}, party_signers: {signers}, party_signatures: {psigs} }} RETURN NONE"));
+                 request_signature: {sig}, party_signers: {signers}, party_signatures: {psigs}, \
+                 ledger_offset: {lo}, ledger_time: {lt}, record_time: {rt}, submitters: {submitters}, \
+                 command_id: (SELECT VALUE command_id FROM dedup WHERE domain = {d} AND root_hash = {rh})[0] \
+                 }} RETURN NONE"));
             // The submitting node's deduplication record, if this node submitted
             // it: accepted in the same transaction, so a restart cannot lose it.
             crate::dedup::accept_in(&mut sc, &d, &off, &rh, &t);
         }
         None => {
             let seed = sc.bind(bytes(tx.seed.0.to_vec()));
+            let submitters = sc.bind(strings(tx.submitters.iter().map(|p| p.0.clone())));
+            let rt = sc.bind(opt(record_time.map(int)));
             sc.stmt(format!(
-                "CREATE {t} CONTENT {{ domain: {d}, offset: {off}, seed: {seed} }} RETURN NONE"));
+                "CREATE {t} CONTENT {{ domain: {d}, offset: {off}, seed: {seed}, ledger_offset: {lo}, \
+                 record_time: {rt}, submitters: {submitters} }} RETURN NONE"));
         }
     }
     // 2. the witnessed event records. `vars` names each one for the wiring below.
@@ -517,6 +669,7 @@ async fn write_projection(
     for n in &nodes {
         if !witnessed.contains(&n.index) { continue; }
         let i = sc.bind(int(n.index as i64));
+        let w = sc.bind(strings(witnesses[n.index].iter().map(|p| p.0.clone())));
         let v = match n.action {
             Action::Create(c) => {
                 let cid = sc.bind(string(c.contract_id.0.clone()));
@@ -531,7 +684,8 @@ async fn write_projection(
                     "CREATE {v} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
                      template_name: {name}, domain: {d}, offset: {off}, create_arguments: {args}, \
                      create_arguments_canon: {canon}, salt: {salt}, created_at_micros: {micros}, \
-                     created_at: {at} }} RETURN NONE"));
+                     created_at: {at}, ledger_offset: {lo}, first_domain: {d}, witnesses: {w}, \
+                     node_id: {i} }} RETURN NONE"));
                 wire_parties(&mut sc, &v, "signatory", &c.signatories);
                 wire_parties(&mut sc, &v, "observer", &c.observers);
                 v
@@ -541,9 +695,30 @@ async fn write_projection(
                 let canon = sc.bind(fieldmap_canon(&e.argument)?);
                 let arg = sc.bind(payload(&e.argument)?);
                 let v = sc.let_var(format!("type::record('exercised', [{d}, {off}, {i}])"));
+                let tcid = sc.bind(string(e.target.0.clone()));
+                let tc = format!("type::record('created', {tcid})");
+                let (package, module, name) = match target_template(tx, meta, &e.target) {
+                    Some((p, c)) => (sc.bind(string(p.to_hex())), sc.bind(string(c.module)),
+                        sc.bind(string(c.name))),
+                    None => (format!("{tc}.package"), format!("{tc}.template_module"),
+                        format!("{tc}.template_name")),
+                };
+                let consuming = sc.bind(surrealdb::types::Value::Bool(e.consuming));
+                let actors = sc.bind(strings(e.actors.iter().map(|p| p.0.clone())));
+                let (result, result_canon) = match meta.results.get(n.index).cloned().flatten() {
+                    Some(r) => (sc.bind(value_to_projection(&r)?), sc.bind(value_canon(&r)?)),
+                    None => ("NONE".to_string(), "NONE".to_string()),
+                };
+                let last = sc.bind(int(last_descendant(&nodes, n.index) as i64));
+                let stakeholders = sc.bind(strings(target_stakeholders[n.index].iter().map(|p| p.0.clone())));
                 sc.stmt(format!(
                     "CREATE {v} CONTENT {{ choice_name: {ch}, domain: {d}, offset: {off}, \
-                     choice_argument: {arg}, choice_argument_canon: {canon} }} RETURN NONE"));
+                     choice_argument: {arg}, choice_argument_canon: {canon}, ledger_offset: {lo}, \
+                     contract_id: {tcid}, package: {package}, template_module: {module}, \
+                     template_name: {name}, consuming: {consuming}, acting_parties: {actors}, \
+                     witnesses: {w}, node_id: {i}, last_descendant_node_id: {last}, \
+                     target_stakeholders: {stakeholders}, \
+                     exercise_result: {result}, exercise_result_canon: {result_canon} }} RETURN NONE"));
                 wire_parties(&mut sc, &v, "acted", &e.actors);
                 wire_parties(&mut sc, &v, "choice_observer", &e.choice_observers);
                 link_target_if_held(&mut sc, &v, &e.target, e.consuming, snapshot, &created_here)?;
@@ -551,7 +726,7 @@ async fn write_projection(
             }
             Action::Fetch(f) => {
                 let v = sc.let_var(format!("type::record('fetched', [{d}, {off}, {i}])"));
-                sc.stmt(format!("CREATE {v} CONTENT {{ domain: {d}, offset: {off} }} RETURN NONE"));
+                sc.stmt(format!("CREATE {v} CONTENT {{ domain: {d}, offset: {off}, ledger_offset: {lo} }} RETURN NONE"));
                 wire_parties(&mut sc, &v, "acted", &f.actors);
                 link_target_if_held(&mut sc, &v, &f.target, false, snapshot, &created_here)?;
                 v
@@ -584,7 +759,37 @@ async fn write_projection(
     }
     // 5. the watermark (next expected sequence), in the same transaction.
     advance_watermark(&mut sc, domain, seq, cursor, record_time);
-    store.inner.run(sc).await.map(|_| ())
+    let ret = sc.stmt(format!("RETURN {lo}"));
+    let mut response = store.inner.run(sc).await?;
+    ledger_offset_of(&mut response, ret)
+}
+
+/// The statement that takes the next participant offset (R2), and its variable. The first
+/// offset is 1; 0 means before the ledger.
+pub(crate) fn next_ledger_offset(sc: &mut Script) -> String {
+    sc.let_var("(UPSERT ONLY type::record('counter', ['ledger_offset']) \
+        SET name = 'ledger_offset', value = (value ?? 0) + 1 RETURN VALUE value)")
+}
+
+pub(crate) fn ledger_offset_of(response: &mut surrealdb::IndexedResults, index: usize) -> Result<i64, StoreError> {
+    match altcanton_store::script::take(response, index)? {
+        surrealdb::types::Value::Number(surrealdb::types::Number::Int(i)) => Ok(i),
+        other => Err(StoreError::Backend(format!("the ledger offset counter returned {other:?}"))),
+    }
+}
+
+/// The preorder index of the last node in `index`'s subtree, among the stored nodes.
+fn last_descendant(nodes: &[altcanton_model::transaction::PreorderNode<'_>], index: usize) -> usize {
+    let mut last = index;
+    for n in &nodes[index + 1..] {
+        // A node belongs to the subtree while its parent chain reaches `index`; preorder
+        // makes the subtree contiguous, so the first node whose parent lies outside ends it.
+        match n.parent {
+            Some(p) if p >= index && p <= last => last = n.index,
+            _ => break,
+        }
+    }
+    last
 }
 
 fn wire_parties(sc: &mut Script, n: &str, rel: &str, parties: &[PartyId]) {

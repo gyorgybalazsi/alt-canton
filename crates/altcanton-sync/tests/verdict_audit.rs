@@ -142,6 +142,8 @@ fn pending_for(views: &[View], submitters: &[PartyId], parties: &BTreeSet<PartyI
         // Check 3 reads this. The test fills in what p1 sent: since piece 6
         // an entry in p1's name that p1 never sent is evidence.
         sent: Vec::new(),
+        ledger_time: None,
+        hosted: BTreeSet::new(),
         confirming_by_view,
         dropped: Vec::new(),
         reassignment: None,

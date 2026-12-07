@@ -52,6 +52,8 @@ pub use crate::script::timestamp_is_storable;
 pub const RESERVED_CREATED: &[&str] = &[
     "contract_id", "template_module", "template_name", "offset", "domain", "tmp_offset",
     "tmp_idx", "tmp_tx", "_lock", "reassignment_counter", "reassigned_to", "package",
+    // #260, R4: the participant offset, the first domain and the witnesses.
+    "ledger_offset", "first_domain", "witnesses", "node_id",
 ];
 
 #[derive(Debug)]

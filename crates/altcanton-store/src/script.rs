@@ -295,6 +295,31 @@ pub fn fieldmap_from_canon(field: &str, v: Option<&Value>) -> Result<FieldMap, S
     }
 }
 
+/// One value's projection, such as an exercise's result (#260, R3): what
+/// [`fieldmap_to_value`] writes for one field's value, under the same level bound.
+pub fn value_to_projection(v: &PayloadValue) -> Result<Value, StoreError> {
+    project(v, PROJECTION_LEVELS - 1)
+}
+
+/// One value's canonical bytes, stored beside its projection as `exercise_result_canon`.
+/// Refused unless `value::validate_value` accepts it, for the reason [`fieldmap_canon`] gives.
+pub fn value_canon(v: &PayloadValue) -> Result<Value, StoreError> {
+    altcanton_model::value::validate_value(v)
+        .map_err(|e| StoreError::Backend(format!("value refused before the write: {e}")))?;
+    Ok(bytes(altcanton_model::value::encode(v)))
+}
+
+/// The value a record stores at `field`, from its canonical bytes, by the strict decoder.
+/// An absent field is `None`; anything else that is not decodable bytes is an error.
+pub fn value_from_canon(field: &str, v: Option<&Value>) -> Result<Option<PayloadValue>, StoreError> {
+    match v {
+        None | Some(Value::None) | Some(Value::Null) => Ok(None),
+        Some(Value::Bytes(b)) => altcanton_model::value::decode_value(b).map(Some)
+            .map_err(|e| backend(format!("{field}: stored bytes are no value: {e}"))),
+        Some(other) => Err(backend(format!("{field}: expected bytes, found {other:?}"))),
+    }
+}
+
 /// Field accessors over one returned object, each naming the field in its error.
 pub struct Row<'a>(pub &'a Object);
 

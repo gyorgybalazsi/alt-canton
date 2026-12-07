@@ -527,11 +527,13 @@ where
                                         if !change.local.is_empty() {
                                             commitments.mark(&store, domain, msg.sequence).await?;
                                         }
-                                        let outcome = altcanton_view::apply_reassignment(
+                                        let outcome = altcanton_view::apply_reassignment_with(
                                             &store, domain, msg.sequence, *request_seq,
                                             settled.root_hash, env, cursor, Some(msg.record_time),
+                                            settled.meta.hosted.as_ref(),
                                         )
                                         .await
+                                        .map(|(o, _)| o)
                                         .map_err(|e| {
                                             tracing::error!(node = %id, seq = msg.sequence,
                                                 error = ?e, "store error");
@@ -581,7 +583,7 @@ where
                                         if changes.iter().any(|c| !c.local.is_empty()) {
                                             commitments.mark(&store, domain, msg.sequence).await?;
                                         }
-                                        let outcome = altcanton_view::apply_views(
+                                        let outcome = altcanton_view::apply_views_with(
                                             &store,
                                             domain,
                                             msg.sequence,
@@ -602,8 +604,10 @@ where
                                             settled.discarded.len() + settled.dropped_views,
                                             cursor,
                                             Some(msg.record_time),
+                                            settled.meta,
                                         )
                                         .await
+                                        .map(|(o, _)| o)
                                         .map_err(|e| {
                                             tracing::error!(node = %id, seq = msg.sequence,
                                                 error = ?e, "store error");

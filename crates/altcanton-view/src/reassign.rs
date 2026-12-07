@@ -174,16 +174,39 @@ pub async fn apply_reassignment(
     cursor: Option<&str>,
     record_time: Option<i64>,
 ) -> Result<ApplyOutcome, StoreError> {
+    apply_reassignment_with(store, domain, seq, request_seq, root_hash, env, cursor, record_time, None)
+        .await.map(|(o, _)| o)
+}
+
+/// [`apply_reassignment`], naming the parties this participant hosts on the domain at the
+/// request's sequence, which name the half's witnesses (#260, R5; `None` keeps every
+/// stakeholder), and returning the participant offset the write took (R2).
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_reassignment_with(
+    store: &ParticipantStore,
+    domain: &DomainId,
+    seq: u64,
+    request_seq: u64,
+    root_hash: Hash,
+    env: &ReassignmentEnvelope,
+    cursor: Option<&str>,
+    record_time: Option<i64>,
+    hosted: Option<&std::collections::BTreeSet<PartyId>>,
+) -> Result<(ApplyOutcome, Option<i64>), StoreError> {
     if let Position::AlreadyPassed = check_watermark(store, domain, seq).await? {
-        return Ok(ApplyOutcome::Skipped);
+        return Ok((ApplyOutcome::Skipped, None));
     }
     let v = &env.view;
     let c = &v.contract;
     if let Err(r) = check_payloads_of_create(c) {
         tracing::debug!(node = %store.node, seq, gate = "payload", reason = %r, "rejecting");
         set_applied(store, domain, seq, cursor, record_time).await?;
-        return Ok(ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, r)));
+        return Ok((ApplyOutcome::Rejected(ViewRejection::new(ReasonCode::Payload, r)), None));
     }
+    let mut witnesses: Vec<String> = c.signatories.iter().chain(&c.observers)
+        .filter(|p| hosted.is_none_or(|h| h.contains(*p))).map(|p| p.0.clone()).collect();
+    witnesses.sort();
+    witnesses.dedup();
     let (kind, rid) = match &v.kind {
         ReassignmentKind::Unassign { .. } => ("unassign",
             reassignment_id(&v.source, &v.target, request_seq, &c.contract_id, v.counter)),
@@ -200,13 +223,19 @@ pub async fn apply_reassignment(
     let src = sc.bind(string(v.source.as_str()));
     let tgt = sc.bind(string(v.target.as_str()));
     let rid = sc.bind(bytes(rid.0.to_vec()));
+    let sub = sc.bind(string(env.submitter.0.clone()));
     // Issue #245: the base of an automatic assignment's delay.
     let rt = sc.bind(opt(record_time.map(int)));
+    let w = sc.bind(altcanton_store::script::strings(witnesses));
+    // R2: every reassignment record takes an offset, a contract this store does not hold
+    // included; the update filter decides who sees it.
+    let lo = crate::pipeline::next_ledger_offset(&mut sc);
     let r = sc.let_var(format!("type::record('reassignment', [{d}, {off}])"));
     sc.stmt(format!(
         "CREATE {r} CONTENT {{ domain: {d}, offset: {off}, request_seq: {rs}, root_hash: {rh}, \
          kind: {k}, counter: {n}, source: {src}, target: {tgt}, reassignment_id: {rid}, \
-         record_time: {rt} }} RETURN NONE"));
+         record_time: {rt}, ledger_offset: {lo}, contract_id: {cid}, witnesses: {w}, \
+         submitter: {sub} }} RETURN NONE"));
     let p = sc.party(&env.submitter.0);
     sc.relate("requested", &p, &r, &[]);
     let cv = sc.let_var(format!("type::record('created', {cid})"));
@@ -236,7 +265,8 @@ pub async fn apply_reassignment(
             "IF {fresh} {{ CREATE {cv} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
              template_name: {name}, domain: {d}, offset: {off}, reassignment_counter: {n}, \
              create_arguments: {args}, create_arguments_canon: {canon}, salt: {salt}, \
-             created_at_micros: {micros}, created_at: {at} }} RETURN NONE; }}"));
+             created_at_micros: {micros}, created_at: {at}, ledger_offset: {lo}, first_domain: {d}, \
+             witnesses: {w} }} RETURN NONE; }}"));
         // Its parties are wired only when this write created it. A held contract
         // already has its own.
         for (rel, parties) in [("signatory", &c.signatories), ("observer", &c.observers)] {
@@ -261,6 +291,8 @@ pub async fn apply_reassignment(
              }}"));
     }
     advance_watermark(&mut sc, domain, seq, cursor, record_time);
-    store.inner.run(sc).await?;
-    Ok(ApplyOutcome::Applied)
+    let ret = sc.stmt(format!("RETURN {lo}"));
+    let mut response = store.inner.run(sc).await?;
+    let offset = crate::pipeline::ledger_offset_of(&mut response, ret)?;
+    Ok((ApplyOutcome::Applied, Some(offset)))
 }

@@ -12,7 +12,7 @@
 //! **A store failure is not a rejection.** It leaves through `?` and stops the
 //! node, per §19's eighth point.
 
-use altcanton_execution::conformance::{check_view_conformance, check_view_inputs, ConformanceError};
+use altcanton_execution::conformance::{check_view_conformance_with_results, check_view_inputs, ConformanceError};
 use altcanton_execution::interp::Interpreter;
 use altcanton_execution::reader::ContractReader;
 use altcanton_model::topology::Topology;
@@ -93,6 +93,28 @@ pub async fn validate_envelope(
     declared: Option<&[Hash]>,
     ordered: Option<Ordered<'_>>,
 ) -> Result<Vec<ViewVerdict>, StoreError> {
+    validate_envelope_with_results(env, domain, interp, own, hosted, locks, store, declared, ordered)
+        .await.map(|(v, _)| v)
+}
+
+/// Each top's results, from its own check 3 (#260, R3): one entry per node of the top's
+/// subtree in preorder, or an empty list for a top whose conformance did not run or failed.
+pub type TopResults = Vec<Vec<Option<altcanton_model::Value>>>;
+
+/// [`validate_envelope`], and every top's results beside the verdicts.
+#[allow(clippy::too_many_arguments)]
+pub async fn validate_envelope_with_results(
+    env: &ViewEnvelope,
+    domain: &DomainId,
+    interp: &Interpreter,
+    own: &dyn ContractReader,
+    hosted: &BTreeSet<PartyId>,
+    locks: &LockRegistry,
+    store: &(dyn LedgerStore + Sync),
+    declared: Option<&[Hash]>,
+    ordered: Option<Ordered<'_>>,
+) -> Result<(Vec<ViewVerdict>, TopResults), StoreError> {
+    let mut results: TopResults = vec![Vec::new(); env.tops.len()];
     // Check 1 is per envelope, and it fails the whole envelope: without it no
     // view hash below is bound to the root hash, so a per-view answer would be
     // an answer about nothing.
@@ -103,7 +125,7 @@ pub async fn validate_envelope(
         }
         let r = ViewRejection::new(ReasonCode::ViewHash, format!("{e:?}"));
         for verdict in &mut out { fail(verdict, &r); }
-        return Ok(out);
+        return Ok((out, results));
     }
 
     // The ledger time design, L5: the ledger time within the domain's tolerance of
@@ -120,7 +142,7 @@ pub async fn validate_envelope(
         // Piece 6, H9: a ledger time rejection blocks, as every check but 5
         // and 6 does, so an outvoted host never writes a top it did not check.
         for verdict in &mut out { fail(verdict, &r); }
-        return Ok(out);
+        return Ok((out, results));
     }
 
     // A `StoreError` leaves through `?`, per §19's eighth point. The inner
@@ -138,13 +160,14 @@ pub async fn validate_envelope(
     // Every top that passed its own checks, reassembled. The envelope-wide
     // consistency check below reads them together.
     let mut passed_subtrees: Vec<Action> = Vec::new();
-    for top in &env.tops {
+    for (t, top) in env.tops.iter().enumerate() {
         // `first` is where this subtree's verdicts begin, so a whole-subtree
         // failure below can fold into exactly this top's views and no others.
         let first = out.len();
         let subtree_outcome = whole_subtree_checks(&top.view, top.spine.is_empty(), env,
             domain, interp, own, store, ordered.map(|o| (o.topology, o.sequence))).await?;
         push_view_verdicts(&top.view, &mut out);
+        let subtree_outcome = subtree_outcome.map(|r| { results[t] = r; });
         if let Err(r) = subtree_outcome {
             for verdict in &mut out[first..] { fail(verdict, &r); }
             // Piece 6, H9: a top that failed only check 5 still runs the
@@ -236,7 +259,7 @@ pub async fn validate_envelope(
     if let Err(r) = check_envelope_consistency(&passed_subtrees, store)? {
         for verdict in &mut out { fail(verdict, &r); }
     }
-    Ok(out)
+    Ok((out, results))
 }
 
 /// Checks 2, 3, 4 and 5, issue #71's input check, code identity's vetting check, and piece
@@ -254,7 +277,7 @@ async fn whole_subtree_checks(
     own: &dyn ContractReader,
     store: &(dyn LedgerStore + Sync),
     vetting: Option<(&Topology, u64)>,
-) -> Result<Result<(), ViewRejection>, StoreError> {
+) -> Result<Result<Vec<Option<altcanton_model::Value>>, ViewRejection>, StoreError> {
     // §19 point 12: a view that does not reassemble gets its own code. It failed
     // neither its hash nor its conformance check, because neither ran.
     let subtree = match v.subtree() {
@@ -292,11 +315,11 @@ async fn whole_subtree_checks(
     // A store failure under re-interpretation is no verdict on the view, so it
     // stops the node like every other store failure here (§19 point 18), rather
     // than rejecting a view that may be valid.
-    match check_view_conformance(interp, v).await {
-        Ok(()) => {}
+    let results = match check_view_conformance_with_results(interp, v).await {
+        Ok(results) => results,
         Err(ConformanceError::Store(e)) => return Err(e),
         Err(e) => return Ok(Err(ViewRejection::new(ReasonCode::Conformance, format!("{e:?}")))),
-    }
+    };
     // 4. Consistency, against this participant's own store.
     //
     // **The `?` closes §19's eighth point.** Check 4 was the last of the four
@@ -315,7 +338,7 @@ async fn whole_subtree_checks(
     if is_root && let Err(r) = check_view_root_authorization(&subtree, &env.submitters) {
         return Ok(Err(r));
     }
-    Ok(Ok(()))
+    Ok(Ok(results))
 }
 
 /// Every view of this subtree, parent before its own subviews — `push_view`'s
