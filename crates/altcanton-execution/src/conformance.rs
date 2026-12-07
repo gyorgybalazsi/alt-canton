@@ -98,6 +98,15 @@ pub async fn conformance_and_commit(interp: &Interpreter, store: &SurrealStore, 
 /// change. §6.6's view hash is what binds those, and §9 runs check 1 before
 /// this one for that reason.
 pub async fn check_view_conformance(interp: &Interpreter, view: &View) -> Result<(), ConformanceError> {
+    check_view_conformance_with_results(interp, view).await.map(|_| ())
+}
+
+/// [`check_view_conformance`], returning each node's result in the subtree's preorder on a
+/// pass (#260, R3). A recipient indexes what its own re-interpretation produced, as
+/// Canton's `ModelConformanceChecker.Result` is what Canton indexes.
+pub async fn check_view_conformance_with_results(interp: &Interpreter, view: &View)
+    -> Result<Vec<Option<altcanton_model::Value>>, ConformanceError>
+{
     let top = view.topmost().map_err(ConformanceError::Reassembly)?;
     let expected = view.subtree().map_err(ConformanceError::Reassembly)?;
     let action = &view.core[top];
@@ -116,9 +125,9 @@ pub async fn check_view_conformance(interp: &Interpreter, view: &View) -> Result
             code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone() },
         CoreKind::Fetch(f) => Command::Fetch { target: f.target.0.clone() },
     };
-    match interp.run_core(action.node_seed, &command, &authorizers, &view.inputs_deep()).await {
-        Ok(produced) if produced == expected => Ok(()),
-        Ok(produced) => Err(ConformanceError::ViewNonconformant {
+    match interp.run_core_with_results(action.node_seed, &command, &authorizers, &view.inputs_deep()).await {
+        Ok((produced, results)) if produced == expected => Ok(results),
+        Ok((produced, _)) => Err(ConformanceError::ViewNonconformant {
             recorded: Box::new(expected), produced: Box::new(produced) }),
         Err(e) => Err(error_of(e)),
     }

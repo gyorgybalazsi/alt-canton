@@ -208,6 +208,15 @@ every view it applies (`confirm.rs`, check 3), so the same source is available h
   from the store at startup. Because one worker commits offsets in order (R2), a read bounded by an
   observed end never sees a hole.
 
+  *Amended in the build (#260, PR 340):* the stream waits on the apply loop's existing outcome
+  broadcast instead of a new `watch`. The loop already sends one outcome per applied sequence on
+  every participant, after its write commits, so a second signal would say the same thing. The race
+  rule holds unchanged: the stream takes its receiver (`resubscribe`) before its first read, and a
+  lagged receiver only means several writes landed, which the next read covers. A test holds the
+  stream right after its first read of the ledger end while an update applies, and fails if the
+  receiver is taken anywhere after that point (a receiver taken in the instant between the read
+  and the hook is beyond what a test can schedule).
+
 - **R8. An update's id is where it was ordered: `<domain>:<sequence>`**, the sequence being the
   one that delivered the verdict, which the `transaction` and `reassignment` records are keyed by.
   It is the same on every participant of that domain and unique in every store by construction. The root hash would have been the
@@ -344,7 +353,7 @@ latter is kept. `GetUpdatesResponse` has no `OffsetCheckpoint` and no `TopologyT
 | `altcanton-store` | Schema: `counter:['ledger_offset']`; indexes on `ledger_offset` for `transaction`, `reassignment`, `created`, `exercised`. Paging by contract id uses the `created` record id, which is the contract id. The Layer 1 `commit` is untouched. |
 | `altcanton-view` | `write_projection` and the reassignment writes take the participant offset, and write `ledger_offset`, `witnesses`, the new `exercised` and `transaction` fields and `exercise_result_canon`. A new `reads` module holds the ACS, update and ledger-end queries; SurrealQL stays in this crate. |
 | `altcanton-proto` | `ledger.proto` and its codec; `participant.proto` gains the RPC and the two response fields. |
-| `altcanton-participant` | `PassedTop` carries results and `inputs_deep`; `Pending` carries the ledger time; the outcome channel carries the ledger offset; the ledger-end `watch`; the two services; `SubmitAndWaitForTransaction`; `ledger_client` helpers; the ticket demo reads through the API. |
+| `altcanton-participant` | `PassedTop` carries results and `inputs_deep`; `Pending` carries the ledger time; the outcome channel carries the ledger offset; the live stream's wake-up on the outcome broadcast (R7, amended); the two services; `SubmitAndWaitForTransaction`; `ledger_client` helpers; the ticket demo reads through the API. |
 
 ## 7. Build plan
 
