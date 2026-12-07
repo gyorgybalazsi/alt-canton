@@ -106,6 +106,11 @@ pub fn signing_hash(domain: &DomainId, tx: &TopologyTransaction) -> Hash {
             tags.sort_unstable();
             for tag in tags { put_u32(&mut out, tag); }
         }
+        // 0x08: the crypto agility design's A4a.
+        Mapping::DomainKey { key } => {
+            out.push(0x08);
+            key.put(&mut out);
+        }
     }
     hash_with(TOPOLOGY_DS, &out)
 }
@@ -125,7 +130,8 @@ pub fn co_sign(key: &SigningKey, domain: &DomainId, tx: &TopologyTransaction) ->
 }
 
 /// Whether `signed` carries `topology_key`'s signature for `domain`. A key that
-/// is not a curve point verifies nothing.
+/// is not a curve point verifies nothing. [`check_and_fold`] passes the key in force
+/// at the transaction's sequence.
 pub fn verify(topology_key: &PublicKey, domain: &DomainId, signed: &SignedTopologyTransaction) -> bool {
     crate::signature::verify(topology_key, &signing_hash(domain, &signed.tx), &signed.signature)
 }
@@ -137,7 +143,8 @@ pub enum TopologyCheckError {
     /// transaction forks the state between those who received it and those who
     /// did not, which is Canton's stated reason.
     NotBroadcast,
-    /// Check 2: the signature does not verify against the domain's topology key.
+    /// Check 2: the signature does not verify against the domain's topology key in
+    /// force at the transaction's sequence (A4a).
     BadSignature,
     /// Piece 5's step 3: a key the state requires did not co-sign.
     MissingConsent { key: Fingerprint },
@@ -236,7 +243,9 @@ pub fn consent_and_fold(
 
 /// A3: `tx` leaves the domain accepting its topology key's own scheme. Only a check that
 /// holds that key can run it: `check_and_fold`, and the admin call's dry run, so an
-/// operator's mistake costs no sequence.
+/// operator's mistake costs no sequence. Since A4a `topology_key` is the key in force once
+/// every fold so far takes effect, [`Topology::topology_key_latest`]: a rotation earlier in
+/// the same batch frees the old key's scheme.
 pub fn check_topology_key_scheme(topology_key: &PublicKey, tx: &TopologyTransaction)
     -> Result<(), TopologyCheckError>
 {
@@ -253,17 +262,24 @@ pub fn check_topology_key_scheme(topology_key: &PublicKey, tx: &TopologyTransact
 /// **The signature runs second, before the state checks.** Canton checks
 /// authorization last because its validator mutates a cache first; the fold
 /// here mutates nothing until every check has passed.
+///
+/// **`genesis_key` is the topology key a node is configured with** (A4a). The
+/// signature is checked against the key in force at `seq`, which is the genesis key
+/// until a `DomainKey` takes effect. A rotation ordered at `seq` takes effect from
+/// `seq + 1`, so every transaction ordered beside it is still the old key's.
 pub fn check_and_fold(
     topology: &mut Topology,
     domain: &DomainId,
-    topology_key: &PublicKey,
+    genesis_key: &PublicKey,
     seq: u64,
     signed: &SignedTopologyTransaction,
     broadcast: bool,
 ) -> Result<(), TopologyCheckError> {
     if !broadcast { return Err(TopologyCheckError::NotBroadcast); }
-    if !verify(topology_key, domain, signed) { return Err(TopologyCheckError::BadSignature); }
-    check_topology_key_scheme(topology_key, &signed.tx)?;
+    if !verify(&topology.topology_key(genesis_key, seq), domain, signed) {
+        return Err(TopologyCheckError::BadSignature);
+    }
+    check_topology_key_scheme(&topology.topology_key_latest(genesis_key), &signed.tx)?;
     consent_and_fold(topology, domain, seq, signed)
 }
 
@@ -318,6 +334,45 @@ mod tests {
         fold(&mut t, d, 0, &signed(d, member(1, "p1", &own(11)), &[&own(11)])).unwrap();
         fold(&mut t, d, 1, &signed(d, hosting(Op::Replace, 1, "alice", "p1"), &[&own(11)])).unwrap();
         t
+    }
+
+    fn domain_key(serial: u32, k: &SigningKey) -> TopologyTransaction {
+        TopologyTransaction { op: Op::Replace, serial,
+            mapping: Mapping::DomainKey { key: crate::signature::public_key(k) } }
+    }
+
+    /// `tx` signed by `signer` in place of the genesis topology key, co-signed by `co`.
+    fn signed_by(d: &DomainId, signer: &SigningKey, tx: TopologyTransaction, co: &[&SigningKey]) -> SignedTopologyTransaction {
+        let co_signatures = co.iter().map(|k| co_sign(k, d, &tx)).collect();
+        SignedTopologyTransaction { co_signatures, ..sign(signer, d, tx) }
+    }
+
+    /// #306 A4a: a rotation signed by the key in force and co-signed by the new key folds.
+    /// From the next sequence the new key signs, and the old key's signature is refused;
+    /// a transaction ordered beside the rotation is still the old key's.
+    #[test]
+    fn a_rotated_topology_key_signs_from_the_next_sequence() {
+        let d = domain("a");
+        let mut t = ledger(&d);
+        let next = own(40);
+        // The new key must consent: without it the rotation is refused.
+        assert_eq!(fold(&mut t, &d, 2, &signed(&d, domain_key(1, &next), &[])),
+            Err(TopologyCheckError::MissingConsent { key: crate::signature::public_key(&next).fingerprint() }));
+        fold(&mut t, &d, 2, &signed(&d, domain_key(1, &next), &[&next])).unwrap();
+        // Ordered at 2 beside it, the old key still signs.
+        fold(&mut t, &d, 2, &signed(&d, party_key(Op::Replace, 1, "bob", &own(21)), &[&own(21)])).unwrap();
+        // From 3 the old key's signature does not verify, and the new key's does.
+        let tx = hosting(Op::Replace, 1, "bob", "p1");
+        assert_eq!(fold(&mut t, &d, 3, &signed(&d, tx.clone(), &[&own(11), &own(21)])),
+            Err(TopologyCheckError::BadSignature));
+        fold(&mut t, &d, 3, &signed_by(&d, &next, tx, &[&own(11), &own(21)])).unwrap();
+        assert_eq!(t.hosts(&p("bob"), 4), Some("p1"));
+        // And the next rotation is the new key's to sign.
+        let third = own(41);
+        assert_eq!(fold(&mut t, &d, 4, &signed(&d, domain_key(2, &third), &[&third])),
+            Err(TopologyCheckError::BadSignature));
+        fold(&mut t, &d, 4, &signed_by(&d, &next, domain_key(2, &third), &[&third])).unwrap();
+        assert_eq!(t.topology_key(&pubkey(), 5), crate::signature::public_key(&third));
     }
 
     #[test]

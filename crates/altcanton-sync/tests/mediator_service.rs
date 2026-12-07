@@ -65,7 +65,7 @@ fn test_config() -> MediatorConfig {
         deadline_backstop_ms: 30_000,
         topology_key: None,
         domain: dom(),
-        signer: topology_key(),
+        signers: topology_key().into(),
     }
 }
 
@@ -310,6 +310,47 @@ async fn a_tree_replayed_after_its_root_was_rejected_orders_the_same_batch_again
     let again = next_from_mediator(&mut alice).await;
     assert_eq!(again.envelopes, first.envelopes);
     assert!(again.sequence > first.sequence, "{} after {}", again.sequence, first.sequence);
+}
+
+/// #306 A4a: a replay is a new request at a new sequence, so after a rotation its remembered
+/// batch goes out signed by the new topology key. The rotation is folded at 2, after the
+/// first tree (0), its answer (1) and its verdict (2), so the replay at 3 is the new key's.
+/// The bodies and recipients are the first batch's; only the signatures move.
+#[tokio::test]
+async fn a_tree_replayed_after_a_rotation_is_answered_under_the_new_key() {
+    use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
+    use altcanton_validation::signature::{notice_hash, verdict_hash, verify};
+    let next = altcanton_validation::testing::member_key("topology-2");
+    let rotated = altcanton_validation::signature::public_key(&next);
+    let mut topology = keyed(Topology::from_pairs([(p("alice"), "p1".to_string())]));
+    topology.fold(2, TopologyTransaction { op: Op::Replace, serial: 1,
+        mapping: Mapping::DomainKey { key: rotated.clone() } }).unwrap();
+    let handle = SequencerHandle::spawn(1024);
+    let mut alice = handle.subscribe("p1".into()).await;
+    let cfg = MediatorConfig { parties: topology.into(),
+        signers: altcanton_sync::TopologySigners::new(topology_key(), [next]), ..test_config() };
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+
+    let tree = informee_tree(&[one_party_view()], &[p("alice")], LT);
+    let tree_batch = vec![Envelope::to(vec!["mediator".into()], encode_informee_tree_bytes(&tree))];
+    handle.submit("p1".into(), tree_batch.clone()).await.unwrap();
+    handle.submit("p1".into(), answer(&tree, true)).await.unwrap();
+    let first = next_from_mediator(&mut alice).await;
+    assert_eq!(first.sequence, 2, "the rotation takes effect right after the first verdict");
+    let genesis = altcanton_validation::signature::public_key(&topology_key());
+    let v = decode_verdict_bytes(&first.envelopes[0].payload).unwrap();
+    assert!(verify(&genesis, &verdict_hash(&dom(), &v), &v.signature));
+
+    handle.submit("p1".into(), tree_batch).await.unwrap();
+    let again = next_from_mediator(&mut alice).await;
+    assert_eq!(again.envelopes.len(), first.envelopes.len());
+    let w = decode_verdict_bytes(&again.envelopes[0].payload).unwrap();
+    assert!(verify(&rotated, &verdict_hash(&dom(), &w), &w.signature), "the replay is the new key's");
+    assert_eq!(Verdict { signature: v.signature.clone(), ..w }, v, "the same verdict, signed again");
+    assert_eq!(again.envelopes[0].recipients, first.envelopes[0].recipients);
+    let n = decode_settlement_notice_bytes(&again.envelopes[1].payload).unwrap();
+    assert!(verify(&rotated, &notice_hash(&dom(), &n), &n.signature));
 }
 
 /// **A tree replayed after its root was approved draws that root's settlement
@@ -691,7 +732,7 @@ fn two_party_config() -> MediatorConfig {
         deadline_backstop_ms: 30_000,
         topology_key: None,
         domain: dom(),
-        signer: topology_key(),
+        signers: topology_key().into(),
     }
 }
 

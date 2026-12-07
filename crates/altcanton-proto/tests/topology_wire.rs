@@ -82,7 +82,13 @@ fn every_mapping_and_op_round_trips() {
         signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([35; 32]), [35; 64]),
         co_signatures: vec![],
     };
-    for s in [member(), hosting(), party_key(), vetted_package(), keyless, params] {
+    let domain_key = SignedTopologyTransaction {
+        tx: TopologyTransaction { op: Op::Replace, serial: 4,
+            mapping: Mapping::DomainKey { key: altcanton_model::PublicKey::ed25519([36; 32]) } },
+        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([37; 32]), [37; 64]),
+        co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([38; 32]), [38; 64])],
+    };
+    for s in [member(), hosting(), party_key(), vetted_package(), keyless, params, domain_key] {
         assert_eq!(decode_topology_transaction_bytes(&encode_topology_transaction_bytes(&s)).unwrap(), s);
     }
 }
@@ -249,4 +255,13 @@ fn domain_parameters_refuse_an_unknown_signing_scheme() {
         Err(altcanton_proto::codec::CodecError::DuplicateScheme { tag: 1 }));
     assert!(matches!(domain_parameters_from_wire(wire(vec![])),
         Ok(Mapping::DomainParameters { signing_schemes, .. }) if signing_schemes.is_empty()));
+}
+
+/// #306 A4a: a rotated topology key sent without its key is refused, never read as a
+/// rotation to nothing.
+#[test]
+fn a_domain_key_without_its_key_is_refused() {
+    use altcanton_proto::topology::domain_key_from_wire;
+    assert_eq!(domain_key_from_wire(topo::DomainKey { key: None }),
+        Err(CodecError::MissingField("DomainKey.key")));
 }

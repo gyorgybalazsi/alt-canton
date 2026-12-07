@@ -109,7 +109,7 @@ fn a_rotation_mid_request_leaves_the_old_key_counting() {
 
 fn config() -> MediatorConfig {
     MediatorConfig { mediator: "mediator".into(), parties: topo().into(), confirmation_timeout_ms: 30_000,
-        deadline_backstop_ms: 30_000, topology_key: None, domain: dom(), signer: topology_key() }
+        deadline_backstop_ms: 30_000, topology_key: None, domain: dom(), signers: topology_key().into() }
 }
 
 async fn next_from_mediator(rx: &mut mpsc::Receiver<SequencedMessage>) -> SequencedMessage {
@@ -188,6 +188,51 @@ async fn every_verdict_and_notice_is_signed_by_the_topology_key() {
     assert!(verify(&key, &notice_hash(&dom(), &n), &n.signature));
     // Another domain's hash does not verify, so the signature binds this one.
     assert!(!verify(&key, &verdict_hash(&DomainId::new("domain-b").unwrap(), &v), &v.signature));
+}
+
+/// #306 A4a: the mediator signs each verdict and notice with the topology key in force at
+/// its request's sequence. The rotation is folded at 0, so it takes effect from 1: the first
+/// tree, ordered at 0, is settled under the genesis key, and a tree ordered after it under
+/// the new key, whatever key the domain holds by the time the verdict goes out.
+#[tokio::test]
+async fn a_verdict_is_signed_by_the_topology_key_in_force_at_its_request() {
+    let next = member_key("topology-2");
+    let mut topology = topo();
+    topology.fold(0, TopologyTransaction { op: Op::Replace, serial: 1,
+        mapping: Mapping::DomainKey { key: altcanton_validation::signature::public_key(&next) } }).unwrap();
+    let handle = SequencerHandle::spawn(1024);
+    let mut p1 = handle.subscribe("p1".into()).await;
+    let cfg = MediatorConfig { parties: topology.into(),
+        signers: altcanton_sync::TopologySigners::new(topology_key(), [next.clone()]), ..config() };
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+    let genesis = altcanton_validation::signature::public_key(&topology_key());
+    let rotated = altcanton_validation::signature::public_key(&next);
+
+    let malformed = |seed| { let mut t = tree_of(seed); t.views[0].threshold += 1; t };
+    send_tree(&handle, &signed_tree(malformed(2), "p1", &dom())).await;
+    let msg = next_from_mediator(&mut p1).await;
+    let v = msg.envelopes.iter().find_map(|e| decode_verdict_bytes(&e.payload).ok()).unwrap();
+    assert!(verify(&genesis, &verdict_hash(&dom(), &v), &v.signature), "a request at 0 is the genesis key's");
+    assert!(!verify(&rotated, &verdict_hash(&dom(), &v), &v.signature));
+
+    // A rejected tree and an approved one, both ordered after the rotation took effect.
+    send_tree(&handle, &signed_tree(malformed(3), "p1", &dom())).await;
+    let msg = next_from_mediator(&mut p1).await;
+    let v = msg.envelopes.iter().find_map(|e| decode_verdict_bytes(&e.payload).ok()).unwrap();
+    assert!(verify(&rotated, &verdict_hash(&dom(), &v), &v.signature));
+    let t = tree();
+    send_tree(&handle, &signed_tree(t.clone(), "p1", &dom())).await;
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+        altcanton_proto::confirmation::encode_confirmation_response_bytes(
+            &signed_response(answer(&t), &dom())))]).await.unwrap();
+    let msg = next_from_mediator(&mut p1).await;
+    let v = msg.envelopes.iter().find_map(|e| decode_verdict_bytes(&e.payload).ok()).unwrap();
+    assert!(v.approve);
+    assert!(verify(&rotated, &verdict_hash(&dom(), &v), &v.signature));
+    assert!(!verify(&genesis, &verdict_hash(&dom(), &v), &v.signature));
+    let n = msg.envelopes.iter().find_map(|e| decode_settlement_notice_bytes(&e.payload).ok()).unwrap();
+    assert!(verify(&rotated, &notice_hash(&dom(), &n), &n.signature));
 }
 
 /// A ledger time for a request built by hand (the ledger time design, L2). The mediator

@@ -47,7 +47,7 @@ fn config(timeout_ms: u64, backstop_ms: u64) -> MediatorConfig {
         deadline_backstop_ms: backstop_ms,
         topology_key: None,
         domain: DomainId::default_domain(),
-        signer: topology_key(),
+        signers: topology_key().into(),
     }
 }
 

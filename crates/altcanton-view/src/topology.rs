@@ -88,6 +88,12 @@ pub async fn apply_topology(
             Mapping::VettedPackage { .. } =>
                 ("vetted_package", None, None, None, None, None),
             Mapping::DomainParameters { .. } => ("domain_parameters", None, None, None, None, None),
+            Mapping::DomainKey { .. } => ("domain_key", None, None, None, None, None),
+        };
+        // #306 A4a: a rotated topology key, as its canonical bytes.
+        let domain_key = match &signed.tx.mapping {
+            Mapping::DomainKey { key } => Some(key.canonical()),
+            _ => None,
         };
         let (tolerance, interval, schemes) = match &signed.tx.mapping {
             Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs, signing_schemes } =>
@@ -121,6 +127,7 @@ pub async fn apply_topology(
         let ivl = sc.bind(opt(interval.map(int)));
         // The crypto agility design, A3: the accepted schemes by name, as the CLI spells them.
         let sch = sc.bind(opt(schemes.map(strings)));
+        let dkey = sc.bind(opt(domain_key.map(bytes)));
         let sig = sc.bind(bytes(signed.signature.canonical()));
         let co = sc.bind(bytes(co_signatures_bytes(&signed.co_signatures)));
         let t = sc.let_var(format!("type::record('topology_transaction', [{d}, {off}, {pos}])"));
@@ -129,7 +136,7 @@ pub async fn apply_topology(
              serial: {serial}, mapping: {k}, member_id: {mid}, member_key: {mkey}, party: {pty}, \
              threshold: {thr}, hosts: {hps}, permissions: {hpm}, participant: {ptc}, party_key: {pkey}, \
              module: {md}, package: {pkg}, source: {src}, ledger_time_tolerance_micros: {tol}, \
-             reconciliation_interval_secs: {ivl}, signing_schemes: {sch}, signature: {sig}, \
+             reconciliation_interval_secs: {ivl}, signing_schemes: {sch}, domain_key: {dkey}, signature: {sig}, \
              co_signatures: {co} }} RETURN NONE"));
         // The edge's table depends on the mapping: a hosting `hosts` its party, a party
         // key `keys` it, and a member names no party.
@@ -223,6 +230,7 @@ pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
                     signing_schemes,
                 }
             }
+            "domain_key" => Mapping::DomainKey { key: key_of(&r.bytes("domain_key")?, "topology key")? },
             other => return Err(backend(format!("a stored topology mapping is {other:?}"))),
         };
         let sig = r.bytes("signature")?;

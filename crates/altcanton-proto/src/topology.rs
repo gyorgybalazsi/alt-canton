@@ -114,6 +114,15 @@ pub fn domain_parameters_from_wire(p: topo::DomainParameters) -> Result<Mapping,
         reconciliation_interval_secs: p.reconciliation_interval_secs, signing_schemes })
 }
 
+pub fn domain_key_to_wire(key: &PublicKey) -> topo::DomainKey {
+    topo::DomainKey { key: Some(encode_key(key)) }
+}
+
+/// A rotated topology key off the wire (#306, A4a). A dropped key fails here.
+pub fn domain_key_from_wire(k: topo::DomainKey) -> Result<Mapping, CodecError> {
+    Ok(Mapping::DomainKey { key: decode_key(k.key.as_ref(), "DomainKey.key")? })
+}
+
 /// A vetting off the wire. The package and the source are 32 bytes each, as every hash is, so
 /// a vetting sent without a source fails here rather than reading as an empty one.
 pub fn vetted_package_from_wire(v: topo::VettedPackage) -> Result<Mapping, CodecError> {
@@ -148,6 +157,7 @@ pub fn encode_topology_transaction_bytes(s: &SignedTopologyTransaction) -> Vec<u
         Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs, signing_schemes } =>
             topo::topology_transaction::Mapping::DomainParameters(
                 domain_parameters_to_wire(*ledger_time_tolerance_micros, *reconciliation_interval_secs, signing_schemes)),
+        Mapping::DomainKey { key } => topo::topology_transaction::Mapping::DomainKey(domain_key_to_wire(key)),
     };
     topo::TopologyTransaction {
         kind: TOPOLOGY_KIND.to_string(),
@@ -173,6 +183,7 @@ pub fn decode_topology_transaction_bytes(b: &[u8]) -> Result<SignedTopologyTrans
         topo::topology_transaction::Mapping::PartyKey(k) => party_key_from_wire(k)?,
         topo::topology_transaction::Mapping::VettedPackage(v) => vetted_package_from_wire(v)?,
         topo::topology_transaction::Mapping::DomainParameters(p) => domain_parameters_from_wire(p)?,
+        topo::topology_transaction::Mapping::DomainKey(k) => domain_key_from_wire(k)?,
     };
     let signature = decode_signature(t.signature.as_ref(), "TopologyTransaction.signature")?;
     let co_signatures = co_signatures_from_wire(t.co_signatures)?;

@@ -18,7 +18,6 @@ use altcanton_model::{DomainId, Topology};
 use altcanton_proto::relay_proto::relay_server::RelayServer;
 use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
 use altcanton_proto::SequencedMessage;
-use altcanton_validation::topology::SigningKey;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use std::path::PathBuf;
@@ -114,7 +113,7 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     let (tx, inbox) = mpsc::channel::<SequencedMessage>(INBOX);
     let key = TopologyKey { domain: cfg.domain.clone(), key: topology_key };
     let admin = TopologyAdminService { orderer: chain.orderer(&cfg.mediator, &members)?,
-        sender: cfg.mediator.clone(), signer: topology_keypair.clone(), domain: cfg.domain.clone(),
+        sender: cfg.mediator.clone(), signers: topology_keypair.as_ref().into(), domain: cfg.domain.clone(),
         state: topology.clone() };
     let catch_up = CatchUp { below, topology: topology.clone(), key: key.clone(),
         node: SYNCHRONIZER.to_string() };
@@ -131,7 +130,7 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
         deadline_backstop_ms: cfg.deadline_backstop_ms,
         topology_key: Some(key),
         domain: cfg.domain.clone(),
-        signer: SigningKey::from_bytes(topology_keypair.secret_bytes()),
+        signers: topology_keypair.as_ref().into(),
     };
     let mediator = tokio::spawn(async move {
         crate::mediator::run(orderer, mediator_cfg, inbox).await.map_err(BoxError::from)

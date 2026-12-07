@@ -96,11 +96,12 @@ async fn skip(store: &ParticipantStore, id: &str, domain: &DomainId, seq: u64, c
 /// verdict is honoured only from the mediator of the domain that delivered it
 /// (the multi-domain review, section 4.1 and silence 7).
 ///
-/// **`topology_key` is the domain's topology key** (piece 3, T6), the only
+/// **`topology_key` is the domain's genesis topology key** (piece 3, T6), the only
 /// topology a configuration names. Every topology transaction on this domain
-/// must carry its signature, and since piece 5-2 every verdict and settlement
-/// notice too (K11): a message from the mediator whose signature fails is not
-/// the mediator's.
+/// must carry the signature of the topology key in force at its sequence, which is
+/// this one until a `DomainKey` rotates it (#306, A4a), and since piece 5-2 every
+/// verdict and settlement notice too (K11), under the key in force at its request's
+/// sequence: a message from the mediator whose signature fails is not the mediator's.
 ///
 /// **`signer` is this node's member key on the domain** (K2). It signs every
 /// confirmation response this node sends there.
@@ -408,6 +409,15 @@ where
                 // root pending here; this comparison is what keeps it from
                 // settling it. See `Route`.
                 let from_mediator = msg.sender == *mediator;
+                // #306 A4a: the topology key a verdict or notice for `root` is checked
+                // against, the one in force at its request's sequence, which is the key
+                // the mediator signed it with. A root this node holds no request for
+                // settles nothing here, so the delivery's own sequence serves it.
+                let key_for = |state: &ApplyState, root: &altcanton_validation::Hash| -> altcanton_model::PublicKey {
+                    let seq = state.pending(domain, root).and_then(|p| p.request_seq).unwrap_or(msg.sequence);
+                    topologies.read().get(domain).map_or_else(|| topology_key.clone(),
+                        |t| t.topology_key(topology_key, seq))
+                };
                 // **Collected here and acted on after the loop, so a notice
                 // cannot pre-empt the verdict beside it.** The mediator sends
                 // both in one batch, and a notice handled first would drop the
@@ -431,7 +441,7 @@ where
                             // Piece 5-2 (K10): the topology key's signature, or this
                             // is not the mediator's verdict. Not applied, and this
                             // node's own client goes on waiting: no outcome is sent.
-                            Ok(verdict) if !verify(topology_key,
+                            Ok(verdict) if !verify(&key_for(&state, &verdict.root_hash),
                                 &verdict_hash(domain, &verdict), &verdict.signature) => {
                                 tracing::warn!(node = %id, seq = msg.sequence,
                                     root_hash = %verdict.root_hash,
@@ -638,7 +648,7 @@ where
                             // `a_settlement_notice_does_not_decode_as_a_verdict`
                             // measures both directions.
                             Err(e) => match decode_settlement_notice_bytes(&env.payload) {
-                                Ok(notice) if verify(topology_key,
+                                Ok(notice) if verify(&key_for(&state, &notice.root_hash),
                                     &notice_hash(domain, &notice), &notice.signature) =>
                                     notices.push(notice),
                                 Ok(notice) => tracing::warn!(node = %id, seq = msg.sequence,

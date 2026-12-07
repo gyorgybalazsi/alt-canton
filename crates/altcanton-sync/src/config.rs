@@ -4,7 +4,10 @@
 //! topology transactions on its own stream.
 //! `--topology-keypair <path>` is the gRPC path's topology key, a Solana keypair
 //! file. On the chain path the synchronizer's `--keypair` is the topology key
-//! (T6), so the flag is refused there.
+//! (T6), so the flag is refused there. `--next-topology-keypair <path>`, repeatable and
+//! gRPC only, adds a key the topology key may rotate to (#306, A4a): the synchronizer
+//! must hold a key before it orders the rotation, and keeps the old one for the requests
+//! ordered before it.
 //! `<addr>` is a bare `host:port` (parsed as a `SocketAddr` by the binary).
 //! Note the asymmetry with the participant's `--synchronizer`, which is an
 //! `http://host:port` URI (a tonic client endpoint).
@@ -13,9 +16,8 @@
 
 use crate::sequencer::SYNCHRONIZER;
 use altcanton_chain::config::{ChainConfig, ChainOptions, Ordering};
-use crate::topology::{SharedTopology, TopologyKey};
+use crate::topology::{SharedTopology, TopologyKey, TopologySigners};
 use altcanton_model::DomainId;
-use altcanton_validation::topology::SigningKey;
 use std::path::PathBuf;
 
 /// §13's four settings, beside 3a's `--listen`.
@@ -30,6 +32,9 @@ pub struct SyncConfig {
     /// The topology key's keypair file under `--ordering grpc`. `None` under
     /// `--ordering solana`, where the chain `--keypair` is the topology key.
     pub topology_keypair: Option<PathBuf>,
+    /// Keypair files of the keys the topology key may rotate to (A4a), under
+    /// `--ordering grpc` only. Empty by default.
+    pub next_topology_keypairs: Vec<PathBuf>,
     /// §13's deadline, in record time: a request times out once a message's record
     /// time passes its own plus this many milliseconds (issue #86).
     /// `--confirmation-timeout-ms`, default 30 000, at least 1.
@@ -87,10 +92,10 @@ pub struct MediatorConfig {
     /// The domain this mediator serves. Every signature it checks or makes
     /// binds it (piece 5-2, K9).
     pub domain: DomainId,
-    /// The key the mediator signs verdicts and settlement notices with: the
-    /// domain's topology key (K11). A participant verifies each against the
-    /// topology key it is configured with.
-    pub signer: SigningKey,
+    /// The keys the mediator signs verdicts and settlement notices with: the
+    /// domain's topology key (K11), the one in force at the request's sequence
+    /// (A4a). A participant verifies each against the key in force there.
+    pub signers: TopologySigners,
 }
 
 impl SyncConfig {
@@ -98,6 +103,7 @@ impl SyncConfig {
     pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<SyncConfig, String> {
         let mut listen = None;
         let mut topology_keypair: Option<PathBuf> = None;
+        let mut next_topology_keypairs = Vec::new();
         let mut confirmation_timeout_ms = DEFAULT_CONFIRMATION_TIMEOUT_MS;
         let mut deadline_backstop_ms = DEFAULT_DEADLINE_BACKSTOP_MS;
         let mut lock_ttl = crate::order_locks::DEFAULT_LOCK_TTL;
@@ -116,6 +122,8 @@ impl SyncConfig {
                     topology_keypair =
                         Some(PathBuf::from(it.next().ok_or("--topology-keypair needs a value")?));
                 }
+                "--next-topology-keypair" => next_topology_keypairs
+                    .push(PathBuf::from(it.next().ok_or("--next-topology-keypair needs a value")?)),
                 "--confirmation-timeout-ms" => {
                     let v = it.next().ok_or("--confirmation-timeout-ms needs a value")?;
                     confirmation_timeout_ms = v.parse()
@@ -194,6 +202,12 @@ impl SyncConfig {
             if topology_keypair.is_some() {
                 return Err("--topology-keypair is not supported with --ordering solana: the chain --keypair is the topology key".into());
             }
+            // Stage B2 splits a chain domain's topology key from its Solana keypair; until
+            // then the chain domain's topology key does not rotate.
+            if !next_topology_keypairs.is_empty() {
+                return Err("--next-topology-keypair is not supported with --ordering solana: \
+                    a chain domain's topology key is its Solana keypair, which does not rotate yet".into());
+            }
             if relay_keypair.is_none() {
                 return Err("--ordering solana requires --relay-keypair: this process runs the relay".into());
             }
@@ -228,15 +242,16 @@ impl SyncConfig {
         let pruning_interval_ms = pruning_interval_ms
             .unwrap_or(crate::relay::DEFAULT_PRUNING_INTERVAL.as_millis() as u64);
         let chain = chain.resolve()?;
-        Ok(SyncConfig { listen, topology_keypair, confirmation_timeout_ms, deadline_backstop_ms, lock_ttl, mediator, ordering,
-            chain, relay_keypair, batch_dir, receipt_ttl_ms, pruning_interval_ms, domain })
+        Ok(SyncConfig { listen, topology_keypair, next_topology_keypairs, confirmation_timeout_ms, deadline_backstop_ms, lock_ttl,
+            mediator, ordering, chain, relay_keypair, batch_dir, receipt_ttl_ms, pruning_interval_ms, domain })
     }
 
     /// The mediator's own view of this config, with the listen address dropped.
-    /// `topology` is the state the mediator folds into, and `signer` the
-    /// topology key, which signs every verdict (K11).
-    pub fn mediator_config(&self, topology: SharedTopology, signer: SigningKey) -> MediatorConfig {
-        let key = altcanton_validation::signature::public_key(&signer);
+    /// `topology` is the state the mediator folds into, and `signers` the
+    /// topology keys, which sign every verdict (K11): the genesis key first.
+    pub fn mediator_config(&self, topology: SharedTopology, signers: impl Into<TopologySigners>) -> MediatorConfig {
+        let signers = signers.into();
+        let key = signers.genesis();
         MediatorConfig {
             mediator: self.mediator.clone(),
             parties: topology,
@@ -244,7 +259,7 @@ impl SyncConfig {
             deadline_backstop_ms: self.deadline_backstop_ms,
             topology_key: Some(TopologyKey { domain: self.domain.clone(), key }),
             domain: self.domain.clone(),
-            signer,
+            signers,
         }
     }
 }

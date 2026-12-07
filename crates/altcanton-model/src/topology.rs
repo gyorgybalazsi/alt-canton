@@ -60,6 +60,13 @@ use std::fmt;
 /// of the request's sequence, so all of them judge one view by one tolerance.
 /// With no entry, [`DEFAULT_LEDGER_TIME_TOLERANCE_MICROS`] holds, as genesis.
 /// Canton's `DynamicSynchronizerParameters.ledgerTimeRecordTimeTolerance`.
+///
+/// **`DomainKey` rotates the domain's topology key** (the crypto agility design,
+/// A4a). The key in force signs it and the new key co-signs it, and from the next
+/// sequence on the new key signs every topology transaction, verdict and settlement
+/// notice. Before the first one, the key a node is configured with holds: the
+/// genesis key. One entry per domain, and it is never removed, because a removal
+/// would hand the domain back to the genesis key, which a rotation has retired.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Mapping {
     Member { id: String, key: Option<PublicKey> },
@@ -75,6 +82,7 @@ pub enum Mapping {
     /// retired, and the fold never lets it back in.
     DomainParameters { ledger_time_tolerance_micros: i64, reconciliation_interval_secs: u64,
         signing_schemes: BTreeSet<SigningScheme> },
+    DomainKey { key: PublicKey },
 }
 
 /// The signing schemes a domain accepts before any `DomainParameters` names them, and
@@ -146,6 +154,7 @@ pub enum MappingKey {
     PartyKey(PartyId),
     VettedPackage(String, PackageId),
     DomainParameters,
+    DomainKey,
 }
 
 impl Mapping {
@@ -174,6 +183,7 @@ impl Mapping {
             Mapping::VettedPackage { participant, package, .. } =>
                 MappingKey::VettedPackage(participant.clone(), *package),
             Mapping::DomainParameters { .. } => MappingKey::DomainParameters,
+            Mapping::DomainKey { .. } => MappingKey::DomainKey,
         }
     }
 }
@@ -312,6 +322,12 @@ pub enum TopologyRejection {
     /// A `DomainParameters` that puts back a scheme the domain has retired (A3). A retirement
     /// is final, so a leaked topology key alone cannot bring back a broken scheme.
     RetiredScheme { scheme: SigningScheme },
+    /// A `DomainKey` removal (A4a). Removing the rotated key would put the genesis key
+    /// back in force, and a domain rotates away from a key it no longer trusts.
+    DomainKeyRemoved,
+    /// A `DomainKey` that names a key an active member holds (A4a). The topology key
+    /// signs what no member may, so no member's key may double as it.
+    DomainKeyHeldByMember { member: String },
 }
 
 impl fmt::Display for TopologyRejection {
@@ -360,6 +376,9 @@ impl fmt::Display for TopologyRejection {
             SchemeInUse { scheme, member } =>
                 write!(f, "member {member}'s key still uses {scheme}, so the domain cannot retire it"),
             RetiredScheme { scheme } => write!(f, "{scheme} is retired here, and a retired scheme never comes back"),
+            DomainKeyRemoved => write!(f, "the topology key rotates and is never removed"),
+            DomainKeyHeldByMember { member } =>
+                write!(f, "member {member} holds that key, and the topology key is no member's"),
         }
     }
 }
@@ -547,6 +566,26 @@ impl Topology {
         match self.active_at(&MappingKey::PartyKey(party.clone()), seq)?.mapping {
             Mapping::PartyKey { ref key, .. } => Some(key.clone()),
             _ => None,
+        }
+    }
+
+    /// The topology key in force at `seq` (A4a): the last `DomainKey` that took effect
+    /// at or before it, or `genesis`, the key a node is configured with, before any.
+    /// Every topology transaction, verdict and settlement notice is checked against it.
+    pub fn topology_key(&self, genesis: &PublicKey, seq: u64) -> PublicKey {
+        match self.active_at(&MappingKey::DomainKey, seq).map(|t| &t.mapping) {
+            Some(Mapping::DomainKey { key }) => key.clone(),
+            _ => genesis.clone(),
+        }
+    }
+
+    /// The topology key once every fold so far takes effect, or `genesis` before any
+    /// rotation. The synchronizer signs its next topology transaction with it, and the
+    /// scheme checks read it.
+    pub fn topology_key_latest(&self, genesis: &PublicKey) -> PublicKey {
+        match self.active_latest(&MappingKey::DomainKey).map(|t| &t.mapping) {
+            Some(Mapping::DomainKey { key }) => key.clone(),
+            _ => genesis.clone(),
         }
     }
 
@@ -874,6 +913,11 @@ impl Topology {
             // The domain's own parameters: the topology key alone, as Canton's
             // synchronizer owners set them.
             (Mapping::DomainParameters { .. }, _) => {}
+            // A4a: the new topology key proves possession. The key in force signs
+            // the transaction itself, so it needs no co-signature here.
+            (Mapping::DomainKey { key }, Op::Replace) => { c.all.insert(key.clone()); }
+            // The fold refuses every removal.
+            (Mapping::DomainKey { .. }, Op::Remove) => {}
         }
         Ok(c)
     }
@@ -924,7 +968,7 @@ impl Topology {
                 party.0.is_empty() || hosts.keys().any(|h| h.is_empty()),
             Mapping::PartyKey { party, .. } => party.0.is_empty(),
             Mapping::VettedPackage { participant, module, .. } => participant.is_empty() || module.is_empty(),
-            Mapping::DomainParameters { .. } => false,
+            Mapping::DomainParameters { .. } | Mapping::DomainKey { .. } => false,
         };
         if empty { return Err(EmptyName); }
         if let Some(last) = self.last
@@ -938,6 +982,7 @@ impl Topology {
         if tx.serial != expected { return Err(BadSerial { expected, got: tx.serial }); }
         match tx.op {
             Op::Remove => {
+                if let Mapping::DomainKey { .. } = &tx.mapping { return Err(DomainKeyRemoved); }
                 if self.active_latest(&key).map(|a| &a.mapping) != Some(&tx.mapping) {
                     return Err(RemoveMismatch);
                 }
@@ -1055,6 +1100,12 @@ impl Topology {
                     }
                     self.check_schemes(signing_schemes)?;
                 }
+                Mapping::DomainKey { key: domain_key } => {
+                    if let Some(member) = self.member_holding(domain_key) {
+                        return Err(DomainKeyHeldByMember { member });
+                    }
+                    self.check_accepted(domain_key)?;
+                }
                 Mapping::Member { id, key: member_key } => {
                     let Some(k) = member_key else { return Err(MissingKey { member: id.clone() }) };
                     let holder = self.history.keys().find_map(|other| match self.active_latest(other)?.mapping {
@@ -1098,6 +1149,14 @@ impl Topology {
             if let Some(member) = user { return Err(SchemeInUse { scheme: *scheme, member }); }
         }
         Ok(())
+    }
+
+    /// The active member whose key is `key`, once every fold so far takes effect.
+    fn member_holding(&self, key: &PublicKey) -> Option<String> {
+        self.history.keys().find_map(|k| match self.active_latest(k)?.mapping {
+            Mapping::Member { ref id, key: Some(ref mk) } if mk == key => Some(id.clone()),
+            _ => None,
+        })
     }
 
     /// The parties `member` hosts once every fold so far takes effect.
@@ -2057,5 +2116,55 @@ mod tests {
         assert_eq!(t.consent(&params(1, 5)), Ok(consent(&[], &[])));
         t.fold(6, params(1, 5)).unwrap();
         assert_eq!(t.consent(&remove(params(1, 5), 2)), Ok(consent(&[], &[])));
+    }
+
+    fn domain_key(serial: u32, key: PublicKey) -> TopologyTransaction {
+        TopologyTransaction { op: Op::Replace, serial, mapping: Mapping::DomainKey { key } }
+    }
+
+    /// #306 A4a: the genesis key holds until a `DomainKey` takes effect, from the sequence
+    /// after its own, and each check reads the key in force at its own sequence.
+    #[test]
+    fn the_topology_key_is_the_genesis_key_until_a_rotation_takes_effect() {
+        let genesis = k("topology-0").unwrap();
+        let (one, two) = (k("topology-1").unwrap(), k("topology-2").unwrap());
+        let mut t = ledger();
+        assert_eq!(t.topology_key(&genesis, 9), genesis);
+        assert_eq!(t.topology_key_latest(&genesis), genesis);
+        t.fold(6, domain_key(1, one.clone())).unwrap();
+        assert_eq!(t.topology_key(&genesis, 6), genesis, "a rotation takes effect from the sequence after its own");
+        assert_eq!(t.topology_key(&genesis, 7), one);
+        assert_eq!(t.topology_key_latest(&genesis), one);
+        t.fold(8, domain_key(2, two.clone())).unwrap();
+        assert_eq!(t.topology_key(&genesis, 8), one, "an earlier request is judged by its own sequence");
+        assert_eq!(t.topology_key(&genesis, 9), two);
+    }
+
+    /// A4a: the new key co-signs its rotation, and only it: the key in force signs the
+    /// transaction itself.
+    #[test]
+    fn a_rotation_needs_the_new_keys_consent() {
+        let t = ledger();
+        let next = k("topology-1").unwrap();
+        assert_eq!(t.consent(&domain_key(1, next.clone())), Ok(consent(&[next], &[])));
+    }
+
+    /// A4a: a topology key is never removed, never a member's key, and of a scheme the
+    /// domain accepts.
+    #[test]
+    fn the_fold_guards_the_topology_key() {
+        let mut t = ledger();
+        assert_eq!(t.fold(6, domain_key(1, k("p1").unwrap())),
+            Err(TopologyRejection::DomainKeyHeldByMember { member: "p1".into() }));
+        assert_eq!(t.fold(6, domain_key(1, ml_dsa(5))),
+            Err(TopologyRejection::UnacceptedScheme { scheme: SigningScheme::MlDsa65 }));
+        let next = k("topology-1").unwrap();
+        t.fold(6, domain_key(1, next.clone())).unwrap();
+        assert_eq!(t.fold(8, remove(domain_key(1, next.clone()), 2)), Err(TopologyRejection::DomainKeyRemoved));
+        assert_eq!(t.topology_key(&k("topology-0").unwrap(), 9), next, "a refused removal changes nothing");
+        // The scheme check lets an accepted scheme in once the domain names it.
+        t.fold(8, schemes(1, &[SigningScheme::Ed25519, SigningScheme::MlDsa65])).unwrap();
+        t.fold(9, domain_key(2, ml_dsa(5))).unwrap();
+        assert_eq!(t.topology_key(&next, 10), ml_dsa(5));
     }
 }

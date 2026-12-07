@@ -8,7 +8,8 @@ use crate::config::MediatorConfig;
 use altcanton_chain::{OrderError, OrderItem, Orderer, Release};
 use altcanton_model::{DomainId, PartyId, Topology};
 use altcanton_proto::confirmation::{decode_confirmation_response_bytes,
-    decode_informee_tree_bytes, encode_settlement_notice_bytes, encode_verdict_bytes};
+    decode_informee_tree_bytes, decode_settlement_notice_bytes, decode_verdict_bytes,
+    encode_settlement_notice_bytes, encode_verdict_bytes};
 use altcanton_proto::order::nullifiers_from_wire;
 use altcanton_proto::{Envelope, SequencedMessage};
 use altcanton_validation::hash::{informee_hash, reassignment_root_hash_from_parts, root_hash_from_parts, view_hash_from_parts,
@@ -18,6 +19,7 @@ use altcanton_validation::reason::{ReasonCode, ViewRejection};
 use altcanton_validation::signature::{request_hash, response_hash, sign_notice, sign_verdict,
     verify};
 use altcanton_validation::view::Role;
+use altcanton_validation::topology::SigningKey;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
@@ -1090,7 +1092,7 @@ where
             Some(Remembered::Rejected(envelopes)) => {
                 tracing::warn!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
                     root_hash = %tree.root_hash, "tree repeats a rejected root; ordering its reject again");
-                let envelopes = envelopes.clone();
+                let envelopes = resign(envelopes, cfg, &signer_for(cfg, msg.sequence));
                 *claimed |= release.is_some();
                 send_verdict(orderer, cfg, in_flight, settled, tree.root_hash, false, envelopes,
                     release, None);
@@ -1100,7 +1102,7 @@ where
                 tracing::warn!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
                     root_hash = %tree.root_hash,
                     "tree repeats an approved root; ordering its settlement notice again");
-                let envelopes = envelopes.clone();
+                let envelopes = resign(envelopes, cfg, &signer_for(cfg, msg.sequence));
                 *claimed |= release.is_some();
                 send_verdict(orderer, cfg, in_flight, settled, tree.root_hash, true, envelopes,
                     release, None);
@@ -1129,7 +1131,7 @@ where
             // No aggregation starts, and no response is waited for: §10 rejects a
             // malformed tree before any participant spends interpretation work.
             *claimed |= release.is_some();
-            submit_verdict(orderer, cfg, in_flight, settled, &Verdict { root_hash: tree.root_hash,
+            submit_verdict(orderer, cfg, in_flight, settled, msg.sequence, &Verdict { root_hash: tree.root_hash,
                 approve: false, reason: Some(rejection), counted: Vec::new(),
                 reject_view_hash: None, signature: altcanton_model::Signature::unsigned() }, release);
             return;
@@ -1202,10 +1204,49 @@ fn narrow(v: &Verdict, views: &BTreeSet<Hash>) -> Verdict {
 
 /// A verdict's bytes, signed with the domain's topology key (K11). Every verdict
 /// leaves through here, so none goes out unsigned.
-fn verdict_bytes(cfg: &MediatorConfig, verdict: &Verdict) -> Vec<u8> {
+fn verdict_bytes(cfg: &MediatorConfig, signer: &SigningKey, verdict: &Verdict) -> Vec<u8> {
     let mut verdict = verdict.clone();
-    sign_verdict(&cfg.signer, &cfg.domain, &mut verdict);
+    sign_verdict(signer, &cfg.domain, &mut verdict);
     encode_verdict_bytes(&verdict)
+}
+
+/// A remembered outcome's envelopes, each verdict and notice signed again with `signer`
+/// (#306, A4a). A replayed root is a new request at a new sequence, and its recipients check
+/// the outcome against the topology key in force there, which a rotation since the first
+/// copy may have changed. Same fields, same recipients; only the signature moves.
+fn resign(envelopes: &[Envelope], cfg: &MediatorConfig, signer: &SigningKey) -> Vec<Envelope> {
+    envelopes.iter().map(|e| {
+        let payload = if let Ok(mut n) = decode_settlement_notice_bytes(&e.payload) {
+            sign_notice(signer, &cfg.domain, &mut n);
+            encode_settlement_notice_bytes(&n)
+        } else if let Ok(mut v) = decode_verdict_bytes(&e.payload) {
+            sign_verdict(signer, &cfg.domain, &mut v);
+            encode_verdict_bytes(&v)
+        } else {
+            e.payload.clone()
+        };
+        Envelope { recipients: e.recipients.clone(), payload }
+    }).collect()
+}
+
+/// The topology key that signs the verdict and the notice for a request ordered at
+/// `seq`: the one in force there (#306, A4a), which is what a participant checks them
+/// against. A rotation ordered after the request leaves its verdict the old key's, so no
+/// verdict races a rotation. **Never missing in practice**: the admin call refuses a
+/// rotation to a key this process lacks. A restart without that key's file reaches it,
+/// and the verdict then goes out under the genesis key, which every participant refuses,
+/// so the request times out on their side; the ERROR says why.
+fn signer_for(cfg: &MediatorConfig, seq: u64) -> SigningKey {
+    match cfg.signers.at(&cfg.parties.read().topology, seq) {
+        Ok(k) => k.clone(),
+        Err(key) => {
+            tracing::error!(node = %cfg.mediator, seq, key = %key.fingerprint(),
+                "this synchronizer does not hold the topology key in force at the request's sequence; \
+                 its verdict will not verify");
+            let genesis = cfg.signers.genesis();
+            cfg.signers.holding(&genesis).expect("the genesis key is always held").clone()
+        }
+    }
 }
 
 /// **Addressed, one body per recipient.** Issue #105: a broadcast verdict told
@@ -1216,7 +1257,7 @@ fn verdict_bytes(cfg: &MediatorConfig, verdict: &Verdict) -> Vec<u8> {
 /// sequences would break what §11's watermark means.
 #[allow(clippy::too_many_arguments)]
 fn submit_addressed_verdict<O>(orderer: &O, cfg: &MediatorConfig, in_flight: &mut InFlight,
-    settled: &mut Settled, verdict: &Verdict, recipients: &BTreeMap<String, BTreeSet<Hash>>,
+    settled: &mut Settled, seq: u64, verdict: &Verdict, recipients: &BTreeMap<String, BTreeSet<Hash>>,
     release: Option<Release>)
 where
     O: Orderer + Clone + Send + Sync + 'static,
@@ -1234,23 +1275,25 @@ where
         tracing::warn!(node = %cfg.mediator, root_hash = %verdict.root_hash,
             "a settled verdict addresses nobody");
     }
-    let envelopes = addressed_batch(verdict, cfg, recipients);
+    let signer = signer_for(cfg, seq);
+    let envelopes = addressed_batch(verdict, cfg, &signer, recipients);
     // N8's fallback for a stale release: the same recipients, a `timeout` reject.
     let fallback = (verdict.approve && release.is_some()).then(|| addressed_batch(&Verdict {
         root_hash: verdict.root_hash, approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Timeout,
             "the request's locks expired before its verdict")),
-        counted: Vec::new(), reject_view_hash: None, signature: altcanton_model::Signature::unsigned() }, cfg, recipients));
+        counted: Vec::new(), reject_view_hash: None, signature: altcanton_model::Signature::unsigned() }, cfg, &signer,
+        recipients));
     send_verdict(orderer, cfg, in_flight, settled, verdict.root_hash, verdict.approve, envelopes,
         release, fallback);
 }
 
 /// One verdict's batch: a body per recipient, then the settlement notice.
-fn addressed_batch(verdict: &Verdict, cfg: &MediatorConfig,
+fn addressed_batch(verdict: &Verdict, cfg: &MediatorConfig, signer: &SigningKey,
     recipients: &BTreeMap<String, BTreeSet<Hash>>) -> Vec<Envelope>
 {
     let mut envelopes: Vec<Envelope> = recipients.iter().map(|(participant, views)| {
-        Envelope::to(vec![participant.clone()], verdict_bytes(cfg, &narrow(verdict, views)))
+        Envelope::to(vec![participant.clone()], verdict_bytes(cfg, signer, &narrow(verdict, views)))
     }).collect();
     // **The settlement notice, broadcast in this same batch.** Issue #117,
     // measured: a participant can receive a view envelope this mediator's map
@@ -1278,7 +1321,7 @@ fn addressed_batch(verdict: &Verdict, cfg: &MediatorConfig,
         rejected: if verdict.approve { None } else { verdict.reason.as_ref().map(|r| r.code) },
         signature: altcanton_model::Signature::unsigned(),
     };
-    sign_notice(&cfg.signer, &cfg.domain, &mut notice);
+    sign_notice(signer, &cfg.domain, &mut notice);
     envelopes.push(Envelope::broadcast(encode_settlement_notice_bytes(&notice)));
     envelopes
 }
@@ -1291,14 +1334,14 @@ fn addressed_batch(verdict: &Verdict, cfg: &MediatorConfig,
 /// an informee list the submitter authored and `check_tree` refused. Every
 /// settled aggregation goes out through `submit_addressed_verdict` instead.
 fn submit_verdict<O>(orderer: &O, cfg: &MediatorConfig, in_flight: &mut InFlight,
-    settled: &mut Settled, verdict: &Verdict, release: Option<Release>)
+    settled: &mut Settled, seq: u64, verdict: &Verdict, release: Option<Release>)
 where
     O: Orderer + Clone + Send + Sync + 'static,
 {
     tracing::info!(node = %cfg.mediator, root_hash = %verdict.root_hash,
         approve = verdict.approve, counted = verdict.counted.len(), "verdict");
     send_verdict(orderer, cfg, in_flight, settled, verdict.root_hash, verdict.approve,
-        vec![Envelope::broadcast(verdict_bytes(cfg, verdict))], release, None);
+        vec![Envelope::broadcast(verdict_bytes(cfg, &signer_for(cfg, seq), verdict))], release, None);
 }
 
 /// Every aggregation that has settled: its verdict goes out and it stops being
@@ -1317,8 +1360,8 @@ where
         let agg = live.remove(&root_hash).expect("just listed from this map");
         let verdict = agg.verdict().expect("only settled aggregations are listed").clone();
         let release = releases.by_root.remove(&root_hash);
-        submit_addressed_verdict(orderer, cfg, in_flight, settled, &verdict, agg.recipients(),
-            release);
+        submit_addressed_verdict(orderer, cfg, in_flight, settled, agg.request_sequence(), &verdict,
+            agg.recipients(), release);
     }
 }
 

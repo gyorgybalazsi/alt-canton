@@ -27,7 +27,7 @@ pub use mediator::{check_tree, Aggregator, ConfirmationResponse, CountedResponse
     Verdict, VerdictNotOrdered, ViewResponse};
 pub use sequencer::{SequencerHandle, SYNCHRONIZER};
 pub use service::SequencerService;
-pub use topology::{SharedTopology, TopologyAdminService, TopologyKey};
+pub use topology::{SharedTopology, TopologyAdminService, TopologyKey, TopologySigners};
 
 /// How many deliveries wait for the mediator before the chain reader waits for it. It matches the
 /// depth `SequencerHandle::spawn` gives the mediator's subscription on the gRPC path.

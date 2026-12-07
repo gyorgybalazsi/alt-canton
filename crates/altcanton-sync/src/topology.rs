@@ -14,7 +14,8 @@ use altcanton_model::{DomainId, PublicKey};
 use altcanton_validation::topology::SigningKey;
 use altcanton_proto::topology::{co_signatures_from_wire, decode_topology_transaction_bytes,
     encode_topology_transaction_bytes, hosting_from_wire, member_from_wire, op_from_wire,
-    party_key_from_wire, vetted_package_from_wire, domain_parameters_from_wire, domain_parameters_to_wire};
+    party_key_from_wire, vetted_package_from_wire, domain_parameters_from_wire, domain_parameters_to_wire,
+    domain_key_from_wire, domain_key_to_wire};
 use altcanton_proto::topology_proto::{order_topology_request, prepare_topology_request,
     topology_admin_server::TopologyAdmin, OrderTopologyRequest, OrderTopologyResponse,
     PrepareTopologyRequest, PrepareTopologyResponse};
@@ -22,6 +23,7 @@ use altcanton_proto::{Envelope, SequencedMessage};
 use altcanton_validation::topology::{check_and_fold, consent_and_fold, signing_hash,
     SignedTopologyTransaction};
 use solana_keypair::Keypair;
+use std::fmt;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::time::Duration;
 use tonic::{Request, Response, Status};
@@ -113,11 +115,13 @@ pub fn describe(m: &Mapping) -> String {
         Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs, signing_schemes } =>
             format!("ledger time tolerance {ledger_time_tolerance_micros} µs, reconciliation interval {reconciliation_interval_secs} s, \
                 signing schemes {}", signing_schemes.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(",")),
+        Mapping::DomainKey { key } => format!("topology key {}", key.fingerprint()),
     }
 }
 
-/// The domain a synchronizer orders and its topology key's public half, which
-/// is what every node checks a topology transaction against.
+/// The domain a synchronizer orders and its genesis topology key's public half.
+/// Every node checks a topology transaction against the key in force at its
+/// sequence, which is this one until a `DomainKey` rotates it (#306, A4a).
 #[derive(Clone, Debug)]
 pub struct TopologyKey {
     pub domain: DomainId,
@@ -134,6 +138,66 @@ pub fn chain_members(members: impl IntoIterator<Item = (String, Option<PublicKey
     members.into_iter().map(|(id, k)| (id, k.and_then(|k| k.as_ed25519()))).collect()
 }
 
+/// The topology keys this synchronizer holds (#306, A4a): the genesis key, the one every
+/// node is configured with, and each key it may rotate to. It signs with whichever is in
+/// force at the sequence it signs for, so a verdict for a request ordered before a rotation
+/// is still the old key's. **It keeps every key while it runs**: a request ordered before a
+/// rotation can settle long after it.
+#[derive(Clone)]
+pub struct TopologySigners {
+    keys: Vec<SigningKey>,
+}
+
+impl TopologySigners {
+    /// `genesis` and the keys a rotation may name, in any order.
+    pub fn new(genesis: SigningKey, next: impl IntoIterator<Item = SigningKey>) -> TopologySigners {
+        TopologySigners { keys: std::iter::once(genesis).chain(next).collect() }
+    }
+
+    /// The genesis key's public half, the one every node is configured with.
+    pub fn genesis(&self) -> PublicKey { altcanton_validation::signature::public_key(&self.keys[0]) }
+
+    /// The private half of `key`, when this synchronizer holds it.
+    pub fn holding(&self, key: &PublicKey) -> Option<&SigningKey> {
+        self.keys.iter().find(|k| altcanton_validation::signature::public_key(k) == *key)
+    }
+
+    /// The key in force at `seq` in `topology`. **A key this process does not hold is an
+    /// error**, logged by the caller: the admin call refuses a rotation to a key it lacks,
+    /// so only a restart without that key's file reaches it.
+    pub fn at(&self, topology: &Topology, seq: u64) -> Result<&SigningKey, PublicKey> {
+        let key = topology.topology_key(&self.genesis(), seq);
+        self.holding(&key).ok_or(key)
+    }
+
+    /// The key in force once every fold so far takes effect, which signs the next
+    /// topology transaction.
+    pub fn latest(&self, topology: &Topology) -> Result<&SigningKey, PublicKey> {
+        let key = topology.topology_key_latest(&self.genesis());
+        self.holding(&key).ok_or(key)
+    }
+}
+
+impl From<SigningKey> for TopologySigners {
+    fn from(genesis: SigningKey) -> TopologySigners { TopologySigners::new(genesis, []) }
+}
+
+impl From<&Keypair> for TopologySigners {
+    fn from(genesis: &Keypair) -> TopologySigners { SigningKey::from_bytes(genesis.secret_bytes()).into() }
+}
+
+impl From<Arc<Keypair>> for TopologySigners {
+    fn from(genesis: Arc<Keypair>) -> TopologySigners { genesis.as_ref().into() }
+}
+
+/// Only the public halves: a debug line must never print a private key.
+impl fmt::Debug for TopologySigners {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.keys.iter()
+            .map(|k| altcanton_validation::signature::public_key(k).fingerprint())).finish()
+    }
+}
+
 /// How long the admin call waits for its own sequence to be read back.
 pub const ADMIN_WAIT: Duration = Duration::from_secs(60);
 
@@ -143,7 +207,9 @@ pub const ADMIN_WAIT: Duration = Duration::from_secs(60);
 pub struct TopologyAdminService<O> {
     pub orderer: O,
     pub sender: String,
-    pub signer: Arc<Keypair>,
+    /// The topology keys this synchronizer holds (A4a). The admin call signs with the
+    /// key in force once every fold so far takes effect.
+    pub signers: TopologySigners,
     pub domain: DomainId,
     pub state: SharedTopology,
 }
@@ -152,12 +218,22 @@ impl<O> TopologyAdminService<O>
 where
     O: Orderer + Send + Sync + 'static,
 {
-    /// Sign `tx` for this domain with the topology key, beside its co-signatures.
-    fn sign(&self, tx: TopologyTransaction, co_signatures: Vec<altcanton_validation::topology::CoSignature>)
-        -> SignedTopologyTransaction
+    /// Sign `tx` for this domain with `signer`, the topology key in force, beside its
+    /// co-signatures. **A rotation is co-signed here too** (A4a), when the caller sent no
+    /// co-signature: the admin call refuses a rotation to a key this process lacks, so it
+    /// always holds the new key's private half.
+    fn sign(&self, signer: &SigningKey, tx: TopologyTransaction,
+        mut co_signatures: Vec<altcanton_validation::topology::CoSignature>) -> SignedTopologyTransaction
     {
-        let signer = SigningKey::from_bytes(self.signer.secret_bytes());
-        let signature = altcanton_validation::signature::sign(&signer, &signing_hash(&self.domain, &tx));
+        let hash = signing_hash(&self.domain, &tx);
+        if let Mapping::DomainKey { key } = &tx.mapping
+            && tx.op == Op::Replace
+            && co_signatures.is_empty()
+            && let Some(next) = self.signers.holding(key)
+        {
+            co_signatures.push(altcanton_validation::signature::sign(next, &hash));
+        }
+        let signature = altcanton_validation::signature::sign(signer, &hash);
         SignedTopologyTransaction { tx, signature, co_signatures }
     }
 
@@ -173,25 +249,36 @@ where
     pub async fn order(&self, op: Op, mapping: Mapping, serial: u32,
         co_signatures: Vec<altcanton_validation::topology::CoSignature>) -> Result<(u64, u32), Status>
     {
-        let (tx, dry_seq) = {
+        if let Mapping::DomainKey { key } = &mapping
+            && op == Op::Replace
+            && self.signers.holding(key).is_none()
+        {
+            return Err(Status::failed_precondition(format!(
+                "this synchronizer does not hold topology key {}; start it with that key's keypair \
+                 file as --next-topology-keypair, then rotate", key.fingerprint())));
+        }
+        let (tx, dry_seq, signer) = {
             let state = self.state.read();
+            let signer = self.signers.latest(&state.topology).map_err(|key| Status::failed_precondition(
+                format!("this synchronizer does not hold topology key {}, the one in force", key.fingerprint())))?
+                .clone();
             let next = state.topology.last_serial(&mapping.key()).map_or(1, |s| s + 1);
             if serial != 0 && serial != next {
                 return Err(Status::failed_precondition(format!(
                     "serial {serial}, and the next one on this mapping is {next}; prepare again")));
             }
             let tx = TopologyTransaction { op, serial: next, mapping };
-            (tx, state.seen.map_or(0, |s| s + 1))
+            (tx, state.seen.map_or(0, |s| s + 1), signer)
         };
         let serial = tx.serial;
         let key = tx.mapping.key();
-        let signed = self.sign(tx, co_signatures);
+        let signed = self.sign(&signer, tx, co_signatures);
         // **A dry run first**, so an operator's mistake costs no sequence and
         // the answer names the rule it broke, consent included. The topology
         // signature is this process's own, so the dry run skips it.
         let mut dry = self.state.read().topology.clone();
         altcanton_validation::topology::check_topology_key_scheme(
-            &altcanton_validation::signature::public_key(&SigningKey::from_bytes(self.signer.secret_bytes())),
+            &altcanton_validation::signature::public_key(&signer),
             &signed.tx).map_err(|e| Status::failed_precondition(e.to_string()))?;
         consent_and_fold(&mut dry, &self.domain, dry_seq, &signed)
             .map_err(|e| Status::failed_precondition(e.to_string()))?;
@@ -239,6 +326,7 @@ where
             prepare_topology_request::Mapping::PartyKey(k) => party_key_from_wire(k).map_err(invalid)?,
             prepare_topology_request::Mapping::VettedPackage(v) => vetted_package_from_wire(v).map_err(invalid)?,
             prepare_topology_request::Mapping::DomainParameters(p) => domain_parameters_from_wire(p).map_err(invalid)?,
+            prepare_topology_request::Mapping::DomainKey(k) => domain_key_from_wire(k).map_err(invalid)?,
         };
         Ok(Response::new(PrepareTopologyResponse { serial: TopologyAdminService::prepare(self, &mapping),
             domain: self.domain.as_str().to_string() }))
@@ -256,6 +344,7 @@ where
             order_topology_request::Mapping::PartyKey(k) => party_key_from_wire(k).map_err(invalid)?,
             order_topology_request::Mapping::VettedPackage(v) => vetted_package_from_wire(v).map_err(invalid)?,
             order_topology_request::Mapping::DomainParameters(p) => domain_parameters_from_wire(p).map_err(invalid)?,
+            order_topology_request::Mapping::DomainKey(k) => domain_key_from_wire(k).map_err(invalid)?,
         };
         let co_signatures = co_signatures_from_wire(req.co_signatures).map_err(invalid)?;
         let (sequence, serial) =
@@ -293,6 +382,8 @@ pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&K
         Mapping::DomainParameters { ledger_time_tolerance_micros: t, reconciliation_interval_secs: i, signing_schemes: s } =>
             (order_topology_request::Mapping::DomainParameters(domain_parameters_to_wire(*t, *i, s)),
              prepare_topology_request::Mapping::DomainParameters(domain_parameters_to_wire(*t, *i, s))),
+        Mapping::DomainKey { key } => (order_topology_request::Mapping::DomainKey(domain_key_to_wire(key)),
+            prepare_topology_request::Mapping::DomainKey(domain_key_to_wire(key))),
     };
     let mut client = TopologyAdminClient::connect(url.to_string()).await?;
     let prepared = client.prepare(PrepareTopologyRequest { mapping: Some(prepare_wire) }).await?
