@@ -719,3 +719,66 @@ async fn concurrent_commits_conflict_and_land_on_gap_free_offsets() {
     assert!(failed > 0, "no concurrent commit failed in 20 rounds");
     eprintln!("{failed} of 40 concurrent commits failed on a conflict");
 }
+
+/// Issue #292: the bulk write checks every target against the store before any `consumes`
+/// edge of its own transaction is written, so a contract an earlier action of the same
+/// transaction consumed would read as active to a later one. `commit` catches that case in
+/// preorder: an exercise or a fetch after the archival throws the commit back whole. A
+/// target the store never held is refused too.
+#[tokio::test]
+async fn a_contract_consumed_earlier_in_one_commit_cannot_be_used_later_in_it() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    store.commit(&create_tx("c0")).await.unwrap();
+    let alice = || NonEmpty::one(PartyId("alice".into()));
+    let ex = |choice: &str, consuming: bool| Action::Exercise(Exercise { target: ContractId("c0".into()),
+        choice: choice.into(), actors: alice(), choice_observers: vec![], argument: fm!{}, consuming,
+        consequences: vec![] });
+    let tx = |roots| Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots };
+
+    let err = store.commit(&tx(vec![ex("Archive", true), ex("Peek", false)])).await.unwrap_err();
+    assert!(format!("{err:?}").contains("target contract c0 is absent or archived"), "{err:?}");
+    let err = store.commit(&tx(vec![ex("Archive", true),
+        Action::Fetch(Fetch { target: ContractId("c0".into()), actors: alice() })])).await.unwrap_err();
+    assert!(format!("{err:?}").contains("target contract c0 is absent or archived"), "{err:?}");
+    let err = store.commit(&tx(vec![Action::Fetch(Fetch { target: ContractId("zz".into()), actors: alice() })]))
+        .await.unwrap_err();
+    assert!(format!("{err:?}").contains("target contract zz is absent or archived"), "{err:?}");
+
+    // Nothing of the three landed, and the contract is still active and unlocked.
+    let info = store.contract_info_async(&ContractId("c0".into())).await.unwrap();
+    assert_eq!(info.status, ContractStatus::Active);
+    assert_eq!(q(&store, "RETURN created:c0._lock").await, Value::None);
+    assert_eq!(store.commit(&create_tx("c1")).await.unwrap().offset.0, 2);
+}
+
+/// Issue #292: a commit locks its targets inside the transaction and drops every lock
+/// before it commits, and the bulk write keeps every edge of a nested tree.
+#[tokio::test]
+async fn a_bulk_commit_writes_every_edge_and_leaves_no_lock() {
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    store.commit(&create_tx("c0")).await.unwrap();
+    let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Exercise(Exercise { target: ContractId("c0".into()), choice: "Bump".into(),
+            actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![PartyId("bob".into())],
+            argument: fm!{}, consuming: true, consequences: vec![
+                Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
+                    contract_id: ContractId("c1".into()), code_ref: CodeRef::new("m", "T"),
+                    signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![PartyId("carol".into())], arguments: fm!{} }),
+                Action::Fetch(Fetch { target: ContractId("c1".into()), actors: NonEmpty::one(PartyId("alice".into())) }),
+            ] }),
+    ] };
+    assert_eq!(store.commit(&tx).await.unwrap().offset.0, 2);
+    let n = |sql: &str| { let sql = sql.to_string(); let store = &store; async move {
+        match q(store, &sql).await { Value::Array(a) => a.len(), other => panic!("{other:?}") } } };
+    for (rel, want) in [("signatory", 2), ("observer", 1), ("acted", 2), ("choice_observer", 1), ("target", 2),
+        ("consumes", 1), ("action", 2), ("consequence", 2), ("requested", 2)] {
+        assert_eq!(n(&format!("SELECT VALUE id FROM {rel}")).await, want, "{rel}");
+    }
+    assert_eq!(n("SELECT VALUE id FROM created WHERE _lock != NONE").await, 0);
+    assert_eq!(q(&store, "SELECT VALUE index FROM ONLY consequence:[exercised:['local', 2, 0], fetched:['local', 2, 2]]").await,
+        Value::Number(surrealdb::types::Number::Int(1)));
+    assert_eq!(q(&store, "SELECT VALUE offset FROM ONLY fetched:['local', 2, 2]").await,
+        Value::Number(surrealdb::types::Number::Int(2)));
+}

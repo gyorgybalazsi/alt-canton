@@ -10,7 +10,7 @@ use crate::backend;
 use altcanton_model::value::Value as PayloadValue;
 use altcanton_model::FieldMap;
 use altcanton_validation::StoreError;
-use surrealdb::types::{Array, Bytes, Datetime, Number, Object, Value};
+use surrealdb::types::{Array, Bytes, Datetime, Number, Object, RecordId, Value};
 
 /// One SurrealQL script: its statements, in order, and the parameters they read.
 pub struct Script {
@@ -391,6 +391,126 @@ impl<'a> Row<'a> {
                 other => Err(backend(format!("{field}: expected strings, found {other:?}"))),
             }).collect(),
             Some(other) => Err(backend(format!("{field}: expected an array, found {other:?}"))),
+        }
+    }
+}
+
+/// A record id as a value: `table:key`.
+pub fn record(table: &str, key: impl Into<surrealdb::types::RecordIdKey>) -> RecordId {
+    RecordId::new(table, key)
+}
+
+/// An object of `fields`, as one row of a bulk write. A `NONE` field is left out, as it
+/// would be from a written `CONTENT`.
+pub fn object(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Object {
+    let mut o = Object::new();
+    for (k, v) in fields {
+        if !matches!(v, Value::None) {
+            o.insert(k, v);
+        }
+    }
+    o
+}
+
+/// The rows of one write, grouped by table, so a script writes each table in one statement
+/// (issue #292). Every row is a bound value, built in Rust, so a write of `n` nodes costs a
+/// handful of statements rather than several per node: SurrealDB's per-statement work, not
+/// the rows, was what an apply spent its time on.
+///
+/// [`Bulk::write`] appends, in order: one `INSERT IGNORE INTO party` for every party any edge
+/// names; one `INSERT INTO <table>` per record table, in the order the tables first appeared;
+/// and one `INSERT RELATION` per edge table. **The guarantees the per-row statements gave are
+/// kept.** A record `INSERT` without `IGNORE` fails on an id the store already holds, as
+/// `CREATE` did. An edge table written with [`Bulk::edge`] is `INSERT RELATION IGNORE`, as
+/// [`Script::relate`] was. One written with [`Bulk::edge_once`] carries no `IGNORE`, so a
+/// second edge of that id, or one its unique index refuses, fails the whole statement, and
+/// with it the transaction: `consumes` written twice for one contract, in this write or across
+/// two, still fails at the store.
+#[derive(Default)]
+pub struct Bulk {
+    parties: std::collections::BTreeSet<String>,
+    records: Vec<(&'static str, Vec<Value>)>,
+    edges: Vec<(&'static str, bool, Vec<Value>)>,
+}
+
+impl Bulk {
+    pub fn new() -> Self { Self::default() }
+
+    /// Adds `row`, whose `id` names its record, to `table`'s insert.
+    pub fn record(&mut self, table: &'static str, row: Object) {
+        match self.records.iter_mut().find(|(t, _)| *t == table) {
+            Some((_, rows)) => rows.push(Value::Object(row)),
+            None => self.records.push((table, vec![Value::Object(row)])),
+        }
+    }
+
+    /// The `party` record of `party_id`, which the write ensures exists.
+    pub fn party(&mut self, party_id: &str) -> RecordId {
+        self.parties.insert(party_id.to_string());
+        record("party", party_id)
+    }
+
+    /// An edge `from -> table -> to`, whose id is `[from, to]`, as [`Script::relate`] writes.
+    /// A repeated edge is ignored.
+    pub fn edge(&mut self, table: &'static str, from: &RecordId, to: &RecordId,
+        fields: impl IntoIterator<Item = (&'static str, Value)>) {
+        self.push_edge(table, false, from, to, fields);
+    }
+
+    /// As [`Bulk::edge`], but a repeated edge, or one a unique index refuses, fails the write,
+    /// as [`Script::relate_once`] does.
+    pub fn edge_once(&mut self, table: &'static str, from: &RecordId, to: &RecordId) {
+        self.push_edge(table, true, from, to, []);
+    }
+
+    fn push_edge(&mut self, table: &'static str, once: bool, from: &RecordId, to: &RecordId,
+        fields: impl IntoIterator<Item = (&'static str, Value)>) {
+        let id = record(table, Array::from(vec![Value::RecordId(from.clone()), Value::RecordId(to.clone())]));
+        let mut row = object([("id", Value::RecordId(id)), ("in", Value::RecordId(from.clone())),
+            ("out", Value::RecordId(to.clone()))]);
+        for (k, v) in fields {
+            if !matches!(v, Value::None) { row.insert(k, v); }
+        }
+        match self.edges.iter_mut().find(|(t, o, _)| *t == table && *o == once) {
+            Some((_, _, rows)) => rows.push(Value::Object(row)),
+            None => self.edges.push((table, once, vec![Value::Object(row)])),
+        }
+    }
+
+    /// Appends the write's statements to `s`. `extend` gives, for a record table, fields
+    /// whose values the script itself computes, such as a counter it took: each is an
+    /// expression that may read the row as `$r`, merged into every row of that table.
+    pub fn write(mut self, s: &mut Script, extend: &[(&str, &str)]) {
+        self.write_records(s, extend);
+        self.write_edges(s);
+    }
+
+    /// The parties' and the records' statements alone, for a writer that checks something
+    /// against the records before it writes the edges.
+    pub fn write_records(&mut self, s: &mut Script, extend: &[(&str, &str)]) {
+        let parties = std::mem::take(&mut self.parties);
+        if !parties.is_empty() {
+            let rows = s.bind(Value::Array(parties.into_iter().map(|p| Value::Object(object([
+                ("id", Value::RecordId(record("party", p.as_str()))), ("party_id", Value::String(p)),
+            ]))).collect::<Vec<_>>().into()));
+            s.stmt(format!("INSERT IGNORE INTO party {rows} RETURN NONE"));
+        }
+        for (table, rows) in std::mem::take(&mut self.records) {
+            let rows = s.bind(Value::Array(rows.into()));
+            match extend.iter().find(|(t, _)| *t == table) {
+                Some((_, fields)) => s.stmt(format!(
+                    "INSERT INTO {table} {rows}.map(|$r| object::extend($r, {fields})) RETURN NONE")),
+                None => s.stmt(format!("INSERT INTO {table} {rows} RETURN NONE")),
+            };
+        }
+    }
+
+    /// The edges' statements, after [`Bulk::write_records`].
+    pub fn write_edges(self, s: &mut Script) {
+        for (table, once, rows) in self.edges {
+            let rows = s.bind(Value::Array(rows.into()));
+            let ignore = if once { "" } else { "IGNORE " };
+            s.stmt(format!("INSERT RELATION {ignore}INTO {table} {rows} RETURN NONE"));
         }
     }
 }

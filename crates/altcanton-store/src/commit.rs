@@ -1,4 +1,5 @@
-use crate::script::{self, fieldmap_canon, fieldmap_to_value, int, string, bytes, Script};
+use crate::script::{self, bytes, fieldmap_canon, fieldmap_to_value, int, object, record, string, Bulk, Script};
+use surrealdb::types::{Array, RecordId, Value};
 use crate::SurrealStore;
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{ContractId, Offset, PartyId};
@@ -69,15 +70,32 @@ impl SurrealStore {
     /// **The whole write is one script**, so it commits or rolls back whole: the server
     /// discards everything on the first failing statement, a `THROW` included. Neo4j's
     /// explicit rollback-on-error has no counterpart to forget.
+    ///
+    /// **Each table is written in one statement** (issue #292), as the participant's apply
+    /// writes it. The rows name their records, and an exercise's or a fetch's record is
+    /// keyed by the offset, so the offset is read first and the script claims exactly that
+    /// one: a commit that landed in between moved the counter, and this one is thrown back,
+    /// as two concurrent commits were before, where the later failed on the counter's
+    /// write-write conflict.
     pub async fn commit(&self, tx: &Transaction) -> Result<Committed, StoreError> {
+        let mut read = Script::new();
+        let i = read.stmt("RETURN type::record('counter', ['offset']).value ?? 0");
+        let mut response = self.run(read).await?;
+        let offset = match script::take(&mut response, i)? {
+            surrealdb::types::Value::Number(surrealdb::types::Number::Int(i)) => i + 1,
+            other => return Err(StoreError::Backend(format!("the offset counter holds {other:?}"))),
+        };
+
         let mut s = Script::transaction();
         let dom = s.bind(string(altcanton_model::DomainId::LOCAL));
-
-        // 1. Assign the next offset atomically. Two concurrent commits both write the
-        //    counter, so the later one fails at commit on the write-write conflict.
+        // 1. Claim the offset atomically. Two concurrent commits both write the counter, so
+        //    the later one fails at commit on the write-write conflict, and one that read
+        //    the counter before another commit landed is thrown back here.
         let off = s.let_var(
             "(UPSERT ONLY type::record('counter', ['offset']) \
              SET name = 'offset', value = (value ?? 0) + 1 RETURN VALUE value)");
+        let expected = s.bind(int(offset));
+        s.throw_if(format!("{off} != {expected}"), "the offset moved while this commit was built");
 
         // Single preorder walk with parent + child-position context; every step below
         // (record writes, edge wiring) reads from this one vec, so node ordering can
@@ -86,21 +104,24 @@ impl SurrealStore {
 
         // 2. The Transaction record (carrying its seed) and its REQUESTED edges. The
         //    content-addressed contract_ids are already carried on each Create.
-        let t = s.let_var(format!("type::record('transaction', [{dom}, {off}])"));
+        let dv = string(altcanton_model::DomainId::LOCAL);
+        let t = record("transaction", Array::from(vec![dv.clone(), int(offset)]));
         let seed = s.bind(bytes(tx.seed.0.to_vec()));
+        let tv = s.bind(Value::RecordId(t.clone()));
         s.stmt(format!(
-            "CREATE {t} CONTENT {{ domain: {dom}, offset: {off}, seed: {seed} }} RETURN NONE"));
+            "CREATE {tv} CONTENT {{ domain: {dom}, offset: {off}, seed: {seed} }} RETURN NONE"));
+        let mut bulk = Bulk::new();
         for p in &tx.submitters {
-            let pv = s.party(&p.0);
-            s.relate("requested", &pv, &t, &[]);
+            let pv = bulk.party(&p.0);
+            bulk.edge("requested", &pv, &t, []);
         }
 
-        // 3. Each action record and its edges, in preorder. `vars[i]` names action i's
+        // 3. Each action's row and its edges, in preorder. `ids[i]` names action i's
         //    record for the tree wiring below.
-        let mut vars = Vec::with_capacity(nodes.len());
-        let mut locked = Vec::new();
+        let mut ids = Vec::with_capacity(nodes.len());
+        let mut targets = Targets::default();
         for n in &nodes {
-            vars.push(write_action(&mut s, &dom, &off, n.index, n.action, &mut locked)?);
+            ids.push(write_action(&mut bulk, &mut targets, &dv, offset, n.index, n.action)?);
         }
         // 4. ACTION (roots) and CONSEQUENCE (children) edges with `index`, driven by the
         //    same walk: a root (parent == None) gets an ACTION edge from the Transaction;
@@ -109,19 +130,21 @@ impl SurrealStore {
         for n in &nodes {
             let pos = int(n.child_pos as i64);
             match n.parent {
-                None => s.relate("action", &t, &vars[n.index], &[("index", pos)]),
-                Some(p) => s.relate("consequence", &vars[p], &vars[n.index], &[("index", pos)]),
+                None => bulk.edge("action", &t, &ids[n.index], [("index", pos)]),
+                Some(p) => bulk.edge("consequence", &ids[p], &ids[n.index], [("index", pos)]),
             }
         }
-        // 5. Drop `_lock` from every contract this commit write-locked.
-        for c in &locked {
-            s.stmt(format!("UPDATE {c} UNSET _lock RETURN NONE"));
-        }
+        // 5. The records, then the commit-time re-check of every target against them, then
+        //    the edges, then `_lock` dropped from every contract this commit write-locked.
+        bulk.write_records(&mut s, &[]);
+        targets.check_and_lock(&mut s, &off);
+        bulk.write_edges(&mut s);
+        targets.unlock(&mut s);
         let ret = s.stmt(format!("RETURN {off}"));
 
         let mut response = self.run(s).await?;
-        let offset = match script::take(&mut response, ret)? {
-            surrealdb::types::Value::Number(surrealdb::types::Number::Int(i)) => i,
+        match script::take(&mut response, ret)? {
+            surrealdb::types::Value::Number(surrealdb::types::Number::Int(i)) if i == offset => {}
             other => return Err(StoreError::Backend(format!("the offset counter returned {other:?}"))),
         };
         // Preorder Create ids, in preorder (deterministic by construction).
@@ -133,17 +156,76 @@ impl SurrealStore {
     }
 }
 
-/// Writes one action's record and its party edges, and returns the script variable
-/// naming the record.
+/// The contracts a commit's exercises and fetches target, for the commit-time re-check
+/// (§7.1/§9): the consistency snapshot was read before this transaction opened, so a
+/// concurrent commit could have archived a target in the window between.
+#[derive(Default)]
+struct Targets {
+    /// Every target, once, in the order first seen.
+    all: Vec<RecordId>,
+    /// Contracts an earlier action of this transaction consumed.
+    consumed: std::collections::HashSet<String>,
+    /// The first action, in preorder, that uses a contract an earlier one consumed.
+    used_after_consume: Option<String>,
+}
+
+impl Targets {
+    /// Records that an action targets `cid`, and consumes it if `consuming`. The per-row
+    /// write checked each target when its action was written, so a contract consumed by
+    /// an earlier action of the same transaction read as archived to every later one. The
+    /// bulk check below reads the store before any `consumes` edge of this transaction is
+    /// written, so that case is caught here, in preorder, instead.
+    fn add(&mut self, cid: &str, consuming: bool) -> RecordId {
+        let c = record("created", cid);
+        if self.consumed.contains(cid) {
+            self.used_after_consume.get_or_insert_with(|| cid.to_string());
+        }
+        if !self.all.contains(&c) {
+            self.all.push(c.clone());
+        }
+        if consuming {
+            self.consumed.insert(cid.to_string());
+        }
+        c
+    }
+
+    /// Throws the commit back if any target is absent or archived, then writes `_lock` on
+    /// every one. The `UPDATE` writes the targets, so two commits that touch one contract
+    /// conflict, and the later one fails at commit rather than both landing. It runs after
+    /// the records, so a target created earlier in this same transaction is active, and
+    /// create-then-use still commits.
+    fn check_and_lock(&self, s: &mut Script, off: &str) {
+        if let Some(cid) = &self.used_after_consume {
+            let m = s.bind(string(format!("target contract {cid} is absent or archived")));
+            s.stmt(format!("THROW {m}"));
+        }
+        if self.all.is_empty() { return; }
+        let all = s.bind(Value::Array(self.all.iter().cloned().map(Value::RecordId).collect::<Vec<_>>().into()));
+        let bad = s.let_var(format!(
+            "array::filter({all}, |$c| !record::exists($c) OR array::len($c<-consumes) > 0)"));
+        s.stmt(format!(
+            "IF array::len({bad}) > 0 {{ THROW string::concat('target contract ', \
+             <string> record::id({bad}[0]), ' is absent or archived') }}"));
+        s.stmt(format!("UPDATE {all} SET _lock = {off} RETURN NONE"));
+    }
+
+    fn unlock(&self, s: &mut Script) {
+        if self.all.is_empty() { return; }
+        let all = s.bind(Value::Array(self.all.iter().cloned().map(Value::RecordId).collect::<Vec<_>>().into()));
+        s.stmt(format!("UPDATE {all} UNSET _lock RETURN NONE"));
+    }
+}
+
+/// Adds one action's row and its edges to `bulk`, and returns the action's record.
 fn write_action(
-    s: &mut Script,
-    dom: &str,
-    off: &str,
+    bulk: &mut Bulk,
+    targets: &mut Targets,
+    dom: &Value,
+    offset: i64,
     idx: usize,
     action: &Action,
-    locked: &mut Vec<String>,
-) -> Result<String, StoreError> {
-    let i = s.bind(int(idx as i64));
+) -> Result<RecordId, StoreError> {
+    let event = |table: &str| record(table, Array::from(vec![dom.clone(), int(offset), int(idx as i64)]));
     match action {
         Action::Create(c) => {
             // Reserved-name guard: see `RESERVED_CREATED` for why the names stay refused.
@@ -152,86 +234,62 @@ fn write_action(
                     return Err(StoreError::Backend(format!("payload field '{k}' collides with a reserved Created property")));
                 }
             }
-            let cid = s.bind(string(c.contract_id.0.clone()));
-            let package = s.bind(string(c.package.to_hex()));
-            let module = s.bind(string(c.code_ref.module.clone()));
-            let name = s.bind(string(c.code_ref.name.clone()));
             // The bytes first: `fieldmap_canon` validates, and the projection should never
             // walk a value `validate` refuses, such as an optional nested past its depth limit.
-            let canon = s.bind(fieldmap_canon(&c.arguments)?);
-            let args = s.bind(fieldmap_to_value(&c.arguments)?);
-            let [salt, micros, at] = script::creation_values(&c.salt, c.created_at)?.map(|v| s.bind(v));
-            let n = s.let_var(format!("type::record('created', {cid})"));
-            // A second `CREATE` of a contract id fails: the id is the record's key.
-            s.stmt(format!(
-                "CREATE {n} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
-                 template_name: {name}, domain: {dom}, offset: {off}, create_arguments: {args}, \
-                 create_arguments_canon: {canon}, salt: {salt}, created_at_micros: {micros}, \
-                 created_at: {at} }} RETURN NONE"));
-            wire_parties(s, &n, "signatory", &c.signatories);
-            wire_parties(s, &n, "observer", &c.observers);
+            let canon = fieldmap_canon(&c.arguments)?;
+            let args = fieldmap_to_value(&c.arguments)?;
+            let [salt, micros, at] = script::creation_values(&c.salt, c.created_at)?;
+            let n = record("created", c.contract_id.0.as_str());
+            // A second write of a contract id fails: the id is the record's key, and the
+            // insert carries no `IGNORE`.
+            bulk.record("created", object([
+                ("id", Value::RecordId(n.clone())), ("contract_id", string(c.contract_id.0.clone())),
+                ("package", string(c.package.to_hex())), ("template_module", string(c.code_ref.module.clone())),
+                ("template_name", string(c.code_ref.name.clone())), ("domain", dom.clone()),
+                ("offset", int(offset)), ("create_arguments", args), ("create_arguments_canon", canon),
+                ("salt", salt), ("created_at_micros", micros), ("created_at", at),
+            ]));
+            wire_parties(bulk, &n, "signatory", &c.signatories);
+            wire_parties(bulk, &n, "observer", &c.observers);
             Ok(n)
         }
         Action::Exercise(ex) => {
-            let choice = s.bind(string(ex.choice.clone()));
-            let canon = s.bind(fieldmap_canon(&ex.argument)?);
-            let arg = s.bind(fieldmap_to_value(&ex.argument)?);
-            let n = s.let_var(format!("type::record('exercised', [{dom}, {off}, {i}])"));
-            s.stmt(format!(
-                "CREATE {n} CONTENT {{ choice_name: {choice}, domain: {dom}, offset: {off}, \
-                 choice_argument: {arg}, choice_argument_canon: {canon} }} RETURN NONE"));
-            let c = link_target(s, &n, off, &ex.target.0);
+            let canon = fieldmap_canon(&ex.argument)?;
+            let arg = fieldmap_to_value(&ex.argument)?;
+            let n = event("exercised");
+            bulk.record("exercised", object([
+                ("id", Value::RecordId(n.clone())), ("choice_name", string(ex.choice.clone())),
+                ("domain", dom.clone()), ("offset", int(offset)),
+                ("choice_argument", arg), ("choice_argument_canon", canon),
+            ]));
+            let c = targets.add(&ex.target.0, ex.consuming);
+            bulk.edge("target", &n, &c, []);
+            // Single-archival guard (§9): the target check above refuses a consumed contract,
+            // and `consumes`' unique index refuses a second edge, in this write or a
+            // concurrent one. Either way the whole commit rolls back.
             if ex.consuming {
-                link_consumes(s, &n, &c, &ex.target.0);
+                bulk.edge_once("consumes", &n, &c);
             }
-            locked.push(c);
-            wire_parties(s, &n, "acted", &ex.actors);
-            wire_parties(s, &n, "choice_observer", &ex.choice_observers);
+            wire_parties(bulk, &n, "acted", &ex.actors);
+            wire_parties(bulk, &n, "choice_observer", &ex.choice_observers);
             Ok(n)
         }
         Action::Fetch(f) => {
-            let n = s.let_var(format!("type::record('fetched', [{dom}, {off}, {i}])"));
-            s.stmt(format!("CREATE {n} CONTENT {{ domain: {dom}, offset: {off} }} RETURN NONE"));
-            let c = link_target(s, &n, off, &f.target.0);
-            locked.push(c);
-            wire_parties(s, &n, "acted", &f.actors);
+            let n = event("fetched");
+            bulk.record("fetched", object([
+                ("id", Value::RecordId(n.clone())), ("domain", dom.clone()), ("offset", int(offset)),
+            ]));
+            let c = targets.add(&f.target.0, false);
+            bulk.edge("target", &n, &c, []);
+            wire_parties(bulk, &n, "acted", &f.actors);
             Ok(n)
         }
     }
 }
 
-/// Commit-time active re-check (§7.1/§9): the consistency snapshot was read before this
-/// transaction opened, so a concurrent commit could have archived the target in the
-/// window between. The `UPDATE` writes the target, so two commits that touch one
-/// contract conflict, and the later one fails at commit rather than both landing. Then
-/// the TARGET edge is written only if the contract exists and has no incoming CONSUMES,
-/// or the whole commit is thrown back. For a *consuming* exercise this runs before
-/// `link_consumes` on the same target, when no CONSUMES edge exists yet. A target created
-/// earlier in this same transaction is active, so create-then-use still commits.
-///
-/// Returns the script variable naming the target.
-fn link_target(s: &mut Script, n: &str, off: &str, cid: &str) -> String {
-    let id = s.bind(string(cid));
-    let c = s.let_var(format!("type::record('created', {id})"));
-    s.throw_if(format!("!record::exists({c}) OR array::len({c}<-consumes) > 0"),
-        format!("target contract {cid} is absent or archived"));
-    s.stmt(format!("UPDATE {c} SET _lock = {off} RETURN NONE"));
-    s.relate("target", n, &c, &[]);
-    c
-}
-
-/// Single-archival guard (§9): the CONSUMES edge is written only if the contract exists
-/// and is not already consumed, and the write itself fails on `consumes`' unique index if
-/// a concurrent commit got there first. Either way the whole commit rolls back.
-fn link_consumes(s: &mut Script, n: &str, c: &str, cid: &str) {
-    s.throw_if(format!("!record::exists({c})"), format!("contract {cid} does not exist"));
-    s.throw_if(format!("array::len({c}<-consumes) > 0"), format!("contract {cid} already consumed"));
-    s.relate_once("consumes", n, c);
-}
-
-fn wire_parties(s: &mut Script, n: &str, rel: &str, parties: &[PartyId]) {
+fn wire_parties(bulk: &mut Bulk, n: &RecordId, rel: &'static str, parties: &[PartyId]) {
     for p in parties {
-        let pv = s.party(&p.0);
-        s.relate(rel, n, &pv, &[]);
+        let pv = bulk.party(&p.0);
+        bulk.edge(rel, n, &pv, []);
     }
 }
