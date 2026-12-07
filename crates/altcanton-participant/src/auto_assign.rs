@@ -101,10 +101,12 @@ pub enum Attempt {
 impl Attempt {
     /// Whether a retry can change the answer (§5, step 3). Canton retries a
     /// mediator timeout and a submission already in flight; an abstain for an
-    /// unassignment not yet applied clears as the other domain catches up.
+    /// unassignment not yet applied clears as the other domain catches up. A
+    /// mediator that was full (issue #95) may have room by the next attempt.
     pub fn retryable(&self) -> bool {
         match self {
-            Attempt::Rejected(r) => matches!(r.code, ReasonCode::UnassignmentUnknown | ReasonCode::Timeout),
+            Attempt::Rejected(r) => matches!(r.code, ReasonCode::UnassignmentUnknown | ReasonCode::Timeout
+                | ReasonCode::MediatorOverloaded),
             Attempt::Conflict(_) | Attempt::WaitFailed(_) => true,
             Attempt::Applied | Attempt::Arrived | Attempt::Refused(_) => false,
         }
@@ -497,7 +499,7 @@ mod tests {
     #[test]
     fn only_a_retry_that_can_change_the_answer_is_retried() {
         for retried in [reject(ReasonCode::UnassignmentUnknown), reject(ReasonCode::Timeout),
-            Attempt::Conflict("c".into()), Attempt::WaitFailed("w".into())]
+            reject(ReasonCode::MediatorOverloaded), Attempt::Conflict("c".into()), Attempt::WaitFailed("w".into())]
         {
             assert!(retried.retryable(), "{retried:?}");
         }

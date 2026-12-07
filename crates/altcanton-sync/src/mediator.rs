@@ -1378,6 +1378,8 @@ impl Live {
         // the total never counts one twice.
         let replaced = self.by_root.insert(root_hash, (agg, bytes));
         debug_assert!(replaced.is_none(), "a live root is never started twice");
+        // Should that ever break, the total still counts each live entry once.
+        if let Some((_, old)) = replaced { self.bytes -= old; }
         self.bytes += bytes;
     }
 

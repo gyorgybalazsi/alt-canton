@@ -81,7 +81,10 @@ pub struct MediatorLimits {
     /// The encoded informee trees of every live aggregation, summed, in bytes. A tree
     /// that would take the sum past it is rejected as `mediator_overloaded`. The
     /// count above bounds the map; this bounds what each entry holds, which the sender
-    /// chooses. `--max-live-bytes`, at least 1.
+    /// chooses, informee lists included. **The encoded bytes are a proxy, not a
+    /// measurement:** an `Aggregator` also copies each confirming party's hosts from
+    /// the topology, and the item's nullifiers wait beside it, so its memory can be a
+    /// multiple of its tree's. `--max-live-bytes`, at least 1.
     pub max_live_bytes: usize,
     /// Views one informee tree may carry. More is `malformed_tree`, judged before
     /// `check_tree`'s own work, which is linear in the views. `--max-tree-views`, at

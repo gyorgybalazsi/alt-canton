@@ -156,6 +156,21 @@ async fn a_tree_past_the_live_count_is_rejected_until_one_settles() {
     assert_eq!((v.root_hash, v.approve), (c.root_hash, true), "{v:?}");
 }
 
+/// **A full mediator still ignores a replay of a live root.** The live check runs
+/// before the room check, so a sender replaying a live transaction's tree while the
+/// map is full cannot settle it negatively for everyone. The first verdict is the
+/// approve the response draws.
+#[tokio::test]
+async fn a_live_root_replayed_while_full_is_not_rejected() {
+    let (handle, mut p1) = start(limits(1, usize::MAX, 10)).await;
+    let a = tree(&[view(1)]);
+    submit(&handle, bytes(&a)).await;
+    submit(&handle, bytes(&a)).await;
+    approve(&handle, &a).await;
+    let v = next_verdict(&mut p1).await;
+    assert_eq!((v.root_hash, v.approve), (a.root_hash, true), "{v:?}");
+}
+
 /// **The byte limit is inclusive: a tree that brings the sum exactly to it fits.**
 /// The limit is set to the first tree's own size, so the first aggregates, and the
 /// second, of the same shape, would pass it and is rejected. Approving the first
