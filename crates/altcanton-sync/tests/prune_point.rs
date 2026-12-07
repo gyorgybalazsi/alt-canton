@@ -21,10 +21,14 @@ fn times(n: usize) -> Vec<i64> { (0..n as i64).map(|i| (1_000 + i) * SECOND).col
 /// A retention that never forces anything in these fixtures.
 fn long() -> Retention { Retention { period: Duration::from_secs(1_000_000), min_sequences: 0 } }
 
+/// `caught_up` sets the live head at start to what was read, or one past it.
 fn point(spans: &BTreeMap<String, (u64, Option<u64>)>, acks: &BTreeMap<String, u64>, times: &[i64],
     caught_up: bool, retention: Retention) -> PrunePoint
 {
-    prune_point(&PruneView { spans, acks, mediator: "mediator", record_times: times, caught_up }, retention)
+    let read = times.len() as u64;
+    let live_head = if caught_up { read } else { read + 1 };
+    prune_point(&PruneView { spans, acks, mediator: "mediator", record_times: times, folded: u64::MAX, live_head },
+        retention)
 }
 
 /// **The earliest acknowledgement holds the point**, and the mediator counts at the reader's
@@ -121,4 +125,34 @@ fn nothing_is_forced_before_the_reader_catches_up() {
     let r = Retention { period: Duration::from_secs(30), min_sequences: 0 };
     assert_eq!(point(&s, &acks(&[]), &times(40), false, r), PrunePoint { point: 0, acknowledged: 0, forced: 0 });
     assert_eq!(point(&s, &acks(&[]), &[], true, r).point, 0);
+}
+
+/// **The point never passes what the topology has folded.** The reader runs ahead of the
+/// mediator by up to its inbox, and a member admitted in that gap is not in the spans yet, so the
+/// acknowledgements of the members it does know must not carry the point past it.
+#[test]
+fn the_point_never_passes_what_the_topology_has_folded() {
+    let s = spans(&[("mediator", 0, None), ("p1", 0, None)]);
+    let t = times(40);
+    let none = BTreeMap::new();
+    let view = |folded| PruneView { spans: &s, acks: &none, mediator: "mediator", record_times: &t,
+        folded, live_head: 0 };
+    let a = acks(&[("p1", 35)]);
+    let with = |folded| prune_point(&PruneView { acks: &a, ..view(folded) }, long()).point;
+    assert_eq!(with(u64::MAX), 35);
+    assert_eq!(with(20), 20);
+    let forced = Retention { period: Duration::from_secs(1), min_sequences: 0 };
+    assert_eq!(prune_point(&view(20), forced).point, 20, "nor does the retention period force past it");
+}
+
+/// **Nothing is forced until the reader has delivered as many sequences as the counter held at
+/// start**, and the first sequence it may is exactly that many.
+#[test]
+fn forcing_starts_exactly_at_the_live_head_read_at_start() {
+    let s = spans(&[("p1", 0, None)]);
+    let t = times(40);
+    let r = Retention { period: Duration::from_secs(30), min_sequences: 0 };
+    let at = |live_head| prune_point(&PruneView { spans: &s, acks: &BTreeMap::new(), mediator: "mediator",
+        record_times: &t, folded: u64::MAX, live_head }, r).forced;
+    assert_eq!((at(39), at(40), at(41)), (9, 9, 0));
 }

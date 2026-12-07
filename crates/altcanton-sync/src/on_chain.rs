@@ -167,9 +167,11 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
                     continue;
                 }
             };
-            let spans = spans_of.read().topology.member_spans();
-            let caught_up = orphans.read_through() >= below;
-            let point = orphans.prune_point(&spans, &acked, &mediator_id, caught_up, retention);
+            let (spans, folded) = {
+                let state = spans_of.read();
+                (state.topology.member_spans(), state.seen.map_or(0, |s| s + 1))
+            };
+            let point = orphans.prune_point(&spans, &acked, &mediator_id, folded, below, retention);
             if point.forced > point.acknowledged {
                 tracing::warn!(node = SYNCHRONIZER, point = point.point, acknowledged = point.acknowledged,
                     "the retention period forces the prune point past a member's acknowledgement; \

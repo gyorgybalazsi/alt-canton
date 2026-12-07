@@ -296,9 +296,13 @@ pub struct PruneView<'a> {
     pub mediator: &'a str,
     /// The record time of every delivered sequence, from 0.
     pub record_times: &'a [i64],
-    /// Whether the reader has reached the live head it read at start. Until it has, nothing is
-    /// forced: a restart alone must never force anything.
-    pub caught_up: bool,
+    /// How many sequences the topology in `spans` has folded. **The point never passes it**: a
+    /// member admitted in a sequence the mediator has not folded yet is missing from `spans`, and
+    /// the reader can run ahead of the mediator by its whole inbox.
+    pub folded: u64,
+    /// The counter's next sequence when the reader started. Until the reader has delivered that
+    /// many, nothing is forced: a restart alone must never force anything.
+    pub live_head: u64,
 }
 
 /// The prune point, and its two terms.
@@ -313,7 +317,7 @@ pub struct PrunePoint {
 }
 
 /// **`P = max(min over counted members of next, F)`**, capped at what the reader has delivered
-/// (issue #128's design, §5.2 and §5.4).
+/// and at what the topology has folded (issue #128's design, §5.2 and §5.4).
 ///
 /// **Who counts.** Every current member, at `max(acknowledged, admitted)`: it has no leaf in a
 /// batch built before its admission, so a member admitted late, or admitted again, holds nothing
@@ -337,8 +341,9 @@ pub fn prune_point(view: &PruneView, retention: Retention) -> PrunePoint {
         })
         .min()
         .unwrap_or(read);
+    let caught_up = read >= view.live_head;
     let forced = match view.record_times.last() {
-        Some(&latest) if view.caught_up => {
+        Some(&latest) if caught_up => {
             let period = i64::try_from(retention.period.as_micros()).unwrap_or(i64::MAX);
             let bound = latest.saturating_sub(period);
             let old = view.record_times.partition_point(|t| *t < bound) as u64;
@@ -346,7 +351,7 @@ pub fn prune_point(view: &PruneView, retention: Retention) -> PrunePoint {
         }
         _ => 0,
     };
-    PrunePoint { point: acknowledged.max(forced).min(read), acknowledged, forced }
+    PrunePoint { point: acknowledged.max(forced).min(read).min(view.folded), acknowledged, forced }
 }
 
 
@@ -457,6 +462,10 @@ impl Orphans {
     /// A delivered sequence's record time, at its index.
     fn sequenced(state: &mut Tracked, sequence: u64, record_time: i64) {
         let times = &mut state.record_times;
+        if (times.len() as u64) < sequence {
+            tracing::warn!(node = SYNCHRONIZER, sequence, delivered = times.len(),
+                "the relay's tracker missed sequences before this one; it fills them with the last record time");
+        }
         while (times.len() as u64) < sequence {
             // A hole cannot come from the reader, which stops on a gap. Filled with the last time,
             // so the vector stays indexed by sequence and sorted.
@@ -472,10 +481,11 @@ impl Orphans {
 
     /// The prune point over what this tracker holds, for these memberships and acknowledgements.
     pub fn prune_point(&self, spans: &BTreeMap<String, (u64, Option<u64>)>, acks: &BTreeMap<String, u64>,
-        mediator: &str, caught_up: bool, retention: Retention) -> PrunePoint
+        mediator: &str, folded: u64, live_head: u64, retention: Retention) -> PrunePoint
     {
         let state = self.state();
-        prune_point(&PruneView { spans, acks, mediator, record_times: &state.record_times, caught_up }, retention)
+        prune_point(&PruneView { spans, acks, mediator, record_times: &state.record_times, folded, live_head },
+            retention)
     }
 
     /// How many ordered batches are still whole on disk.
@@ -503,8 +513,14 @@ impl Orphans {
                 let _held = root_lock(&name);
                 if !this.state().full.contains(&root) { continue; }
                 match this.compact_one(&root, &name, now, &members) {
+                    // **The root is forgotten**, so the tracker holds only whole batches: a store of
+                    // it again makes it a candidate, and the orphan sweep then deletes the whole
+                    // copy past its new deadline while the compacted one stays.
                     Ok(true) => {
-                        this.state().full.remove(&root);
+                        let mut state = this.state();
+                        state.full.remove(&root);
+                        state.ordered.remove(&root);
+                        drop(state);
                         compacted.push(root);
                     }
                     Ok(false) => {}
@@ -529,8 +545,13 @@ impl Orphans {
         }
         let bytes = match std::fs::read(path_of(&self.dir, root)) {
             Ok(bytes) => bytes,
-            // Already compacted by an earlier run that stopped before it was told.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            // Already compacted by an earlier run that stopped before it was told; with neither
+            // file, something outside the relay removed it, and the relay says so.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return if compact_path_of(&self.dir, root).exists() { Ok(true) } else {
+                    Err("neither its batch nor its compacted form is on disk".into())
+                };
+            }
             Err(e) => return Err(e.to_string()),
         };
         let stored = StoreRequest::decode(bytes.as_slice()).map_err(|e| format!("it does not decode: {e}"))?;
@@ -543,7 +564,10 @@ impl Orphans {
             broadcast: Some(relay::leaf_to_wire(&broadcast)) };
         write_durably(&self.dir, &compact_path_of(&self.dir, root), &format!("{name}.compact"),
             &compact.encode_to_vec()).map_err(|e| e.to_string())?;
-        remove_if_present(&path_of(&self.dir, root)).and_then(|()| sync_dir(&self.dir)).map_err(|e| e.to_string())?;
+        // Its deadline goes too: the chain is past it, and a later store writes a new one.
+        remove_if_present(&path_of(&self.dir, root))
+            .and_then(|()| remove_if_present(&self.dir.join(format!("{name}.until"))))
+            .and_then(|()| sync_dir(&self.dir)).map_err(|e| e.to_string())?;
         Ok(true)
     }
 

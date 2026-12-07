@@ -835,8 +835,9 @@ async fn a_batch_at_the_prune_point_or_before_its_deadline_stays_whole() {
 }
 
 /// **A root stored again after it was compacted is whole again** (§4.4 item 4): the store
-/// rewrites the batch, a member reads its own leaf, and the next compaction past its new deadline
-/// cuts it again.
+/// rewrites the batch and a member reads its own leaf. The tracker forgot the root at compaction,
+/// so the whole copy is an orphan candidate, and the sweep past its new deadline deletes it and
+/// its deadline while the compacted form stays.
 #[tokio::test]
 async fn a_batch_stored_again_after_compaction_is_whole_again() {
     let net = Net::new();
@@ -848,17 +849,38 @@ async fn a_batch_stored_again_after_compaction_is_whole_again() {
     let members = MemberView::fixed(net.keys.clone());
     orphans.ordered(root, 0, not_after + 1);
     assert_eq!(orphans.compact(1, members.clone()).await, vec![root]);
+    assert_eq!(deadline_on_disk(&net, &root), None, "a compacted root's deadline goes with its batch");
 
     store_fixture(&net, &mut client).await;
     assert!(net.dir.join(format!("{root}.batch")).exists());
-    assert_eq!(orphans.whole(), 1);
+    assert_eq!((orphans.whole(), orphans.candidates()), (0, 1));
     let fetched = client.fetch(fetch_request(&net.alice, &root, "p1")).await.unwrap().into_inner();
     assert!(!fetched.pruned && fetched.own.is_some());
 
     let raised = deadline_on_disk(&net, &root).unwrap();
-    assert!(orphans.compact(1, members.clone()).await.is_empty(), "the new receipt's deadline is ahead");
+    assert!(orphans.sweep().await.is_empty(), "the new receipt's deadline is ahead");
     observed.observe(raised + 1);
-    assert_eq!(orphans.compact(1, members).await, vec![root]);
+    assert_eq!(orphans.sweep().await, vec![root]);
+    assert!(!net.dir.join(format!("{root}.batch")).exists());
+    assert!(net.dir.join(format!("{root}.compact")).exists());
+    let fetched = client.fetch(fetch_request(&net.alice, &root, "p1")).await.unwrap().into_inner();
+    assert!(fetched.pruned);
+}
+
+/// **A root whose whole and compacted files are both gone is not taken as compacted**: the
+/// relay keeps it whole in its tracker and says so, rather than answer `NotFound` for ever.
+#[tokio::test]
+async fn a_batch_missing_from_disk_is_not_taken_as_compacted() {
+    let net = Net::new();
+    let observed = altcanton_sync::relay::ObservedRecordTime::default();
+    let (service, orphans) = sweeper(&net, &observed);
+    let (mut client, _serving) = serve_at(service).await;
+    let root = store_fixture(&net, &mut client).await;
+    let not_after = deadline_on_disk(&net, &root).unwrap();
+    orphans.ordered(root, 0, not_after + 1);
+    std::fs::remove_file(net.dir.join(format!("{root}.batch"))).unwrap();
+    assert!(orphans.compact(1, MemberView::fixed(net.keys.clone())).await.is_empty());
+    assert_eq!(orphans.whole(), 1);
 }
 
 /// **A restarted relay serves a compacted batch, and does not take it for an orphan.** Its scan
