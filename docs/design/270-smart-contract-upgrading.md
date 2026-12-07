@@ -346,6 +346,25 @@ case does the person who signed see, at signing, that the contract can change un
   creation build only with that party's own signed consent. This is a departure from Canton, which
   has no such rule, and we mark it as one.
 
+**Canton knows of this gap and keeps it.** We checked the Canton Network forum on 2026-12-07:
+
+- "SCU - consent to Choice implementation changes"
+  (https://forum.canton.network/t/scu-consent-to-choice-implementation-changes/8284, 2025-11-18). A
+  user asked whether parties learn of a changed choice body and can block it pending consent.
+  Digital Asset's answer: a party can block only through its node not vetting; "There is no way to
+  limit the DAR vetting to specific parties"; "There is no builtin way to provide an 'indication'
+  to the parties"; and "In short, the entities represented by the parties trust the node
+  operators."
+- The hardware-wallet thread
+  (https://forum.canton.network/t/architecting-an-interoperable-hardware-wallet-trezor-via-cip-103-topology-validator-multi-tenancy-and-custom-dapp-dar-handling/9123,
+  2026-09-24), on external parties, from the Canton Foundation: "A validator operator choosing
+  which code to vet is a trust decision, not a missing feature."
+
+So both answers acknowledge the gap and state no plan to close it. **György decided on
+2026-12-07 to close it here, as a documented difference from Canton.** The book's upgrading
+chapter (§7, part 6) lists it among the places where alt-canton departs from Canton, with these
+two threads as the reason.
+
 **C in detail.**
 
 - **The mapping.** `UpgradeConsent { party, module, package }`, keyed by party and package, added

@@ -8,6 +8,7 @@
 //! port.
 
 use crate::config::MediatorConfig;
+use crate::relay::ObservedRecordTime;
 use crate::{CatchUp, RelayService, SharedTopology, TopologyAdminService, TopologyKey, INBOX, SYNCHRONIZER};
 use altcanton_chain::config::ChainConfig;
 use altcanton_chain::reader::{self, Start};
@@ -25,6 +26,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio_stream::StreamExt;
 use tonic::transport::server::TcpIncoming;
 use tonic::transport::Server;
 
@@ -45,6 +47,8 @@ pub struct ChainDomainConfig {
     pub deadline_backstop_ms: u64,
     /// What the mediator holds at most (issue #95).
     pub limits: crate::config::MediatorLimits,
+    /// `--receipt-ttl-ms`: how long a relay receipt stays orderable (issue #128's design, D1).
+    pub receipt_ttl: std::time::Duration,
 }
 
 /// The three tasks a running chain domain is. **Each one ending stops the domain**: the relay
@@ -89,6 +93,16 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     let reading_config = chain.reader(&cfg.mediator, cfg.domain.as_str(), &members);
     let below = reader::live_head(&reading_config).await?;
     let stream = reader::read(reading_config, Start::Genesis).await?;
+    // Issue #128: every receipt's deadline stays ahead of the latest record time this reader has
+    // delivered, so the relay sees each delivery's stamp as the pump takes it.
+    let observed = ObservedRecordTime::default();
+    let stream = {
+        let observed = observed.clone();
+        stream.map(move |item| {
+            if let Ok(d) = &item { observed.observe(d.message.record_time); }
+            item
+        })
+    };
     let (tx, inbox) = mpsc::channel::<SequencedMessage>(INBOX);
     let key = TopologyKey { domain: cfg.domain.clone(), key: topology_key };
     let admin = TopologyAdminService { orderer: chain.orderer(&cfg.mediator, &members)?,
@@ -116,7 +130,9 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
         crate::mediator::run(orderer, mediator_cfg, inbox).await.map_err(BoxError::from)
     });
 
-    let svc = RelayService::new(cfg.relay_keypair, members, cfg.batch_dir);
+    let svc = RelayService::new(cfg.relay_keypair, members, cfg.batch_dir)
+        .with_receipt_ttl(cfg.receipt_ttl).with_observed(observed);
+    svc.adopt_undated().await?;
     tracing::info!(node = SYNCHRONIZER, %listen, domain = %cfg.domain, "relay listening");
     // `serve_with_incoming` ignores the builder's TCP options, so the incoming stream sets
     // TCP_NODELAY itself, as `serve(addr)` did by default before the listener was bound here.

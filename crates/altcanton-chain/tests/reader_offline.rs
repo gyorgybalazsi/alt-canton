@@ -37,7 +37,7 @@ fn ours(sequence: u64) -> UiTransactionReturnData { return_data(altcanton_chain:
 
 /// The submitter's own shape: the relay's receipt, then `order`, with the submitter paying.
 fn transaction(submitter: &Address, relay: &Address, order: Instruction) -> VersionedTransaction {
-    let receipt = solana::receipt_instruction(relay, &[3; 64], &Signature::from([5; 64]));
+    let receipt = solana::receipt_instruction(relay, &[3; 72], &Signature::from([5; 64]));
     VersionedTransaction::from(Transaction::new_unsigned(Message::new(&[receipt, order], Some(submitter))))
 }
 

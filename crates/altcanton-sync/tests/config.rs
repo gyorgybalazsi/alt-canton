@@ -231,6 +231,27 @@ fn a_relay_keypair_without_ordering_solana_is_refused() {
     assert_eq!(e, "--relay-keypair needs --ordering solana; under grpc no relay runs");
 }
 
+/// Issue #128: `--receipt-ttl-ms` is read, defaults to two minutes, refuses zero, and belongs to
+/// `--ordering solana`.
+#[test]
+fn the_receipt_ttl_is_read_defaults_to_two_minutes_and_refuses_zero() {
+    let dir = tempdir("sync-receipt-ttl");
+    let key = write_keypair(&dir, "mediator.json");
+    let solana = |extra: &[&str]| {
+        let mut args = vec!["--ordering", "solana", "--relay-keypair", key.to_str().unwrap(),
+            "--batch-dir", dir.to_str().unwrap(), "--rpc-url", "http://127.0.0.1:8899",
+            "--relay", "http://127.0.0.1:50051", "--relay-key", "11111111111111111111111111111114",
+            "--keypair", key.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        SyncConfig::parse(sync_args(&args))
+    };
+    assert_eq!(solana(&[]).unwrap().receipt_ttl_ms, 120_000);
+    assert_eq!(solana(&["--receipt-ttl-ms", "4321"]).unwrap().receipt_ttl_ms, 4321);
+    assert_eq!(solana(&["--receipt-ttl-ms", "0"]).unwrap_err(), "--receipt-ttl-ms must be at least 1");
+    let e = SyncConfig::parse(sync_args(&["--receipt-ttl-ms", "4321"])).unwrap_err();
+    assert_eq!(e, "--receipt-ttl-ms needs --ordering solana; under grpc no relay runs");
+}
+
 #[test]
 fn a_batch_dir_without_ordering_solana_is_refused() {
     let e = SyncConfig::parse(sync_args(&["--batch-dir", "/tmp/batches"])).unwrap_err();
