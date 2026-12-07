@@ -615,3 +615,144 @@ async fn concurrent_stores_with_different_deadlines_keep_the_latest() {
         assert_eq!(deadline_on_disk(&net, &root), Some(latest), "round {round}");
     }
 }
+
+// Issue #128, R2: a batch no order named is deleted once the chain passes its deadline.
+
+/// A relay over `net`'s directory whose sweep compares with `observed`, and its tracker.
+fn sweeper(net: &Net, observed: &altcanton_sync::relay::ObservedRecordTime)
+    -> (RelayService, std::sync::Arc<altcanton_sync::relay::Orphans>)
+{
+    let service = RelayService::new(net.relay.clone(), MemberView::fixed(net.keys.clone()), net.dir.clone())
+        .with_observed(observed.clone());
+    let orphans = service.orphans();
+    (service, orphans)
+}
+
+/// **An orphan goes once the chain's record time is strictly past its deadline, and not at it**
+/// (a boundary row): an order stamped exactly at the deadline is still accepted by the program.
+#[tokio::test]
+async fn an_orphan_is_deleted_only_once_the_chain_is_past_its_deadline() {
+    let net = Net::new();
+    let observed = altcanton_sync::relay::ObservedRecordTime::default();
+    let (service, orphans) = sweeper(&net, &observed);
+    let (mut client, _serving) = serve_at(service).await;
+    let root = store_fixture(&net, &mut client).await;
+    let not_after = deadline_on_disk(&net, &root).unwrap();
+    assert_eq!(orphans.candidates(), 1);
+
+    assert!(orphans.sweep().await.is_empty(), "no record time seen yet");
+    observed.observe(not_after);
+    assert!(orphans.sweep().await.is_empty(), "an order stamped at the deadline still lands");
+    assert!(net.dir.join(format!("{root}.batch")).exists());
+    observed.observe(not_after + 1);
+    assert_eq!(orphans.sweep().await, vec![root]);
+    assert!(!net.dir.join(format!("{root}.batch")).exists());
+    assert!(!net.dir.join(format!("{root}.until")).exists(), "its deadline goes with it");
+    assert_eq!(orphans.candidates(), 0);
+}
+
+/// **An ordered batch is never swept**, also when it is stored again after it was ordered, which
+/// makes it a fresh candidate by its store alone.
+#[tokio::test]
+async fn an_ordered_batch_is_never_swept_even_when_stored_again() {
+    let net = Net::new();
+    let observed = altcanton_sync::relay::ObservedRecordTime::default();
+    let (service, orphans) = sweeper(&net, &observed);
+    let (mut client, _serving) = serve_at(service).await;
+    let root = store_fixture(&net, &mut client).await;
+    let not_after = deadline_on_disk(&net, &root).unwrap();
+    orphans.ordered(root, not_after - 1);
+    store_fixture(&net, &mut client).await;
+    observed.observe(i64::MAX);
+    assert!(orphans.sweep().await.is_empty());
+    assert!(net.dir.join(format!("{root}.batch")).exists());
+}
+
+/// **`track` marks a root ordered before it moves the record time**, so a sweep that reads the
+/// time first never deletes a batch an order up to that time named. Off the chain a delivery names
+/// no root and only moves the time.
+#[tokio::test]
+async fn the_tracked_stream_marks_each_ordered_root_before_moving_the_time() {
+    use altcanton_chain::Delivery;
+    use altcanton_proto::SequencedMessage;
+    use tokio_stream::StreamExt;
+    let net = Net::new();
+    let observed = altcanton_sync::relay::ObservedRecordTime::default();
+    let (service, orphans) = sweeper(&net, &observed);
+    let (mut client, _serving) = serve_at(service).await;
+    let ordered = store_fixture(&net, &mut client).await;
+    let mut other = envelopes();
+    other.push(Envelope::broadcast(b"another batch".to_vec()));
+    let orphan = root_of(&net, &other, &salts());
+    client.store(store_request(&net.bob, &net.bob, &orphan, other, &salts())).await.unwrap();
+    let far = i64::MAX / 2;
+    let delivery = |sequence: u64, root: Option<Hash>| Ok::<_, tonic::Status>(Delivery {
+        message: SequencedMessage { sequence, sender: "p2".into(), envelopes: vec![], domain: "default".into(),
+            nullifiers: vec![], release: None, record_time: far },
+        cursor: None, root });
+    let mut stream = altcanton_sync::relay::track(tokio_stream::iter(vec![delivery(0, Some(ordered))]),
+        orphans.clone());
+    stream.next().await.unwrap().unwrap();
+    assert_eq!(observed.get(), far);
+    assert_eq!(orphans.sweep().await, vec![orphan], "the unordered one goes, the ordered one stays");
+    assert!(net.dir.join(format!("{ordered}.batch")).exists());
+
+    let mut rootless = altcanton_sync::relay::track(tokio_stream::iter(vec![delivery(1, None)]), orphans.clone());
+    rootless.next().await.unwrap().unwrap();
+    assert_eq!(orphans.candidates(), 0);
+}
+
+/// **A batch on disk at start is a candidate, unless its deadline cannot be read**, in which case
+/// it is never deleted; and a delete that fails is tried again at the next sweep.
+#[tokio::test]
+async fn a_scanned_batch_is_swept_an_unreadable_deadline_is_kept_and_a_failed_delete_retried() {
+    let net = Net::new();
+    let root = store_fixture(&net, &mut net.serve().await.0).await;
+    let torn = Hash([0xCD; 32]);
+    std::fs::copy(net.dir.join(format!("{root}.batch")), net.dir.join(format!("{torn}.batch"))).unwrap();
+    std::fs::write(net.dir.join(format!("{torn}.until")), [1, 2, 3]).unwrap();
+    // A delete that fails: a directory where the batch file should be.
+    let stuck = Hash([0xEF; 32]);
+    std::fs::create_dir(net.dir.join(format!("{stuck}.batch"))).unwrap();
+    std::fs::write(net.dir.join(format!("{stuck}.until")), 5i64.to_le_bytes()).unwrap();
+
+    let observed = altcanton_sync::relay::ObservedRecordTime::default();
+    let (_service, orphans) = sweeper(&net, &observed);
+    assert_eq!(orphans.scan().await.unwrap(), 3);
+    observed.observe(i64::MAX);
+    assert_eq!(orphans.sweep().await, vec![root]);
+    assert!(net.dir.join(format!("{torn}.batch")).exists(), "an unreadable deadline keeps its batch");
+    assert_eq!(orphans.candidates(), 2, "the stuck one stays a candidate");
+    std::fs::remove_dir(net.dir.join(format!("{stuck}.batch"))).unwrap();
+    std::fs::write(net.dir.join(format!("{stuck}.batch")), b"x").unwrap();
+    assert_eq!(orphans.sweep().await, vec![stuck], "tried again, and gone");
+}
+
+/// **A batch swept and then stored again is written again**, with a fresh deadline, so the
+/// receipt it gets names a batch the relay holds.
+#[tokio::test]
+async fn a_batch_stored_after_its_sweep_is_written_again() {
+    let net = Net::new();
+    let observed = altcanton_sync::relay::ObservedRecordTime::default();
+    let (service, orphans) = sweeper(&net, &observed);
+    let (mut client, _serving) = serve_at(service).await;
+    let root = store_fixture(&net, &mut client).await;
+    let first = deadline_on_disk(&net, &root).unwrap();
+    observed.observe(first + 1);
+    assert_eq!(orphans.sweep().await, vec![root]);
+    store_fixture(&net, &mut client).await;
+    assert!(net.dir.join(format!("{root}.batch")).exists());
+    assert!(deadline_on_disk(&net, &root).unwrap() > first + 1, "the new deadline is past the chain's time");
+    assert!(orphans.sweep().await.is_empty());
+}
+
+/// One relay per batch directory: a second claim is refused while the first is held.
+#[test]
+fn a_second_relay_cannot_claim_a_held_directory() {
+    let net = Net::new();
+    let first = altcanton_sync::relay::claim_dir(&net.dir).unwrap();
+    let err = altcanton_sync::relay::claim_dir(&net.dir).unwrap_err();
+    assert!(err.to_string().contains("another relay holds"), "{err}");
+    drop(first);
+    altcanton_sync::relay::claim_dir(&net.dir).expect("free again once the first is dropped");
+}

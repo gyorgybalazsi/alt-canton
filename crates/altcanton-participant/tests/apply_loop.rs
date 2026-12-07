@@ -313,7 +313,7 @@ where
     let stream = run::subscribe(&mut c, "p1").await.unwrap()
         .map(move |item| item.map(|message| {
             let cursor = cursors.then(|| format!("sig-{}", message.sequence));
-            Delivery { message, cursor }
+            Delivery { message, cursor, root: None }
         }));
     let topologies = alice_on_p1(&["default"]);
     let apply = tokio::spawn(run::apply_stream(
@@ -1158,7 +1158,7 @@ fn delivered_on(domain: &str, sequence: u64, envelopes: Vec<Envelope>, cursor: &
     Delivery { message: SequencedMessage { sequence, sender: "p2".into(), envelopes,
         domain: domain.into(), nullifiers: vec![], release: None,
             record_time: 0 },
-        cursor: Some(cursor.to_string()) }
+        cursor: Some(cursor.to_string()), root: None }
 }
 
 /// The Solana ordering design's reader hands the loop its signatures, and the loop
@@ -1234,7 +1234,7 @@ fn backlog(cursor: bool) -> Vec<Result<Delivery, tonic::Status>> {
         message: SequencedMessage { sequence, sender: "p2".into(), envelopes: vec![],
             domain: "default".into(), nullifiers: vec![], release: None,
             record_time: 0 },
-        cursor: cursor.then(|| format!("sig-{sequence}")),
+        cursor: cursor.then(|| format!("sig-{sequence}")), root: None,
     })).collect()
 }
 

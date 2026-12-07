@@ -26,7 +26,6 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio_stream::StreamExt;
 use tonic::transport::server::TcpIncoming;
 use tonic::transport::Server;
 
@@ -47,6 +46,8 @@ pub struct ChainDomainConfig {
     pub deadline_backstop_ms: u64,
     /// `--receipt-ttl-ms`: how long a relay receipt stays orderable (issue #128's design, D1).
     pub receipt_ttl: std::time::Duration,
+    /// `--pruning-interval-ms`: how often the relay sweeps batches no order named (D3, Q5).
+    pub pruning_interval: std::time::Duration,
 }
 
 /// The three tasks a running chain domain is. **Each one ending stops the domain**: the relay
@@ -55,6 +56,13 @@ pub struct Running {
     pub serving: JoinHandle<Result<(), BoxError>>,
     pub reading: JoinHandle<Result<(), BoxError>>,
     pub mediator: JoinHandle<Result<(), BoxError>>,
+}
+
+/// A task aborted when this is dropped.
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) { self.0.abort(); }
 }
 
 /// The genesis of a chain domain: the mediator alone, admitted under the topology key (T6), so
@@ -90,17 +98,19 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     let orderer = chain.orderer(&cfg.mediator, &members)?;
     let reading_config = chain.reader(&cfg.mediator, cfg.domain.as_str(), &members);
     let below = reader::live_head(&reading_config).await?;
+    // Issue #128: one relay per batch directory, claimed before anything reads or writes it, and
+    // held until the relay stops serving.
+    let claim = crate::relay::claim_dir(&cfg.batch_dir)?;
+    let svc = RelayService::new(cfg.relay_keypair, members.clone(), cfg.batch_dir)
+        .with_receipt_ttl(cfg.receipt_ttl).with_observed(ObservedRecordTime::default());
+    svc.adopt_undated().await?;
+    let orphans = svc.orphans();
+    let candidates = orphans.scan().await?;
     let stream = reader::read(reading_config, Start::Genesis).await?;
-    // Issue #128: every receipt's deadline stays ahead of the latest record time this reader has
-    // delivered, so the relay sees each delivery's stamp as the pump takes it.
-    let observed = ObservedRecordTime::default();
-    let stream = {
-        let observed = observed.clone();
-        stream.map(move |item| {
-            if let Ok(d) = &item { observed.observe(d.message.record_time); }
-            item
-        })
-    };
+    // Every delivery tells the relay its ordered root and record time, on the catch-up and the
+    // live path alike: every receipt's deadline stays ahead of that time, and an orphan is a
+    // batch whose deadline it has passed with no order naming it.
+    let stream = crate::relay::track(stream, orphans.clone());
     let (tx, inbox) = mpsc::channel::<SequencedMessage>(INBOX);
     let key = TopologyKey { domain: cfg.domain.clone(), key: topology_key };
     let admin = TopologyAdminService { orderer: chain.orderer(&cfg.mediator, &members)?,
@@ -127,16 +137,27 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
         crate::mediator::run(orderer, mediator_cfg, inbox).await.map_err(BoxError::from)
     });
 
-    let svc = RelayService::new(cfg.relay_keypair, members, cfg.batch_dir)
-        .with_receipt_ttl(cfg.receipt_ttl).with_observed(observed);
-    svc.adopt_undated().await?;
-    tracing::info!(node = SYNCHRONIZER, %listen, domain = %cfg.domain, "relay listening");
+    let interval = cfg.pruning_interval;
+    let sweeping = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(interval);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            orphans.sweep().await;
+        }
+    });
+    tracing::info!(node = SYNCHRONIZER, %listen, domain = %cfg.domain, candidates,
+        pruning_interval_ms = interval.as_millis() as u64, "relay listening");
     // `serve_with_incoming` ignores the builder's TCP options, so the incoming stream sets
     // TCP_NODELAY itself, as `serve(addr)` did by default before the listener was bound here.
     let incoming = TcpIncoming::from(listener).with_nodelay(Some(true));
     let serving = Server::builder().add_service(RelayServer::new(svc))
         .add_service(TopologyAdminServer::new(admin))
         .serve_with_incoming(incoming);
-    let serving = tokio::spawn(async move { serving.await.map_err(BoxError::from) });
+    // The claim and the sweep live exactly as long as this task: an abort drops both with it.
+    let serving = tokio::spawn(async move {
+        let (_claim, _sweeping) = (claim, AbortOnDrop(sweeping));
+        serving.await.map_err(BoxError::from)
+    });
     Ok(Running { serving, reading, mediator })
 }
