@@ -76,7 +76,9 @@ fn every_mapping_and_op_round_trips() {
     };
     let params = SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 3,
-            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000, reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS } },
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000, reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS,
+                // Both schemes, so a dropped field, which reads as none, cannot round-trip.
+                signing_schemes: [altcanton_model::SigningScheme::Ed25519, altcanton_model::SigningScheme::MlDsa65].into() } },
         signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([35; 32]), [35; 64]),
         co_signatures: vec![],
     };
@@ -231,4 +233,18 @@ fn a_topology_transaction_and_every_other_payload_never_decode_as_each_other() {
         assert!(decode_settlement_notice_bytes(&b).is_err());
         assert!(decode_reassignment_envelope_bytes(&b).is_err());
     }
+}
+
+/// The crypto agility design, A3: a scheme tag that names no scheme is the codec's to refuse,
+/// and an empty set decodes, for the fold to refuse as it refuses every content fault.
+#[test]
+fn domain_parameters_refuse_an_unknown_signing_scheme() {
+    use altcanton_proto::topology::domain_parameters_from_wire;
+    use altcanton_proto::topology_proto::DomainParameters;
+    let wire = |tags: Vec<u32>| DomainParameters { ledger_time_tolerance_micros: 1, reconciliation_interval_secs: 1,
+        signing_schemes: tags };
+    assert_eq!(domain_parameters_from_wire(wire(vec![1, 9])),
+        Err(altcanton_proto::codec::CodecError::UnknownScheme { field: "DomainParameters.signing_schemes", tag: 9 }));
+    assert!(matches!(domain_parameters_from_wire(wire(vec![])),
+        Ok(Mapping::DomainParameters { signing_schemes, .. }) if signing_schemes.is_empty()));
 }

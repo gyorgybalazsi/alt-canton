@@ -86,11 +86,11 @@ mod tests {
         assert_eq!(decode_signature(None, "s"), Err(CodecError::MissingField("s")));
     }
 
-    /// Tag 2 is reserved for ML-DSA-65 and no scheme yet.
+    /// Tag 3 names no scheme.
     #[test]
     fn an_unknown_scheme_is_refused() {
         let mut k = encode_key(&key());
-        k.scheme = 2;
-        assert_eq!(decode_key(Some(&k), "k"), Err(CodecError::UnknownScheme { field: "k", tag: 2 }));
+        k.scheme = 3;
+        assert_eq!(decode_key(Some(&k), "k"), Err(CodecError::UnknownScheme { field: "k", tag: 3 }));
     }
 }

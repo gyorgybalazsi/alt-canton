@@ -427,6 +427,33 @@ mod signatures {
         env.request_signature = sign(&key(7), &request_hash(&a, &root));
         assert!(check(&env, root, &a).unwrap_err().contains("request signature does not verify"));
     }
+
+    /// The crypto agility design, A3: an unassignment checks the external submitter's key,
+    /// and the sender's, against the schemes the domain accepts at its sequence. Folded
+    /// unchecked, because no domain whose keys can sign reaches these states before
+    /// stages A4a and B.
+    #[test]
+    fn a_reassignment_signed_under_an_unaccepted_scheme_is_refused() {
+        use altcanton_model::topology::{DEFAULT_LEDGER_TIME_TOLERANCE_MICROS, DEFAULT_RECONCILIATION_INTERVAL_SECS};
+        use altcanton_model::{PublicKey, SigningScheme};
+        let a = dom("a");
+        let (env, root) = signed(unassign(1), carol(), &a, Some(&carol_key()));
+        let mut t = topo();
+        let ml_dsa = PublicKey::new(SigningScheme::MlDsa65, vec![7; SigningScheme::MlDsa65.key_len()]).unwrap();
+        t.fold_unchecked(1, TopologyTransaction { op: Op::Replace, serial: 2,
+            mapping: Mapping::PartyKey { party: carol(), key: ml_dsa } });
+        let r = check_reassignment_signatures(&env, root, "p1", &a, &t, 9).unwrap_err();
+        assert!(r.detail.contains("is ml-dsa-65, which the domain does not accept"), "{r}");
+
+        let mut t = topo();
+        t.fold_unchecked(1, TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::DomainParameters {
+            ledger_time_tolerance_micros: DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
+            reconciliation_interval_secs: DEFAULT_RECONCILIATION_INTERVAL_SECS,
+            signing_schemes: [SigningScheme::MlDsa65].into() } });
+        check_reassignment_signatures(&env, root, "p1", &a, &t, 1).unwrap();
+        let r = check_reassignment_signatures(&env, root, "p1", &a, &t, 2).unwrap_err();
+        assert!(r.detail.contains("sender p1's key is ed25519, which the domain does not accept"), "{r}");
+    }
 }
 
 // ---------------------------------------------------------------------------

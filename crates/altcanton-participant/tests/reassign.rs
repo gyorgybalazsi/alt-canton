@@ -616,7 +616,8 @@ async fn a_stale_ledger_time_moves_nothing() {
     let tight = || {
         let mut t = with_carol();
         t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1,
-            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 2_000_000, reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS } }).unwrap();
+            mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 2_000_000, reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS,
+            signing_schemes: altcanton_model::topology::default_signing_schemes() } }).unwrap();
         t
     };
     let (_c, uri) = surreal().await;

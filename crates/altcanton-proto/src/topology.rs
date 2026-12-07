@@ -5,10 +5,10 @@
 use crate::codec::CodecError;
 use crate::topology_proto as topo;
 use altcanton_model::topology::{Mapping, Op, Permission, TopologyTransaction};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use altcanton_model::{PackageId, PartyId, SourceId};
 use altcanton_validation::topology::{CoSignature, SignedTopologyTransaction};
-use altcanton_model::PublicKey;
+use altcanton_model::{PublicKey, SigningScheme};
 use crate::crypto::{decode_key, decode_present_key, decode_present_signature, decode_signature, encode_key, encode_signature};
 
 /// Field 1 of every topology payload. The decoder refuses anything else, which
@@ -89,16 +89,23 @@ pub fn vetted_package_to_wire(participant: &str, module: &str, package: &Package
         source: source.0.to_vec() }
 }
 
-pub fn domain_parameters_to_wire(ledger_time_tolerance_micros: i64, reconciliation_interval_secs: u64)
-    -> topo::DomainParameters {
-    topo::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs }
+pub fn domain_parameters_to_wire(ledger_time_tolerance_micros: i64, reconciliation_interval_secs: u64,
+    signing_schemes: &BTreeSet<SigningScheme>) -> topo::DomainParameters {
+    topo::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs,
+        signing_schemes: signing_schemes.iter().map(|s| s.tag()).collect() }
 }
 
 /// The domain's parameters off the wire. The fold, not the codec, refuses a
-/// tolerance that is not positive, as it refuses every other content fault.
-pub fn domain_parameters_from_wire(p: topo::DomainParameters) -> Mapping {
-    Mapping::DomainParameters { ledger_time_tolerance_micros: p.ledger_time_tolerance_micros,
-        reconciliation_interval_secs: p.reconciliation_interval_secs }
+/// tolerance that is not positive, as it refuses every other content fault, an
+/// empty set of signing schemes included, which is what a dropped field reads as.
+/// A tag that names no scheme is the codec's.
+pub fn domain_parameters_from_wire(p: topo::DomainParameters) -> Result<Mapping, CodecError> {
+    let signing_schemes = p.signing_schemes.iter()
+        .map(|&tag| SigningScheme::from_tag(tag)
+            .ok_or(CodecError::UnknownScheme { field: "DomainParameters.signing_schemes", tag }))
+        .collect::<Result<_, _>>()?;
+    Ok(Mapping::DomainParameters { ledger_time_tolerance_micros: p.ledger_time_tolerance_micros,
+        reconciliation_interval_secs: p.reconciliation_interval_secs, signing_schemes })
 }
 
 /// A vetting off the wire. The package and the source are 32 bytes each, as every hash is, so
@@ -132,9 +139,9 @@ pub fn encode_topology_transaction_bytes(s: &SignedTopologyTransaction) -> Vec<u
             topo::topology_transaction::Mapping::PartyKey(party_key_to_wire(party, key)),
         Mapping::VettedPackage { participant, module, package, source } =>
             topo::topology_transaction::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, source)),
-        Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs } =>
+        Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs, signing_schemes } =>
             topo::topology_transaction::Mapping::DomainParameters(
-                domain_parameters_to_wire(*ledger_time_tolerance_micros, *reconciliation_interval_secs)),
+                domain_parameters_to_wire(*ledger_time_tolerance_micros, *reconciliation_interval_secs, signing_schemes)),
     };
     topo::TopologyTransaction {
         kind: TOPOLOGY_KIND.to_string(),
@@ -159,7 +166,7 @@ pub fn decode_topology_transaction_bytes(b: &[u8]) -> Result<SignedTopologyTrans
         topo::topology_transaction::Mapping::Hosting(h) => hosting_from_wire(h)?,
         topo::topology_transaction::Mapping::PartyKey(k) => party_key_from_wire(k)?,
         topo::topology_transaction::Mapping::VettedPackage(v) => vetted_package_from_wire(v)?,
-        topo::topology_transaction::Mapping::DomainParameters(p) => domain_parameters_from_wire(p),
+        topo::topology_transaction::Mapping::DomainParameters(p) => domain_parameters_from_wire(p)?,
     };
     let signature = decode_signature(t.signature.as_ref(), "TopologyTransaction.signature")?;
     let co_signatures = co_signatures_from_wire(t.co_signatures)?;

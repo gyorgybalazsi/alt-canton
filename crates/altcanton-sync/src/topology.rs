@@ -110,8 +110,9 @@ pub fn describe(m: &Mapping) -> String {
         Mapping::PartyKey { party, .. } => format!("{}'s own key", party.0),
         Mapping::VettedPackage { participant, module, package, source } =>
             format!("{participant} vets {module} as package {package}, from source {source}"),
-        Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs } =>
-            format!("ledger time tolerance {ledger_time_tolerance_micros} µs, reconciliation interval {reconciliation_interval_secs} s"),
+        Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs, signing_schemes } =>
+            format!("ledger time tolerance {ledger_time_tolerance_micros} µs, reconciliation interval {reconciliation_interval_secs} s, \
+                signing schemes {}", signing_schemes.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(",")),
     }
 }
 
@@ -234,7 +235,7 @@ where
             prepare_topology_request::Mapping::Hosting(h) => hosting_from_wire(h).map_err(invalid)?,
             prepare_topology_request::Mapping::PartyKey(k) => party_key_from_wire(k).map_err(invalid)?,
             prepare_topology_request::Mapping::VettedPackage(v) => vetted_package_from_wire(v).map_err(invalid)?,
-            prepare_topology_request::Mapping::DomainParameters(p) => domain_parameters_from_wire(p),
+            prepare_topology_request::Mapping::DomainParameters(p) => domain_parameters_from_wire(p).map_err(invalid)?,
         };
         Ok(Response::new(PrepareTopologyResponse { serial: TopologyAdminService::prepare(self, &mapping),
             domain: self.domain.as_str().to_string() }))
@@ -251,7 +252,7 @@ where
             order_topology_request::Mapping::Hosting(h) => hosting_from_wire(h).map_err(invalid)?,
             order_topology_request::Mapping::PartyKey(k) => party_key_from_wire(k).map_err(invalid)?,
             order_topology_request::Mapping::VettedPackage(v) => vetted_package_from_wire(v).map_err(invalid)?,
-            order_topology_request::Mapping::DomainParameters(p) => domain_parameters_from_wire(p),
+            order_topology_request::Mapping::DomainParameters(p) => domain_parameters_from_wire(p).map_err(invalid)?,
         };
         let co_signatures = co_signatures_from_wire(req.co_signatures).map_err(invalid)?;
         let (sequence, serial) =
@@ -286,9 +287,9 @@ pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&K
         Mapping::VettedPackage { participant, module, package, source } =>
             (order_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, source)),
              prepare_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, source))),
-        Mapping::DomainParameters { ledger_time_tolerance_micros: t, reconciliation_interval_secs: i } =>
-            (order_topology_request::Mapping::DomainParameters(domain_parameters_to_wire(*t, *i)),
-             prepare_topology_request::Mapping::DomainParameters(domain_parameters_to_wire(*t, *i))),
+        Mapping::DomainParameters { ledger_time_tolerance_micros: t, reconciliation_interval_secs: i, signing_schemes: s } =>
+            (order_topology_request::Mapping::DomainParameters(domain_parameters_to_wire(*t, *i, s)),
+             prepare_topology_request::Mapping::DomainParameters(domain_parameters_to_wire(*t, *i, s))),
     };
     let mut client = TopologyAdminClient::connect(url.to_string()).await?;
     let prepared = client.prepare(PrepareTopologyRequest { mapping: Some(prepare_wire) }).await?

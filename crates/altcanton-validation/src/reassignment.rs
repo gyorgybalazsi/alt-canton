@@ -263,6 +263,11 @@ pub fn check_reassignment_signatures(env: &ReassignmentEnvelope, root: Hash, sen
     let Some(key) = topo.member_key(sender, seq) else {
         return reject(format!("sender {sender} has no member key at sequence {seq}"));
     };
+    // A3: a key signs only under a scheme the domain accepts at the request's sequence.
+    if !topo.accepts(key.scheme(), seq) {
+        return reject(format!("sender {sender}'s key is {}, which the domain does not accept \
+            at sequence {seq}", key.scheme()));
+    }
     if !verify(&key, &request_hash(domain, &root), &env.request_signature) {
         return reject(format!("the request signature does not verify against {sender}'s key \
             at sequence {seq}"));
@@ -270,6 +275,8 @@ pub fn check_reassignment_signatures(env: &ReassignmentEnvelope, root: Hash, sen
     let party_key = if env.view.is_unassign() { topo.party_key(&env.submitter, seq) } else { None };
     match (party_key, &env.party_signature) {
         (None, None) => Ok(()),
+        (Some(k), _) if !topo.accepts(k.scheme(), seq) => reject(format!("external submitter {}'s \
+            key is {}, which the domain does not accept at sequence {seq}", env.submitter.0, k.scheme())),
         (Some(_), None) => reject(format!("external submitter {} did not sign the unassignment",
             env.submitter.0)),
         (None, Some(_)) => reject(format!("party {} signed, and only an external submitter's \

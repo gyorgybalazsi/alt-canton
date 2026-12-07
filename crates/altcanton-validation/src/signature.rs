@@ -161,6 +161,8 @@ pub fn verify(key: &PublicKey, hash: &Hash, signature: &Signature) -> bool {
             VerifyingKey::from_bytes(&k).is_ok_and(|k|
                 k.verify_strict(&hash.0, &ed25519_dalek::Signature::from_bytes(&s)).is_ok())
         }
+        // Stage B puts ML-DSA-65 here. Until then no such signature verifies.
+        SigningScheme::MlDsa65 => false,
     }
 }
 
