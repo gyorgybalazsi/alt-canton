@@ -152,6 +152,11 @@ async fn a_live_reader_delivers_every_order_in_counter_order() {
     let times: Vec<i64> = seen.iter().map(|d| d.message.record_time).collect();
     assert!(times.windows(2).all(|w| w[0] <= w[1]), "{times:?}");
     assert!(times.iter().all(|t| (now - 120_000_000..=now + 5_000_000).contains(t)), "{now} {times:?}");
+    // Issue #128: each delivery names the root the chain ordered, which the relay stored under that
+    // name, three distinct ones. The synchronizer's relay tells an ordered batch from an orphan by it.
+    let roots: Vec<_> = seen.iter().map(|d| d.root.expect("a chain delivery names its root")).collect();
+    assert!(roots.iter().all(|r| net.dir.join(format!("{r}.batch")).exists()), "{roots:?}");
+    assert!(roots[0] != roots[1] && roots[1] != roots[2] && roots[0] != roots[2], "{roots:?}");
 
     let theirs: Vec<Delivery> = vec![delivery(&mut r2).await, delivery(&mut r2).await, delivery(&mut r2).await];
     assert_eq!(payloads(&theirs[0]), vec!["a to p2", "a to all"]);
@@ -276,7 +281,7 @@ async fn send_raw(payer: &Keypair, instructions: &[Instruction]) -> Signature {
 /// An order with the relay's genuine receipt, sent by hand. `Relay.Store` would refuse a stranger,
 /// and an order needs no store to take a sequence.
 fn order_with_receipt(relay: &Keypair, submitter: &solana_address::Address, root: &Hash) -> Vec<Instruction> {
-    let receipt = relay::receipt_message(root, submitter);
+    let receipt = relay::receipt_message(root, submitter, i64::MAX);
     let signature = relay.sign_message(&receipt);
     vec![solana::receipt_instruction(&relay.pubkey(), &receipt, &signature),
         solana::order_instruction(submitter, &relay.pubkey(), root, &[], None, None)]

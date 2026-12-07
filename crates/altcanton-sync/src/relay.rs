@@ -1,8 +1,15 @@
 //! The relay of the Solana ordering design, as a gRPC service.
 //!
 //! **The relay proves it holds a batch before the batch can be ordered.** `Store` writes the
-//! batch to disk and only then signs `root ‖ submitter`, the receipt the ordering program demands.
-//! A member that later cannot fetch an ordered batch therefore knows the fault is the relay's.
+//! batch to disk and only then signs `root ‖ submitter ‖ not_after`, the receipt the ordering
+//! program demands. A member that later cannot fetch an ordered batch therefore knows the fault is
+//! the relay's.
+//!
+//! **A receipt expires** (issue #128's design, D1 and §4.2). The program refuses an order stamped
+//! after `not_after`, and the relay records each root's latest deadline durably, in
+//! `<root>.until`, before it signs. Once the chain's record time passes that deadline, every
+//! sequence that will ever name the root has been ordered, which is what lets a later piece
+//! delete a batch nobody ordered.
 //!
 //! **The member list is the topology ledger's, as of the batch's own topology sequence** (piece
 //! 3, T8). A store is refused as `FailedPrecondition` until this synchronizer has folded that far, and a
@@ -12,8 +19,12 @@
 //! read the topology transactions in it to learn it was admitted, and those are broadcasts. A
 //! member at the batch's sequence, proving its key, also receives its own leaf.
 //!
-//! **Nothing prunes the batch directory.** The pilot accepted that on 2026-09-12, and issue #128
-//! carries the retention rule.
+//! **A batch no order named is deleted once its deadline has passed on the chain** (issue #128's
+//! design, D3 and §4.3, part R2). [`Orphans`] learns from this synchronizer's own chain reader which
+//! roots were ordered and how far record time has moved. A root none named, whose recorded
+//! deadline that record time has passed, can never be named, because the program refuses an order
+//! stamped after the deadline and record time never goes back. Nothing deletes an ordered batch
+//! yet; that is R4.
 //!
 //! **Every file operation runs on tokio's blocking pool.** `sync_all` is `F_FULLFSYNC` on macOS,
 //! and the synchronizer's sequencer and mediator share this runtime.
@@ -27,9 +38,11 @@ use altcanton_validation::Hash;
 use prost::Message;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
+use altcanton_chain::Delivery;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use tonic::{Request, Response, Status};
 
 use crate::sequencer::SYNCHRONIZER;
@@ -38,12 +51,108 @@ pub struct RelayService {
     keypair: Arc<Keypair>,
     members: MemberView,
     dir: PathBuf,
+    receipt_ttl: Duration,
+    observed: ObservedRecordTime,
+    orphans: Arc<Orphans>,
+}
+
+/// How many locks the roots are spread over. A root's lock is chosen by its first byte.
+const STRIPES: usize = 64;
+
+/// **Serializes everything one root's files go through in this process**: a store's write of the
+/// batch and the raise of its deadline, and a sweep's re-read of that deadline and its delete
+/// (issue #128's design, §4.4 item 3). Without it a store could find the batch present, a sweep
+/// delete it, and the store then sign a receipt for a batch that is gone; and two raises could both
+/// read the old deadline and the earlier one land last. Striped, so different roots rarely wait on
+/// each other's fsyncs; process-wide, so two services over one directory, which only tests build,
+/// share it too.
+static ROOT_LOCKS: [Mutex<()>; STRIPES] = [const { Mutex::new(()) }; STRIPES];
+
+fn root_lock(root: &str) -> std::sync::MutexGuard<'static, ()> {
+    // A root's text is its hex, so its first two characters are its first byte.
+    let stripe = u8::from_str_radix(root.get(..2).unwrap_or("00"), 16).unwrap_or(0) as usize % STRIPES;
+    ROOT_LOCKS[stripe].lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// `--receipt-ttl-ms`'s default (issue #128's design, Q2): twice a public cluster's blockhash
+/// lifetime, about 60 s, so an honest submitter's order lands or expires well before its receipt.
+pub const DEFAULT_RECEIPT_TTL: Duration = Duration::from_millis(120_000);
+
+/// **The latest record time this synchronizer's chain reader has delivered**, which the relay
+/// reads when it picks a receipt's deadline. Shared, because the reader and the relay run as
+/// separate tasks.
+#[derive(Clone, Debug, Default)]
+pub struct ObservedRecordTime(Arc<AtomicI64>);
+
+impl ObservedRecordTime {
+    /// Record time never goes back (L1), and neither does this. Release and acquire, so a sweep
+    /// that reads a time also sees every ordered mark [`Orphans::ordered`] made before it.
+    pub fn observe(&self, record_time: i64) { self.0.fetch_max(record_time, Ordering::Release); }
+    pub fn get(&self) -> i64 { self.0.load(Ordering::Acquire) }
 }
 
 impl RelayService {
-    /// `dir` must exist. The service writes one file per root into it.
+    /// `dir` must exist. The service writes one file per root into it, and one deadline file per
+    /// root beside it. Receipts last [`DEFAULT_RECEIPT_TTL`] until [`RelayService::with_receipt_ttl`]
+    /// says otherwise.
     pub fn new(keypair: Arc<Keypair>, members: MemberView, dir: PathBuf) -> RelayService {
-        RelayService { keypair, members, dir }
+        let orphans = Arc::new(Orphans::new(dir.clone()));
+        RelayService { keypair, members, dir, receipt_ttl: DEFAULT_RECEIPT_TTL,
+            observed: ObservedRecordTime::default(), orphans }
+    }
+
+    /// `--receipt-ttl-ms`.
+    pub fn with_receipt_ttl(mut self, receipt_ttl: Duration) -> RelayService {
+        self.receipt_ttl = receipt_ttl;
+        self
+    }
+
+    /// The chain reader's latest record time, which every deadline stays ahead of, and which the
+    /// orphan sweep compares deadlines with.
+    pub fn with_observed(mut self, observed: ObservedRecordTime) -> RelayService {
+        self.orphans = Arc::new(Orphans { observed: observed.clone(), ..Orphans::new(self.dir.clone()) });
+        self.observed = observed;
+        self
+    }
+
+    /// The tracker this synchronizer's chain reader feeds through [`track`], and sweeps.
+    pub fn orphans(&self) -> Arc<Orphans> { self.orphans.clone() }
+
+    /// **Give every batch that has no deadline file one**, `receipt_ttl` from now, and return how
+    /// many it gave. Such a batch was stored before receipts carried a deadline (issue #128's
+    /// design, §4.2). That is sound only once the ordering program refuses the old 64-byte receipt,
+    /// which the program this version is built against does, so a synchronizer calls this once at
+    /// start, before it serves. It runs on the blocking pool, like every other file operation here.
+    ///
+    /// **A deadline file that cannot be read is left alone**, logged at ERROR: overwriting it could
+    /// lower a real deadline, and leaving it keeps the batch undeletable, which is the safe side.
+    pub async fn adopt_undated(&self) -> std::io::Result<usize> {
+        let not_after = deadline(self.receipt_ttl, self.observed.get());
+        let dir = self.dir.clone();
+        let adopted = tokio::task::spawn_blocking(move || -> std::io::Result<usize> {
+            let mut adopted = 0usize;
+            for entry in std::fs::read_dir(&dir)? {
+                let path = entry?.path();
+                let Some(root) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".batch"))
+                else { continue };
+                let _held = root_lock(root);
+                match read_deadline(&dir, root) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        write_deadline(&dir, root, not_after)?;
+                        adopted += 1;
+                    }
+                    Err(e) => tracing::error!(node = SYNCHRONIZER, root, error = %e,
+                        "a batch's deadline file cannot be read; leaving it, so the batch is never deleted"),
+                }
+            }
+            Ok(adopted)
+        }).await.map_err(std::io::Error::other)??;
+        if adopted > 0 {
+            tracing::info!(node = SYNCHRONIZER, adopted, not_after,
+                "the relay gave batches stored without a deadline one");
+        }
+        Ok(adopted)
     }
 
     /// The member list at `seq`, waiting briefly for this synchronizer to fold that far.
@@ -60,6 +169,245 @@ impl RelayService {
 const FOLD_WAIT: Duration = Duration::from_millis(500);
 
 fn path_of(dir: &Path, root: &Hash) -> PathBuf { dir.join(format!("{root}.batch")) }
+
+/// Microseconds since the Unix epoch, as the chain stamps record time.
+fn now_micros() -> i64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after 1970");
+    i64::try_from(now.as_micros()).expect("the clock fits in i64 microseconds")
+}
+
+/// **A receipt's deadline: `receipt_ttl` past the later of this host's clock and the chain's
+/// latest record time.** The chain's term is what keeps a relay whose clock runs behind the
+/// cluster from signing a receipt already expired, and it is what a later sweep compares with,
+/// so a fresh deadline is always ahead of anything that sweep has seen (issue #128's design,
+/// §4.4, item 3).
+fn deadline(receipt_ttl: Duration, observed: i64) -> i64 {
+    let ttl = i64::try_from(receipt_ttl.as_micros()).unwrap_or(i64::MAX);
+    now_micros().max(observed).saturating_add(ttl)
+}
+
+/// A root's deadline file: its latest receipt's `not_after`, eight little-endian bytes.
+fn read_deadline(dir: &Path, root: &str) -> std::io::Result<Option<i64>> {
+    match std::fs::read(dir.join(format!("{root}.until"))) {
+        Ok(bytes) => Ok(Some(i64::from_le_bytes(bytes.as_slice().try_into().map_err(|_|
+            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{root}.until is not eight bytes")))?))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Written as `persist` writes a batch: a temporary name, `sync_all`, a rename, a directory sync.
+fn write_deadline(dir: &Path, root: &str, not_after: i64) -> std::io::Result<()> {
+    write_durably(dir, &dir.join(format!("{root}.until")), &format!("{root}.until"), &not_after.to_le_bytes())
+}
+
+/// **Raise a root's deadline, never lower it**, before a receipt with `not_after` is signed. Two
+/// receipts for one root, from two members or one retrying, leave the later deadline, because the
+/// relay must hold the batch until the last of them expires. The caller holds the root's lock.
+fn raise_deadline(dir: &Path, root: &Hash, not_after: i64) -> std::io::Result<()> {
+    let name = root.to_string();
+    match read_deadline(dir, &name)? {
+        Some(held) if held >= not_after => Ok(()),
+        _ => write_deadline(dir, &name, not_after),
+    }
+}
+
+/// Claim `dir` for this process's relay, and hold the claim for as long as the returned file is
+/// open (issue #128's design, §4.4 item 1). **A second relay over one directory would delete the
+/// first's batches**, because each sweeps by what its own reader saw, so it refuses to start.
+pub fn claim_dir(dir: &Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("LOCK"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(std::io::Error::new(std::io::ErrorKind::WouldBlock,
+            format!("another relay holds the batch directory {}", dir.display()))),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Write `bytes` under `path` through a temporary file unique to this write, syncing the file and
+/// then the directory, and removing the temporary file on any failure.
+fn write_durably(dir: &Path, path: &Path, stem: &str, bytes: &[u8]) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let tmp = dir.join(format!("{stem}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    // Written through a closure so one arm removes the temporary file on every failure after it
+    // exists. A name unique per write is never reused, so a leak here would grow the directory.
+    let write = |tmp: &Path| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(tmp)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()?;
+        std::fs::rename(tmp, path)?;
+        sync_dir(dir)
+    };
+    write(&tmp).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
+}
+
+/// `--pruning-interval-ms`'s default (issue #128's design, Q5): how often a chain domain sweeps its
+/// relay's orphans, Canton's Super Validator `pruningInterval`.
+pub const DEFAULT_PRUNING_INTERVAL: Duration = Duration::from_secs(3_600);
+
+/// **Which stored batches no order has named, and which roots the chain has ordered** (issue
+/// #128's design, §4.3). The synchronizer's own chain reader feeds it through [`track`]. What keeps
+/// an unordered-looking root safe is its deadline: a sweep deletes only past it, and the program
+/// stamps no order of the root after it, so every such order was delivered and marked first.
+///
+/// **The ordered set is every root the reader has delivered**, held in memory: a root stored again
+/// after it was ordered must never be swept. The reader starts from genesis at every start (T9), so
+/// the set is rebuilt with it; that read, and this set, grow with the chain until #331 lets the
+/// synchronizer start from a snapshot.
+pub struct Orphans {
+    dir: PathBuf,
+    observed: ObservedRecordTime,
+    state: Mutex<Tracked>,
+}
+
+#[derive(Default)]
+struct Tracked {
+    /// Batches on disk or stored since start that no delivered order has named.
+    candidates: BTreeSet<Hash>,
+    ordered: BTreeSet<Hash>,
+}
+
+/// The root a batch file is named by, the inverse of `Hash`'s `Display`. Any other name is `None`.
+fn root_of_hex(hex: &str) -> Option<Hash> {
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    let mut root = [0u8; 32];
+    for (i, byte) in root.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(Hash(root))
+}
+
+impl Orphans {
+    fn new(dir: PathBuf) -> Orphans {
+        Orphans { dir, observed: ObservedRecordTime::default(), state: Mutex::new(Tracked::default()) }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, Tracked> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Take every `<root>.batch` already in the directory as a candidate, and return how many. A
+    /// chain domain calls it once at start, after adoption and before it serves.
+    pub async fn scan(&self) -> std::io::Result<usize> {
+        let dir = self.dir.clone();
+        let found = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<Hash>> {
+            let mut found = Vec::new();
+            for entry in std::fs::read_dir(&dir)? {
+                let name = entry?.file_name();
+                if let Some(root) = name.to_str().and_then(|n| n.strip_suffix(".batch")).and_then(root_of_hex) {
+                    found.push(root);
+                }
+            }
+            Ok(found)
+        }).await.map_err(std::io::Error::other)??;
+        let mut state = self.state();
+        let before = state.candidates.len();
+        for root in found {
+            if !state.ordered.contains(&root) { state.candidates.insert(root); }
+        }
+        Ok(state.candidates.len() - before)
+    }
+
+    /// A store of `root` was answered with a receipt.
+    fn stored(&self, root: Hash) {
+        let mut state = self.state();
+        if !state.ordered.contains(&root) { state.candidates.insert(root); }
+    }
+
+    /// The reader delivered an order of `root` stamped `record_time`. **The mark is what keeps an
+    /// ordered batch that is stored again**: the second store raises its deadline, which the chain
+    /// later passes. The mark lives in memory and grows with every ordered root until R4's
+    /// compaction; after a restart the reader replays from genesis and marks each root again before
+    /// record time reaches that root's deadline. The root is marked before the time moves, though
+    /// the deadline alone already keeps a concurrent sweep away from it: the program ordered it at a
+    /// record time no later than its deadline.
+    pub fn ordered(&self, root: Hash, record_time: i64) {
+        {
+            let mut state = self.state();
+            state.candidates.remove(&root);
+            state.ordered.insert(root);
+        }
+        self.observed.observe(record_time);
+    }
+
+    /// How many stored batches no delivered order has named yet.
+    pub fn candidates(&self) -> usize { self.state().candidates.len() }
+
+    /// **Delete every candidate whose recorded deadline the chain's record time has passed**, and
+    /// return their roots. The record time is read first, then each root's ordered mark and
+    /// deadline under its lock, so neither an order nor a fresh receipt can slip between the check
+    /// and the delete. A candidate without a readable deadline is kept for ever; a failed delete
+    /// stays a candidate and is tried again at the next sweep.
+    pub async fn sweep(self: &Arc<Self>) -> Vec<Hash> {
+        let now = self.observed.get();
+        let candidates: Vec<Hash> = self.state().candidates.iter().copied().collect();
+        if candidates.is_empty() { return vec![]; }
+        let this = self.clone();
+        let swept = tokio::task::spawn_blocking(move || {
+            let mut swept = Vec::new();
+            for root in candidates {
+                let name = root.to_string();
+                let _held = root_lock(&name);
+                if this.state().ordered.contains(&root) { continue; }
+                match read_deadline(&this.dir, &name) {
+                    Ok(Some(not_after)) if now > not_after => {}
+                    Ok(_) => continue,
+                    Err(e) => {
+                        tracing::error!(node = SYNCHRONIZER, %root, error = %e,
+                            "a batch's deadline file cannot be read; it is never deleted");
+                        continue;
+                    }
+                }
+                let removed = remove_if_present(&path_of(&this.dir, &root))
+                    .and_then(|()| remove_if_present(&this.dir.join(format!("{name}.until"))))
+                    .and_then(|()| sync_dir(&this.dir));
+                match removed {
+                    Ok(()) => {
+                        this.state().candidates.remove(&root);
+                        tracing::info!(node = SYNCHRONIZER, %root, record_time = now,
+                            "relay deleted a batch no order named, past its receipt's deadline");
+                        swept.push(root);
+                    }
+                    Err(e) => tracing::warn!(node = SYNCHRONIZER, %root, error = %e,
+                        "the relay could not delete a batch no order named; it tries again at the next sweep"),
+                }
+            }
+            swept
+        }).await;
+        swept.unwrap_or_else(|e| {
+            tracing::warn!(node = SYNCHRONIZER, error = %e, "the relay's orphan sweep did not finish");
+            vec![]
+        })
+    }
+}
+
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// `stream`, telling `orphans` each delivery's ordered root and record time on its way. A
+/// chain domain wraps its own reader in it, on the catch-up and the live path alike.
+pub fn track<S, E>(stream: S, orphans: Arc<Orphans>) -> impl tokio_stream::Stream<Item = Result<Delivery, E>> + Unpin
+where
+    S: tokio_stream::Stream<Item = Result<Delivery, E>> + Unpin,
+{
+    use tokio_stream::StreamExt;
+    stream.map(move |item| {
+        if let Ok(d) = &item {
+            match d.root {
+                Some(root) => orphans.ordered(root, d.message.record_time),
+                // Off the chain no root exists, and no relay either.
+                None => orphans.observed.observe(d.message.record_time),
+            }
+        }
+        item
+    })
+}
 
 /// `sync_all` on the directory, which is what makes a rename inside it durable.
 fn sync_dir(dir: &Path) -> std::io::Result<()> { std::fs::File::open(dir)?.sync_all() }
@@ -81,7 +429,6 @@ fn batch_of(members: Members, stored: &StoreRequest) -> Result<Batch, String> {
 /// shared name would let one truncate the file the other is renaming. The root commits to every
 /// envelope and every salt, so whichever rename lands, the file holds this batch.
 fn persist(dir: &Path, root: &Hash, bytes: &[u8]) -> std::io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = path_of(dir, root);
     // **Synced here too, not just after this write's own rename.** Another store of this root may
     // have renamed its file moments ago and not yet reached its own sync, so returning without one
@@ -92,18 +439,7 @@ fn persist(dir: &Path, root: &Hash, bytes: &[u8]) -> std::io::Result<()> {
     if path.exists() {
         return sync_dir(dir);
     }
-    let tmp = dir.join(format!("{root}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    // Written through a closure so one arm removes the temporary file on every failure after it
-    // exists. A name unique per write is never reused, so a leak here would grow a directory
-    // nothing prunes.
-    let write = |tmp: &Path| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(tmp)?;
-        std::io::Write::write_all(&mut file, bytes)?;
-        file.sync_all()?;
-        std::fs::rename(tmp, &path)?;
-        sync_dir(dir)
-    };
-    write(&tmp).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
+    write_durably(dir, &path, &root.to_string(), bytes)
 }
 
 #[tonic::async_trait]
@@ -126,15 +462,23 @@ impl Relay for RelayService {
         }
         let dir = self.dir.clone();
         let bytes = stored.encode_to_vec();
-        let written = tokio::task::spawn_blocking(move || persist(&dir, &root, &bytes)).await
+        let not_after = deadline(self.receipt_ttl, self.observed.get());
+        // The batch first, then its deadline, both durable before anything is signed, and both
+        // under the root's lock, so no sweep deletes the batch between them.
+        let written = tokio::task::spawn_blocking(move || {
+            let _held = root_lock(&root.to_string());
+            persist(&dir, &root, &bytes)?;
+            raise_deadline(&dir, &root, not_after)
+        }).await
             .map_err(|e| Status::internal(format!("writing batch {root}: {e}")))?;
         if let Err(e) = written {
             tracing::error!(node = SYNCHRONIZER, %root, error = %e, "the relay could not write a batch");
             return Err(Status::internal(format!("writing batch {root}: {e}")));
         }
-        let receipt = self.keypair.sign_message(&relay::receipt_message(&root, &submitter));
-        tracing::info!(node = SYNCHRONIZER, submitter = %id, %root, "relay stored a batch");
-        Ok(Response::new(StoreResponse { root: root.0.to_vec(), receipt: receipt.as_ref().to_vec() }))
+        self.orphans.stored(root);
+        let receipt = self.keypair.sign_message(&relay::receipt_message(&root, &submitter, not_after));
+        tracing::info!(node = SYNCHRONIZER, submitter = %id, %root, not_after, "relay stored a batch");
+        Ok(Response::new(StoreResponse { root: root.0.to_vec(), receipt: receipt.as_ref().to_vec(), not_after }))
     }
 
     async fn fetch(&self, request: Request<FetchRequest>) -> Result<Response<FetchResponse>, Status> {

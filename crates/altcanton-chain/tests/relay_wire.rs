@@ -80,11 +80,15 @@ fn each_signed_message_is_bound_to_what_it_names() {
 }
 
 #[test]
-fn the_receipt_is_root_then_submitter() {
+fn the_receipt_is_root_then_submitter_then_its_deadline() {
     let key = Keypair::new().pubkey();
-    let m = relay::receipt_message(&Hash([4; 32]), &key);
+    // Every byte of the deadline differs, so a reversed or truncated encoding fails.
+    let not_after = 0x0102_0304_0506_0708_i64;
+    let m = relay::receipt_message(&Hash([4; 32]), &key, not_after);
+    assert_eq!(m.len(), relay::RECEIPT_LEN);
     assert_eq!(&m[..32], &[4; 32]);
-    assert_eq!(&m[32..], key.as_ref());
+    assert_eq!(&m[32..64], key.as_ref());
+    assert_eq!(&m[64..], &[8, 7, 6, 5, 4, 3, 2, 1]);
 }
 
 #[test]

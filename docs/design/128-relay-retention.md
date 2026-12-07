@@ -115,8 +115,9 @@ transaction's blockhash expiring, which is about 60 s on a public cluster (150 s
 `SolanaOrderer` maps to a new `OrderError::ReceiptExpired`. `SubmitCommands` answers it as it
 answers `OrderedTooLate`, with `ABORTED` and "submit again" (`submission.rs`), because a resubmit
 fixes it, and `may_have_landed` is false for it. The mediator's own verdict and release orders use
-the same submitter, and it treats `ReceiptExpired` as it treats an expired blockhash: the order did
-not land, and it tries again with a fresh store.
+the same submitter, and it treats `ReceiptExpired` as it treats an expired blockhash: it stops, as
+it does today on any order it could not place but a stale release (corrected in R1, which found
+that an earlier draft of this sentence promised a retry the mediator does not make).
 
 **Batches stored before R1 have no sidecar.** Once the upgraded program is deployed, no 64-byte
 receipt can order anything, so at its first start the R1 relay adopts every sidecar-less batch

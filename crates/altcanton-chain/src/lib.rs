@@ -28,14 +28,18 @@ pub mod testing;
 /// one, and stops the node on a full queue for one that does not (issue #161). Off the chain there
 /// is none, and every `SequencedMessage` converts into a delivery without one. `SequencedMessage`
 /// itself keeps its three fields, as §7.1 and the Solana ordering design both require.
+///
+/// **`root` is the batch root the chain ordered**, which the synchronizer's relay reads to tell an
+/// ordered batch from an orphan (issue #128). Off the chain there is none.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Delivery {
     pub message: SequencedMessage,
     pub cursor: Option<String>,
+    pub root: Option<altcanton_validation::Hash>,
 }
 
 impl From<SequencedMessage> for Delivery {
-    fn from(message: SequencedMessage) -> Delivery { Delivery { message, cursor: None } }
+    fn from(message: SequencedMessage) -> Delivery { Delivery { message, cursor: None, root: None } }
 }
 
 /// The ordering program's address, in base58. **It has exactly four copies**: this constant, the
@@ -128,6 +132,11 @@ pub enum OrderError {
     /// ordered, and the same request never will be.
     #[error("the order would be stamped after its max_record_time of {max_record_time} µs")]
     OrderedTooLate { max_record_time: i64 },
+    /// Issue #128, D1: a chain order reached the counter after the relay's receipt expired, at
+    /// `not_after`. Nothing was ordered, and a fresh store gets a fresh receipt. gRPC has no
+    /// receipt.
+    #[error("the order reached the counter after its receipt expired at {not_after} µs; store it again")]
+    ReceiptExpired { not_after: i64 },
 }
 
 /// One item an ordering authority assigns a sequence to: a batch, and piece 4's two

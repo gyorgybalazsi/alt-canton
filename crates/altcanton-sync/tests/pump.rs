@@ -47,7 +47,7 @@ fn delivery(sequence: u64) -> Delivery {
         message: SequencedMessage { sequence, sender: "alice".into(), envelopes: vec![],
             domain: "default".into(), nullifiers: vec![], release: None,
             record_time: 0 },
-        cursor: Some(format!("sig{sequence}")),
+        cursor: Some(format!("sig{sequence}")), root: None,
     }
 }
 

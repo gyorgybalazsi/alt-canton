@@ -31,11 +31,17 @@ pub fn fetch_message(root: &Hash, member: &str) -> Vec<u8> {
     m
 }
 
-/// The receipt: `root ‖ submitter`, the exact 64 bytes the ordering program pins.
-pub fn receipt_message(root: &Hash, submitter: &Address) -> [u8; 64] {
-    let mut m = [0u8; 64];
+/// The receipt's length, which the ordering program pins.
+pub const RECEIPT_LEN: usize = 72;
+
+/// The receipt: `root ‖ submitter ‖ not_after`, the exact 72 bytes the ordering program pins.
+/// `not_after` is little-endian, in microseconds since the Unix epoch, and the program refuses an
+/// order whose record time is past it (issue #128's design, D1).
+pub fn receipt_message(root: &Hash, submitter: &Address, not_after: i64) -> [u8; RECEIPT_LEN] {
+    let mut m = [0u8; RECEIPT_LEN];
     m[..32].copy_from_slice(&root.0);
-    m[32..].copy_from_slice(submitter.as_ref());
+    m[32..64].copy_from_slice(submitter.as_ref());
+    m[64..].copy_from_slice(&not_after.to_le_bytes());
     m
 }
 

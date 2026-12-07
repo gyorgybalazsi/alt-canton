@@ -50,6 +50,12 @@ pub struct SyncConfig {
     pub relay_keypair: Option<PathBuf>,
     /// Where the relay writes batches. Required with `--ordering solana`.
     pub batch_dir: Option<PathBuf>,
+    /// `--receipt-ttl-ms`, `--ordering solana` only: how long, in record time, a relay receipt
+    /// stays orderable (issue #128's design, D1 and Q2).
+    pub receipt_ttl_ms: u64,
+    /// `--pruning-interval-ms`, `--ordering solana` only: how often the relay sweeps batches no
+    /// order named (issue #128's design, Q5).
+    pub pruning_interval_ms: u64,
     /// The one domain this process orders (D1). Stamped on every message the gRPC sequencer
     /// delivers, and on every message the mediator's chain reader builds.
     pub domain: DomainId,
@@ -98,6 +104,8 @@ impl SyncConfig {
         let mut mediator = "mediator".to_string();
         let mut relay_keypair: Option<PathBuf> = None;
         let mut batch_dir: Option<PathBuf> = None;
+        let mut receipt_ttl_ms: Option<u64> = None;
+        let mut pruning_interval_ms: Option<u64> = None;
         let mut chain = ChainOptions::default();
         let mut domain = DomainId::default_domain();
         let mut it = args.into_iter();
@@ -123,6 +131,20 @@ impl SyncConfig {
                     deadline_backstop_ms = v.parse().map_err(|_| format!("--deadline-backstop-ms: not a number: {v}"))?;
                 }
                 "--mediator" => mediator = it.next().ok_or("--mediator needs a value")?,
+                "--receipt-ttl-ms" => {
+                    let v = it.next().ok_or("--receipt-ttl-ms needs a value")?;
+                    let ms: u64 = v.parse().map_err(|_| format!("--receipt-ttl-ms: not a number: {v}"))?;
+                    // A zero deadline expires every receipt before its order can land.
+                    if ms == 0 { return Err("--receipt-ttl-ms must be at least 1".into()); }
+                    receipt_ttl_ms = Some(ms);
+                }
+                "--pruning-interval-ms" => {
+                    let v = it.next().ok_or("--pruning-interval-ms needs a value")?;
+                    let ms: u64 = v.parse().map_err(|_| format!("--pruning-interval-ms: not a number: {v}"))?;
+                    // tokio's interval panics on a zero period.
+                    if ms == 0 { return Err("--pruning-interval-ms must be at least 1".into()); }
+                    pruning_interval_ms = Some(ms);
+                }
                 "--lock-ttl" => {
                     let v = it.next().ok_or("--lock-ttl needs a value")?;
                     lock_ttl = v.parse().map_err(|_| format!("--lock-ttl: not a number: {v}"))?;
@@ -194,10 +216,20 @@ impl SyncConfig {
             if batch_dir.is_some() {
                 return Err("--batch-dir needs --ordering solana; under grpc no relay runs".into());
             }
+            if receipt_ttl_ms.is_some() {
+                return Err("--receipt-ttl-ms needs --ordering solana; under grpc no relay runs".into());
+            }
+            if pruning_interval_ms.is_some() {
+                return Err("--pruning-interval-ms needs --ordering solana; under grpc no relay runs".into());
+            }
         }
+        let receipt_ttl_ms = receipt_ttl_ms
+            .unwrap_or(crate::relay::DEFAULT_RECEIPT_TTL.as_millis() as u64);
+        let pruning_interval_ms = pruning_interval_ms
+            .unwrap_or(crate::relay::DEFAULT_PRUNING_INTERVAL.as_millis() as u64);
         let chain = chain.resolve()?;
         Ok(SyncConfig { listen, topology_keypair, confirmation_timeout_ms, deadline_backstop_ms, lock_ttl, mediator, ordering,
-            chain, relay_keypair, batch_dir, domain })
+            chain, relay_keypair, batch_dir, receipt_ttl_ms, pruning_interval_ms, domain })
     }
 
     /// The mediator's own view of this config, with the listen address dropped.

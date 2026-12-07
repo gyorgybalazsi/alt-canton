@@ -37,7 +37,7 @@ fn ours(sequence: u64) -> UiTransactionReturnData { return_data(altcanton_chain:
 
 /// The submitter's own shape: the relay's receipt, then `order`, with the submitter paying.
 fn transaction(submitter: &Address, relay: &Address, order: Instruction) -> VersionedTransaction {
-    let receipt = solana::receipt_instruction(relay, &[3; 64], &Signature::from([5; 64]));
+    let receipt = solana::receipt_instruction(relay, &[3; 72], &Signature::from([5; 64]));
     VersionedTransaction::from(Transaction::new_unsigned(Message::new(&[receipt, order], Some(submitter))))
 }
 
@@ -165,7 +165,7 @@ fn an_order_without_the_ordering_programs_return_data_is_not_an_order() {
 fn a_sequenced_message_becomes_a_delivery_with_no_cursor() {
     let message = altcanton_proto::SequencedMessage { sequence: 3, sender: "p1".into(), envelopes: vec![],
         domain: "domain-a".into(), nullifiers: vec![], release: None, record_time: 0 };
-    assert_eq!(Delivery::from(message.clone()), Delivery { message, cursor: None });
+    assert_eq!(Delivery::from(message.clone()), Delivery { message, cursor: None, root: None });
 }
 
 /// Nothing listens at this address.
