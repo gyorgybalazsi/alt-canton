@@ -50,7 +50,7 @@ fn answer(t: &InformeeTree) -> ConfirmationResponse {
 }
 
 fn agg(t: &InformeeTree, topo: &Topology, seq: u64) -> Aggregator {
-    Aggregator::start("mediator", &dom(), t, topo, seq, 5, 0, 500)
+    Aggregator::start("mediator", &dom(), t, topo, seq, 0, 5, 0, 500)
 }
 
 /// Section 10: a response signed by another member's key counts for nothing,
@@ -63,7 +63,7 @@ fn a_response_signed_by_another_members_key_is_ignored_and_the_request_times_out
     sign_response(&member_key("p2"), &dom(), &mut r);
     assert_eq!(a.on_response(&r, &topo()), vec![Ignored::BadSignature { sender: "p1".into() }]);
     assert!(a.verdict().is_none(), "the forged approve counted");
-    a.on_sequence(15);
+    a.on_record_time(5_001);
     assert_eq!(a.verdict().unwrap().reason.as_ref().unwrap().code, ReasonCode::Timeout);
 }
 
@@ -108,7 +108,7 @@ fn a_rotation_mid_request_leaves_the_old_key_counting() {
 }
 
 fn config() -> MediatorConfig {
-    MediatorConfig { mediator: "mediator".into(), parties: topo().into(), deadline_offset: 1_000,
+    MediatorConfig { mediator: "mediator".into(), parties: topo().into(), confirmation_timeout_ms: 30_000,
         deadline_backstop_ms: 30_000, topology_key: None, domain: dom(), signer: topology_key() }
 }
 

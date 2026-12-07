@@ -42,7 +42,7 @@ async fn start_domain(domain: &str, mediator: &str, map: &Topology) -> String {
     let cfg = MediatorConfig {
         mediator: mediator.to_string(),
         parties: map.clone().into(),
-        deadline_offset: 20,
+        confirmation_timeout_ms: 30_000,
         deadline_backstop_ms: 30_000,
         topology_key: None,
         domain: named(domain),

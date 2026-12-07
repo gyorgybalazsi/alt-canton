@@ -1,6 +1,6 @@
 //! The `ticket` package's purchase through the real host: `Accept` runs in the component, fetches
-//! the buyer's cash, exercises `Transfer` on it, and creates the ticket, and the tree it returns is
-//! a valid Layer 1 transaction. The guest's own tests run the same logic natively against
+//! the buyer's cash, exercises `Transfer` on it, which archives the cash through its `self_id`, and
+//! creates the ticket. The tree it returns is a valid Layer 1 transaction. The guest's own tests run the same logic natively against
 //! `MockLedger`; these run the component, so the `Numeric` amounts cross the WIT arena, and the
 //! fetch and the nested exercise pass the interpreter's authorization rules, not the mock's.
 
@@ -46,8 +46,8 @@ fn accept() -> altcanton_model::FieldMap {
     fm!{"cash_id" => Value::ContractId(CASH.into())}
 }
 
-/// The third transaction. Its tree is the Daml model's, with one difference the guest documents:
-/// `Transfer` consumes the cash itself rather than archiving it in a nested `Archive`.
+/// The third transaction. Its tree is the Daml model's: `Transfer` is nonconsuming and archives
+/// the cash it runs on in a nested `Archive`, Daml's `archive self` (#284).
 #[tokio::test]
 async fn accepting_pays_the_organizer_and_creates_the_ticket() {
     let tx = Interpreter::new(ticket()).unwrap()
@@ -61,12 +61,16 @@ async fn accepting_pays_the_organizer_and_creates_the_ticket() {
         panic!("expected fetch, Transfer and create under Accept, got {:?}", accepted.consequences)
     };
     assert_eq!(fetched.target.0, CASH);
-    assert_eq!((transfer.target.0.as_str(), transfer.choice.as_str(), transfer.consuming), (CASH, "Transfer", true));
+    assert_eq!((transfer.target.0.as_str(), transfer.choice.as_str(), transfer.consuming), (CASH, "Transfer", false));
     assert_eq!(transfer.actors.to_vec(), vec![PartyId("alice".into())]);
 
-    let [Action::Create(paid)] = transfer.consequences.as_slice() else {
-        panic!("expected Transfer to create one Cash, got {:?}", transfer.consequences)
+    let [Action::Create(paid), Action::Exercise(archived)] = transfer.consequences.as_slice() else {
+        panic!("expected Transfer to create one Cash and archive its own, got {:?}", transfer.consequences)
     };
+    assert_eq!((archived.target.0.as_str(), archived.choice.as_str(), archived.consuming), (CASH, "Archive", true),
+        "the body archives the cash it was exercised on, its self_id");
+    assert_eq!(archived.actors.to_vec(), vec![PartyId("bank".into())], "the cash's signatory controls its Archive");
+    assert!(archived.consequences.is_empty());
     assert_eq!(paid.code_ref, CodeRef::new("ticket", "Cash"));
     assert_eq!(paid.arguments.0["owner"], party("wizard"));
     assert_eq!(paid.arguments.0["amount"], decimal(10), "the amount crosses the arena and back unchanged");

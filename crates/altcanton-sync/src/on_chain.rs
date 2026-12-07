@@ -41,7 +41,7 @@ pub struct ChainDomainConfig {
     pub batch_dir: PathBuf,
     /// Piece 4, N9's `D`, fixed in the counter when the counter is created.
     pub lock_ttl: u64,
-    pub deadline_offset: u64,
+    pub confirmation_timeout_ms: u64,
     pub deadline_backstop_ms: u64,
 }
 
@@ -103,7 +103,7 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     let mediator_cfg = MediatorConfig {
         mediator: cfg.mediator.clone(),
         parties: topology,
-        deadline_offset: cfg.deadline_offset,
+        confirmation_timeout_ms: cfg.confirmation_timeout_ms,
         deadline_backstop_ms: cfg.deadline_backstop_ms,
         topology_key: Some(key),
         domain: cfg.domain.clone(),

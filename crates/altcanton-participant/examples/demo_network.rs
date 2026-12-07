@@ -467,7 +467,7 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
     let cfg = MediatorConfig {
         mediator: MEDIATOR.to_string(),
         parties: state.clone(),
-        deadline_offset: 20,
+        confirmation_timeout_ms: 30_000,
         deadline_backstop_ms: 30_000,
         topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: key.clone() }),
         domain: DomainId::default_domain(),
@@ -578,7 +578,7 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
         relay_keypair,
         batch_dir: batch_dir.clone(),
         lock_ttl: altcanton_sync::order_locks::DEFAULT_LOCK_TTL,
-        deadline_offset: altcanton_sync::config::DEFAULT_DEADLINE_OFFSET,
+        confirmation_timeout_ms: altcanton_sync::config::DEFAULT_CONFIRMATION_TIMEOUT_MS,
         deadline_backstop_ms: altcanton_sync::config::DEFAULT_DEADLINE_BACKSTOP_MS,
     };
     let Running { serving, reading, mediator: mediating } = on_chain::start(&mediator, domain, listener).await?;

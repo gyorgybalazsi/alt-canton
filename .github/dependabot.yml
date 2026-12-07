@@ -1,0 +1,47 @@
+# Dependabot: weekly, grouped version updates, as in canton-event-graph-syncer.
+# Security updates are raised separately as soon as an advisory is published.
+#
+# A Cargo or toolchain bump can move the guest fixtures, because the guests
+# resolve from the root Cargo.lock. CI's `guest fixtures reproduce` check then
+# fails until the fixtures are rebuilt: see CLAUDE.md, "Dependabot PRs".
+#
+# solana-programs/ordering/ is left out on purpose. It is a Cargo workspace of
+# its own whose lockfile follows anchor-lang and the Solana crates, pinned to
+# anchor-cli 1.2.0 and Agave 4.2.2 (Anchor.toml's solana_version). Nearly every
+# crate in it comes through those pins, and a bump also moves the committed
+# .so fixtures, which `just build-program` rebuilds. Bump it by hand, with the
+# pins.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor-and-patch:
+        update-types: [minor, patch]
+    # The Solana client crates are pinned exactly to the Agave release the
+    # validator runs (4.2.2; the test harness refuses any other), and CI does
+    # not run the Solana test groups, so a bump here would pass CI unchecked.
+    # Bump them by hand, with the validator. This suppresses security PRs for
+    # these crates too.
+    ignore:
+      - dependency-name: "solana-*"
+      - dependency-name: "litesvm"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # Rust itself: bumps the channel in rust-toolchain.toml when a new stable
+  # ships. CI installs from that file, so the PR's checks run the new version.
+  # A toolchain bump moves every guest fixture.
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly

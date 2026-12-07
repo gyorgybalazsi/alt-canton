@@ -426,7 +426,7 @@ pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, c
         // (the guest may re-enter create/fetch/exercise, each of which borrows the builder), then
         // pop the frame and record this exercise once the body has fully returned.
         ctx.builder().push_frame();
-        let body = run_choice_body(ctx, &package, &code_ref, &contract_args, choice, &arg, body_auth).await;
+        let body = run_choice_body(ctx, &package, &code_ref, &r.target, &contract_args, choice, &arg, body_auth).await;
         let (consequences, derived_at) = ctx.builder().pop_frame();
         let result = body?;
         ctx.builder().record_exercise(r.target, choice.to_string(), actors, cobs, arg, consuming, consequences, derived_at);
@@ -436,14 +436,18 @@ pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, c
     out
 }
 
-async fn run_choice_body(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, contract_arg: &FieldMap,
-    choice: &str, choice_arg: &FieldMap, authorizers: Vec<PartyId>) -> Result<Value, ExErr> {
+/// `target` is the contract the choice is exercised on, as `resolve` found it. The body gets it
+/// as Daml's `self` (the #284 design, S5): for a contract created earlier in this transaction it
+/// is the id `create` returned, so every confirmer re-running the core passes the same id.
+#[allow(clippy::too_many_arguments)]
+async fn run_choice_body(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRef, target: &ContractId,
+    contract_arg: &FieldMap, choice: &str, choice_arg: &FieldMap, authorizers: Vec<PartyId>) -> Result<Value, ExErr> {
     let comp = component(ctx, package, code_ref)?;
     let ca = out(code_ref, None, contract_arg)?;
     let a = out(code_ref, Some(choice), choice_arg)?;
     let mut store = store_for(ctx, Mode::Update, authorizers)?;
     let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
-    let r = b.call_exercise_choice(&mut store, &to_wit(code_ref), &ca, choice, &a).await;
+    let r = b.call_exercise_choice(&mut store, &to_wit(code_ref), &target.0, &ca, choice, &a).await;
     match metered(&store, r)? {
         // A result comes from the same untrusted guest a payload does, so it gets the
         // same checks: the arena's shape, and `value::validate`'s rules for one value.

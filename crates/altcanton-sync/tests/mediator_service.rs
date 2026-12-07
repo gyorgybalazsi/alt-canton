@@ -61,7 +61,7 @@ fn test_config() -> MediatorConfig {
     MediatorConfig {
         mediator: "mediator".to_string(),
         parties: keyed(Topology::from_pairs([(p("alice"), "p1".to_string())])).into(),
-        deadline_offset: 1_000,
+        confirmation_timeout_ms: 30_000,
         deadline_backstop_ms: 30_000,
         topology_key: None,
         domain: dom(),
@@ -446,18 +446,19 @@ async fn junk_addressed_to_the_mediator_does_not_stop_it_serving_the_next_tree()
 }
 
 /// §13's wall-clock backstop, which is the only deadline that can fire on a
-/// network with no further traffic. A test that advanced the sequence instead
-/// would prove `on_sequence`, which the first test already exercises, and would
-/// leave `deadline_backstop_ms` a setting nothing reads.
+/// network with no further traffic. A test that advanced the record time instead
+/// would prove `on_record_time`, which
+/// `a_moving_network_times_out_on_record_time` exercises, and would leave
+/// `deadline_backstop_ms` a setting nothing reads.
 #[tokio::test]
 async fn a_silent_network_times_out_on_the_wall_clock() {
     let handle = SequencerHandle::spawn(1024);
     let mut alice = handle.subscribe("p1".into()).await;
     let mut cfg = test_config();
     // Low enough that the test does not wait out the 30s default, and the
-    // sequence deadline is put beyond reach so only the clock can settle this.
+    // record-time deadline is put beyond reach so only the clock can settle this.
     cfg.deadline_backstop_ms = 50;
-    cfg.deadline_offset = u64::MAX;
+    cfg.confirmation_timeout_ms = u64::MAX;
     let inbox = handle.subscribe(cfg.mediator.clone()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
 
@@ -479,22 +480,79 @@ async fn a_silent_network_times_out_on_the_wall_clock() {
         "a mediator-authored detail reaches every recipient");
 }
 
+/// §13's deadline in record time (issue #86), on a network that is still moving.
+/// The backstop is out of reach, so only a later message's record time can settle
+/// this: the tree's timeout is 1 ms, and one message stamped after it times the
+/// request out.
+#[tokio::test]
+async fn a_moving_network_times_out_on_record_time() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut alice = handle.subscribe("p1".into()).await;
+    let mut cfg = test_config();
+    cfg.confirmation_timeout_ms = 1;
+    cfg.deadline_backstop_ms = u64::MAX;
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+
+    let tree = informee_tree(&[one_party_view()], &[p("alice")], LT);
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+        encode_informee_tree_bytes(&tree))]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    // Any message carries the record time, whatever it says and whoever it names.
+    handle.submit("p1".into(), vec![Envelope::broadcast(vec![9u8])]).await.unwrap();
+
+    let verdict = read_verdict(&mut alice).await;
+    assert!(!verdict.approve, "{verdict:?}");
+    assert_eq!(verdict.root_hash, tree.root_hash);
+    let reason = verdict.reason.as_ref().unwrap();
+    assert_eq!(reason.code, ReasonCode::Timeout);
+    assert!(reason.detail.contains("record time"), "{}", reason.detail);
+}
+
+/// **Junk traffic does not burn the deadline** (issue #86). Under the old
+/// sequence-count deadline of 20, the 50 one-byte messages below, every one
+/// addressed to the mediator, timed out every live aggregation. Record time
+/// advances only at the ordering authority's clock, so the request is still live
+/// when its response arrives, and it is approved.
+#[tokio::test]
+async fn junk_traffic_does_not_time_out_a_live_request() {
+    let handle = SequencerHandle::spawn(1024);
+    let mut alice = handle.subscribe("p1".into()).await;
+    let cfg = test_config();
+    let inbox = handle.subscribe(cfg.mediator.clone()).await;
+    tokio::spawn(mediator::run(handle.clone(), cfg, inbox));
+
+    let tree = informee_tree(&[one_party_view()], &[p("alice")], LT);
+    handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
+        encode_informee_tree_bytes(&tree))]).await.unwrap();
+    for _ in 0..50 {
+        handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()], vec![9u8])])
+            .await.unwrap();
+    }
+    handle.submit("p1".into(), answer(&tree, false)).await.unwrap();
+
+    let verdict = read_verdict(&mut alice).await;
+    assert!(verdict.approve, "{verdict:?}");
+    assert_eq!(verdict.root_hash, tree.root_hash);
+}
+
 /// §16, and the gap §20 carries. A tree addressed to a name the mediator does
 /// not subscribe under **stalls**. It does not draw a timeout reject: no
-/// aggregation starts, so neither §13's sequence deadline nor its wall-clock
+/// aggregation starts, so neither §13's record-time deadline nor its wall-clock
 /// backstop exists to fire, and nobody times out the mediator.
 ///
-/// **No sleep, and the order is what makes that possible.** A verdict for this
-/// root could only be sequenced after the tree, so the marker below is a
+/// **The order is what makes the absence a proof rather than a wait.** A verdict
+/// for this root could only be sequenced after the tree, so the marker below is a
 /// sequence every verdict that was ever going to exist precedes. Reading up to
-/// the marker and finding no verdict is a proof rather than a wait.
+/// the marker and finding no verdict is a proof. The one sleep below only carries
+/// the record time past the 1 ms timeout.
 #[tokio::test]
 async fn a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting() {
     let handle = SequencerHandle::spawn(1024);
     let mut cfg = test_config();
-    // Low, so the sequences below carry the request past its deadline. The point
-    // is that even then nothing fires, because nothing is aggregating.
-    cfg.deadline_offset = 2;
+    // Low, so the record times below carry the request past its deadline. The
+    // point is that even then nothing fires, because nothing is aggregating.
+    cfg.confirmation_timeout_ms = 1;
     let inbox = handle.subscribe(cfg.mediator.clone()).await;
     // **`p1`, not a bystander.** A verdict is addressed now, so a subscriber
     // hosting no party would see none whether the mediator produced one or not,
@@ -510,8 +568,9 @@ async fn a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting() {
         .submit("p1".to_string(), vec![Envelope::to(vec!["not-the-mediator".to_string()],
             encode_informee_tree_bytes(&tree))])
         .await.unwrap();
-    // Four further sequences, which is past `deadline_offset`. Every live
-    // aggregation sees every sequence; there is no live aggregation.
+    // Four further sequences, stamped past `confirmation_timeout_ms`. Every live
+    // aggregation sees every record time; there is no live aggregation.
+    tokio::time::sleep(Duration::from_millis(5)).await;
     for _ in 0..4 {
         handle.submit("p1".to_string(), vec![Envelope::broadcast(vec![9u8])]).await.unwrap();
     }
@@ -535,10 +594,11 @@ async fn a_tree_addressed_past_the_mediator_stalls_rather_than_rejecting() {
     // **The positive control, and the subscriber name is what it proves.** The
     // absence above is only evidence if this watcher could have seen a verdict
     // at all. Resubmit the same tree addressed to the mediator: it aggregates,
-    // times out on `deadline_offset`, and addresses its verdict to p1, which
+    // times out on `confirmation_timeout_ms`, and addresses its verdict to p1, which
     // hosts alice. A watcher hosting no party would read nothing here.
     handle.submit("p1".to_string(), vec![Envelope::to(vec!["mediator".to_string()],
         encode_informee_tree_bytes(&tree))]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
     for _ in 0..3 {
         handle.submit("p1".to_string(), vec![Envelope::broadcast(vec![9u8])]).await.unwrap();
     }
@@ -627,7 +687,7 @@ fn two_party_config() -> MediatorConfig {
             (p("alice"), "p1".to_string()),
             (p("bob"), "p2".to_string()),
         ])).into(),
-        deadline_offset: 1_000,
+        confirmation_timeout_ms: 30_000,
         deadline_backstop_ms: 30_000,
         topology_key: None,
         domain: dom(),
@@ -979,7 +1039,7 @@ fn malformed_tree(node: u8) -> altcanton_validation::informee::InformeeTree {
 }
 
 /// A tree `check_tree` accepts, with a root of its own. With no response and the
-/// sequence deadline out of reach, only the wall clock settles it, and its verdict
+/// record-time deadline out of reach, only the wall clock settles it, and its verdict
 /// leaves through `submit_addressed_verdict`.
 fn settling_tree(node: u8) -> altcanton_validation::informee::InformeeTree {
     let mut view = one_party_view();
@@ -1163,7 +1223,7 @@ async fn a_settled_verdict_that_fails_to_order_stops_the_mediator() {
     let handle = SequencerHandle::spawn(1024);
     let mut cfg = test_config();
     cfg.deadline_backstop_ms = 50;
-    cfg.deadline_offset = u64::MAX;
+    cfg.confirmation_timeout_ms = u64::MAX;
     let inbox = handle.subscribe(cfg.mediator.clone()).await;
     let mediator = tokio::spawn(mediator::run(Refusing, cfg, inbox));
 
@@ -1194,7 +1254,7 @@ async fn the_mediator_keeps_its_loop_while_a_settled_verdict_is_ordering() {
     let handle = SequencerHandle::spawn(1024);
     let mut cfg = test_config();
     cfg.deadline_backstop_ms = 50;
-    cfg.deadline_offset = u64::MAX;
+    cfg.confirmation_timeout_ms = u64::MAX;
     let inbox = handle.subscribe(cfg.mediator.clone()).await;
     let (handed, mut batches) = mpsc::unbounded_channel();
     tokio::spawn(mediator::run(NeverFinal { handed }, cfg, inbox));

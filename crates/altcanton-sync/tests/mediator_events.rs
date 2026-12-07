@@ -135,7 +135,7 @@ fn every_ignored_entry_writes_a_warning_naming_the_mediator() {
 
     let t = tree();
     let (root, v0) = (t.root_hash, t.views[0].view_hash);
-    let mut a = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &t, &topo(), 10, 5, 0, 500);
+    let mut a = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &t, &topo(), 10, 0, 5, 0, 500);
     respond(&mut a, &answer("participant-a", root, v0, "alice", true), &topo());
     respond(&mut a, &answer("participant-a", root, v0, "alice", true), &topo());
     respond(&mut a, &answer("participant-a", root, Hash([9u8; 32]), "alice", true), &topo());

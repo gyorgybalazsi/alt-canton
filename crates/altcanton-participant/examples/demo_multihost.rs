@@ -81,7 +81,7 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
     let cfg = MediatorConfig {
         mediator: MEDIATOR.to_string(),
         parties: state.clone(),
-        deadline_offset: 20,
+        confirmation_timeout_ms: 30_000,
         deadline_backstop_ms: 30_000,
         topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: key.clone() }),
         domain: DomainId::default_domain(),

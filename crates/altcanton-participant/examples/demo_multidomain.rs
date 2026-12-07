@@ -115,7 +115,7 @@ async fn start_domain(domain: &str, mediator: &str) -> Result<(String, altcanton
     let cfg = MediatorConfig {
         mediator: mediator.to_string(),
         parties: state.clone(),
-        deadline_offset: 20,
+        confirmation_timeout_ms: 30_000,
         deadline_backstop_ms: 30_000,
         topology_key: Some(TopologyKey { domain: domain.clone(), key: key.clone() }),
         domain: domain.clone(),

@@ -58,6 +58,21 @@ fn a_component_without_the_agreement_export_is_refused_at_load() {
     assert!(err.contains("earlier contract.wit") && err.contains("agreement"), "{err}");
 }
 
+/// A component built before `exercise-choice` took the exercised contract's id (#284):
+/// `counter.wasm` as main built it at f82628e, with `agreement` but the old `exercise-choice`.
+/// That is every component built before the change, so it is the common case. The host's own
+/// hint names both changes whatever fails, so the assertion reads only wasmtime's part, before
+/// the hint: that is what proves the load failed on `exercise-choice`'s type.
+#[test]
+fn a_component_with_the_old_exercise_choice_is_refused_at_load() {
+    let bytes = std::fs::read("tests/fixtures/hostile/counter_without_self.wasm").unwrap();
+    assert!(admit(&bytes).is_ok());
+    let err = load(&bytes).err().expect("the registry loaded a component with an old export").to_string();
+    let (cause, hint) = err.split_once("; a component built against").expect("the host's hint");
+    assert!(cause.contains("exercise-choice"), "{err}");
+    assert!(hint.contains("earlier contract.wit"), "{err}");
+}
+
 /// Rule 1 admits the ledger itself. Without this, a rule refusing every import would pass the
 /// test above.
 #[test]

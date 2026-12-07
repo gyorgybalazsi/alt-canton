@@ -71,8 +71,13 @@ fn topo() -> Topology {
     ])
 }
 
+/// The request's record time in `agg`, in microseconds. Its timeout is 5 ms, so
+/// the deadline is `RT + 5_000` and fires only past it.
+const RT: i64 = 10_000_000;
+const DEADLINE: i64 = RT + 5_000;
+
 fn agg(t: &InformeeTree) -> Aggregator {
-    Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), t, &topo(), 10, 5, 1_000, 500)
+    Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), t, &topo(), 10, RT, 5, 1_000, 500)
 }
 
 fn answer(sender: &str, root: Hash, view: Hash, party: &str, approve: bool)
@@ -147,7 +152,7 @@ fn a_batch_that_rejects_then_approves_counts_only_the_rejection() {
     // Started under the same map: piece 6 fixes each party's confirming hosts
     // at the request's sequence, when the aggregation starts.
     let mut a = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &t,
-        &one_host, 10, 5, 1_000, 500);
+        &one_host, 10, RT, 5, 1_000, 500);
     let batch = ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         sender: "participant-a".into(), root_hash: root,
         views: vec![
@@ -178,16 +183,28 @@ fn a_settled_verdict_does_not_change() {
 }
 
 #[test]
-fn a_sequence_deadline_produces_a_timeout_reject() {
+fn a_record_time_deadline_produces_a_timeout_reject() {
     let t = tree();
     let mut a = agg(&t);
-    a.on_sequence(14);
-    assert!(a.verdict().is_none(), "one before the deadline is not the deadline");
-    a.on_sequence(15);
+    a.on_record_time(DEADLINE);
+    assert!(a.verdict().is_none(),
+        "a record time at the deadline is still in time, as Canton's `ts <= deadline`");
+    a.on_record_time(DEADLINE + 1);
     assert_eq!(a.verdict().unwrap().reason.as_ref().unwrap().code, ReasonCode::Timeout);
 }
 
-/// §10: a sequence deadline never fires on a network with no further traffic, so
+/// A timeout too large to add saturates at the end of time rather than wrapping
+/// into the past, where every later message would time the request out at once.
+#[test]
+fn a_timeout_too_large_to_add_puts_the_deadline_out_of_reach() {
+    let t = tree();
+    let mut a = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &t,
+        &topo(), 10, RT, u64::MAX, 1_000, 500);
+    a.on_record_time(i64::MAX);
+    assert!(a.verdict().is_none(), "{:?}", a.verdict());
+}
+
+/// §10: a record-time deadline never fires on a network with no further traffic, so
 /// the timer exists for that case alone.
 #[test]
 fn a_clock_deadline_produces_a_timeout_reject() {
@@ -206,12 +223,12 @@ fn a_deadline_after_an_approve_does_not_overwrite_the_verdict() {
     let mut a = agg(&t);
     respond(&mut a, &answer("participant-a", root, v0, "alice", true), &topo());
     respond(&mut a, &answer("participant-b", root, v1, "bob", true), &topo());
-    a.on_sequence(99);
+    a.on_record_time(DEADLINE + 1);
     assert!(a.verdict().unwrap().approve);
 }
 
-/// The twin of the sequence-deadline test above, for `on_clock`'s own
-/// `verdict.is_none()` guard rather than `on_sequence`'s.
+/// The twin of the record-time deadline test above, for `on_clock`'s own
+/// `verdict.is_none()` guard rather than `on_record_time`'s.
 #[test]
 fn a_clock_deadline_after_an_approve_does_not_overwrite_the_verdict() {
     let t = tree();
@@ -378,7 +395,7 @@ fn the_aggregator_keeps_the_requests_own_sequence() {
     let (root, v0) = (t.root_hash, t.views[0].view_hash);
     let mut a = agg(&t);
     respond(&mut a, &answer("participant-a", root, v0, "alice", true), &topo());
-    a.on_sequence(12);
+    a.on_record_time(RT + 2_000);
     assert_eq!(a.request_sequence(), 10);
 }
 
@@ -401,7 +418,7 @@ fn an_aggregator_with_no_views_never_approves_and_times_out() {
     assert!(ignored.is_empty());
     assert!(a.verdict().is_none(),
         "an aggregator with no views must not settle an approve");
-    a.on_sequence(15);
+    a.on_record_time(DEADLINE + 1);
     assert_eq!(a.verdict().unwrap().reason.as_ref().unwrap().code, ReasonCode::Timeout,
         "the safe failure for a tree with nothing to await is a timeout reject");
 }
@@ -427,9 +444,9 @@ fn a_rejecting_answer_names_its_view_in_the_verdict() {
 fn a_timeout_verdict_names_no_view() {
     let t = tree();
     let mut a = agg(&t);
-    // `agg` starts at sequence 10 with an offset of 5, so 15 is the deadline.
-    a.on_sequence(15);
-    let v = a.verdict().expect("the sequence deadline settles the verdict");
+    // `agg` starts at record time `RT` with a timeout of 5 ms.
+    a.on_record_time(DEADLINE + 1);
+    let v = a.verdict().expect("the record-time deadline settles the verdict");
     assert!(!v.approve, "{v:?}");
     assert_eq!(v.reject_view_hash, None);
 }
@@ -499,7 +516,7 @@ fn the_mediators_recipient_map_is_the_submitters_own_addressing() {
     let submitters = [p("alice")];
     let t = informee_tree(&views, &submitters, LT);
     let topo = three_party_topo();
-    let a = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &t, &topo, 10, 5, 1_000, 500);
+    let a = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &t, &topo, 10, RT, 5, 1_000, 500);
 
     assert_eq!(a.recipients().len(), 4, "each of the four parties is on its own participant");
 

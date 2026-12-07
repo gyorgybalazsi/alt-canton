@@ -39,11 +39,11 @@ fn tree(node: u8) -> InformeeTree {
     signed_tree(informee_tree(&[view], &[p("alice")], LT), "p1", &DomainId::default_domain())
 }
 
-fn config(offset: u64, backstop_ms: u64) -> MediatorConfig {
+fn config(timeout_ms: u64, backstop_ms: u64) -> MediatorConfig {
     MediatorConfig {
         mediator: "mediator".to_string(),
         parties: keyed(Topology::from_pairs([(p("alice"), "p1".to_string())])).into(),
-        deadline_offset: offset,
+        confirmation_timeout_ms: timeout_ms,
         deadline_backstop_ms: backstop_ms,
         topology_key: None,
         domain: DomainId::default_domain(),
@@ -99,7 +99,7 @@ async fn start(locks: OrderLocks, cfg: MediatorConfig)
 /// releases it.
 #[tokio::test]
 async fn an_approving_verdict_releases_its_requests_locks() {
-    let (handle, mut alice, _m) = start(OrderLocks::new("mediator", 1_000), config(1_000, 30_000)).await;
+    let (handle, mut alice, _m) = start(OrderLocks::new("mediator", 1_000), config(30_000, 30_000)).await;
     let t = tree(1);
     let seq = handle.order(request(&t)).await.unwrap();
     assert!(matches!(handle.order(take_x()).await, Err(OrderError::Conflict { .. })),
@@ -114,7 +114,7 @@ async fn an_approving_verdict_releases_its_requests_locks() {
 /// `check_tree`'s rejection is a verdict too, and it releases.
 #[tokio::test]
 async fn a_rejected_trees_verdict_releases_its_locks() {
-    let (handle, mut alice, _m) = start(OrderLocks::new("mediator", 1_000), config(1_000, 30_000)).await;
+    let (handle, mut alice, _m) = start(OrderLocks::new("mediator", 1_000), config(30_000, 30_000)).await;
     let mut t = tree(2);
     t.views[0].threshold += 1;
     let seq = handle.order(request(&t)).await.unwrap();
@@ -137,13 +137,28 @@ async fn a_tree_less_item_is_released_on_a_quiet_network() {
     handle.order(take_x()).await.expect("X is free after the release-only item");
 }
 
+/// N15 on a network that is still moving (issue #86). The orphan's deadline is
+/// the item's own record time plus the confirmation timeout, so the next message
+/// stamped past it frees `X`. The backstop is out of reach.
+#[tokio::test]
+async fn a_tree_less_item_is_released_at_its_record_time_deadline() {
+    let (handle, mut alice, _m) = start(OrderLocks::new("mediator", 1_000), config(1, u64::MAX)).await;
+    let seq = handle.order(take_x()).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    handle.submit("p1".into(), vec![Envelope::broadcast(vec![9u8])]).await.unwrap();
+    let msg = next_from_mediator(&mut alice).await;
+    assert!(msg.envelopes.is_empty(), "a release-only item carries nothing to read");
+    assert_eq!(msg.release, Some(seq));
+    handle.order(take_x()).await.expect("X is free after the release-only item");
+}
+
 /// N8's safety rule. The request's lock expires (`D` = 1) and another item takes
 /// `X` over before the approve. Ordered as it stands, the approve would commit a
 /// consume while another request holds the contract, so it goes out as a
 /// `timeout` reject with no release, and the new holder keeps `X`.
 #[tokio::test]
 async fn an_approve_whose_locks_expired_goes_out_as_a_timeout_reject() {
-    let (handle, mut alice, running) = start(OrderLocks::new("mediator", 1), config(1_000, 30_000)).await;
+    let (handle, mut alice, running) = start(OrderLocks::new("mediator", 1), config(30_000, 30_000)).await;
     let t = tree(3);
     let seq = handle.order(request(&t)).await.unwrap();
     handle.order(take_x()).await.expect("D = 1 lets the next order take X over");

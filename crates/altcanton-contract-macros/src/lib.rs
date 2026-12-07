@@ -46,6 +46,10 @@ pub fn template(
 /// It takes `nonconsuming`, `controller(..)` and `observer(..)`. A party list names template
 /// fields bare, and choice-argument fields as `self.field`.
 ///
+/// A body takes the exercised contract's id, Daml's `self`, as a fourth parameter,
+/// `self_id: ContractId<Counter>`, or leaves it out and the macro adds it unnamed (the #284
+/// design, S3). Any other parameter count is refused.
+///
 /// ```ignore
 /// #[altcanton_contract::choice(controller(owner))]
 /// impl Choice for Increment {
@@ -95,6 +99,18 @@ fn dispatch(attr: TokenStream, item: TokenStream, which: Which) -> TokenStream {
         Ok(out) => out,
         Err(e) => {
             let err = e.to_compile_error();
+            // The re-emitted body still gets its `self_id`, so a header error is not followed by
+            // rustc's E0050 for a three-parameter `exercise` the macro would have completed.
+            let item = match which {
+                Which::Choice => match syn::parse2::<ItemImpl>(item.clone()) {
+                    Ok(mut i) => match author::add_self_id(&mut i) {
+                        Ok(()) => quote!(#i),
+                        Err(_) => item,
+                    },
+                    Err(_) => item,
+                },
+                Which::Template => item,
+            };
             quote!(#err #item)
         }
     }
@@ -130,12 +146,22 @@ fn expand(attr: TokenStream, item: TokenStream, which: Which) -> syn::Result<Tok
     derived.push(parse_quote! {
         const NAME: &'static str = #name;
     });
+    // A wrong parameter count is reported beside the impl with every derived item in it, so rustc's
+    // E0050 for the count is the only error that follows the macro's own.
+    let mut self_id = Ok(());
     if matches!(which, Which::Choice) {
         derived.extend(author::choice_items(attr, &item)?);
+        self_id = author::add_self_id(&mut item);
     }
     derived.append(&mut item.items);
     item.items = derived;
-    Ok(quote!(#item))
+    match self_id {
+        Ok(()) => Ok(quote!(#item)),
+        Err(e) => {
+            let err = e.to_compile_error();
+            Ok(quote!(#err #item))
+        }
+    }
 }
 
 /// The derived name: the self type's final path segment, as the author wrote it.

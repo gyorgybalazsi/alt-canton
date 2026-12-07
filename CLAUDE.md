@@ -265,6 +265,21 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   guests whose own source never changed. The guests
   also resolve from the root `Cargo.lock`, so updating a package they depend on, such as `serde`,
   can move them too.
+- **Dependabot PRs.** `.github/dependabot.yml` opens weekly grouped PRs for the root Cargo
+  workspace, GitHub Actions and `rust-toolchain.toml`. A bump that moves a guest fixture fails CI's
+  `guest fixtures reproduce` check. To finish one, check out its branch, run
+  `just build-contracts`, commit the changed fixtures, and push; CI's fixtures job and its bundle
+  step then confirm. Once you push, Dependabot stops rebasing the PR, so resolve a later lockfile
+  conflict by hand (`@dependabot recreate` would drop the fixture commit). A toolchain bump moves
+  every fixture, and also needs the forced rebuild on a Mac to match bytes, a local `just lint`
+  (CI's clippy skips the Anchor workspace, which runs under the same pin), and `just build-program`:
+  `cargo-build-sbf` compiles with its own rustc, so the `.so` files must come back unchanged, and
+  the run checks that Anchor's IDL step still builds under the new pin.
+  The root entry ignores `solana-*` and `litesvm`, pinned exactly to Agave 4.2.2, and
+  `solana-programs/ordering/` has no entry: bump both by hand, with the pins, and run the two
+  Solana groups. A security PR against the Anchor workspace can still arrive, because security
+  updates read the dependency graph; CI checks nothing there, so run `just build-program` and
+  `just lint` on it, and keep the pins.
 - **`rust-src` and `rust-analyzer` are in the components list, for the LSP tool.** rustup
   installs both with the pin, so a bump carries them to every machine.
 - **`rust-src` would move every fixture, so `build-contracts` remaps it.** A guest that compiles
@@ -381,6 +396,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   is `counter` built with std at e74638b, kept as the real-world refusal; never rebuild it.
   `hostile/counter_without_agreement.wasm` is `counter` as main built it at e064c5d, before the
   `agreement` export, kept as the component an older WIT produced; never rebuild it either.
+  `hostile/counter_without_self.wasm` is `counter` as main built it at f82628e, before
+  `exercise-choice` took `cid` (#284); never rebuild it.
 - **A guest's limits are per transaction.** `altcanton-execution::limits` holds the transaction's
   shared fuel, node, memory and deadline budget; a store charges its fuel after every call.
   `tests/guest_limits.rs` drives each through a probe choice, so a regression fails a test.

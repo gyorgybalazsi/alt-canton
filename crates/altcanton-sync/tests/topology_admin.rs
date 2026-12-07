@@ -33,7 +33,7 @@ async fn start() -> Domain {
     let cfg = MediatorConfig {
         mediator: "mediator".into(),
         parties: state.clone(),
-        deadline_offset: 20,
+        confirmation_timeout_ms: 30_000,
         deadline_backstop_ms: 30_000,
         topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: altcanton_model::PublicKey::ed25519(signer.pubkey().to_bytes()) }),
         domain: DomainId::default_domain(),

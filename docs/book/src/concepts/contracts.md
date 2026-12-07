@@ -72,6 +72,7 @@ Every template also gets an implicit consuming choice named `Archive`, controlle
 A body is straight-line Rust with the properties of Daml's `Update`:
 
 - **Bind.** `create` returns the new id, `fetch` the contract's data, `exercise` the choice's result.
+- **`self`.** A body may take a fourth parameter, `self_id: ContractId<YourTemplate>`, the id of the contract it is exercised on, as Daml's `self`; `#[choice]` adds it when a body leaves it out. `l.archive(&self_id)` is Daml's `archive self`. A consuming choice's contract is gone before its body runs, so a consuming body that uses `self_id` is rejected.
 - **Value-dependent logic.** A body can read the ledger and decide what to do next.
 - **Nesting.** An exercise inside a body becomes a sub-tree; the host assembles the whole tree.
 - **Authorized as it goes.** The interpreter checks a create once its signatories are known, an exercise before its body runs, and a fetch when it reads, as Canton's does. A fetch needs the authority of one of the fetched contract's stakeholders.
@@ -129,6 +130,7 @@ A body depends only on the `Ledger` trait, so a contract can be unit-tested nati
 ## Further reading
 
 - [Contract language reference](../reference/contract-language.md)
+- [How the contract language meets the Daml paper](../theory/daml-paper.md)
 - [`contract.wit`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-execution/wit/contract.wit), [`wire.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-execution/src/wire.rs) (the trust boundary), [`host.rs`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-execution/src/host.rs)
 - [WASM boundary vs. Polyglot Canton](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/2026-07-11-wasm-boundary-vs-polyglot-canton.md)
 - [Layer 2 design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/superpowers/specs/2026-07-11-altcanton-layer2-execution-boundary-design.md)

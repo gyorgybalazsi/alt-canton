@@ -71,7 +71,7 @@ async fn start_sequencer_on(domain: altcanton_model::DomainId, mediator: Option<
         let cfg = MediatorConfig {
             mediator: name.to_string(),
             parties: parties.clone().into(),
-            deadline_offset: 20,
+            confirmation_timeout_ms: 30_000,
             deadline_backstop_ms: 30_000,
             topology_key: None,
             domain,

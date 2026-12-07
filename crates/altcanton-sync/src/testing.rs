@@ -8,7 +8,7 @@
 //! end-to-end test both start two of these on one validator: two relay keys, so two counters,
 //! each numbering from 0.
 
-use crate::config::{DEFAULT_DEADLINE_BACKSTOP_MS, DEFAULT_DEADLINE_OFFSET};
+use crate::config::{DEFAULT_DEADLINE_BACKSTOP_MS, DEFAULT_CONFIRMATION_TIMEOUT_MS};
 use crate::on_chain::{self, BoxError, ChainDomainConfig, Running};
 use crate::SYNCHRONIZER;
 use altcanton_chain::config::ChainConfig;
@@ -69,7 +69,7 @@ impl ChainDomain {
         tokio::try_join!(fund(rpc_url, &relay_key), fund(rpc_url, &mediator_key))?;
         let cfg = ChainDomainConfig { mediator: mediator.to_string(), domain: domain.clone(),
             relay_keypair, batch_dir, lock_ttl: crate::order_locks::DEFAULT_LOCK_TTL,
-            deadline_offset: DEFAULT_DEADLINE_OFFSET, deadline_backstop_ms: DEFAULT_DEADLINE_BACKSTOP_MS };
+            confirmation_timeout_ms: DEFAULT_CONFIRMATION_TIMEOUT_MS, deadline_backstop_ms: DEFAULT_DEADLINE_BACKSTOP_MS };
         let Running { serving, reading, mediator: mediating } = on_chain::start(&chain, cfg, listener).await?;
         this.tasks = vec![serving.abort_handle(), reading.abort_handle(), mediating.abort_handle()];
         // The binary stops when any of the three ends. Here nothing else would say the domain

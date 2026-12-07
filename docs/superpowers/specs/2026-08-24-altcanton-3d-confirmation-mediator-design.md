@@ -26,6 +26,12 @@ judged exactly those edges, and is gone, as Canton's `AuthorizationValidator` ho
 `checkAuthorizersAreNotHosted`. §9's check 6, §16's authorization tests and §18.5 and §18.6 change
 with it.
 
+**Amended again on 2026-12-06: §13's deadline is measured in record time** (issue #86, decided
+by the pilot on 2026-12-04). A sequence-count deadline let any sender time out every live request
+by submitting cheap messages. The deadline is now the request's record time plus a confirmation
+timeout, as Canton's mediator times a request out by sequencer time. §10, §13 and §5A's sixth
+point change with it.
+
 **Both reviews found their sharpest defects in the code, not in the prose** — a detached
 `tokio::spawn`, an optional flag, a truncated `counted` list. §20's note about a gap-finding pass
 applies to this amendment too, and the remaining questions want a spike rather than a fourth round.
@@ -273,10 +279,11 @@ participants.
 which is true while one sequencer decides. Keep that assumption inside the sequencer client,
 so a later finality gate has exactly one place to sit.
 
-**6. Only the sequence-based deadline is safe to decentralize.** §10 gives the mediator a
+**6. Only the ordered deadline is safe to decentralize.** §10 gives the mediator a
 wall-clock backstop. That is sound while exactly one mediator decides. Several mediators
 reading their own clocks could reach different verdicts, so a decentralized phase drops the
-clock and keeps the sequence rule.
+clock and keeps the ordered rule. Since issue #86 that rule reads the record time the ordering
+authority stamps on every message, which every mediator sees alike.
 
 **7. Conflict detection may move to order time.** A transaction may publish one blinded
 nullifier per contract it consumes, and the ordering layer may hold the set and reject a
@@ -1079,14 +1086,20 @@ every view approves.
 waiting, which releases every participant's locks sooner. The verdict then names one reason
 from one participant, even where several would have rejected.
 
-**The deadline comes from the synchronizer's configuration**, as a sequence offset and a
-wall-clock backstop. Canton keeps it as a domain parameter. A submitter that named its own
-deadline could hold locks across the network for as long as it liked.
+**The deadline comes from the synchronizer's configuration**, as a confirmation timeout in
+record time and a wall-clock backstop. Canton keeps it as a domain parameter. A submitter that
+named its own deadline could hold locks across the network for as long as it liked.
 
-**The sequence rule is deterministic and the timer covers the quiet network.** A
-sequence-based deadline fires when the sequencer has assigned N further sequences, which a
-test drives exactly. On a network with no further traffic it would never fire, so the timer
-exists for that case alone.
+**The record-time rule is deterministic and the timer covers the quiet network** (issue #86). A
+request times out at the first message whose record time is strictly past the request's own
+record time plus the timeout, so a response stamped exactly at the deadline still counts. Canton
+does the same: `MediatorState.pendingTimedoutRequest` times out the deadlines strictly before an
+event's timestamp, and `ConfirmationRequestAndResponseProcessor` accepts a response while
+`ts <= participantResponseDeadline` (canton `3694e3f`, read 2026-12-06). Junk traffic cannot hurry
+it, because record time runs at the ordering authority's clock however many messages are ordered.
+An earlier revision counted sequences instead, and twenty one-byte submits timed out every live
+request. A test drives the rule exactly. On a network with no further traffic it would never
+fire, so the timer exists for that case alone.
 
 **A timeout is a reject**, carrying its own reason code.
 
@@ -1270,7 +1283,7 @@ and stops reading, so entries after it in the same batch were never used and nev
 own-answer check must not read their absence as a dropped response.
 
 **A request whose informee tree never reaches the mediator leaves these locks held.** No
-aggregation starts, so neither §13's sequence deadline nor its wall-clock backstop exists to fire.
+aggregation starts, so neither §13's record-time deadline nor its wall-clock backstop exists to fire.
 **This is §10's silent mediator reached by another route**, and §10's recovery — restart the
 participant — is the only one that applies. §19's seventeenth point records why B2 builds no
 second answer, and §20 carries the gap.
@@ -1330,7 +1343,9 @@ rather than assuming it. And the first run after a fixture rebuild pays the cold
 ## 13. Configuration
 
 **The synchronizer gains four settings.** The party-to-participant map, the deadline's
-sequence offset, the deadline's wall-clock backstop, and the mediator's recipient identifier.
+confirmation timeout (`--confirmation-timeout-ms`, 30 s by default as in Canton, in record time
+since issue #86; it was a sequence offset before), the deadline's wall-clock backstop, and the
+mediator's recipient identifier.
 
 **The map's flag is `--party-map`, in both binaries.** §19's fourteenth point renames the
 synchronizer's `--parties` to it. The participant's `--parties` already names the parties that
@@ -1452,7 +1467,7 @@ moved to a different position derives a different id.
 **The sequencer.** A submitter that addresses the informee tree to a name the mediator does not
 subscribe under, **asserted to stall rather than to reject**. An earlier revision asserted a
 timeout reject, and §10 is why that was wrong: a mediator that never receives a tree starts no
-aggregation, so neither the sequence deadline nor the wall-clock backstop exists to fire, and
+aggregation, so neither the record-time deadline nor the wall-clock backstop exists to fire, and
 nobody times out the mediator. The test pins the stall so that whoever closes it has to change
 this line deliberately. §20 carries the gap. **The four delivery tests
 below already exist**, added by PR #73 in `altcanton-sync/tests/sequencer_core.rs`: one sequence
@@ -1826,6 +1841,32 @@ and its parent, and on nothing above the parent.
 and conformance judges it (check 6's internal half did until 2026-12-04). Coverage puts an honest confirmer on `view(e)`, and
 unanimity makes its rejection fatal. **A root action** has no parent, and check 5 judges it
 against the submitters at every root view's confirmers.
+
+**Check 5 is the base case only for an honest submitter** (issue #92, settled 2026-12-06). A
+recipient takes a top to be a root when its spine is empty, and the spine is the submitter's.
+A submitter can invent an ancestor step above a real root view: it chooses the step's field
+hashes (the informees hash must recompute, at the mediator, from a list the mediator accepts,
+such as the submitter's own party; the other three are free), its subview hashes name the real
+view, and the root view hashes and the root hash are recomputed from it. Check 1 then passes, because every value it compares is the
+submitter's, and no recipient runs check 5 on the real view. **No hash closes this.** A flag
+in the view hash marking it a root would be the submitter's too, and it would mark the view
+"not a root". Every recipient and the mediator see one consistent tree, and the lie concerns
+a part no honest participant holds. **The gap rule carries the induction instead.** A party
+`q` the real root's action needs is not a submitter, or check 5 would not matter. `q`'s
+participant receives the view as a top below the root and rejects it under the gap rule, and
+`q` confirms the view, so every honest confirming host of `q` rejects, and `q` settles as
+rejecting unless `t` of its hosts approve, which is the trust `q` already places in its hosts
+(piece 6: checks 5 and 6 are overrulable by an approving verdict). **One defence is lost, and
+a real parent loses it too.** At an honest root, check 5 also fires at a co-confirmer that is
+not a required authorizer, so that co-confirmer could block even when every host of `q` is
+compromised. Below a parent, fabricated or real, it does not. **The fabrication gains the submitter
+nothing a real parent would not.** A contract of its own whose choice performs the same action
+yields the same tree, with the action's authority drawn from the submitter's own parties. Canton stands
+in the same place: `TransactionViewTree.isTopLevel` reads the view's position from the tree
+the submitter built, and `AuthorizationValidator` covers a view that is not top-level with
+`checkAuthorizersAreNotHosted` alone (canton main at 3694e3f, read 2026-12-06).
+`confirm.rs`'s `a_fabricated_parent_switches_check_five_off_and_check_six_rejects_at_the_authorizers_host`
+pins both halves.
 
 **The gap rule adds a second checker for the parties an edge needs.** Take a party `q` that
 must authorize `v`. If `q` is in `e`'s context, then `q` confirms `view(e)` by the identity of
@@ -2489,6 +2530,15 @@ section still blocks implementation.
     `authorization.rs` changed, every test in validation, execution, testkit, ledger and view
     passed, which also meant no test could tell the two rules apart. Six sabotage rows now do:
     see the pull request.
+
+21. **A fabricated parent is check 6's, not check 5's. The pilot chose this on 2026-12-06**
+    (issue #92), replacing his choice of 2026-12-04 to bind a root flag into the view hash.
+    Root-ness stays a reading of the spine, as Canton's `isTopLevel` is a reading of the
+    view's tree position, and no separator or hash changes. A flag would be written by the
+    submitter, who could set it false on the real root, so it would bind nothing that the
+    spine does not. §18.3 gives the argument: check 5 is the base case for an honest
+    submitter, and check 6's gap rule at a required authorizer's own host is the base case
+    against a dishonest one.
 
 ---
 

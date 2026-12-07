@@ -18,7 +18,7 @@
 //! Each database then holds its own participant's projection of the same ledger. `buyer` and
 //! `organizer` see every purchase whole. `bank` sees only what touches its cash: it is no stakeholder
 //! of the offer, so it never sees `Accept`, only the fetch of its cash and the `Transfer` that
-//! consumes it.
+//! archives it through its `self_id`.
 //!
 //! gRPC only, and in one process, as `demo_multihost` runs: the sequencer and its mediator, three
 //! apply loops and three submission services talk over real gRPC on localhost.
@@ -91,7 +91,7 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
     let cfg = MediatorConfig {
         mediator: MEDIATOR.to_string(),
         parties: state.clone(),
-        deadline_offset: 20,
+        confirmation_timeout_ms: 30_000,
         deadline_backstop_ms: 30_000,
         topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: key.clone() }),
         domain: DomainId::default_domain(),
@@ -334,7 +334,7 @@ async fn main() -> Result<(), BoxError> {
         }
     }
     println!("\nbank sees no purchase: it is no stakeholder of an offer, so it sees only the fetch of");
-    println!("its cash and the Transfer that consumes it. `just explorer bank`, `organizer` or `buyer` opens a store's graph.");
+    println!("its cash and the Transfer that archives it. `just explorer bank`, `organizer` or `buyer` opens a store's graph.");
     println!("`just demo-stop` stops everything.");
     loop {
         tokio::time::sleep(Duration::from_secs(3600)).await;
