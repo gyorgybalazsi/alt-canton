@@ -20,8 +20,8 @@ use altcanton_validation::testing::authentic;
 use altcanton_validation::store::{ContractInfo, LedgerStore, StoreError};
 use altcanton_validation::view::{Anchor, ContractIndex, CoreKind, Informee, InputContract, Role,
     View};
-use altcanton_validation::{decompose, envelope_for, informee_tree, Hash, LockRegistry, ReasonCode,
-    ViewEnvelope};
+use altcanton_validation::{check_inclusion, decompose, envelope_for, informee_tree, root_hash, view_hash,
+    view_hash_from_parts, AncestorStep, FieldHashes, Hash, LockRegistry, ReasonCode, TopView, ViewEnvelope};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -507,6 +507,90 @@ async fn a_non_root_top_view_skips_check_five() {
     let out = validate_envelope(&env, &dom(), &interp(), &InMemoryContracts::new(), &hosted(&["bob"]), &LockRegistry::new(),
         &sound_store(), None, None).await.expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Grounding);
+}
+
+/// Issue #92: a submitter that fabricates a parent above a real root view switches check 5
+/// off, and check 6's gap rule is what still rejects the action at its authorizer's host.
+///
+/// mallory submits alice's `IncrementOther` on 5#0, which needs alice, its actor. Sent
+/// honestly, the exercise is a root view, so check 5 rejects it at every recipient: at
+/// alice's host and at bob's, who signs 5#0 and so is an informee, but who is not
+/// required to authorize the exercise.
+///
+/// mallory then wraps the root view in one invented ancestor step. The step's four field
+/// hashes are mallory's choice, and its one subview hash is the real view's. (End to end,
+/// the mediator recomputes the step's informees hash, so mallory would make it a real one
+/// over her own party. No recipient can tell, which is why the test leaves it arbitrary.) The root view
+/// hashes and the root hash are recomputed from it, so check 1 passes: every value it
+/// compares is mallory's. The real view now arrives with a non-empty spine, which tells
+/// every recipient that it is not a root, and check 5 does not run on it anywhere.
+///
+/// - **bob's host approves.** It hosts no required authorizer of the top's action, so
+///   the gap rule passes, and nothing else it can see is wrong.
+/// - **alice's host rejects with `Grounding`.** It hosts alice, whom the action needs,
+///   and was not sent the parent that would authorize her.
+///
+/// alice is a confirming party of the view, which the test asserts, so her host's
+/// rejection fails the transaction unless enough of her hosts approve (piece 6's
+/// threshold, under which check 6 is overrulable). This is Canton's position: `TransactionViewTree.isTopLevel` reads the
+/// view's position in the tree the submitter built, and `AuthorizationValidator` covers
+/// a view that is not top-level with `checkAuthorizersAreNotHosted` alone. §18.3 records
+/// it, and §19's point 21 records the choice.
+#[tokio::test]
+async fn a_fabricated_parent_switches_check_five_off_and_check_six_rejects_at_the_authorizers_host() {
+    let views = two_views().await;
+    let real_root = views[0].clone();
+    let mallory = [p("mallory")];
+    assert!(real_root.informees.iter().any(|i| i.party == p("alice") && i.role == Role::Confirming),
+        "alice confirms the root view, so her host's answer counts");
+    assert!(real_root.informees.iter().any(|i| i.party == p("bob")),
+        "bob is an informee of the root view, so his host is sent it");
+
+    // The control: the same view sent honestly as a root, which check 5 rejects at
+    // both hosts. Without it the assertions below could pass for another reason.
+    for host in ["alice", "bob"] {
+        let env = envelope_for(&views, &mallory, LT, &hosted(&[host]));
+        assert!(env.tops[0].spine.is_empty(), "sent honestly to {host}, the view is a root");
+        let out = validate_envelope(&env, &dom(), &interp(), &InMemoryContracts::new(), &hosted(&[host]),
+            &LockRegistry::new(), &sound_store(), None, None).await.expect("the store is sound");
+        assert_eq!(code_of(&out[0]), ReasonCode::RootAuthorization, "honest root at {host}'s host");
+    }
+
+    let fake = AncestorStep {
+        fields: FieldHashes { core: Hash([0xc0; 32]), inputs: Hash([0x11; 32]),
+            informees: Hash([0x1f; 32]), anchors: Hash([0xa0; 32]) },
+        subview_hashes: vec![view_hash(&real_root)],
+    };
+    let fake_root = view_hash_from_parts(&fake.fields, &fake.subview_hashes);
+    let fabricated = ViewEnvelope {
+        root_hash: root_hash(&[fake_root], &mallory, LT),
+        submitters: mallory.to_vec(),
+        root_view_hashes: vec![fake_root],
+        ledger_time: LT,
+        tops: vec![TopView { spine: vec![fake], view: real_root }],
+        request_signature: [0; 64],
+        party_signatures: vec![],
+    };
+    check_inclusion(&fabricated).expect("check 1 compares only values mallory chose");
+
+    let at = |host: &'static str| {
+        let env = fabricated.clone();
+        async move {
+            validate_envelope(&env, &dom(), &interp(), &InMemoryContracts::new(), &hosted(&[host]),
+                &LockRegistry::new(), &sound_store(), None, None).await.expect("the store is sound")
+        }
+    };
+
+    let bob = at("bob").await;
+    assert_eq!(bob.len(), 2, "the root view and its subview");
+    assert!(bob.iter().all(|v| v.outcome.is_ok()),
+        "with check 5 switched off, bob's host finds nothing wrong: {bob:?}");
+
+    let alice = at("alice").await;
+    assert_eq!(alice.len(), 2, "the root view and its subview");
+    for v in &alice {
+        assert_eq!(code_of(v), ReasonCode::Grounding, "check 6's gap rule, at the host of the actor");
+    }
 }
 
 /// An internally unauthorized subtree fails conformance before check 6 reads it.
