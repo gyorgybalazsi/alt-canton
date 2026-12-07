@@ -4,8 +4,8 @@
 as Canton does it.
 
 **Status:** design, for György's review. Nothing is built until he merges it. He decided Q1 (§5)
-on 2026-12-07: Canton's rule, a template policy, and the external party's own consent. §8's
-questions are his to decide.
+on 2026-12-07: Canton's rule, a template policy, and the external party's own consent. He
+accepted Q2 to Q6 as recommended the same day.
 
 **Sources.** The repository was read at `f82628e` (main). Canton is read from
 `digital-asset/canton` at `3694e3f` (2026-11-23), on 2026-12-07:
@@ -403,7 +403,9 @@ Each part is its own PR, in order.
 6. **Docs.** A book chapter on upgrading (#261 holds the Daml comparison page), and a demo step:
    vet 1.1.0 and exercise its new choice on a 1.0.0 contract.
 
-## 8. Questions for György
+## 8. Questions for György, all decided 2026-12-07
+
+Q1 is decided as §5 says. Q2 to Q6 are decided as recommended.
 
 - **Q1. Consent. Decided 2026-12-07: A + D + C for external signatories.** The other choices were A + D, A alone, or C for all
   parties.
