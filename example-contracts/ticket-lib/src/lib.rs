@@ -9,8 +9,9 @@
 //! ```text
 //! Accept (on TicketOffer, by the buyer)
 //! ├── fetch Cash
-//! ├── Transfer (on Cash, by the buyer)
-//! │   └── create Cash, owned by the organizer
+//! ├── Transfer (on Cash, by the buyer, nonconsuming)
+//! │   ├── create Cash, owned by the organizer
+//! │   └── Archive (on Cash)
 //! └── create TicketAgreement
 //! ```
 //!
@@ -18,13 +19,10 @@
 //! `demo_tickets.rs` builds its commands from these types, and the `ticket` component crate
 //! compiles them.
 //!
-//! **Three translations from the Daml.** Daml's `Decimal` is `Numeric 10`, so an amount is a
-//! [`Numeric<10>`](Numeric). And Daml's `Transfer` is nonconsuming and ends in `archive self`.
-//! A body here cannot name the contract it runs on, so `Transfer` is a consuming choice instead.
-//! The ledger effect is the same, the old cash archived and a copy created for the new owner, and
-//! the graph differs by one node: the Daml version records the archival as a nested `Archive`
-//! exercise, and this one as `Transfer`'s own consumption. And `Transfer` answers the new cash's id
-//! where Daml's answers `()`, which costs nothing and lets a caller name the payment.
+//! **Two translations from the Daml.** Daml's `Decimal` is `Numeric 10`, so an amount is a
+//! [`Numeric<10>`](Numeric). And `Transfer` answers the new cash's id where Daml's answers `()`,
+//! which costs nothing and lets a caller name the payment. `Transfer` is otherwise the Daml's:
+//! nonconsuming, ending in `archive self`, which a body writes as `l.archive(&self_id)`.
 #![forbid(unsafe_code)]
 
 #![cfg_attr(not(test), no_std)]
@@ -46,17 +44,20 @@ pub struct Cash {
     pub amount: Decimal,
 }
 
-/// Passes the cash to `new_owner`: the old contract is archived and a copy owned by `new_owner`
-/// created. The body runs with the issuer's authority, the signatory, and the owner's, the
-/// controller, so the issuer's signature carries over to the copy.
+/// Passes the cash to `new_owner`: a copy owned by `new_owner` is created and the old contract
+/// archived, by a nested `Archive` on `self_id`, as Daml's `archive self`. The body runs with the
+/// issuer's authority, the signatory, and the owner's, the controller, so the issuer's signature
+/// carries over to the copy and the archive is authorized.
 #[derive(Payload)]
 pub struct Transfer {
     pub new_owner: Party,
 }
-#[choice(controller(owner))]
+#[choice(nonconsuming, controller(owner))]
 impl Choice for Transfer {
-    fn exercise(self, l: &dyn Ledger, c: Cash) -> Update<ContractId<Cash>> {
-        l.create(&Cash { owner: self.new_owner, ..c })
+    fn exercise(self, l: &dyn Ledger, c: Cash, self_id: ContractId<Cash>) -> Update<ContractId<Cash>> {
+        let paid = l.create(&Cash { owner: self.new_owner, ..c })?;
+        l.archive(&self_id)?;
+        Ok(paid)
     }
 }
 
@@ -117,6 +118,20 @@ mod tests {
         assert_eq!(<Accept as Choice>::NAME, "Accept");
     }
 
+    /// `Transfer` is Daml's: nonconsuming, and its body archives the cash it runs on. Exercised
+    /// alone, the old cash is gone and the new owner's copy is the only one left.
+    #[test]
+    fn transfer_is_nonconsuming_and_archives_its_own_cash() {
+        const { assert!(!<Transfer as Choice>::CONSUMING) };
+        let l = MockLedger::new();
+        let (bank, alice, bob) = (p("ScroogeBank"), p("Alice"), p("Bob"));
+        let cash = l.create_as(std::slice::from_ref(&bank),
+            &Cash { issuer: bank.clone(), owner: alice.clone(), amount: dec(3) }).unwrap();
+        let paid = l.exercise_as(&[alice], &cash, Transfer { new_owner: bob.clone() }).unwrap();
+        assert!(!l.is_active(&cash), "the body's archive of self_id");
+        assert_eq!(l.active::<Cash>(), vec![(paid, Cash { issuer: bank, owner: bob, amount: dec(3) })]);
+    }
+
     /// One purchase, the model's three transactions: the bank issues, the organizer offers, the
     /// buyer accepts. The cash ends with the organizer, still signed by the bank, and the buyer
     /// holds a ticket both signed.
@@ -132,7 +147,7 @@ mod tests {
         let ticket = l.exercise_as(&by_alice, &offer, Accept { cash_id: cash.clone() }).unwrap();
 
         assert!(!l.is_active(&offer), "Accept consumes the offer");
-        assert!(!l.is_active(&cash), "Transfer consumes the buyer's cash");
+        assert!(!l.is_active(&cash), "Transfer archives the buyer's cash");
         let paid = l.active::<Cash>();
         assert_eq!(paid.len(), 1);
         assert_eq!(paid[0].1, Cash { issuer: bank, owner: wizard.clone(), amount: dec(10) });

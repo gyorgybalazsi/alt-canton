@@ -290,7 +290,7 @@ impl MockLedger {
             if C::CONSUMING { st.contracts[i].active = false; st.consumed_now.insert(i); }
             st.authorizers.push(body);
         }
-        let out = arg.exercise(self, tpl);
+        let out = arg.exercise(self, tpl, cid.clone());
         let mut st = self.state.borrow_mut();
         if out.is_err() { *st = before; } else { st.authorizers.pop(); }
         drop(st);

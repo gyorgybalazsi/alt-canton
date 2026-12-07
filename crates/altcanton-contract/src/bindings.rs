@@ -10,7 +10,7 @@ pub type Payload = alt::contract::ledger::Payload;
 pub type Value = alt::contract::ledger::Value;
 
 pub trait Guest {
-    fn exercise_choice(code: CodeRef, ca: Payload, c: String, a: Payload) -> Result<Value, String>;
+    fn exercise_choice(code: CodeRef, cid: String, ca: Payload, c: String, a: Payload) -> Result<Value, String>;
     fn signatories(code: CodeRef, ca: Payload) -> Result<Vec<String>, String>;
     fn observers(code: CodeRef, ca: Payload) -> Result<Vec<String>, String>;
     fn controllers(code: CodeRef, ca: Payload, c: String, a: Payload) -> Result<Vec<String>, String>;

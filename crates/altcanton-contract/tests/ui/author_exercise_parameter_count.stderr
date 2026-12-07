@@ -1,0 +1,18 @@
+error: `exercise` takes `(self, l: &dyn Ledger, t: YourTemplate)`, or `(self, l: &dyn Ledger, t: YourTemplate, self_id: ContractId<YourTemplate>)` to read the id of the contract it is exercised on
+  --> tests/ui/author_exercise_parameter_count.rs:17:17
+   |
+17 |     fn exercise(self, _l: &dyn Ledger, _t: T, _me: ContractId<T>, _extra: Int) -> Update<()> { Ok(()) }
+   |                 ^^^^
+
+error[E0050]: method `exercise` has 5 parameters but the declaration in trait `exercise` has 4
+  --> tests/ui/author_exercise_parameter_count.rs:17:17
+   |
+17 |     fn exercise(self, _l: &dyn Ledger, _t: T, _me: ContractId<T>, _extra: Int) -> Update<()> { Ok(()) }
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected 4 parameters, found 5
+   |
+   = note: `exercise` from trait: `fn(Self, &dyn altcanton_contract::Ledger, <Self as altcanton_contract::Choice>::Tpl, altcanton_contract::ContractId<<Self as altcanton_contract::Choice>::Tpl>) -> Result<<Self as altcanton_contract::Choice>::Result, String>`
+help: remove the extra parameter to match the trait
+   |
+17 -     fn exercise(self, _l: &dyn Ledger, _t: T, _me: ContractId<T>, _extra: Int) -> Update<()> { Ok(()) }
+17 +     fn exercise(self, _l: &dyn Ledger, _t: T, _me: ContractId<T>) -> Update<()> { Ok(()) }
+   |

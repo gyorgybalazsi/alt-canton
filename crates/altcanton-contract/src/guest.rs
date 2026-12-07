@@ -428,17 +428,20 @@ macro_rules! guest {
 
         struct Component;
         impl $crate::bindings::Guest for Component {
-            fn exercise_choice(code: $crate::bindings::CodeRef, ca: $crate::bindings::Payload,
+            fn exercise_choice(code: $crate::bindings::CodeRef, cid: $crate::__private::String,
+                ca: $crate::bindings::Payload,
                 c: $crate::__private::String, a: $crate::bindings::Payload)
                 -> ::core::result::Result<$crate::bindings::Value, $crate::__private::String>
             {
                 let ca = __altcanton_bridge::payload_in(ca)?;
                 let a = __altcanton_bridge::payload_in(a)?;
+                // A module whose templates declare no choice of their own never reads it.
+                let _ = &cid;
                 match (code.module.as_str(), code.name.as_str(), c.as_str()) {
                     $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,
                        <<$ch as $crate::Choice>::Tpl as $crate::Template>::NAME,
                        <$ch as $crate::Choice>::NAME)
-                        => $crate::run_choice::<$ch>(&HostLedger, ca, a)
+                        => $crate::run_choice::<$ch>(&HostLedger, cid, ca, a)
                                .map(|v| __altcanton_bridge::value_out(&v)),)*
                     // The implicit Archive choice every listed template has (guard 5).
                     (<$first as $crate::Template>::MODULE, <$first as $crate::Template>::NAME, $crate::ARCHIVE)
@@ -684,7 +687,7 @@ mod tests {
             archive_arg(BTreeMap::new())), Ok(vec!["alice".to_string()]));
         assert_eq!(Component::choice_observers(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
             archive_arg(BTreeMap::new())), Ok(vec![]));
-        assert_eq!(Component::exercise_choice(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
+        assert_eq!(Component::exercise_choice(demo("Counter"), "c0".into(), counter_args(), crate::ARCHIVE.into(),
             archive_arg(BTreeMap::new())).map(|v| is_unit(&v)), Ok(true));
     }
 
@@ -699,7 +702,7 @@ mod tests {
             Ok(vec!["carol".to_string()]));
         assert_eq!(Component::choice_observers(demo("Ping"), ping(), crate::ARCHIVE.into(), arg()),
             Ok(vec![]));
-        assert_eq!(Component::exercise_choice(demo("Ping"), ping(), crate::ARCHIVE.into(), arg())
+        assert_eq!(Component::exercise_choice(demo("Ping"), "c0".into(), ping(), crate::ARCHIVE.into(), arg())
             .map(|v| is_unit(&v)), Ok(true));
         // A `Counter`'s arguments do not decode as a `Ping`, so each export decodes its own.
         assert!(Component::controllers(demo("Ping"), counter_args(), crate::ARCHIVE.into(), arg()).is_err());
@@ -709,7 +712,7 @@ mod tests {
     #[test]
     fn the_implicit_archive_choice_refuses_an_argument() {
         let leaf = BTreeMap::from([("extra".to_string(), Value::Int64(1))]);
-        let r = Component::exercise_choice(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
+        let r = Component::exercise_choice(demo("Counter"), "c0".into(), counter_args(), crate::ARCHIVE.into(),
             archive_arg(leaf.clone()));
         assert!(matches!(r, Err(ref m) if m.contains("extra")), "{r:?}");
         let r = Component::controllers(demo("Counter"), counter_args(), crate::ARCHIVE.into(),
@@ -727,7 +730,7 @@ mod tests {
         let ping = || wit(&crate::payload_of(&Ping { owner: party("carol") }));
         let r = Component::choice_observers(demo("Counter"), ping(), crate::ARCHIVE.into(), archive_arg(BTreeMap::new()));
         assert!(r.is_err(), "{r:?}");
-        let r = Component::exercise_choice(demo("Counter"), ping(), crate::ARCHIVE.into(), archive_arg(BTreeMap::new()));
+        let r = Component::exercise_choice(demo("Counter"), "c0".into(), ping(), crate::ARCHIVE.into(), archive_arg(BTreeMap::new()));
         assert!(r.is_err(), "{r:?}");
     }
 
@@ -750,7 +753,7 @@ mod tests {
         );
         // `Bump::Result` is `()`, which crosses as the unit value. A choice that returns
         // something is covered by `a_choice_result_crosses_as_one_value` below.
-        let out = Component::exercise_choice(demo("Counter"), counter_args(), "Bump".into(), bump_arg());
+        let out = Component::exercise_choice(demo("Counter"), "c0".into(), counter_args(), "Bump".into(), bump_arg());
         assert!(out.as_ref().is_ok_and(is_unit), "got: {out:?}");
     }
 
@@ -759,7 +762,7 @@ mod tests {
     #[test]
     fn a_choice_result_crosses_as_one_value() {
         let arg = wit(&crate::choice_payload(&Rename { to: party("bob") }));
-        let out = Component::exercise_choice(demo("Counter"), counter_args(), "Rename".into(), arg)
+        let out = Component::exercise_choice(demo("Counter"), "c0".into(), counter_args(), "Rename".into(), arg)
             .unwrap();
         assert!(matches!(out.nodes.as_slice(), [W::ContractId(c)] if c == "cid:0"), "got: {out:?}");
     }
@@ -862,7 +865,7 @@ mod tests {
 
     #[test]
     fn an_unknown_choice_is_rejected_by_exercise_choice_and_named() {
-        let err = Component::exercise_choice(demo("Counter"), counter_args(), "Ghost".into(), bump_arg())
+        let err = Component::exercise_choice(demo("Counter"), "c0".into(), counter_args(), "Ghost".into(), bump_arg())
             .unwrap_err();
         assert_eq!(err, "no choice Ghost");
     }
@@ -876,7 +879,7 @@ mod tests {
 
     #[test]
     fn a_foreign_module_is_rejected_by_exercise_choice() {
-        assert!(Component::exercise_choice(foreign("Counter"), counter_args(), "Bump".into(), bump_arg()).is_err());
+        assert!(Component::exercise_choice(foreign("Counter"), "c0".into(), counter_args(), "Bump".into(), bump_arg()).is_err());
     }
 
     #[test]
