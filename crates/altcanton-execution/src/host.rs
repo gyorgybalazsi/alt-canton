@@ -265,6 +265,7 @@ impl ComponentRegistry {
         // swapped path or a copied `module!` declaration fails here, not as "unknown
         // template" on every later call. The participant builds one registry at startup for
         // exactly this, before its apply loop and submission service build their own.
+        let mut lineages: HashMap<String, Vec<std::sync::Arc<altcanton_model::schema::Schema>>> = HashMap::new();
         for (id, path, package) in paths {
             // A component built against an earlier `contract.wit` lacks an export this host
             // calls, or exports one with an older signature, and fails to instantiate here. The
@@ -272,15 +273,25 @@ impl ComponentRegistry {
             // upgrading design, U1 and U2), `exercise-choice`'s `cid` parameter (#284) and the
             // `agreement` export. The error says so, rather than leaving wasmtime's message to
             // explain it. A version or schema that does not read is refused here too.
-            let served = crate::interp::identity_of(&registry, package).map_err(|e| anyhow!(
+            let identity = crate::interp::identity_of(&registry, package).map_err(|e| anyhow!(
                 "{} could not be loaded as a contract component: {e:#}; a component built \
                  against an earlier contract.wit, such as one without the `version` and `schema` \
                  exports, one whose `exercise-choice` export lacks the `cid` parameter or one without \
-                 the `agreement` export, must be rebuilt", path.display()))?.module;
+                 the `agreement` export, must be rebuilt", path.display()))?;
+            let served = identity.module;
             if served != id {
                 return Err(anyhow!("{} is configured as module {id}, but the component serves module {served}",
                     path.display()));
             }
+            lineages.entry(id).or_default().push(identity.schema);
+        }
+        // The smart contract upgrading design, U3: the participant has the final say, as in
+        // Canton, so the builds it loads for one module must form a lineage, each an upgrade of
+        // the one below it, whoever ordered their vettings. A vetting can only name a build
+        // loaded here, and the rules compose, so this covers every subset the topology vets.
+        for (module, schemas) in &lineages {
+            altcanton_model::schema::check_lineage(schemas.iter().map(|s| s.as_ref()))
+                .map_err(|e| anyhow!("the builds configured for module {module} are no lineage: {e}"))?;
         }
         Ok(std::sync::Arc::try_unwrap(registry).unwrap_or_else(|_| unreachable!("no clone outlives the check")))
     }
