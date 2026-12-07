@@ -230,6 +230,29 @@ impl Choice for Swallow {
     }
 }
 
+/// Fetches the contract it is exercised on, through `self_id`, and answers that id. The fetch
+/// puts the id the host passed into the tree, where `tests/choice_self.rs` reads it (#284).
+#[derive(Payload)]
+pub struct Peek;
+#[altcanton_contract::choice(nonconsuming, controller(owner))]
+impl Choice for Peek {
+    fn exercise(self, l: &dyn Ledger, _t: Ticker, self_id: ContractId<Ticker>) -> Update<ContractId<Ticker>> {
+        l.fetch(&self_id)?;
+        Ok(self_id)
+    }
+}
+
+/// A consuming choice that archives `self_id` as well. Daml's default is pre-consuming, so the
+/// contract is already gone when the body runs, and the archive must be refused (#284, §5).
+#[derive(Payload)]
+pub struct Selfish;
+#[altcanton_contract::choice(controller(owner))]
+impl Choice for Selfish {
+    fn exercise(self, l: &dyn Ledger, _t: Ticker, self_id: ContractId<Ticker>) -> Update<()> {
+        l.archive(&self_id)
+    }
+}
+
 struct HostLedger;
 impl Ledger for HostLedger {
     // No macro generates this one, so it converts by hand, through the bridge.
@@ -253,27 +276,34 @@ impl Ledger for HostLedger {
 
 struct Component;
 impl Guest for Component {
-    fn exercise_choice(code: bindings::CodeRef, ca: bindings::Payload, c: String, a: bindings::Payload)
+    fn exercise_choice(code: bindings::CodeRef, cid: String, ca: bindings::Payload, c: String, a: bindings::Payload)
         -> Result<bindings::Value, String>
     {
         let (ca, a) = (__altcanton_bridge::payload_in(ca)?, __altcanton_bridge::payload_in(a)?);
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") =>
-                ac::run_choice::<Tick>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
+                ac::run_choice::<Tick>(&HostLedger, cid, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             ("probes", "Ticker", "Mute") =>
-                ac::run_choice::<Mute>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
+                ac::run_choice::<Mute>(&HostLedger, cid, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             ("probes", "Ticker", "Fanout") =>
-                ac::run_choice::<Fanout>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
+                ac::run_choice::<Fanout>(&HostLedger, cid, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             ("probes", "Ticker", "Burn") =>
-                ac::run_choice::<Burn>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
+                ac::run_choice::<Burn>(&HostLedger, cid, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             ("probes", "Ticker", "Dive") =>
-                ac::run_choice::<Dive>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
+                ac::run_choice::<Dive>(&HostLedger, cid, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             ("probes", "Ticker", "Stamp") =>
-                ac::run_choice::<Stamp>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
+                ac::run_choice::<Stamp>(&HostLedger, cid, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             ("probes", "Ticker", "Malformed") =>
-                ac::run_choice::<Malformed>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
+                ac::run_choice::<Malformed>(&HostLedger, cid, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             ("probes", "Ticker", "Swallow") =>
-                ac::run_choice::<Swallow>(&HostLedger, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
+                ac::run_choice::<Swallow>(&HostLedger, cid, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
+            ("probes", "Ticker", "Peek") =>
+                ac::run_choice::<Peek>(&HostLedger, cid, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
+            ("probes", "Ticker", "Selfish") =>
+                ac::run_choice::<Selfish>(&HostLedger, cid, ca, a).map(|v| __altcanton_bridge::value_out(&v)),
+            // `Ticker`'s implicit `Archive`, which `guest!` would generate. `Selfish` reaches it.
+            ("probes", "Ticker", ac::ARCHIVE) =>
+                ac::run_archive::<Ticker>(ca, a).map(|v| __altcanton_bridge::value_out(&v)),
             _ => Err(format!("no choice {c}")),
         }
     }
@@ -337,6 +367,12 @@ impl Guest for Component {
                 ac::choice_controllers::<Malformed>(ca, a).map(ac::party_strings),
             ("probes", "Ticker", "Swallow") =>
                 ac::choice_controllers::<Swallow>(ca, a).map(ac::party_strings),
+            ("probes", "Ticker", "Peek") =>
+                ac::choice_controllers::<Peek>(ca, a).map(ac::party_strings),
+            ("probes", "Ticker", "Selfish") =>
+                ac::choice_controllers::<Selfish>(ca, a).map(ac::party_strings),
+            ("probes", "Ticker", ac::ARCHIVE) =>
+                ac::archive_controllers::<Ticker>(ca, a).map(ac::party_strings),
             // `Ok(vec![])`, never `Err`. `Mute` must keep reaching the host as an
             // empty party set, because that is the fault this rig measures. An
             // error here would measure the new channel instead.
@@ -355,6 +391,9 @@ impl Guest for Component {
             ("probes", "Ticker", "Stamp") => Ok(ac::choice_consuming::<Stamp>()),
             ("probes", "Ticker", "Malformed") => Ok(ac::choice_consuming::<Malformed>()),
             ("probes", "Ticker", "Swallow") => Ok(ac::choice_consuming::<Swallow>()),
+            ("probes", "Ticker", "Peek") => Ok(ac::choice_consuming::<Peek>()),
+            ("probes", "Ticker", "Selfish") => Ok(ac::choice_consuming::<Selfish>()),
+            ("probes", "Ticker", ac::ARCHIVE) => Ok(true),
             _ => Ok(false),
         }
     }

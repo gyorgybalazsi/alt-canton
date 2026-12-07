@@ -282,7 +282,11 @@ pub trait Choice: PayloadRecord {
     const CONSUMING: bool;
     fn controllers(&self, tpl: &Self::Tpl) -> Vec<Party>;
     fn choice_observers(&self, _tpl: &Self::Tpl) -> Vec<Party> { Vec::new() }
-    fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl) -> Result<Self::Result, String>;
+    /// Runs the body. `self_id` is the id of the contract the choice is exercised on, Daml's
+    /// `self`, typed by this choice's template. `#[choice]` adds it as `_` when a body leaves it
+    /// out, so a body names it only when it uses it (the #284 design, S2 and S3).
+    fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl, self_id: ContractId<Self::Tpl>)
+        -> Result<Self::Result, String>;
 }
 
 /// A template's payload: its fields, named by its own code ref.
@@ -424,9 +428,11 @@ pub fn choice_observers_of<C: Choice>(ca: Payload, a: Payload) -> Result<Vec<Par
     Ok(<C as PayloadRecord>::from_fields(a.fields)?.choice_observers(&tpl))
 }
 pub fn choice_consuming<C: Choice>() -> bool { C::CONSUMING }
-pub fn run_choice<C: Choice>(l: &dyn Ledger, ca: Payload, a: Payload) -> Result<Value, String> {
+/// `cid` is the exercised contract's id as the host resolved it. It is the host's own value, not
+/// the guest's input, so nothing compares it with anything (the #284 design, S6).
+pub fn run_choice<C: Choice>(l: &dyn Ledger, cid: String, ca: Payload, a: Payload) -> Result<Value, String> {
     let tpl = <C::Tpl as PayloadRecord>::from_fields(ca.fields)?;
-    Ok(<C as PayloadRecord>::from_fields(a.fields)?.exercise(l, tpl)?.to_value())
+    Ok(<C as PayloadRecord>::from_fields(a.fields)?.exercise(l, tpl, ContractId::new(cid))?.to_value())
 }
 
 #[cfg(test)]
@@ -450,7 +456,7 @@ mod tests {
         type Tpl = Sample; type Result = ContractId<Sample>;
         const NAME: &'static str = "Bump"; const CONSUMING: bool = true;
         fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
-        fn exercise(self, l: &dyn Ledger, t: Sample) -> Result<ContractId<Sample>, String> {
+        fn exercise(self, l: &dyn Ledger, t: Sample, _: ContractId<Sample>) -> Result<ContractId<Sample>, String> {
             let next = Sample { owner: t.owner, count: t.count + 1 };
             l.create(&next)
         }
@@ -462,7 +468,7 @@ mod tests {
         type Tpl = Sample; type Result = ContractId<Sample>;
         const NAME: &'static str = "Rename"; const CONSUMING: bool = false;
         fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
-        fn exercise(self, l: &dyn Ledger, t: Sample) -> Result<ContractId<Sample>, String> {
+        fn exercise(self, l: &dyn Ledger, t: Sample, _: ContractId<Sample>) -> Result<ContractId<Sample>, String> {
             let next = Sample { owner: self.to, count: t.count };
             l.create(&next)
         }
@@ -482,7 +488,16 @@ mod tests {
         type Tpl = Sample; type Result = ();
         const NAME: &'static str = "DualChoice"; const CONSUMING: bool = false;
         fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
-        fn exercise(self, _l: &dyn Ledger, _t: Sample) -> Result<(), String> { Ok(()) }
+        fn exercise(self, _l: &dyn Ledger, _t: Sample, _: ContractId<Sample>) -> Result<(), String> { Ok(()) }
+    }
+
+    // Answers the id it was exercised on, so `run_choice` passing the host's `cid` is pinned.
+    #[derive(Payload)] struct Me;
+    impl Choice for Me {
+        type Tpl = Sample; type Result = ContractId<Sample>;
+        const NAME: &'static str = "Me"; const CONSUMING: bool = false;
+        fn controllers(&self, t: &Sample) -> Vec<Party> { vec![t.owner.clone()] }
+        fn exercise(self, _l: &dyn Ledger, _t: Sample, me: ContractId<Sample>) -> Result<ContractId<Sample>, String> { Ok(me) }
     }
 
     #[derive(Default)] struct MockLedger { created: RefCell<Vec<Payload>>, exercised: RefCell<Vec<(String, String, Payload)>> }
@@ -527,12 +542,20 @@ mod tests {
         let a = choice_payload(&Bump);
         assert!(choice_consuming::<Bump>());
         assert_eq!(choice_controllers::<Bump>(ca.clone(), a.clone()), Ok(vec![party("alice")]));
-        let out = run_choice::<Bump>(&l, ca, a).unwrap();
+        let out = run_choice::<Bump>(&l, "c1".into(), ca, a).unwrap();
         // A result is one value, of the result type's own kind.
         assert_eq!(out, Value::ContractId("local:0".into()));
         let created = l.created.borrow();
         assert_eq!((&created[0].module[..], &created[0].name[..]), ("sample", "Sample"));
         assert_eq!(created[0].get("count"), Some(&Value::Int64(5)));
+    }
+
+    /// The body's `self_id` is the `cid` the host passed, not anything the payloads carry.
+    #[test]
+    fn run_choice_hands_the_body_the_id_the_host_passed() {
+        let l = MockLedger::default();
+        let out = run_choice::<Me>(&l, "c42".into(), sample("alice", 1), choice_payload(&Me)).unwrap();
+        assert_eq!(out, Value::ContractId("c42".into()));
     }
 
     /// A template payload names itself and no choice; a choice payload names its

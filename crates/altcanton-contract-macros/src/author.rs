@@ -238,6 +238,31 @@ pub fn choice_items(attr: TokenStream, item: &ItemImpl) -> syn::Result<Vec<ImplI
     Ok(out)
 }
 
+/// The #284 design, S3: a body that leaves out `self_id` gets it, unnamed, as its fourth
+/// parameter, so the trait has one signature and a body names the id only when it uses it. It is
+/// named absolutely, so a guest that shadows the prelude still compiles. A body with four
+/// parameters passes through, and any other count is refused naming both forms. An impl with no
+/// `exercise` is left to rustc, which names the missing item (E0046).
+pub fn add_self_id(item: &mut ItemImpl) -> syn::Result<()> {
+    let Some(f) = item.items.iter_mut().find_map(|it| match it {
+        ImplItem::Fn(f) if f.sig.ident == "exercise" => Some(f),
+        _ => None,
+    }) else {
+        return Ok(());
+    };
+    match f.sig.inputs.len() {
+        3 => {
+            f.sig.inputs.push(parse_quote!(_: ::altcanton_contract::ContractId<Self::Tpl>));
+            Ok(())
+        }
+        4 => Ok(()),
+        _ => Err(Error::new(f.sig.inputs.span(),
+            "`exercise` takes `(self, l: &dyn Ledger, t: YourTemplate)`, or \
+             `(self, l: &dyn Ledger, t: YourTemplate, self_id: ContractId<YourTemplate>)` to read \
+             the id of the contract it is exercised on")),
+    }
+}
+
 /// B4: `#[template(..)]` on a struct.
 pub fn template_struct(attr: TokenStream, s: ItemStruct) -> syn::Result<TokenStream> {
     if !s.generics.params.is_empty() {

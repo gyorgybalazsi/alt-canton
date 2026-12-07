@@ -100,12 +100,38 @@ pub trait Choice: PayloadRecord {
     const CONSUMING: bool;                      // does exercising it archive the contract?
     fn controllers(&self, tpl: &Self::Tpl) -> Vec<Party>;       // who may exercise it
     fn choice_observers(&self, _tpl: &Self::Tpl) -> Vec<Party> { vec![] }
-    fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl) -> Update<Self::Result>;  // the body
+    fn exercise(self, ledger: &dyn Ledger, tpl: Self::Tpl, self_id: ContractId<Self::Tpl>)
+        -> Update<Self::Result>;                                            // the body
 }
 ```
 
 The choice's *arguments are its fields* (the `Choice` struct is the argument). `controllers` is a pure
 function. `exercise` is the body — it composes ledger effects and returns a typed result.
+
+**`self_id` is Daml's `self`**: the id of the contract the choice is exercised on, typed by the
+choice's template. Only the body gets it; `controllers` and `choice_observers`, like Daml's
+`controller` and `observer` expressions, do not. Under `#[choice]` a body that does not use it
+leaves it out, and the macro adds it unnamed, so most bodies take three parameters. A
+hand-written `impl Choice` writes all four. The host passes the target it resolved, so the id is
+the same at every participant, for a stored contract and for one created earlier in the same
+transaction. Daml's `archive self` is `l.archive(&self_id)`, which is how `ticket`'s `Transfer`
+pays out, as Daml's does:
+
+```rust
+#[choice(nonconsuming, controller(owner))]
+impl Choice for Transfer {
+    fn exercise(self, l: &dyn Ledger, c: Cash, self_id: ContractId<Cash>) -> Update<ContractId<Cash>> {
+        let paid = l.create(&Cash { owner: self.new_owner, ..c })?;
+        l.archive(&self_id)?;
+        Ok(paid)
+    }
+}
+```
+
+A **consuming** choice's contract is archived before its body runs, as Daml's default
+(pre-consuming) choice's is, so a consuming body that fetches, exercises or archives `self_id` is
+rejected. Each confirmer's consistency check refuses it; the submitter does not, so such a
+transaction is ordered first and then rejected.
 
 **`#[choice(..)]` fills in everything but the body** (B1 to B3):
 
@@ -130,6 +156,8 @@ impl Choice for Reveal {
   `controller(..)` the impl writes `fn controllers` itself, and writing both is refused.
 - A misspelt flag is refused, never ignored: an ignored `nonconsumming` would leave the choice
   consuming.
+- `exercise` takes three parameters, or four with `self_id: ContractId<YourTemplate>` last. Any
+  other count is refused, naming both forms.
 
 **`type Result` is the author's declaration of what the choice answers.** It is any payload type, and
 it crosses as one value: `()` as unit, a `ContractId<T>` as a contract id, an `Option<Order>` as an

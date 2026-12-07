@@ -81,7 +81,10 @@ world contract {
   // `use` brings in the type; `import` is still what gives a guest the functions.
   use ledger.{code-ref, payload, value};
   import ledger;
-  export exercise-choice: func(code: code-ref, contract-arg: payload, choice: string, choice-arg: payload) -> result<value, string>;
+  /// Runs a choice's body. `cid` is the id of the contract it is exercised on, the target the
+  /// host resolved: Daml's `self`. Only the body gets it; `controllers` and `choice-observers`
+  /// do not (the #284 design, S4).
+  export exercise-choice: func(code: code-ref, cid: string, contract-arg: payload, choice: string, choice-arg: payload) -> result<value, string>;
   export signatories: func(code: code-ref, contract-arg: payload) -> result<list<string>, string>;
   export observers: func(code: code-ref, contract-arg: payload) -> result<list<string>, string>;
   export controllers: func(code: code-ref, contract-arg: payload, choice: string, choice-arg: payload) -> result<list<string>, string>;

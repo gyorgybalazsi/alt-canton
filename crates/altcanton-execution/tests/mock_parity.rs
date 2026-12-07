@@ -5,7 +5,8 @@
 //! The scenarios are `token-lib`'s, because a test can name a library crate's Rust types and a
 //! component crate's it cannot. They cover each rule the mock claims to apply: a consuming choice
 //! that archives and creates, a controller who is not an authorizer, a precondition, and a create
-//! whose signatory the submitter is not.
+//! whose signatory the submitter is not. One is `ticket-lib`'s: a nonconsuming choice that
+//! archives the contract it runs on through `self_id` (#284).
 //!
 //! An outcome is what an author would assert on: whether the command committed, the token each
 //! created, whether the input survived, and for a refusal, the cause the contract or the rule names.
@@ -164,4 +165,50 @@ async fn the_issuer_creates_alike_both_ways() {
     assert_eq!(out, Outcome::Committed { created: vec![("acme".into(), "alice".into(), 7)], input_active: true });
     // The code ref both sides stored under is the one the type names.
     assert_eq!((Token::MODULE, Token::NAME), ("token", "Token"));
+}
+
+/// `ticket`'s `Transfer` is nonconsuming and archives its own cash through `self_id` (#284). Both
+/// sides must pay the new owner and leave the old cash archived: the mock because the body's
+/// `archive` reached the contract it was exercised on, the interpreter because the nested
+/// `Archive` names the exercise's own target.
+#[tokio::test]
+async fn a_nonconsuming_choice_archives_self_alike_both_ways() {
+    use ticket_lib::{Cash, Decimal, Transfer};
+    let cash = || Cash { issuer: "bank".into(), owner: "alice".into(), amount: Decimal::from_int(Int::new(3)) };
+    let paid = |c: Cash| (c.issuer.0, c.owner.0, 3i64);
+
+    let l = MockLedger::new();
+    let t = l.create_as(&["bank".into()], &cash()).unwrap();
+    let moved = l.exercise_as(&["alice".into()], &t, Transfer { new_owner: "bob".into() }).unwrap();
+    let mock = (Outcome::Committed { created: vec![paid(l.get::<Cash>(&moved).unwrap())], input_active: l.is_active(&t) }, None);
+
+    let facts = || {
+        let mut r = InMemoryContracts::new();
+        let args = create_args(&cash(), |_, _, fields| altcanton_model::FieldMap::from_guest(fields).unwrap());
+        r.insert(fixture_package("ticket"), "2#0", CodeRef::new("ticket", "Cash"), args, &["bank"], &["alice"]);
+        r
+    };
+    let cmd = exercise_args(&Transfer { new_owner: "bob".into() }, |module, name, choice, fields| Command::Exercise {
+        target: "2#0".into(),
+        code_ref: Some(CodeRef::new(module, name)),
+        choice: choice.into(),
+        arg: altcanton_model::FieldMap::from_guest(fields).unwrap(),
+    });
+    let tx = Interpreter::new(vec![("ticket".into(), "tests/fixtures/ticket.wasm".into())]).unwrap()
+        .with_reader(Arc::new(facts()))
+        .run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[cmd]).await
+        .unwrap();
+    // Committed means the consistency and authorization walk accepts it, as on the mock.
+    altcanton_validation::validate(&tx, &facts()).expect("the fact store never fails")
+        .expect("Transfer archiving its own cash must be a valid transaction");
+    let Action::Exercise(e) = &tx.roots[0] else { panic!("expected an exercise root") };
+    let [Action::Create(c), Action::Exercise(a)] = e.consequences.as_slice() else {
+        panic!("expected a create and an Archive under Transfer, got {:?}", e.consequences)
+    };
+    let owner = |k: &str| match &c.arguments.0[k] { Value::Party(p) => p.clone(), v => panic!("{v:?}") };
+    let archived_self = !e.consuming && a.consuming && a.choice == "Archive" && a.target == e.target;
+    let wasm = (Outcome::Committed { created: vec![(owner("issuer"), owner("owner"), 3)], input_active: !archived_self }, None);
+
+    let out = agree(mock, wasm, None);
+    assert_eq!(out, Outcome::Committed { created: vec![("bank".into(), "bob".into(), 3)], input_active: false });
 }

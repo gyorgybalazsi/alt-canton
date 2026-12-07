@@ -70,7 +70,7 @@ The `ticket` example contract, a port of canton-event-graph-demo's Daml model, o
 
 Each database then holds its own projection of one ledger. `buyer` and `organizer` see every purchase whole. `bank` sees its cash issued and transferred, but never `Accept`, because it is no stakeholder of an offer. The explorer's built-in ticket purchase query reads canton-event-graph-syncer's shapes, where a created record names its template as `template.entity_name`. alt-canton's store names it `template_name`, so the built-in query finds every `Accept` but no buyer. `just explorer` saves the query in alt-canton's shapes in each window, as "Ticket purchase demo query (alt-canton)", and the demo runs that query on each store, prints what it returns, and fails if `bank` sees a purchase or the other two do not see all three.
 
-Daml's `Transfer` is nonconsuming and ends in `archive self`. A choice body here cannot name its own contract, so `Transfer` is consuming instead: the cash is archived and a copy created for the organizer, as in Daml, and the graph has no nested `Archive` node under it.
+`Transfer` is Daml's: nonconsuming, ending in `archive self`, which a body writes as `l.archive(&self_id)`. So the graph shows a nested `Archive` of the buyer's cash under each `Transfer`, beside the organizer's new cash.
 
 ## Looking at the result
 

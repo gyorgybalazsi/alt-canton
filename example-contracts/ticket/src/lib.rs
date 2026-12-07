@@ -41,7 +41,8 @@ mod tests {
         let cash = || wit(&payload_of(&Cash { issuer: party("bank"), owner: party("alice"), amount: ten }));
         assert_eq!(Component::signatories(code("Cash"), cash()), Ok(vec!["bank".to_string()]));
         assert_eq!(Component::observers(code("Cash"), cash()), Ok(vec!["alice".to_string()]));
-        assert_eq!(Component::consuming(code("Cash"), "Transfer".into()), Ok(true));
+        // Nonconsuming, as Daml's: the body archives the cash through its `self_id` (#284).
+        assert_eq!(Component::consuming(code("Cash"), "Transfer".into()), Ok(false));
 
         let offer = || wit(&payload_of(&TicketOffer { organizer: party("wizard"), buyer: party("alice"), price: ten }));
         assert_eq!(Component::signatories(code("TicketOffer"), offer()), Ok(vec!["wizard".to_string()]));
