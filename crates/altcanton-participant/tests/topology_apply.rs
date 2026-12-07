@@ -52,7 +52,7 @@ fn delivery(sequence: u64, envelope: Envelope) -> Result<Delivery, tonic::Status
         message: SequencedMessage { sequence, sender: "synchronizer".into(), envelopes: vec![envelope],
             domain: "default".into(), nullifiers: vec![], release: None,
             record_time: 0 },
-        cursor: None,
+        cursor: None, root: None,
     })
 }
 
@@ -110,7 +110,7 @@ async fn a_node_folds_stores_and_rebuilds_its_topology() {
     for d in [Ok(Delivery { message: SequencedMessage { sequence: 5, sender: "synchronizer".into(),
         envelopes: vec![], domain: "default".into(), nullifiers: vec![], release: None,
             record_time: 0 },
-        cursor: None })]
+        cursor: None, root: None })]
     {
         feed.send(d).await.unwrap();
     }

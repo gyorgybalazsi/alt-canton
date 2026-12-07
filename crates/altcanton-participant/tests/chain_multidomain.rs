@@ -26,7 +26,7 @@ use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateComm
     HalfOutcome, Outcome, ReassignRequest, SubmitCommandsRequest, SubmitCommandsResponse};
 use altcanton_proto::transaction as tx;
 use altcanton_proto::Envelope;
-use altcanton_sync::testing::ChainDomain;
+use altcanton_sync::testing::{ChainDomain, Retention};
 use altcanton_sync::topology::order_remote;
 use altcanton_validation::topology::SigningKey;
 use altcanton_view::ParticipantStore;
@@ -82,7 +82,10 @@ async fn net() -> Net {
     // Issue #200: both domains start, and the node's key is funded, at once.
     let node = node_key.pubkey();
     let (a, b, ()) = tokio::try_join!(
-        ChainDomain::start(&v.rpc_url, DomainId::new("domain-a").unwrap(), "med-a"),
+        // Domain-a's relay sweeps its orphans every 500 ms, under receipts that last 15 s, so
+        // step 8 sees a sweep within the test (#128 R2).
+        ChainDomain::start_with(&v.rpc_url, DomainId::new("domain-a").unwrap(), "med-a",
+            Retention { receipt_ttl: ORPHAN_TTL, pruning_interval: Duration::from_millis(500) }),
         ChainDomain::start(&v.rpc_url, DomainId::new("domain-b").unwrap(), "med-b"),
         altcanton_sync::testing::fund(&v.rpc_url, &node)).unwrap();
     let domains = vec![a, b];
@@ -335,5 +338,59 @@ async fn two_chain_domains_route_reassign_and_resume() {
     assert!(r.sequence as i64 > stopped_b + 2, "{r:?}");
     net.caught_up(&mut node).await;
     assert_eq!((net.active_on("domain-a").await, net.active_on("domain-b").await), (0, 2));
-    node.stop().await;
+    let topologies = node.stop().await;
+
+    // 8. A batch stored on domain-a's relay and never ordered is an orphan. The running relay
+    //    deletes it once domain-a's chain moves past its receipt's deadline, and keeps every
+    //    batch that was ordered (#128 R2).
+    let a = net.domain("domain-a");
+    let ordered = batch_files(a);
+    let orphan = store_orphan(&net, a, &topologies).await;
+    assert!(batch_files(a).contains(&orphan), "the relay holds the stored batch");
+    tokio::time::sleep(ORPHAN_TTL + Duration::from_secs(1)).await;
+    assert!(batch_files(a).contains(&orphan), "no order on domain-a has moved its record time yet");
+    // The chain stamps whole seconds by its own clock, so one order may still land at or before
+    // the deadline: order again until one lands past it and the sweep follows.
+    let start = Instant::now();
+    'swept: while start.elapsed() < Duration::from_secs(30) {
+        order_broadcast(&net, a, &topologies).await;
+        for _ in 0..20 {
+            if !batch_files(a).contains(&orphan) { break 'swept; }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    assert!(!batch_files(a).contains(&orphan), "the orphan {orphan} was never swept");
+    let left = batch_files(a);
+    assert!(ordered.iter().all(|f| left.contains(f)), "an ordered batch was swept: {ordered:?} left {left:?}");
+}
+
+/// How long a receipt from domain-a's relay lasts in this test.
+const ORPHAN_TTL: Duration = Duration::from_secs(15);
+
+/// The `.batch` files in `d`'s relay directory, by name.
+fn batch_files(d: &ChainDomain) -> Vec<String> {
+    std::fs::read_dir(&d.batch_dir).unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".batch"))
+        .collect()
+}
+
+/// Stores one broadcast on `d`'s relay as the node, and orders nothing. Returns its file's name.
+async fn store_orphan(net: &Net, d: &ChainDomain, topologies: &Topologies) -> String {
+    use altcanton_proto::relay_proto::{relay_client::RelayClient, StoreRequest};
+    let (seq, keys) = topologies.members(&d.domain).head();
+    let members = keys.members().at(seq);
+    let salts: Vec<[u8; 32]> = (0..members.leaf_count()).map(|i| [i as u8 + 41; 32]).collect();
+    let payload = b"orphan".to_vec();
+    let root = altcanton_validation::batch::Batch::new(&members, &salts, [(&[] as &[String], payload.as_slice())])
+        .unwrap().root();
+    let mut client = RelayClient::connect(d.relay_url.clone()).await.unwrap();
+    client.store(StoreRequest {
+        submitter: net.node_key.pubkey().to_bytes().to_vec(),
+        envelopes: vec![Envelope::broadcast(payload)],
+        salts: salts.iter().map(|s| s.to_vec()).collect(),
+        signature: net.node_key.sign_message(&altcanton_chain::relay::store_message(&root)).as_ref().to_vec(),
+        topology_seq: seq,
+    }).await.unwrap();
+    format!("{root}.batch")
 }

@@ -250,6 +250,12 @@ fn the_receipt_ttl_is_read_defaults_to_two_minutes_and_refuses_zero() {
     assert_eq!(solana(&["--receipt-ttl-ms", "0"]).unwrap_err(), "--receipt-ttl-ms must be at least 1");
     let e = SyncConfig::parse(sync_args(&["--receipt-ttl-ms", "4321"])).unwrap_err();
     assert_eq!(e, "--receipt-ttl-ms needs --ordering solana; under grpc no relay runs");
+    // R2's sweep interval, the same way: an hour by default.
+    assert_eq!(solana(&[]).unwrap().pruning_interval_ms, 3_600_000);
+    assert_eq!(solana(&["--pruning-interval-ms", "250"]).unwrap().pruning_interval_ms, 250);
+    assert_eq!(solana(&["--pruning-interval-ms", "0"]).unwrap_err(), "--pruning-interval-ms must be at least 1");
+    let e = SyncConfig::parse(sync_args(&["--pruning-interval-ms", "250"])).unwrap_err();
+    assert_eq!(e, "--pruning-interval-ms needs --ordering solana; under grpc no relay runs");
 }
 
 #[test]

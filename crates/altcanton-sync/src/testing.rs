@@ -42,6 +42,20 @@ pub struct ChainDomain {
     tasks: Vec<tokio::task::AbortHandle>,
 }
 
+/// The relay's retention settings for a [`ChainDomain`]. The defaults are the binary's.
+#[derive(Clone, Copy, Debug)]
+pub struct Retention {
+    pub receipt_ttl: std::time::Duration,
+    pub pruning_interval: std::time::Duration,
+}
+
+impl Default for Retention {
+    fn default() -> Retention {
+        Retention { receipt_ttl: crate::relay::DEFAULT_RECEIPT_TTL,
+            pruning_interval: crate::relay::DEFAULT_PRUNING_INTERVAL }
+    }
+}
+
 impl ChainDomain {
     /// Start one domain on the validator at `rpc_url`. **It waits for a finalized slot first**,
     /// because `just solana-validator` returns as soon as it has spawned the validator, and
@@ -50,6 +64,14 @@ impl ChainDomain {
     /// The relay and mediator keys are fresh each call, so each domain gets a fresh counter
     /// that numbers from 0, even on a ledger that holds an earlier run's.
     pub async fn start(rpc_url: &str, domain: DomainId, mediator: &str) -> Result<Self, BoxError> {
+        ChainDomain::start_with(rpc_url, domain, mediator, Retention::default()).await
+    }
+
+    /// [`ChainDomain::start`], with the relay's retention settings given (issue #128): a test
+    /// shortens both to watch a sweep within seconds.
+    pub async fn start_with(rpc_url: &str, domain: DomainId, mediator: &str, retention: Retention)
+        -> Result<Self, BoxError>
+    {
         let relay_keypair = Arc::new(Keypair::new());
         let relay_key = relay_keypair.pubkey();
         let mediator_keypair = Keypair::new();
@@ -71,7 +93,7 @@ impl ChainDomain {
             relay_keypair, batch_dir, lock_ttl: crate::order_locks::DEFAULT_LOCK_TTL,
             confirmation_timeout_ms: DEFAULT_CONFIRMATION_TIMEOUT_MS, deadline_backstop_ms: DEFAULT_DEADLINE_BACKSTOP_MS,
             limits: crate::config::MediatorLimits::default(),
-            receipt_ttl: crate::relay::DEFAULT_RECEIPT_TTL };
+            receipt_ttl: retention.receipt_ttl, pruning_interval: retention.pruning_interval };
         let Running { serving, reading, mediator: mediating } = on_chain::start(&chain, cfg, listener).await?;
         this.tasks = vec![serving.abort_handle(), reading.abort_handle(), mediating.abort_handle()];
         // The binary stops when any of the three ends. Here nothing else would say the domain

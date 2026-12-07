@@ -61,13 +61,22 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
 - A night shift gets only well-specified issues with clear acceptance criteria, which need no
   question to György. Exploratory or judgment-heavy work goes to a day shift, and an issue
   labelled `design decision` counts as judgment-heavy.
+- A day shift is not design-only. Besides its designs, fill it with well-specified builds, so
+  the whole of 9 am to 4 pm is used.
 - An approved scope is closed. Nothing is added to it, and only György can break it. Never decide
   on your own that something is urgent enough to add.
 
 **Running a shift**
 - Start every milestone issue that is not blocked by unfinished work and does not touch the same
   files, modules or branch as a running task. Hold back the rest until they are clear.
-- One PR per issue, linked to its issue and its milestone.
+- One PR per issue, linked to its issue and its milestone. The body names the issue on a line of
+  its own near the top. `Closes #N` when merging the PR completes the issue. `Part of #N` when the
+  issue stays open after it: a design document, whose issue stays open for its build, or one stage
+  of a staged build. Never write `Refs #N` or "closes nothing". Of the two, only `Closes` links
+  the PR in the issue's Development sidebar and closes the issue on merge; `Part of` only
+  cross-references it in the issue's timeline. A closing keyword in a commit message closes its
+  issue too, because the squash carries it to `main`: write one only in a PR that completes the
+  issue.
 - A PR body is short: what changed and why, how it was tested, and what György should look at
   closely. No long change log, no restated code. The sabotage rows and the `CHANGELOG.md` entry
   that "Working in this repo" asks for still go in.
