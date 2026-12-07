@@ -1,6 +1,8 @@
 syntax = "proto3";
 package altcanton.commitment;
 
+import "crypto.proto";
+
 // The ACS commitments design, section 4. One participant's signed digest of
 // the active contracts it shares with one counter-participant on one domain,
 // over the record-time period (from_exclusive, to_inclusive], in microseconds
@@ -11,8 +13,9 @@ package altcanton.commitment;
 // ViewEnvelope's and a Verdict's field 1 is a 32-byte root hash, and every other
 // payload's is a kind the decoder compares.
 //
-// digest is 32 bytes and signature 64, so a dropped one fails to decode.
+// digest is 32 bytes and signature a scheme-tagged crypto.Signature (#285 A1),
+// so a dropped one fails to decode.
 message AcsCommitment { string kind = 1; string domain = 2; string sender = 3;
                         string counter_participant = 4;
                         int64 from_exclusive = 5; int64 to_inclusive = 6;
-                        bytes digest = 7; bytes signature = 8; }
+                        bytes digest = 7; altcanton.crypto.Signature signature = 8; }

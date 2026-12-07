@@ -69,10 +69,10 @@ async fn history_below_the_live_head_is_folded_and_never_reaches_the_mediator() 
     let member = |seq: u64, id: &str| {
         let own = solana_keypair::Keypair::new();
         let tx = TopologyTransaction { op: Op::Replace, serial: 1,
-            mapping: Mapping::Member { id: id.into(), key: Some(own.pubkey().to_bytes()) } };
+            mapping: Mapping::Member { id: id.into(), key: Some(altcanton_model::PublicKey::ed25519(own.pubkey().to_bytes())) } };
         let hash = signing_hash(&DomainId::default_domain(), &tx);
-        let signature = signer.sign_message(&hash.0).into();
-        let co_signatures = vec![(own.pubkey().to_bytes(), own.sign_message(&hash.0).into())];
+        let signature = altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(signer.secret_bytes()), &hash);
+        let co_signatures = vec![altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(own.secret_bytes()), &hash)];
         let mut d = delivery(seq);
         d.message.envelopes = vec![Envelope::broadcast(encode_topology_transaction_bytes(
             &SignedTopologyTransaction { tx, signature, co_signatures }))];
@@ -80,7 +80,7 @@ async fn history_below_the_live_head_is_folded_and_never_reaches_the_mediator() 
     };
     let topology = SharedTopology::new(Topology::genesis());
     let catch_up = CatchUp { below: 2, topology: topology.clone(), node: "synchronizer".into(),
-        key: TopologyKey { domain: DomainId::default_domain(), key: signer.pubkey().to_bytes() } };
+        key: TopologyKey { domain: DomainId::default_domain(), key: altcanton_model::PublicKey::ed25519(signer.pubkey().to_bytes()) } };
     let deliveries: Vec<Result<Delivery, ReadError>> =
         vec![member(0, "p1"), member(1, "p2"), Ok(delivery(2)), Ok(delivery(3))];
     let (tx, mut inbox) = mpsc::channel::<SequencedMessage>(8);

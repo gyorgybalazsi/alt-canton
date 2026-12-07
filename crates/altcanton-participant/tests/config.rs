@@ -391,8 +391,9 @@ fn two_domain_blocks_parse_in_order() {
     let got: Vec<(&str, Option<&str>, &str)> = cfg.domains.iter()
         .map(|d| (d.id.as_str(), d.synchronizer.as_deref(), d.mediator.as_str())).collect();
     assert_eq!(got, vec![("domain-a", Some("http://a"), "med-a"), ("domain-b", Some("http://b"), "med-b")]);
-    assert_eq!(cfg.domains[0].topology_key, Some([0; 32]));
-    assert_ne!(cfg.domains[1].topology_key, Some([0; 32]), "each block reads its own key");
+    assert_eq!(cfg.domains[0].topology_key, Some(altcanton_model::PublicKey::ed25519([0; 32])));
+    assert_ne!(cfg.domains[1].topology_key, Some(altcanton_model::PublicKey::ed25519([0; 32])),
+        "each block reads its own key");
     assert!(cfg.domains[1].topology_key.is_some());
 }
 
@@ -578,4 +579,17 @@ fn parses_the_automatic_assignment_flags() {
         let err = parse(&["--auto-assign-delay", bad]).unwrap_err();
         assert!(err.contains("--auto-assign-delay"), "{bad}: {err}");
     }
+}
+
+/// #285 A1: `--topology-key` also reads a scheme-tagged key, `<scheme>:<hex>`, and
+/// refuses one whose scheme is unknown.
+#[test]
+fn a_topology_key_names_its_scheme() {
+    let key = altcanton_model::PublicKey::ed25519([7; 32]);
+    let cfg = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x",
+        "--topology-key", &key.to_string()])).unwrap();
+    assert_eq!(cfg.domains[0].topology_key, Some(key));
+    let err = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x",
+        "--topology-key", &format!("ml-dsa-65:{}", "07".repeat(32))])).unwrap_err();
+    assert!(err.contains("--topology-key"), "{err}");
 }

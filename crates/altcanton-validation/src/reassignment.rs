@@ -159,7 +159,7 @@ pub fn informee_tree(env: &ReassignmentEnvelope) -> InformeeTree {
             threshold: env.view.threshold,
             subview_hashes: Vec::new(),
         }],
-        request_signature: [0; 64],
+        request_signature: altcanton_model::Signature::unsigned(),
     }
 }
 

@@ -29,9 +29,9 @@ use prost::Message;
 fn member() -> SignedTopologyTransaction {
     SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Remove, serial: 7,
-            mapping: Mapping::Member { id: "participant-a".into(), key: Some([3; 32]) } },
-        signature: [9; 64],
-        co_signatures: vec![([11; 32], [12; 64]), ([13; 32], [14; 64])],
+            mapping: Mapping::Member { id: "participant-a".into(), key: Some(altcanton_model::PublicKey::ed25519([3; 32])) } },
+        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([9; 32]), [9; 64]),
+        co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([11; 32]), [12; 64]), altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([13; 32]), [14; 64])],
     }
 }
 
@@ -42,17 +42,17 @@ fn hosting() -> SignedTopologyTransaction {
                 ("p1".to_string(), Permission::Confirmation), ("p2".to_string(), Permission::Observation),
                 ("p3".to_string(), Permission::Confirmation), ("p4".to_string(), Permission::Submission),
             ].into() } },
-        signature: [5; 64],
-        co_signatures: vec![([15; 32], [16; 64]), ([17; 32], [18; 64])],
+        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([5; 32]), [5; 64]),
+        co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([15; 32]), [16; 64]), altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([17; 32]), [18; 64])],
     }
 }
 
 fn party_key() -> SignedTopologyTransaction {
     SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 3,
-            mapping: Mapping::PartyKey { party: PartyId("bob".into()), key: [19; 32] } },
-        signature: [20; 64],
-        co_signatures: vec![([21; 32], [22; 64]), ([23; 32], [24; 64])],
+            mapping: Mapping::PartyKey { party: PartyId("bob".into()), key: altcanton_model::PublicKey::ed25519([19; 32]) } },
+        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([20; 32]), [20; 64]),
+        co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([21; 32]), [22; 64]), altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([23; 32]), [24; 64])],
     }
 }
 
@@ -61,8 +61,8 @@ fn vetted_package() -> SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 6,
             mapping: Mapping::VettedPackage { participant: "p3".into(), module: "token".into(),
                 package: PackageId([29; 32]), source: SourceId([35; 32]) } },
-        signature: [30; 64],
-        co_signatures: vec![([31; 32], [32; 64]), ([33; 32], [34; 64])],
+        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([30; 32]), [30; 64]),
+        co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([31; 32]), [32; 64]), altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([33; 32]), [34; 64])],
     }
 }
 
@@ -71,13 +71,13 @@ fn every_mapping_and_op_round_trips() {
     let keyless = SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 2,
             mapping: Mapping::Member { id: "p2".into(), key: None } },
-        signature: [1; 64],
-        co_signatures: vec![([25; 32], [26; 64]), ([27; 32], [28; 64])],
+        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([1; 32]), [1; 64]),
+        co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([25; 32]), [26; 64]), altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([27; 32]), [28; 64])],
     };
     let params = SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 3,
             mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000, reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS } },
-        signature: [35; 64],
+        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([35; 32]), [35; 64]),
         co_signatures: vec![],
     };
     for s in [member(), hosting(), party_key(), vetted_package(), keyless, params] {
@@ -102,15 +102,18 @@ fn a_short_key_or_signature_is_refused() {
     let mut wire = topo::TopologyTransaction::decode(
         encode_topology_transaction_bytes(&member()).as_slice()).unwrap();
     if let Some(topo::topology_transaction::Mapping::Member(m)) = wire.mapping.as_mut() {
-        m.key = Some(vec![3; 31]);
+        m.key.as_mut().unwrap().key = vec![3; 31];
     }
     assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
         Err(CodecError::BadLength { field: "Member.key", len: 31 }));
     let mut wire = topo::TopologyTransaction::decode(
         encode_topology_transaction_bytes(&hosting()).as_slice()).unwrap();
-    wire.signature.clear();
+    wire.signature.as_mut().unwrap().signature.clear();
     assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
         Err(CodecError::BadLength { field: "TopologyTransaction.signature", len: 0 }));
+    wire.signature = None;
+    assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+        Err(CodecError::MissingField("TopologyTransaction.signature")));
 }
 
 /// Every fixed-width field piece 5 adds is checked on decode.
@@ -119,20 +122,25 @@ fn a_short_party_key_or_co_signature_is_refused() {
     let mut wire = topo::TopologyTransaction::decode(
         encode_topology_transaction_bytes(&party_key()).as_slice()).unwrap();
     if let Some(topo::topology_transaction::Mapping::PartyKey(k)) = wire.mapping.as_mut() {
-        k.key = vec![19; 33];
+        k.key.as_mut().unwrap().key = vec![19; 33];
     }
     assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
         Err(CodecError::BadLength { field: "PartyKey.key", len: 33 }));
+    if let Some(topo::topology_transaction::Mapping::PartyKey(k)) = wire.mapping.as_mut() {
+        k.key = None;
+    }
+    assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+        Err(CodecError::MissingField("PartyKey.key")));
     let mut wire = topo::TopologyTransaction::decode(
         encode_topology_transaction_bytes(&member()).as_slice()).unwrap();
-    wire.co_signatures[1].key.pop();
+    wire.co_signatures[1].signed_by.pop();
     assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
-        Err(CodecError::BadLength { field: "CoSignature.key", len: 31 }));
+        Err(CodecError::BadLength { field: "TopologyTransaction.co_signatures", len: 31 }));
     let mut wire = topo::TopologyTransaction::decode(
         encode_topology_transaction_bytes(&member()).as_slice()).unwrap();
     wire.co_signatures[0].signature.clear();
     assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
-        Err(CodecError::BadLength { field: "CoSignature.signature", len: 0 }));
+        Err(CodecError::BadLength { field: "TopologyTransaction.co_signatures", len: 0 }));
 }
 
 /// Permission 0 is what a dropped field decodes to, so it is refused rather
@@ -205,13 +213,13 @@ fn a_missing_mapping_is_refused() {
 /// order in the apply loop can mistake one for the other.
 #[test]
 fn a_topology_transaction_and_every_other_payload_never_decode_as_each_other() {
-    let view = encode_view_envelope_bytes(&ViewEnvelope { ledger_time: 1_764_000_000_000_000, request_signature: [6; 64], party_signatures: vec![], root_hash: Hash([1; 32]),
+    let view = encode_view_envelope_bytes(&ViewEnvelope { ledger_time: 1_764_000_000_000_000, request_signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), party_signatures: vec![], root_hash: Hash([1; 32]),
         submitters: vec![PartyId("alice".into())], root_view_hashes: vec![Hash([2; 32])],
         tops: Vec::new() });
-    let verdict = encode_verdict_bytes(&Verdict { signature: [6; 64], root_hash: Hash([1; 32]), approve: false,
+    let verdict = encode_verdict_bytes(&Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), root_hash: Hash([1; 32]), approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Conflict, "x")), counted: Vec::new(),
         reject_view_hash: None });
-    let notice = encode_settlement_notice_bytes(&SettlementNotice { signature: [6; 64], root_hash: Hash([1; 32]),
+    let notice = encode_settlement_notice_bytes(&SettlementNotice { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), root_hash: Hash([1; 32]),
         rejected: None });
     for other in [&view, &verdict, &notice] {
         assert!(decode_topology_transaction_bytes(other).is_err());

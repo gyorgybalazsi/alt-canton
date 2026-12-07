@@ -44,7 +44,7 @@ fn tree() -> InformeeTree { tree_of(1) }
 fn topo() -> Topology { keyed(Topology::from_pairs([(p("alice"), "p1".to_string())])) }
 
 fn answer(t: &InformeeTree) -> ConfirmationResponse {
-    ConfirmationResponse { sender: "p1".into(), root_hash: t.root_hash, signature: [0; 64],
+    ConfirmationResponse { sender: "p1".into(), root_hash: t.root_hash, signature: altcanton_model::Signature::unsigned(),
         views: vec![ViewResponse { view_hash: t.views[0].view_hash, parties: vec![p("alice")],
             approve: true, reason: None }] }
 }
@@ -87,7 +87,7 @@ fn a_rotation_mid_request_leaves_the_old_key_counting() {
     let old = SigningKey::from_bytes(&[3; 32]);
     let new = SigningKey::from_bytes(&[4; 32]);
     let member = |serial, key: &SigningKey| TopologyTransaction { op: Op::Replace, serial,
-        mapping: Mapping::Member { id: "p1".into(), key: Some(key.verifying_key().to_bytes()) } };
+        mapping: Mapping::Member { id: "p1".into(), key: Some(altcanton_validation::signature::public_key(key)) } };
     // Alice on p1 from genesis, and p1 keyed at 0.
     let mut topo = Topology::from_pairs([(p("alice"), "p1".to_string())]);
     topo.fold(0, member(2, &old)).unwrap();
@@ -165,7 +165,7 @@ async fn a_tree_whose_signature_fails_is_rejected_before_its_shape_is_read() {
 #[tokio::test]
 async fn every_verdict_and_notice_is_signed_by_the_topology_key() {
     let (handle, mut p1) = start().await;
-    let key = topology_key().verifying_key().to_bytes();
+    let key = altcanton_validation::signature::public_key(&topology_key());
     // A broadcast reject, from the shape check.
     let mut malformed = tree_of(2);
     malformed.views[0].threshold += 1;

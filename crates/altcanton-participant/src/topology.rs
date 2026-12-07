@@ -117,7 +117,8 @@ struct DomainMembers {
 impl altcanton_chain::relay::MemberHistory for DomainMembers {
     fn members_at(&self, seq: u64) -> altcanton_chain::relay::MemberKeys {
         altcanton_chain::relay::MemberKeys::keyed(
-            self.all.read().get(&self.domain).map(|t| t.members(seq)).unwrap_or_default())
+            self.all.read().get(&self.domain).map(|t| t.members(seq)).unwrap_or_default()
+                .into_iter().map(|(id, k)| (id, k.and_then(|k| k.as_ed25519()))))
     }
     fn folded(&self) -> Option<u64> { self.all.seen(&self.domain) }
 }

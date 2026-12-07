@@ -420,7 +420,7 @@ impl Commitments {
         let checked = if c.sender != sender {
             Err(format!("sent by {sender} but names {} as its sender", c.sender))
         } else {
-            check_received(c, domain, &id, record_time, key).map_err(|e| e.to_string())
+            check_received(c, domain, &id, record_time, key.as_ref()).map_err(|e| e.to_string())
         };
         if let Err(reason) = checked {
             tracing::warn!(node = %id, %domain, seq, sender = %sender, reason = %reason, "commitment refused");
@@ -469,7 +469,7 @@ where O: Orderer + Clone + Send + Sync + 'static
         let envelopes: Vec<Envelope> = sends.iter().map(|p| {
             let mut c = AcsCommitment { domain: domain.clone(), sender: id.clone(),
                 counter_participant: p.peer.clone(), from_exclusive: p.from_exclusive,
-                to_inclusive: p.to_inclusive, digest: p.digest, signature: [0; 64] };
+                to_inclusive: p.to_inclusive, digest: p.digest, signature: altcanton_model::Signature::unsigned() };
             sign_commitment(&signer, &mut c);
             Envelope::to(vec![p.peer.clone()], encode_acs_commitment_bytes(&c))
         }).collect();

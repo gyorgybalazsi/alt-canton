@@ -118,7 +118,7 @@ impl Net {
             let stream = reader::read(config.reader(NODE, d.domain.as_str(), &members), start).await.unwrap();
             streams.push((d.domain.clone(), stream));
             routes.insert(d.domain.clone(), Route { mediator: d.mediator.clone(), orderer: orderer.clone(),
-                topology_key: d.topology_key, signer: signer.clone() });
+                topology_key: d.topology_key.clone(), signer: signer.clone() });
             submit_routes.insert(d.domain.clone(), SubmitRoute { orderer, mediator: d.mediator.clone(),
                 signer: signer.clone() });
         }
@@ -153,7 +153,7 @@ impl Net {
     /// admin call, and wait until the node has folded them.
     async fn admit(&self, node: &Node, alice: &PartyId) {
         for d in &self.domains {
-            let member = Mapping::Member { id: NODE.to_string(), key: Some(self.node_key.pubkey().to_bytes()) };
+            let member = Mapping::Member { id: NODE.to_string(), key: Some(altcanton_model::PublicKey::ed25519(self.node_key.pubkey().to_bytes())) };
             let hosting = Mapping::single_host(alice.clone(), NODE.to_string());
             // Code identity C5: the node creates only under a build it vetted.
             let vetting = Mapping::VettedPackage { participant: NODE.to_string(), module: "counter".into(),
@@ -276,7 +276,7 @@ async fn order_broadcast(net: &Net, d: &ChainDomain, topologies: &Topologies) ->
 async fn two_chain_domains_route_reassign_and_resume() {
     let net = net().await;
     let mut node = net.start().await;
-    let alice = PartyId::with_fingerprint("alice", &net.node_key.pubkey().to_bytes());
+    let alice = PartyId::with_fingerprint("alice", &altcanton_model::PublicKey::ed25519(net.node_key.pubkey().to_bytes()));
     net.admit(&node, &alice).await;
 
     // 1. A create on each domain. A create has no inputs, so it names its domain.

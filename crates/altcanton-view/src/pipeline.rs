@@ -490,12 +490,13 @@ async fn write_projection(
     let t = sc.let_var(format!("type::record('transaction', [{d}, {off}])"));
     match request {
         // The party signatures are two fields in step: the signers in
-        // order, and their signatures concatenated, 64 bytes each.
+        // order, and their canonical signatures back to back, each
+        //    self-delimiting (#285 A1).
         Some((h, evidence)) => {
             let signers: Vec<String> = evidence.party_signatures.iter().map(|(p, _)| p.0.clone()).collect();
-            let signatures: Vec<u8> = evidence.party_signatures.iter().flat_map(|(_, s)| s.to_vec()).collect();
+            let signatures: Vec<u8> = evidence.party_signatures.iter().flat_map(|(_, s)| s.canonical()).collect();
             let rh = sc.bind(bytes(h.0.to_vec()));
-            let sig = sc.bind(bytes(evidence.request_signature.to_vec()));
+            let sig = sc.bind(bytes(evidence.request_signature.canonical()));
             let signers = sc.bind(strings(signers));
             let psigs = sc.bind(bytes(signatures));
             sc.stmt(format!(

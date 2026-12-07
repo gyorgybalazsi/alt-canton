@@ -25,26 +25,36 @@
 use crate::pipeline::{advance_watermark, check_watermark, ApplyOutcome, Position};
 use crate::store::ParticipantStore;
 use altcanton_model::topology::{Mapping, Op, Permission, Topology, TopologyTransaction};
-use altcanton_model::{DomainId, PackageId, PartyId, SourceId};
+use altcanton_model::{DomainId, PackageId, PartyId, PublicKey, Signature, SourceId};
 use altcanton_validation::topology::{consent_and_fold, CoSignature, SignedTopologyTransaction};
 use altcanton_validation::StoreError;
 use altcanton_store::script::{self, bytes, int, opt, rows, string, strings, Script};
 
 fn backend(e: impl std::fmt::Display) -> StoreError { StoreError::Backend(e.to_string()) }
 
-/// The co-signatures as one byte string of 96-byte `key ‖ signature` records.
+/// The co-signatures as one byte string of canonical signatures back to back,
+/// each self-delimiting (#285 A1: its tag, its signer's fingerprint, and its
+/// length-prefixed bytes).
 fn co_signatures_bytes(c: &[CoSignature]) -> Vec<u8> {
-    c.iter().flat_map(|(k, s)| k.iter().chain(s.iter()).copied()).collect()
+    let mut out = Vec::new();
+    for s in c { s.put(&mut out); }
+    out
 }
 
 fn co_signatures_of(b: &[u8]) -> Result<Vec<CoSignature>, StoreError> {
-    if !b.len().is_multiple_of(96) {
-        return Err(backend(format!("stored co-signatures are {} bytes, not a multiple of 96", b.len())));
+    Signature::read_all(b).map_err(|e| backend(format!("stored co-signatures do not read back: {e}")))
+}
+
+fn key_of(b: &[u8], what: &str) -> Result<PublicKey, StoreError> {
+    PublicKey::from_canonical(b).map_err(|e| backend(format!("a stored {what} does not read back: {e}")))
+}
+
+fn signature_of(b: &[u8], what: &str) -> Result<Signature, StoreError> {
+    match Signature::read(b) {
+        Ok((s, [])) => Ok(s),
+        Ok(_) => Err(backend(format!("a stored {what} has bytes after it"))),
+        Err(e) => Err(backend(format!("a stored {what} does not read back: {e}"))),
     }
-    Ok(b.as_chunks::<96>().0.iter().map(|r| {
-        let (k, s) = r.split_at(32);
-        (k.try_into().expect("32 bytes"), s.try_into().expect("64 bytes"))
-    }).collect())
 }
 
 /// Record the topology transactions `accepted` at `seq` on `domain`, in the
@@ -70,11 +80,11 @@ pub async fn apply_topology(
     for (position, signed) in accepted.iter().enumerate() {
         let (kind, member_id, member_key, party, hosting, party_key) = match &signed.tx.mapping {
             Mapping::Member { id, key } =>
-                ("member", Some(id.clone()), key.map(|k| k.to_vec()), None, None, None),
+                ("member", Some(id.clone()), key.as_ref().map(PublicKey::canonical), None, None, None),
             Mapping::Hosting { party, threshold, hosts } =>
                 ("hosting", None, None, Some(party.0.clone()), Some((*threshold, hosts)), None),
             Mapping::PartyKey { party, key } =>
-                ("party_key", None, None, Some(party.0.clone()), None, Some(key.to_vec())),
+                ("party_key", None, None, Some(party.0.clone()), None, Some(key.canonical())),
             Mapping::VettedPackage { .. } =>
                 ("vetted_package", None, None, None, None, None),
             Mapping::DomainParameters { .. } => ("domain_parameters", None, None, None, None, None),
@@ -108,7 +118,7 @@ pub async fn apply_topology(
         let src = sc.bind(opt(source.map(bytes)));
         let tol = sc.bind(opt(tolerance.map(int)));
         let ivl = sc.bind(opt(interval.map(int)));
-        let sig = sc.bind(bytes(signed.signature.to_vec()));
+        let sig = sc.bind(bytes(signed.signature.canonical()));
         let co = sc.bind(bytes(co_signatures_bytes(&signed.co_signatures)));
         let t = sc.let_var(format!("type::record('topology_transaction', [{d}, {off}, {pos}])"));
         sc.stmt(format!(
@@ -156,8 +166,7 @@ pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
                 let key = r.opt_bytes("member_key")?;
                 Mapping::Member {
                     id: r.str("member_id")?,
-                    key: key.map(|k| k.as_slice().try_into()
-                        .map_err(|_| backend("a stored member key is not 32 bytes"))).transpose()?,
+                    key: key.map(|k| key_of(&k, "member key")).transpose()?,
                 }
             }
             "hosting" => {
@@ -178,7 +187,7 @@ pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
                 let key = r.bytes("party_key")?;
                 Mapping::PartyKey {
                     party: PartyId(r.str("party")?),
-                    key: key.as_slice().try_into().map_err(|_| backend("a stored party key is not 32 bytes"))?,
+                    key: key_of(&key, "party key")?,
                 }
             }
             "vetted_package" => {
@@ -203,8 +212,7 @@ pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
             other => return Err(backend(format!("a stored topology mapping is {other:?}"))),
         };
         let sig = r.bytes("signature")?;
-        let signature = sig.as_slice().try_into()
-            .map_err(|_| backend("a stored topology signature is not 64 bytes"))?;
+        let signature = signature_of(&sig, "topology signature")?;
         // **Absent is an error, not an empty list.** A record without
         // `co_signatures` was not written by this code, and reading it as none
         // would fold a transaction whose consent nobody stored.

@@ -71,19 +71,19 @@ fn wasm_path() -> String {
 
 /// The sequencer and its mediator, starting from an empty topology, with the admin call beside
 /// them. Returns the address and the topology key's public half.
-async fn start_sequencer() -> Result<(String, [u8; 32]), BoxError> {
+async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let handle = SequencerHandle::spawn(1024);
     let signer = Arc::new(Keypair::new());
-    let key = signer.pubkey().to_bytes();
+    let key = altcanton_model::PublicKey::ed25519(signer.pubkey().to_bytes());
     let state = SharedTopology::new(Topology::genesis());
     let cfg = MediatorConfig {
         mediator: MEDIATOR.to_string(),
         parties: state.clone(),
         deadline_offset: 20,
         deadline_backstop_ms: 30_000,
-        topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key }),
+        topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: key.clone() }),
         domain: DomainId::default_domain(),
         signer: SigningKey::from_bytes(signer.secret_bytes()),
     };
@@ -113,7 +113,7 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, dave:
     println!("topology: three members, each vetting the contract's build, then dave, an external\n\
               party, on all three at 2 of 3.");
     for (id, key) in members {
-        let m = Mapping::Member { id: id.to_string(), key: Some(key.pubkey().to_bytes()) };
+        let m = Mapping::Member { id: id.to_string(), key: Some(altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes())) };
         let (seq, _) = order_remote(url, Op::Replace, &m, &[key.as_ref()]).await?;
         println!("  {} at sequence {seq}", topology_line(&m));
     }
@@ -129,8 +129,8 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, dave:
         let (seq, _) = order_remote(url, Op::Replace, &v, &[key.as_ref()]).await?;
         println!("  {} at sequence {seq}", topology_line(&v));
     }
-    let party = PartyId::with_fingerprint("dave", &dave.pubkey().to_bytes());
-    let key = Mapping::PartyKey { party: party.clone(), key: dave.pubkey().to_bytes() };
+    let party = PartyId::with_fingerprint("dave", &altcanton_model::PublicKey::ed25519(dave.pubkey().to_bytes()));
+    let key = Mapping::PartyKey { party: party.clone(), key: altcanton_model::PublicKey::ed25519(dave.pubkey().to_bytes()) };
     let (seq, _) = order_remote(url, Op::Replace, &key, &[dave]).await?;
     println!("  {} at sequence {seq}", topology_line(&key));
     // H7: a party's first hosting needs its owner and every host it names.
@@ -204,7 +204,7 @@ async fn main() -> Result<(), BoxError> {
         let loaded = if host == DISSENTER { Vec::new() } else { components.clone() };
         tokio::spawn(run::apply_stream(vec![(DomainId::default_domain(), stream)],
             ParticipantStore::connect(host, &store_cfg(host)).await?, host.to_string(),
-            run::default_route(MEDIATOR.to_string(), sequencer, topology_key, signer(host)),
+            run::default_route(MEDIATOR.to_string(), sequencer, topology_key.clone(), signer(host)),
             loaded, outcomes, altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT, t.clone()));
         stores.insert(host, store);
         topologies.insert(host, t);

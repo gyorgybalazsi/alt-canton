@@ -135,7 +135,7 @@ fn pending_for(views: &[View], submitters: &[PartyId], parties: &BTreeSet<PartyI
         overrulable: Vec::new(),
         root_hash: env.root_hash,
         submitters: submitters.to_vec(),
-        request_signature: [0; 64],
+        request_signature: altcanton_model::Signature::unsigned(),
         party_signatures: vec![],
         passed: Vec::new(),
         discarded: Vec::new(),
@@ -169,7 +169,7 @@ async fn a_narrowed_verdict_satisfies_the_audit_of_the_recipient_it_was_narrowed
     for v in &tree.views {
         let party = v.informees[0].party.clone();
         let sender = if party == p("alice") { "p1" } else { "p2" };
-        let response = ConfirmationResponse { signature: [6; 64],
+        let response = ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
             sender: sender.into(),
             root_hash: tree.root_hash,
             views: vec![ViewResponse {
@@ -230,7 +230,7 @@ async fn a_plain_informees_participant_receives_the_verdict() {
         let party = v.informees.iter()
             .find(|i| i.role == Role::Confirming).expect("every view has one").party.clone();
         let sender = if party == p("alice") { "p1" } else { "p2" };
-        let response = ConfirmationResponse { signature: [6; 64],
+        let response = ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
             sender: sender.into(),
             root_hash: tree.root_hash,
             views: vec![ViewResponse {

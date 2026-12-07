@@ -2,9 +2,9 @@
 //! synchronizer's admin call and prints the sequence and serial it took:
 //!
 //! ```text
-//! altcanton-topology <synchronizer-url> add|remove member <id> [<base58-key>] [--sign <keypair>]...
+//! altcanton-topology <synchronizer-url> add|remove member <id> [<key>] [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove hosting <party> <host>[,<host>]... [--threshold <n>] [--sign <keypair>]...
-//! altcanton-topology <synchronizer-url> add|remove party-key <party> <base58-key> [--sign <keypair>]...
+//! altcanton-topology <synchronizer-url> add|remove party-key <party> <key> [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> [--sign <keypair>]...
 //! ```
@@ -41,15 +41,16 @@ use altcanton_model::topology::{Mapping, Op, Permission};
 use altcanton_model::{PackageId, PartyId, SourceId};
 use solana_address::Address;
 use solana_keypair::Keypair;
+use altcanton_model::PublicKey;
 use solana_signer::Signer;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove member <id> [<base58-key>] [--sign <keypair>]...\n       \
+const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove member <id> [<key>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove hosting <party> <host>[,<host>]... [--threshold <n>] [--sign <keypair>]...\n       \
-    altcanton-topology <synchronizer-url> add|remove party-key <party> <base58-key> [--sign <keypair>]...\n       \
+    altcanton-topology <synchronizer-url> add|remove party-key <party> <key> [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove domain-parameters <tolerance-seconds> <reconciliation-interval-seconds>\n\n\
@@ -57,9 +58,12 @@ const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove mem
     participants read: on Solana a finalized block time trails the cluster by seconds, and\n\
     its record times are whole seconds, so keep it well above 10 s there. 60 s is the default.";
 
-fn key(s: &str, what: &str) -> Result<[u8; 32], String> {
+/// A key: `<scheme>:<hex>` (#285 A1), or a Solana address, which is an
+/// Ed25519 key in base58.
+fn key(s: &str, what: &str) -> Result<PublicKey, String> {
+    if s.contains(':') { return PublicKey::parse(s).map_err(|e| format!("{what}: {e}")); }
     let key: Address = s.parse().map_err(|e| format!("{what}: not a public key: {e}"))?;
-    Ok(key.to_bytes())
+    Ok(PublicKey::ed25519(key.to_bytes()))
 }
 
 /// A hosting's host list: comma-separated, each a participant with an optional `:permission`.
@@ -191,15 +195,15 @@ fn resolve_with(target: Target, rebuild: impl FnOnce(&std::path::Path, &str) -> 
 }
 
 /// K12: a plain party name, completed with the fingerprint of the key that creates the party.
-fn complete(mapping: Mapping, first_signer: Option<[u8; 32]>) -> Mapping {
-    let named = |party: PartyId, key: Option<[u8; 32]>| match key {
-        Some(k) if !party.0.contains("::") => PartyId::with_fingerprint(&party.0, &k),
+fn complete(mapping: Mapping, first_signer: Option<PublicKey>) -> Mapping {
+    let named = |party: PartyId, key: Option<&PublicKey>| match key {
+        Some(k) if !party.0.contains("::") => PartyId::with_fingerprint(&party.0, k),
         _ => party,
     };
     match mapping {
         Mapping::Hosting { party, threshold, hosts } =>
-            Mapping::Hosting { party: named(party, first_signer), threshold, hosts },
-        Mapping::PartyKey { party, key } => Mapping::PartyKey { party: named(party, Some(key)), key },
+            Mapping::Hosting { party: named(party, first_signer.as_ref()), threshold, hosts },
+        Mapping::PartyKey { party, key } => Mapping::PartyKey { party: named(party, Some(&key)), key },
         member => member,
     }
 }
@@ -225,7 +229,7 @@ async fn main() -> Result<(), BoxError> {
         .collect::<Result<Vec<Keypair>, String>>()?;
     let mapping = resolve(target)?;
     let signers: Vec<&Keypair> = signers.iter().collect();
-    let mapping = complete(mapping, signers.first().map(|k| k.pubkey().to_bytes()));
+    let mapping = complete(mapping, signers.first().map(|k| PublicKey::ed25519(k.pubkey().to_bytes())));
     let (sequence, serial) = altcanton_sync::topology::order_remote(&url, op, &mapping, &signers).await?;
     println!("{} {}: sequence {sequence}, serial {serial}", op.as_str(),
         altcanton_sync::topology::describe(&mapping));
@@ -244,8 +248,17 @@ mod tests {
         let (url, op, mapping, signers) =
             parse(&args(&format!("http://x --sign a.json add party-key bob {k} --sign b.json"))).unwrap();
         assert_eq!((url.as_str(), op), ("http://x", Op::Replace));
-        assert_eq!(mapping, Target::Ready(Mapping::PartyKey { party: PartyId("bob".into()), key: [7; 32] }));
+        assert_eq!(mapping, Target::Ready(Mapping::PartyKey { party: PartyId("bob".into()), key: PublicKey::ed25519([7; 32]) }));
         assert_eq!(signers, vec![PathBuf::from("a.json"), PathBuf::from("b.json")]);
+    }
+
+    /// #285 A1: a key may name its scheme, `<scheme>:<hex>`, and reads as the same key.
+    #[test]
+    fn a_key_may_name_its_scheme() {
+        let k = PublicKey::ed25519([7; 32]);
+        let (_, _, mapping, _) = parse(&args(&format!("http://x add party-key bob {k}"))).unwrap();
+        assert_eq!(mapping, Target::Ready(Mapping::PartyKey { party: PartyId("bob".into()), key: k }));
+        assert!(parse(&args(&format!("http://x add party-key bob nope:{}", "07".repeat(32)))).is_err());
     }
 
     #[test]
@@ -256,13 +269,13 @@ mod tests {
     #[test]
     fn a_plain_party_name_is_completed_by_the_key_that_creates_it() {
         let hosting = |party: &str| Mapping::single_host(PartyId(party.into()), "p1");
-        assert_eq!(complete(hosting("alice"), Some([4; 32])),
-            Mapping::single_host(PartyId::with_fingerprint("alice", &[4; 32]), "p1"));
-        let full = PartyId::with_fingerprint("alice", &[5; 32]).0;
-        assert_eq!(complete(hosting(&full), Some([4; 32])), hosting(&full), "a full id is kept");
+        assert_eq!(complete(hosting("alice"), Some(PublicKey::ed25519([4; 32]))),
+            Mapping::single_host(PartyId::with_fingerprint("alice", &PublicKey::ed25519([4; 32])), "p1"));
+        let full = PartyId::with_fingerprint("alice", &PublicKey::ed25519([5; 32])).0;
+        assert_eq!(complete(hosting(&full), Some(PublicKey::ed25519([4; 32]))), hosting(&full), "a full id is kept");
         assert_eq!(complete(hosting("alice"), None), hosting("alice"), "no signer, nothing to complete with");
-        assert_eq!(complete(Mapping::PartyKey { party: PartyId("bob".into()), key: [6; 32] }, Some([4; 32])),
-            Mapping::PartyKey { party: PartyId::with_fingerprint("bob", &[6; 32]), key: [6; 32] });
+        assert_eq!(complete(Mapping::PartyKey { party: PartyId("bob".into()), key: PublicKey::ed25519([6; 32]) }, Some(PublicKey::ed25519([4; 32]))),
+            Mapping::PartyKey { party: PartyId::with_fingerprint("bob", &PublicKey::ed25519([6; 32])), key: PublicKey::ed25519([6; 32]) });
     }
 
     /// The bypass form: a hex package or a component file, with the source id the operator vouches

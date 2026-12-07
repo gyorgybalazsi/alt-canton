@@ -125,7 +125,7 @@ pub fn stages() -> Vec<Stage> {
         ("recipient/sign_and_verify", Box::new(|f: &Fixture| {
             let h = request_hash(&f.domain, &f.envelope.root_hash);
             let s = sign(&f.key, &h);
-            assert!(verify(&f.key.verifying_key().to_bytes(), &h, &s));
+            assert!(verify(&altcanton_validation::signature::public_key(&f.key), &h, &s));
         })),
         ("recipient/check_inclusion", Box::new(|f: &Fixture| {
             check_inclusion(&f.envelope).unwrap();

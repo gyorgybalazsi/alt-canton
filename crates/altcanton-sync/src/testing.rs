@@ -34,7 +34,7 @@ pub struct ChainDomain {
     /// The relay's key, which the counter's address derives from.
     pub relay_key: Address,
     /// The mediator's key, which is also the domain's topology key and signs its verdicts (K11).
-    pub topology_key: [u8; 32],
+    pub topology_key: altcanton_model::PublicKey,
     /// Where the relay writes its batches. Removed on drop.
     pub batch_dir: PathBuf,
     /// The relay server, the chain reader's pump and the mediator. Aborted on drop, so no task
@@ -53,7 +53,7 @@ impl ChainDomain {
         let relay_keypair = Arc::new(Keypair::new());
         let relay_key = relay_keypair.pubkey();
         let mediator_keypair = Keypair::new();
-        let topology_key = mediator_keypair.pubkey().to_bytes();
+        let topology_key = altcanton_model::PublicKey::ed25519(mediator_keypair.pubkey().to_bytes());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let relay_url = format!("http://{}", listener.local_addr()?);
         // One directory per counter, so two domains, or two runs, never read each other's batches.
@@ -105,7 +105,7 @@ impl ChainDomain {
 
     /// The genesis a participant reading this domain starts from: the mediator alone, admitted
     /// under the topology key (T6), as the participant binary builds it for a chain domain.
-    pub fn genesis(&self) -> Topology { on_chain::genesis(&self.mediator, self.topology_key) }
+    pub fn genesis(&self) -> Topology { on_chain::genesis(&self.mediator, self.topology_key.clone()) }
 
     /// Airdrop to `key` from this domain's validator. See [`fund`].
     pub async fn fund(&self, key: &Address) -> Result<(), BoxError> { fund(&self.rpc_url, key).await }

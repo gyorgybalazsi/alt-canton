@@ -20,7 +20,7 @@ pub fn member_key(id: &str) -> SigningKey {
 
 /// `topology` with every member keyed by [`member_key`].
 pub fn keyed(topology: Topology) -> Topology {
-    topology.with_member_keys(|id| member_key(id).verifying_key().to_bytes())
+    topology.with_member_keys(|id| crate::signature::public_key(&member_key(id)))
 }
 
 /// `tree`, signed by `sender`'s [`member_key`] for `domain`.
@@ -53,7 +53,7 @@ pub fn signed_response(mut response: crate::ConfirmationResponse, domain: &altca
 pub fn topology_key() -> SigningKey { member_key("topology") }
 
 /// [`topology_key`]'s public half, which a participant checks verdicts against.
-pub fn topology_public() -> [u8; 32] { topology_key().verifying_key().to_bytes() }
+pub fn topology_public() -> altcanton_model::PublicKey { crate::signature::public_key(&topology_key()) }
 
 /// `id`'s [`member_key`], shared, as a participant's route holds it.
 pub fn signer(id: &str) -> std::sync::Arc<SigningKey> { std::sync::Arc::new(member_key(id)) }

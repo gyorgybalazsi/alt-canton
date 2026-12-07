@@ -225,7 +225,7 @@ fn carol_key() -> altcanton_validation::topology::SigningKey {
 
 /// Carol, `name::fingerprint` of her own key (K12).
 fn carol() -> altcanton_model::PartyId {
-    altcanton_model::PartyId::with_fingerprint("carol", &carol_key().verifying_key().to_bytes())
+    altcanton_model::PartyId::with_fingerprint("carol", &altcanton_validation::signature::public_key(&carol_key()))
 }
 
 /// alice local on alice-node, and carol external, with her key, on both domains. Carol's
@@ -233,7 +233,7 @@ fn carol() -> altcanton_model::PartyId {
 fn with_carol() -> Topology {
     use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
     let mut t = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=alice-node").unwrap()));
-    for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
+    for mapping in [Mapping::PartyKey { party: carol(), key: altcanton_validation::signature::public_key(&carol_key()) },
         Mapping::single_host(carol(), NODE)]
     {
         t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();

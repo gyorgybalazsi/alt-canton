@@ -8,7 +8,7 @@ Before this piece three identities were claimed and never proven: who sent a req
 
 ## Keys
 
-Every key is ed25519.
+Every key is ed25519 today, and every key and signature names its scheme. A key travels and is stored as its scheme's tag beside its bytes, and a signature as its tag, the fingerprint of the key that made it, and its bytes. A verifier refuses a signature whose scheme or fingerprint is not its key's, so adding a scheme is a new tag, not a new message shape. Tag 0 is refused, so a dropped field never reads as ed25519. This is the first stage of the [crypto agility design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/285-crypto-agility.md); ML-DSA-65, rotation and view encryption come in later stages.
 
 | Key | Held by | Signs |
 |---|---|---|
@@ -16,7 +16,7 @@ Every key is ed25519.
 | Topology key | the synchronizer, one per domain | topology transactions, verdicts, settlement notices |
 | Party key (optional) | an external party's wallet | requests in that party's name |
 
-A party id is `name::fingerprint`, naming the key that created the party: its own for an external party, its first host's member key for a local one. This follows Canton's `name::namespace` shape.
+A party id is `name::fingerprint`, naming the key that created the party: its own for an external party, its first host's member key for a local one. This follows Canton's `name::namespace` shape. The fingerprint hashes the key's scheme tag with its bytes, so two keys of different schemes never share one.
 
 ## Signed messages
 

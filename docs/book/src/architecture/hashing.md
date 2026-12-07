@@ -76,7 +76,7 @@ A recipient learns how many subviews each ancestor has, and nothing of their con
 | `Verdict` | each participant that took part | the outcome, and the counted responses for that participant's views, each naming the host that sent it |
 | `SettlementNotice` | everyone | the root hash, the outcome and a reason code |
 
-**Decoding is the untrusted path.** Every message off the stream came from another process, and proto3 can neither require a field nor fix a length, so the codec does: a hash or seed must be exactly 32 bytes and a signature 64, so a dropped hash fails rather than reading as zero; a required field must be set; a payload travels as its canonical bytes and is decoded strictly, under limits on depth, size and node count; a reason code must be in the closed set, and its free text is never parsed. A `repeated bytes` field is not self-defending, since a dropped one decodes as an empty list, so only a test with a non-empty fixture catches it.
+**Decoding is the untrusted path.** Every message off the stream came from another process, and proto3 can neither require a field nor fix a length, so the codec does: a hash or seed must be exactly 32 bytes, and a key or signature must name a known scheme and have that scheme's exact length, so a dropped hash or signature fails rather than reading as zero; a required field must be set; a payload travels as its canonical bytes and is decoded strictly, under limits on depth, size and node count; a reason code must be in the closed set, and its free text is never parsed. A `repeated bytes` field is not self-defending, since a dropped one decodes as an empty list, so only a test with a non-empty fixture catches it.
 
 ## Further reading
 

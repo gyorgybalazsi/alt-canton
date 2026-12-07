@@ -58,7 +58,7 @@ pub fn informee_tree(root_views: &[View], submitters: &[PartyId], ledger_time: i
         root_view_hashes,
         ledger_time: Some(ledger_time),
         views,
-        request_signature: [0; 64],
+        request_signature: altcanton_model::Signature::unsigned(),
     }
 }
 

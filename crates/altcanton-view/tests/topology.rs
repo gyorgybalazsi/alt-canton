@@ -35,24 +35,25 @@ fn own(seed: u8) -> SigningKey { SigningKey::from_bytes(&[seed; 32]) }
 fn signed(op: Op, serial: u32, mapping: Mapping, sig: u8, co: &[u8]) -> SignedTopologyTransaction {
     let tx = TopologyTransaction { op, serial, mapping };
     let co_signatures = co.iter().map(|&seed| co_sign(&own(seed), &a(), &tx)).collect();
-    SignedTopologyTransaction { tx, signature: [sig; 64], co_signatures }
+    let signature = altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([sig; 32]), [sig; 64]);
+    SignedTopologyTransaction { tx, signature, co_signatures }
 }
 
 fn a() -> DomainId { d("domain-a") }
 
 fn member(id: &str, key: u8) -> Mapping {
-    Mapping::Member { id: id.into(), key: Some(own(key).verifying_key().to_bytes()) }
+    Mapping::Member { id: id.into(), key: Some(altcanton_validation::signature::public_key(&own(key))) }
 }
 
 /// `name::fingerprint` (K12), under the key that creates it: alice and carol
 /// are local to p1 (seed 7), bob is external under seed 9.
 fn party(name: &str) -> PartyId {
     let creator = match name { "alice" | "carol" => 7, "bob" => 9, other => panic!("no creator for {other}") };
-    PartyId::with_fingerprint(name, &own(creator).verifying_key().to_bytes())
+    PartyId::with_fingerprint(name, &altcanton_validation::signature::public_key(&own(creator)))
 }
 
 fn party_key(name: &str, key: u8) -> Mapping {
-    Mapping::PartyKey { party: party(name), key: own(key).verifying_key().to_bytes() }
+    Mapping::PartyKey { party: party(name), key: altcanton_validation::signature::public_key(&own(key)) }
 }
 
 fn hosting(name: &str, participant: &str) -> Mapping {
@@ -142,7 +143,7 @@ async fn a_restarted_participant_rebuilds_the_same_topology_from_its_store() {
     assert_eq!(rebuilt.hosts(&party("bob"), 3), Some("p2"));
     assert_eq!(rebuilt.hosts(&party("bob"), 4), None);
     assert_eq!(rebuilt.threshold_of(&party("carol"), 3), Some(2));
-    assert_eq!(rebuilt.party_key(&party("bob"), 2), Some(own(9).verifying_key().to_bytes()));
+    assert_eq!(rebuilt.party_key(&party("bob"), 2), Some(altcanton_validation::signature::public_key(&own(9))));
     assert_eq!(rebuilt.ledger_time_tolerance(3), 45_000_000);
     assert_eq!(rebuilt.head(), Some(3));
 }
@@ -199,7 +200,10 @@ async fn a_stored_co_signature_that_does_not_verify_is_a_store_error() {
     let (_c, _uri, store) = start().await;
     let a = a();
     let mut forged = signed(Op::Replace, 1, member("p1", 7), 11, &[7]);
-    forged.co_signatures[0].1[0] ^= 1;
+    let co = &forged.co_signatures[0];
+    let mut bytes = co.bytes().to_vec();
+    bytes[0] ^= 1;
+    forged.co_signatures[0] = altcanton_model::Signature::new(co.scheme(), co.signed_by(), bytes).unwrap();
     apply_topology(&store, &a, 0, &[forged], None, None).await.unwrap();
     let err = rebuild_topology(&store, &a, Topology::genesis()).await.unwrap_err();
     assert!(format!("{err:?}").contains("does not verify"), "{err:?}");

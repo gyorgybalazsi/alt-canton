@@ -9,6 +9,8 @@
 //! length of `bytes`, so decoding reports a `CodecError` rather than trusting
 //! the sender.
 
+use crate::crypto::{decode_present_signature, decode_signature, encode_signature};
+use altcanton_model::Signature;
 use crate::codec::{args_from_bytes, args_to_bytes, ps, sp, sp_required, CodecError};
 use crate::confirmation_proto as conf;
 // The participant service's generated code names these two as
@@ -34,10 +36,11 @@ fn hash_of(b: &[u8]) -> Result<Hash, CodecError> {
     Ok(Hash(a))
 }
 
-/// Piece 5-2: every singular signature is exactly 64 bytes, so a dropped one
-/// fails to decode, as a dropped hash does.
-fn sig_of(b: &[u8], field: &'static str) -> Result<[u8; 64], CodecError> {
-    b.try_into().map_err(|_| CodecError::BadLength { field, len: b.len() })
+/// Piece 5-2: every singular signature is required, of a known scheme and that
+/// scheme's exact length (#285 A1), so a dropped one fails to decode, as a
+/// dropped hash does.
+fn sig_of(s: &Option<crate::crypto_proto::Signature>, field: &'static str) -> Result<Signature, CodecError> {
+    decode_signature(s.as_ref(), field)
 }
 
 fn seed_of(b: &[u8]) -> Result<Seed, CodecError> {
@@ -211,11 +214,11 @@ pub fn encode_full_view(v: &View) -> conf::FullView { full_view(v) }
 pub fn decode_full_view(p: &conf::FullView) -> Result<View, CodecError> { full_view_of(p) }
 
 /// One external submitter's signature on the wire.
-pub fn encode_party_signature(party: &PartyId, signature: &[u8; 64]) -> conf::PartySignature {
-    conf::PartySignature { party: party.0.clone(), signature: signature.to_vec() }
+pub fn encode_party_signature(party: &PartyId, signature: &Signature) -> conf::PartySignature {
+    conf::PartySignature { party: party.0.clone(), signature: Some(encode_signature(signature)) }
 }
 
-pub fn decode_party_signature(p: &conf::PartySignature) -> Result<(PartyId, [u8; 64]), CodecError> {
+pub fn decode_party_signature(p: &conf::PartySignature) -> Result<(PartyId, Signature), CodecError> {
     Ok((PartyId(p.party.clone()), sig_of(&p.signature, "PartySignature.signature")?))
 }
 
@@ -283,7 +286,7 @@ pub fn encode_view_envelope(e: &ViewEnvelope) -> conf::ViewEnvelope {
         root_view_hashes: e.root_view_hashes.iter().map(|x| h(*x)).collect(),
         tops: e.tops.iter().map(top_view).collect(),
         ledger_time: Some(e.ledger_time),
-        request_signature: e.request_signature.to_vec(),
+        request_signature: Some(encode_signature(&e.request_signature)),
         party_signatures: e.party_signatures.iter().map(|(p, s)| encode_party_signature(p, s)).collect(),
     }
 }
@@ -349,7 +352,7 @@ pub fn encode_informee_tree(t: &InformeeTree) -> conf::InformeeTree {
         root_view_hashes: t.root_view_hashes.iter().map(|x| h(*x)).collect(),
         ledger_time: t.ledger_time,
         views: t.views.iter().map(informee_view).collect(),
-        request_signature: t.request_signature.to_vec(),
+        request_signature: Some(encode_signature(&t.request_signature)),
     }
 }
 
@@ -409,7 +412,7 @@ pub fn encode_confirmation_response(r: &ConfirmationResponse) -> conf::Confirmat
     conf::ConfirmationResponse {
         root_hash: h(r.root_hash),
         views: r.views.iter().map(view_response).collect(),
-        signature: r.signature.to_vec(),
+        signature: Some(encode_signature(&r.signature)),
     }
 }
 
@@ -463,7 +466,7 @@ pub fn encode_verdict(v: &Verdict) -> conf::Verdict {
         reason: v.reason.as_ref().map(reject_reason),
         counted: v.counted.iter().map(counted_response).collect(),
         reject_view_hash: v.reject_view_hash.map(h),
-        signature: v.signature.to_vec(),
+        signature: Some(encode_signature(&v.signature)),
     }
 }
 
@@ -492,7 +495,7 @@ pub fn encode_settlement_notice_bytes(n: &SettlementNotice) -> Vec<u8> {
         root_hash: h(n.root_hash),
         approve: n.rejected.is_none(),
         reason_code: n.rejected.map(|c| c.as_str().to_string()).unwrap_or_default(),
-        signature: n.signature.to_vec(),
+        signature: Some(encode_signature(&n.signature)),
     }.encode_to_vec()
 }
 
@@ -572,8 +575,8 @@ pub fn encode_reassignment_envelope(e: &ReassignmentEnvelope) -> conf::Reassignm
             threshold: v.threshold as u32,
             kind: Some(kind),
         }),
-        request_signature: e.request_signature.to_vec(),
-        party_signature: e.party_signature.map(|s| s.to_vec()),
+        request_signature: Some(encode_signature(&e.request_signature)),
+        party_signature: e.party_signature.as_ref().map(encode_signature),
     }
 }
 
@@ -602,8 +605,8 @@ pub fn decode_reassignment_envelope(e: &conf::ReassignmentEnvelope)
     };
     Ok(ReassignmentEnvelope {
         request_signature: sig_of(&e.request_signature, "ReassignmentEnvelope.request_signature")?,
-        party_signature: e.party_signature.as_deref()
-            .map(|s| sig_of(s, "ReassignmentEnvelope.party_signature")).transpose()?,
+        party_signature: e.party_signature.as_ref()
+            .map(|s| decode_present_signature(s, "ReassignmentEnvelope.party_signature")).transpose()?,
         submitter: PartyId(e.submitter.clone()),
         view: ReassignmentView {
             seed: seed_of(&v.seed)?,

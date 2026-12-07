@@ -39,7 +39,7 @@ A party id has two parts, `hint::namespace`:
 
 An email domain points to servers. A namespace points to a key. That is the main difference between the two kinds of name: whoever owns `example.com` owns every address in it through a registrar, while whoever holds the namespace key owns every party in it through cryptography, with no registrar in between.
 
-In alt-canton a party id is `name::fingerprint`, where the fingerprint is `SHA-256("altcanton-fingerprint-v1" ‖ key)` in hex. The topology ledger refuses a party whose id does not have that shape, or whose fingerprint does not name the key that creates it. Once created, the id never changes, even when the keys behind it rotate ([party keys](../pieces/party-keys.md)).
+In alt-canton a party id is `name::fingerprint`, where the fingerprint is `SHA-256("altcanton-fingerprint-v2" ‖ scheme tag ‖ key length ‖ key)` in hex, so it names the key's signature scheme as well as its bytes. The topology ledger refuses a party whose id does not have that shape, or whose fingerprint does not name the key that creates it. Once created, the id never changes, even when the keys behind it rotate ([party keys](../pieces/party-keys.md)).
 
 ## What plays DNS
 

@@ -846,8 +846,9 @@ async fn apply_views_writes_the_root_hash_the_request_signature_and_no_seed() {
     let (_c, store) = start().await;
     let root = Hash([7u8; 32]);
     // Two party signatures with distinct values, because a repeated field is not self-defending.
-    let evidence = altcanton_view::Evidence { request_signature: [7; 64],
-        party_signatures: vec![(p("carol"), [8; 64]), (p("dave"), [9; 64])] };
+    let sig = |b: u8| altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([b; 32]), [b; 64]);
+    let evidence = altcanton_view::Evidence { request_signature: sig(7),
+        party_signatures: vec![(p("carol"), sig(8)), (p("dave"), sig(9))] };
     let out = apply_views(&store, &dom(), 0, root, evidence, &[p("alice")], vec![a_create_action("c0")], 0, None, None)
         .await
         .unwrap();
@@ -856,11 +857,14 @@ async fn apply_views_writes_the_root_hash_the_request_signature_and_no_seed() {
     let row = query(&store.inner, "SELECT * FROM ONLY transaction:['default', 0]").await;
     let row = altcanton_store::script::Row::of(&row).unwrap();
     assert_eq!(row.bytes("root_hash").unwrap(), root.0.to_vec());
-    // Piece 5-2, K14: the submitting participant's signature, as evidence.
-    assert_eq!(row.bytes("request_signature").unwrap(), vec![7u8; 64]);
+    // Piece 5-2, K14: the submitting participant's signature, as evidence, in its
+    // canonical, scheme-tagged form (#285 A1).
+    assert_eq!(row.bytes("request_signature").unwrap(), sig(7).canonical());
     // Piece 5-3, K4 and K14: each external submitter's own signature, in step with its signer.
     assert_eq!(row.strs("party_signers").unwrap(), vec!["carol".to_string(), "dave".to_string()]);
-    assert_eq!(row.bytes("party_signatures").unwrap(), [vec![8u8; 64], vec![9u8; 64]].concat());
+    let stored = row.bytes("party_signatures").unwrap();
+    assert_eq!(stored, [sig(8).canonical(), sig(9).canonical()].concat());
+    assert_eq!(altcanton_model::Signature::read_all(&stored), Ok(vec![sig(8), sig(9)]));
     assert!(row.get("seed").is_none(), "the participant's record carries no seed");
 }
 
@@ -869,7 +873,7 @@ async fn apply_views_writes_the_root_hash_the_request_signature_and_no_seed() {
 #[tokio::test]
 async fn a_partly_applied_transaction_reports_how_many_views_went() {
     let (_c, store) = start().await;
-    let out = apply_views(&store, &dom(), 0, Hash([1u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")],
+    let out = apply_views(&store, &dom(), 0, Hash([1u8; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])), &[p("alice")],
         vec![a_create_action("kept")], 2, None, None).await.unwrap();
     assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 2 });
 
@@ -882,7 +886,7 @@ async fn a_partly_applied_transaction_reports_how_many_views_went() {
 #[tokio::test]
 async fn every_view_discarded_writes_nothing_and_still_advances_the_watermark() {
     let (_c, store) = start().await;
-    let out = apply_views(&store, &dom(), 0, Hash([2u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![], 3, None, None).await.unwrap();
+    let out = apply_views(&store, &dom(), 0, Hash([2u8; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])), &[p("alice")], vec![], 3, None, None).await.unwrap();
     assert_eq!(out, ApplyOutcome::PartiallyApplied { discarded: 3 });
     assert_eq!(count_label(&store, "created").await, 0);
     assert_eq!(count_label(&store, "transaction").await, 0);
@@ -913,13 +917,13 @@ async fn cursor(store: &ParticipantStore) -> Option<String> {
 async fn an_applied_view_writes_its_cursor_beside_the_watermark() {
     let (_c, store) = start().await;
     assert_eq!(cursor(&store).await, None, "a fresh store holds no cursor");
-    let out = apply_views(&store, &dom(), 0, Hash([3u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("c0")], 0,
+    let out = apply_views(&store, &dom(), 0, Hash([3u8; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])), &[p("alice")], vec![a_create_action("c0")], 0,
         Some("sig-0"), None).await.unwrap();
     assert_eq!(out, ApplyOutcome::Applied);
     assert_eq!(store.applied_seq(&dom()).await.unwrap(), 0);
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
     // The same write with no cursor removes the one before it, which ordered another sequence.
-    apply_views(&store, &dom(), 1, Hash([8u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("c1")], 0, None, None).await.unwrap();
+    apply_views(&store, &dom(), 1, Hash([8u8; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])), &[p("alice")], vec![a_create_action("c1")], 0, None, None).await.unwrap();
     assert_eq!(store.applied_seq(&dom()).await.unwrap(), 1);
     assert_eq!(cursor(&store).await, None);
 }
@@ -927,7 +931,7 @@ async fn an_applied_view_writes_its_cursor_beside_the_watermark() {
 #[tokio::test]
 async fn a_view_with_nothing_left_to_apply_writes_its_cursor() {
     let (_c, store) = start().await;
-    apply_views(&store, &dom(), 0, Hash([4u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![], 2, Some("sig-0"), None).await.unwrap();
+    apply_views(&store, &dom(), 0, Hash([4u8; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])), &[p("alice")], vec![], 2, Some("sig-0"), None).await.unwrap();
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
 }
 
@@ -938,7 +942,7 @@ async fn a_view_rejected_for_its_payload_writes_its_cursor() {
     if let Action::Create(c) = &mut action {
         c.arguments = fm! {"contract_id" => "stolen"};
     }
-    let out = apply_views(&store, &dom(), 0, Hash([5u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![action], 0, Some("sig-0"), None)
+    let out = apply_views(&store, &dom(), 0, Hash([5u8; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])), &[p("alice")], vec![action], 0, Some("sig-0"), None)
         .await.unwrap();
     assert!(matches!(out, ApplyOutcome::Rejected(ref r) if r.code == ReasonCode::Payload), "got {out:?}");
     assert_eq!(cursor(&store).await.as_deref(), Some("sig-0"));
@@ -949,9 +953,9 @@ async fn a_view_rejected_for_its_payload_writes_its_cursor() {
 #[tokio::test]
 async fn a_view_rejected_as_a_duplicate_writes_its_cursor() {
     let (_c, store) = start().await;
-    apply_views(&store, &dom(), 0, Hash([6u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("c0")], 0, Some("sig-0"), None)
+    apply_views(&store, &dom(), 0, Hash([6u8; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])), &[p("alice")], vec![a_create_action("c0")], 0, Some("sig-0"), None)
         .await.unwrap();
-    let out = apply_views(&store, &dom(), 1, Hash([7u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("c0")], 0,
+    let out = apply_views(&store, &dom(), 1, Hash([7u8; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])), &[p("alice")], vec![a_create_action("c0")], 0,
         Some("sig-1"), None).await.unwrap();
     assert!(matches!(out, ApplyOutcome::Rejected(ref r) if r.code == ReasonCode::DuplicateContract),
         "got {out:?}");
@@ -986,9 +990,9 @@ fn named(d: &str) -> altcanton_model::DomainId { altcanton_model::DomainId::new(
 async fn sequence_zero_applies_on_two_domains() {
     let (_c, store) = start().await;
     let (a, b) = (named("domain-a"), named("domain-b"));
-    let on_a = apply_views(&store, &a, 0, Hash([1u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("ca")], 0, None, None)
+    let on_a = apply_views(&store, &a, 0, Hash([1u8; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])), &[p("alice")], vec![a_create_action("ca")], 0, None, None)
         .await.unwrap();
-    let on_b = apply_views(&store, &b, 0, Hash([2u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("cb")], 0, None, None)
+    let on_b = apply_views(&store, &b, 0, Hash([2u8; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])), &[p("alice")], vec![a_create_action("cb")], 0, None, None)
         .await.unwrap();
     assert_eq!((on_a, on_b), (ApplyOutcome::Applied, ApplyOutcome::Applied));
     let domains = strings(&store.inner,
@@ -1034,7 +1038,7 @@ async fn each_domain_keeps_its_own_cursor() {
 async fn a_create_records_the_domain_that_ordered_it() {
     use altcanton_validation::LedgerStore;
     let (_c, store) = start().await;
-    apply_views(&store, &named("domain-b"), 0, Hash([9u8; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![a_create_action("c0")], 0,
+    apply_views(&store, &named("domain-b"), 0, Hash([9u8; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])), &[p("alice")], vec![a_create_action("c0")], 0,
         None, None).await.unwrap();
     let info = store.snapshot_for(&[ContractId("c0".into())]).await.unwrap()
         .contract_info(&ContractId("c0".into())).unwrap();

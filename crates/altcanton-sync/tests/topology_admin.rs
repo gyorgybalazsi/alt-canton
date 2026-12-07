@@ -35,7 +35,7 @@ async fn start() -> Domain {
         parties: state.clone(),
         deadline_offset: 20,
         deadline_backstop_ms: 30_000,
-        topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: signer.pubkey().to_bytes() }),
+        topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: altcanton_model::PublicKey::ed25519(signer.pubkey().to_bytes()) }),
         domain: DomainId::default_domain(),
         signer: altcanton_validation::topology::SigningKey::from_bytes(signer.secret_bytes()),
     };
@@ -57,10 +57,10 @@ fn own(id: &str) -> Keypair {
     Keypair::new_from_array(seed)
 }
 
-fn member(id: &str) -> Mapping { Mapping::Member { id: id.into(), key: Some(own(id).pubkey().to_bytes()) } }
+fn member(id: &str) -> Mapping { Mapping::Member { id: id.into(), key: Some(altcanton_model::PublicKey::ed25519(own(id).pubkey().to_bytes())) } }
 
 /// `name::fingerprint` (K12), created by `creator`'s own key.
-fn party(name: &str, creator: &str) -> PartyId { PartyId::with_fingerprint(name, &own(creator).pubkey().to_bytes()) }
+fn party(name: &str, creator: &str) -> PartyId { PartyId::with_fingerprint(name, &altcanton_model::PublicKey::ed25519(own(creator).pubkey().to_bytes())) }
 
 /// A local party created on the participant that hosts it.
 fn hosting(name: &str, participant: &str) -> Mapping {
@@ -124,8 +124,8 @@ async fn an_order_with_a_stale_serial_is_refused() {
     let mut client = TopologyAdminClient::connect(d.url.clone()).await.unwrap();
     let tx = TopologyTransaction { op: Op::Replace, serial: 2, mapping: member("p1") };
     let hash = signing_hash(&DomainId::default_domain(), &tx);
-    let co = [(own("p1").pubkey().to_bytes(), own("p1").sign_message(&hash.0).into())];
-    let key = Some(own("p1").pubkey().to_bytes());
+    let co = [altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(own("p1").secret_bytes()), &hash)];
+    let key = Some(altcanton_model::PublicKey::ed25519(own("p1").pubkey().to_bytes()));
     let e = client.order(OrderTopologyRequest { op: op_to_wire(Op::Replace),
         mapping: Some(order_topology_request::Mapping::Member(member_to_wire("p1", &key))),
         co_signatures: co_signatures_to_wire(&co), serial: 2 }).await.unwrap_err();
@@ -145,8 +145,8 @@ async fn the_mediator_folds_nothing_another_key_signed_or_that_was_addressed() {
     let hash = signing_hash(&DomainId::default_domain(), &tx);
     // p1's consent is present and right either way, so only the topology signature differs.
     let sign = |key: &Keypair| encode_topology_transaction_bytes(&SignedTopologyTransaction {
-        signature: key.sign_message(&hash.0).into(), tx: tx.clone(),
-        co_signatures: vec![(own("p1").pubkey().to_bytes(), own("p1").sign_message(&hash.0).into())] });
+        signature: altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(key.secret_bytes()), &hash), tx: tx.clone(),
+        co_signatures: vec![altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(own("p1").secret_bytes()), &hash)] });
     // Otherwise valid: the right serial, a member that exists. Only the signer is wrong.
     d.handle.submit("p1".into(), vec![Envelope::broadcast(sign(&Keypair::new()))]).await.unwrap();
     // The topology key's own signature, addressed to the mediator alone.

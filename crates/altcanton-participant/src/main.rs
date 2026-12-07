@@ -212,7 +212,7 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     // admits the mediator under the topology key, which is what the synchronizer signs its
     // topology orders with (T6). Built before the readers start, which read their members here.
     let topologies = Topologies::from_genesis(domains.iter().map(|d| {
-        let genesis = match (&d.chain, d.topology_key) {
+        let genesis = match (&d.chain, d.topology_key.clone()) {
             (Some(_), key) => altcanton_model::Topology::genesis_with_members(
                 [(d.mediator.clone(), key)]),
             (None, _) => altcanton_model::Topology::genesis(),

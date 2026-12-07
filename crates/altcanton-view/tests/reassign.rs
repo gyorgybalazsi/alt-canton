@@ -41,7 +41,7 @@ async fn create_on_a(store: &ParticipantStore) {
         contract_id: c.contract_id, code_ref: c.code_ref,
         signatories: NonEmpty::one(p("alice")), observers: c.observers, arguments: c.arguments,
     });
-    let out = apply_views(store, &dom("a"), 0, Hash([1; 32]), altcanton_view::Evidence::request([7; 64]), &[p("alice")], vec![create], 0, None, None)
+    let out = apply_views(store, &dom("a"), 0, Hash([1; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])), &[p("alice")], vec![create], 0, None, None)
         .await.unwrap();
     assert_eq!(out, ApplyOutcome::Applied);
     // The unassignment request's own sequence, which the apply loop records
@@ -53,7 +53,7 @@ fn half(kind: ReassignmentKind) -> ReassignmentEnvelope {
     let c = contract();
     let (informees, threshold) = stakeholder_informees(&c);
     ReassignmentEnvelope {
-        request_signature: [0; 64], party_signature: None,
+        request_signature: altcanton_model::Signature::unsigned(), party_signature: None,
         submitter: p("alice"),
         view: ReassignmentView { seed: Seed([2; 32]), kind, contract: c, counter: 1,
             source: dom("a"), target: dom("b"), informees, threshold },

@@ -26,7 +26,7 @@ fn dom() -> DomainId { DomainId::default_domain() }
 fn p1_key() -> Keypair { Keypair::new_from_array([21; 32]) }
 
 /// A local party created on p1, `name::fingerprint` (K12).
-fn party(name: &str) -> PartyId { PartyId::with_fingerprint(name, &p1_key().pubkey().to_bytes()) }
+fn party(name: &str) -> PartyId { PartyId::with_fingerprint(name, &altcanton_model::PublicKey::ed25519(p1_key().pubkey().to_bytes())) }
 
 fn alice() -> PartyId { party("alice") }
 
@@ -42,8 +42,8 @@ async fn start_store() -> (TestServer, StoreConfig) {
 fn signed(key: &Keypair, co: &[&Keypair], op: Op, serial: u32, mapping: Mapping) -> Vec<u8> {
     let tx = TopologyTransaction { op, serial, mapping };
     let hash = signing_hash(&dom(), &tx);
-    let signature = key.sign_message(&hash.0).into();
-    let co_signatures = co.iter().map(|k| (k.pubkey().to_bytes(), k.sign_message(&hash.0).into())).collect();
+    let signature = altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(key.secret_bytes()), &hash);
+    let co_signatures = co.iter().map(|k| altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(k.secret_bytes()), &hash)).collect();
     encode_topology_transaction_bytes(&SignedTopologyTransaction { tx, signature, co_signatures })
 }
 
@@ -58,13 +58,13 @@ fn delivery(sequence: u64, envelope: Envelope) -> Result<Delivery, tonic::Status
 
 /// An apply loop over a channel the test feeds, checking topology against `key`. The sender
 /// comes back so the test decides when the stream ends.
-async fn start_loop(uri: &StoreConfig, key: [u8; 32], topologies: Topologies)
+async fn start_loop(uri: &StoreConfig, key: altcanton_model::PublicKey, topologies: Topologies)
     -> mpsc::Sender<Result<Delivery, tonic::Status>>
 {
     let store = ParticipantStore::connect("p1", uri).await.unwrap();
     let (tx, rx) = mpsc::channel(16);
     let mut routes = run::default_route("mediator".to_string(), SequencerHandle::spawn(16), altcanton_validation::testing::topology_public(), altcanton_validation::testing::signer("p1"));
-    routes.values_mut().for_each(|r| r.topology_key = key);
+    routes.values_mut().for_each(|r| r.topology_key = key.clone());
     let (outcomes, _) = tokio::sync::broadcast::channel(16);
     tokio::spawn(run::apply_stream(vec![(dom(), ReceiverStream::new(rx))], store, "p1".to_string(),
         routes, vec![], outcomes, Duration::from_secs(30), topologies));
@@ -92,11 +92,11 @@ async fn a_node_folds_stores_and_rebuilds_its_topology() {
     let stranger = Keypair::new();
     // Piece 5: p1's own key consents to its admission and to every hosting on it.
     let p1_key = p1_key();
-    let p1 = || Mapping::Member { id: "p1".into(), key: Some(p1_key.pubkey().to_bytes()) };
+    let p1 = || Mapping::Member { id: "p1".into(), key: Some(altcanton_model::PublicKey::ed25519(p1_key.pubkey().to_bytes())) };
     let hosting = |name: &str| Mapping::single_host(party(name), "p1");
 
     let topologies = Topologies::from_genesis([(dom(), Topology::genesis())]);
-    let feed = start_loop(&uri, key.pubkey().to_bytes(), topologies.clone()).await;
+    let feed = start_loop(&uri, altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes()), topologies.clone()).await;
     for d in [
         delivery(0, Envelope::broadcast(signed(&key, &[&p1_key], Op::Replace, 1, p1()))),
         delivery(1, Envelope::broadcast(signed(&key, &[&p1_key], Op::Replace, 1, hosting("alice")))),
@@ -139,7 +139,7 @@ async fn a_node_folds_stores_and_rebuilds_its_topology() {
     // A second loop on the same store, from an empty genesis: everything it hosts it reads back.
     drop(feed);
     let restarted = Topologies::from_genesis([(dom(), Topology::genesis())]);
-    let _feed = start_loop(&uri, key.pubkey().to_bytes(), restarted.clone()).await;
+    let _feed = start_loop(&uri, altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes()), restarted.clone()).await;
     wait_until("the restarted node rebuilds alice's hosting",
         || restarted.hosts(&dom(), &alice(), LATEST).is_some()).await;
     assert_eq!(restarted.hosts(&dom(), &alice(), 1), None, "the rebuild keeps the sequence it took effect");

@@ -74,7 +74,7 @@ async fn main() {
                 signatories: NonEmpty::new(c.signatories.clone()).unwrap(),
                 observers: c.observers.clone(), arguments: c.arguments.clone() })).collect();
             let t = Instant::now();
-            let out = apply_views(&store, &domain, 0, Hash([1; 32]), Evidence::request([7; 64]),
+            let out = apply_views(&store, &domain, 0, Hash([1; 32]), Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])),
                 &s.tx.submitters, seeds, 0, None, None).await.unwrap();
             let seed_ms = ms(t);
             assert!(matches!(out, ApplyOutcome::Applied), "seed: {out:?}");
@@ -85,7 +85,7 @@ async fn main() {
             drop(snap);
 
             let t = Instant::now();
-            let out = apply_views(&store, &domain, 1, Hash([2; 32]), Evidence::request([7; 64]),
+            let out = apply_views(&store, &domain, 1, Hash([2; 32]), Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])),
                 &s.tx.submitters, s.tx.roots.clone(), 0, None, None).await.unwrap();
             let apply_ms = ms(t);
             assert!(matches!(out, ApplyOutcome::Applied), "apply: {out:?}");
@@ -109,7 +109,7 @@ async fn main() {
             signatories: NonEmpty::one(alice.clone()), observers: vec![],
             arguments: altcanton_model::fm! {"owner" => altcanton_model::Value::Party(alice.0.clone()),
                 "amount" => seq as i64} });
-        let out = apply_views(&store, &domain, seq, Hash([3; 32]), Evidence::request([7; 64]),
+        let out = apply_views(&store, &domain, seq, Hash([3; 32]), Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])),
             std::slice::from_ref(&alice), vec![c], 0, None, None).await.unwrap();
         assert!(matches!(out, ApplyOutcome::Applied));
     }

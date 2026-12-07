@@ -53,7 +53,7 @@ fn chain(n: usize) -> InformeeTree {
     views.reverse();
     let root = views[0].view_hash;
     let submitters_hash = f(7_000_000);
-    InformeeTree { request_signature: [6; 64],
+    InformeeTree { request_signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         root_hash: root_hash_from_parts(&[root], submitters_hash, LT),
         submitters_hash,
         root_view_hashes: vec![root],

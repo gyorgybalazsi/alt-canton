@@ -1,0 +1,16 @@
+syntax = "proto3";
+package altcanton.crypto;
+
+// The crypto agility design (#285, A1): every key and every signature on the
+// wire names its scheme.
+//
+// **scheme is 1 for Ed25519, 2 is reserved for ML-DSA-65, and 0 is refused**,
+// so a dropped scheme fails to decode rather than reading as Ed25519, as
+// topology.proto's op rule reads. Each scheme fixes its key and signature
+// lengths, and the codec checks them, so a dropped key or signature fails to
+// decode too.
+//
+// signed_by is the 32-byte fingerprint of the key that signed, which a verifier
+// compares with its key's (the design's §4.1, Canton's Signature.signedBy).
+message PublicKey { uint32 scheme = 1; bytes key = 2; }
+message Signature { uint32 scheme = 1; bytes signed_by = 2; bytes signature = 3; }

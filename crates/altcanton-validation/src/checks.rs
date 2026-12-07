@@ -429,7 +429,7 @@ mod tests {
     fn key(id: &str) -> SigningKey { SigningKey::from_bytes(&[id.as_bytes()[1]; 32]) }
     fn dom() -> DomainId { DomainId::new("domain-a").unwrap() }
     fn topo() -> Topology {
-        Topology::parse("alice=p1,bob=p2").unwrap().with_member_keys(|id| key(id).verifying_key().to_bytes())
+        Topology::parse("alice=p1,bob=p2").unwrap().with_member_keys(|id| crate::signature::public_key(&key(id)))
     }
 
     /// An envelope from `sender`'s point of view, signed by `signer` for `domain`.
@@ -481,7 +481,7 @@ mod tests {
         let hosting = |perms: [(&str, Permission); 3]| Topology::from_hostings([Mapping::Hosting {
             party: PartyId("alice".into()), threshold: 1,
             hosts: perms.iter().map(|(h, p)| (h.to_string(), *p)).collect() }])
-            .with_member_keys(|id| key(id).verifying_key().to_bytes());
+            .with_member_keys(|id| crate::signature::public_key(&key(id)));
         let t = hosting([("p1", Permission::Submission), ("p2", Permission::Confirmation),
             ("p3", Permission::Observation)]);
         check_submitters(&envelope(&["alice"], "p1", &dom()), "p1", &dom(), &t, 0).unwrap();
@@ -494,15 +494,15 @@ mod tests {
 
     /// Carol's own key, and carol herself: external, `name::fingerprint` under it.
     fn carol_key() -> SigningKey { SigningKey::from_bytes(&[42; 32]) }
-    fn carol() -> PartyId { PartyId::with_fingerprint("carol", &carol_key().verifying_key().to_bytes()) }
+    fn carol() -> PartyId { PartyId::with_fingerprint("carol", &crate::signature::public_key(&carol_key())) }
 
     /// p1 keyed, then carol's key, then carol and alice on p1, all folded at 0.
     fn with_carol() -> Topology {
         use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
-        let alice = PartyId::with_fingerprint("alice", &key("p1").verifying_key().to_bytes());
+        let alice = PartyId::with_fingerprint("alice", &crate::signature::public_key(&key("p1")));
         let mut t = Topology::genesis();
-        for mapping in [Mapping::Member { id: "p1".into(), key: Some(key("p1").verifying_key().to_bytes()) },
-            Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
+        for mapping in [Mapping::Member { id: "p1".into(), key: Some(crate::signature::public_key(&key("p1"))) },
+            Mapping::PartyKey { party: carol(), key: crate::signature::public_key(&carol_key()) },
             Mapping::single_host(carol(), "p1"),
             Mapping::single_host(alice, "p1")]
         {
@@ -513,7 +513,7 @@ mod tests {
 
     /// An envelope from p1 naming alice and carol, with `party_signatures`.
     fn external(party_signatures: Vec<(PartyId, crate::signature::Signature)>) -> ViewEnvelope {
-        let alice = PartyId::with_fingerprint("alice", &key("p1").verifying_key().to_bytes());
+        let alice = PartyId::with_fingerprint("alice", &crate::signature::public_key(&key("p1")));
         let mut e = envelope(&[], "p1", &dom());
         e.submitters = vec![alice, carol()];
         e.party_signatures = party_signatures;
@@ -558,7 +558,7 @@ mod tests {
     /// kept: alice is local, and her signature is not carol's.
     #[test]
     fn a_party_signature_by_a_local_submitter_is_refused() {
-        let alice = PartyId::with_fingerprint("alice", &key("p1").verifying_key().to_bytes());
+        let alice = PartyId::with_fingerprint("alice", &crate::signature::public_key(&key("p1")));
         let extra = (alice, sign(&key("p1"), &crate::signature::party_hash(&dom(), &Hash([5; 32]))));
         let r = check_submitters(&external(vec![carol_signs(&carol_key(), &dom()), extra]), "p1", &dom(),
             &with_carol(), 1).unwrap_err();

@@ -102,7 +102,7 @@ async fn an_informee_tree_reaching_the_mediator_produces_a_verdict() {
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&tree))]).await.unwrap();
 
-    let response = ConfirmationResponse { signature: [6; 64],
+    let response = ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         sender: "p1".into(),
         root_hash: tree.root_hash,
         views: vec![ViewResponse {
@@ -181,7 +181,7 @@ async fn a_malformed_tree_naming_a_live_root_does_not_settle_it() {
     handle.submit("mallory".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&forged))]).await.unwrap();
 
-    let response = ConfirmationResponse { signature: [6; 64],
+    let response = ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         sender: "p1".into(),
         root_hash: tree.root_hash,
         views: vec![ViewResponse {
@@ -231,7 +231,7 @@ async fn a_valid_tree_after_a_malformed_one_for_its_root_draws_the_same_verdict(
 
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&tree))]).await.unwrap();
-    let response = ConfirmationResponse { signature: [6; 64],
+    let response = ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         sender: "p1".into(),
         root_hash: tree.root_hash,
         views: vec![ViewResponse {
@@ -264,7 +264,7 @@ async fn next_from_mediator(rx: &mut mpsc::Receiver<SequencedMessage>) -> Sequen
 /// One response for `tree`'s single view, from p1 answering for alice. `reject`
 /// makes it a rejection under `Conflict`, a code only a participant sends.
 fn answer(tree: &altcanton_validation::informee::InformeeTree, reject: bool) -> Vec<Envelope> {
-    let response = ConfirmationResponse { signature: [6; 64],
+    let response = ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         sender: "p1".into(),
         root_hash: tree.root_hash,
         views: vec![ViewResponse {
@@ -405,7 +405,7 @@ async fn junk_addressed_to_the_mediator_does_not_stop_it_serving_the_next_tree()
     other.threshold = 1;
     other.informees = vec![Informee { party: p("bob"), role: Role::Confirming }];
     let unknown = informee_tree(&[other], &[p("bob")], LT);
-    let orphan = ConfirmationResponse { signature: [6; 64],
+    let orphan = ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         sender: "p1".into(),
         root_hash: unknown.root_hash,
         views: vec![ViewResponse {
@@ -425,7 +425,7 @@ async fn junk_addressed_to_the_mediator_does_not_stop_it_serving_the_next_tree()
     let tree = informee_tree(&[one_party_view()], &[p("alice")], LT);
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],
         encode_informee_tree_bytes(&tree))]).await.unwrap();
-    let response = ConfirmationResponse { signature: [6; 64],
+    let response = ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         sender: "p1".into(),
         root_hash: tree.root_hash,
         views: vec![ViewResponse {
@@ -689,7 +689,7 @@ async fn run_transaction(handle: &SequencerHandle, views: &[View], rejecting: Op
             .find(|i| i.role == Role::Confirming).expect("every view here has one").party.clone();
         let sender = if party == p("alice") { "p1" } else { "p2" };
         let approve = rejecting.as_ref() != Some(&party);
-        let response = ConfirmationResponse { signature: [6; 64],
+        let response = ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
             sender: sender.into(),
             root_hash: tree.root_hash,
             views: vec![ViewResponse {

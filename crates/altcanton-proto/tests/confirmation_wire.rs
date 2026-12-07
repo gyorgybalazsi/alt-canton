@@ -196,8 +196,8 @@ fn envelope_fixture() -> ViewEnvelope {
     let bob: BTreeSet<PartyId> = [p("bob")].into_iter().collect();
     // A signature of no zero byte, so a dropped field cannot pass for it.
     // Two party signatures with distinct values: a repeated field is not self-defending.
-    ViewEnvelope { request_signature: [6; 64],
-        party_signatures: vec![(p("carol"), [7; 64]), (p("dave"), [8; 64])],
+    ViewEnvelope { request_signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
+        party_signatures: vec![(p("carol"), altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])), (p("dave"), altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([8; 32]), [8; 64]))],
         ..envelope_for(&[root_view()], &[p("alice")], LT, &bob) }
 }
 
@@ -266,7 +266,7 @@ fn an_exercise_with_no_actors_is_rejected() {
 // The tree fixture reuses Task 8's views, so the two halves of the codec are
 // tested against one shape.
 fn tree_fixture() -> InformeeTree {
-    InformeeTree { request_signature: [6; 64], ..informee_tree(&[root_view()], &[p("alice")], LT) }
+    InformeeTree { request_signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), ..informee_tree(&[root_view()], &[p("alice")], LT) }
 }
 
 #[test]
@@ -280,7 +280,7 @@ fn an_informee_tree_round_trips_whole() {
 // `SequencedMessage.sender`, so a decode has to be handed it.
 #[test]
 fn a_response_takes_its_sender_from_the_sequenced_message() {
-    let r = ConfirmationResponse { signature: [6; 64],
+    let r = ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         sender: "participant-a".into(),
         root_hash: Hash([7; 32]),
         views: vec![
@@ -319,7 +319,7 @@ fn a_response_takes_its_sender_from_the_sequenced_message() {
 
 #[test]
 fn a_verdict_round_trips_with_its_evidence() {
-    let v = Verdict { signature: [6; 64],
+    let v = Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         root_hash: Hash([1; 32]),
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Conflict, "contract c0 is locked")),
@@ -358,7 +358,7 @@ fn a_verdict_round_trips_with_its_evidence() {
 /// it is refused rather than read as some host.
 #[test]
 fn a_counted_entry_without_its_host_is_refused() {
-    let v = Verdict { signature: [6; 64], root_hash: Hash([1; 32]), approve: true, reason: None,
+    let v = Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), root_hash: Hash([1; 32]), approve: true, reason: None,
         counted: vec![CountedResponse { view_hash: Hash([2; 32]), party: PartyId("bob".into()),
             participant: "p2".into(), approve: true }],
         reject_view_hash: None };
@@ -372,7 +372,7 @@ fn a_counted_entry_without_its_host_is_refused() {
 // malformed message rather than one to pass along.
 #[test]
 fn a_reject_reason_outside_the_closed_set_is_rejected() {
-    let mut wire = encode_verdict(&Verdict { signature: [6; 64],
+    let mut wire = encode_verdict(&Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         root_hash: Hash([1; 32]),
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Timeout, "no answer")),
@@ -390,7 +390,7 @@ fn a_reject_reason_outside_the_closed_set_is_rejected() {
 // message field is how that travels.
 #[test]
 fn an_approving_verdict_carries_no_reason() {
-    let v = Verdict { signature: [6; 64], root_hash: Hash([3; 32]), approve: true, reason: None, counted: vec![],
+    let v = Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), root_hash: Hash([3; 32]), approve: true, reason: None, counted: vec![],
         reject_view_hash: None };
     let wire = encode_verdict(&v);
     assert!(wire.reason.is_none());
@@ -405,7 +405,7 @@ fn an_approving_verdict_carries_no_reason() {
 // already follows for `CountedResponse.approve`.
 #[test]
 fn a_verdict_carries_the_view_whose_rejection_settled_it() {
-    let v = Verdict { signature: [6; 64],
+    let v = Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         root_hash: Hash([1; 32]),
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Grounding, "core action 0 needs authority")),
@@ -428,7 +428,7 @@ fn a_verdict_carries_the_view_whose_rejection_settled_it() {
 // string, because `hash_of` refuses anything that is not 32 bytes.
 #[test]
 fn a_mediator_authored_rejection_carries_no_view_hash() {
-    let v = Verdict { signature: [6; 64],
+    let v = Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         root_hash: Hash([3; 32]),
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Timeout, "no verdict by sequence 15")),
@@ -452,33 +452,34 @@ fn a_signature_of_any_other_width_is_refused() {
     let bad = |field: &'static str, len: usize| Err::<(), _>(CodecError::BadLength { field, len });
 
     let mut wire = encode_view_envelope(&envelope_fixture());
-    wire.request_signature.clear();
-    assert_eq!(decode_view_envelope(&wire).map(|_| ()), bad("ViewEnvelope.request_signature", 0));
+    wire.request_signature = None;
+    assert_eq!(decode_view_envelope(&wire).map(|_| ()),
+        Err(CodecError::MissingField("ViewEnvelope.request_signature")));
     let mut wire = encode_view_envelope(&envelope_fixture());
-    wire.party_signatures[1].signature.push(0);
+    wire.party_signatures[1].signature.as_mut().unwrap().signature.push(0);
     assert_eq!(decode_view_envelope(&wire).map(|_| ()), bad("PartySignature.signature", 65));
 
     let mut wire = encode_informee_tree(&tree_fixture());
-    wire.request_signature.pop();
+    wire.request_signature.as_mut().unwrap().signature.pop();
     assert_eq!(decode_informee_tree(&wire).map(|_| ()), bad("InformeeTree.request_signature", 63));
 
-    let r = ConfirmationResponse { signature: [6; 64], sender: "p1".into(), root_hash: Hash([7; 32]),
+    let r = ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), sender: "p1".into(), root_hash: Hash([7; 32]),
         views: Vec::new() };
     let mut wire = conf::ConfirmationResponse::decode(encode_confirmation_response_bytes(&r).as_slice()).unwrap();
-    wire.signature.push(0);
+    wire.signature.as_mut().unwrap().signature.push(0);
     assert_eq!(decode_confirmation_response_bytes(&wire.encode_to_vec(), "p1").map(|_| ()),
         bad("ConfirmationResponse.signature", 65));
 
-    let mut wire = encode_verdict(&Verdict { signature: [6; 64], root_hash: Hash([3; 32]), approve: true,
+    let mut wire = encode_verdict(&Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), root_hash: Hash([3; 32]), approve: true,
         reason: None, counted: vec![], reject_view_hash: None });
-    wire.signature.clear();
+    wire.signature.as_mut().unwrap().signature.clear();
     assert_eq!(decode_verdict(&wire).map(|_| ()), bad("Verdict.signature", 0));
 
-    let n = SettlementNotice { signature: [6; 64], root_hash: Hash([3; 32]), rejected: None };
+    let n = SettlementNotice { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), root_hash: Hash([3; 32]), rejected: None };
     let mut wire = conf::SettlementNotice::decode(encode_settlement_notice_bytes(&n).as_slice()).unwrap();
-    wire.signature.clear();
+    wire.signature = None;
     assert_eq!(decode_settlement_notice_bytes(&wire.encode_to_vec()).map(|_| ()),
-        bad("SettlementNotice.signature", 0));
+        Err(CodecError::MissingField("SettlementNotice.signature")));
     // And the whole notice, signature included, round trips.
     assert_eq!(decode_settlement_notice_bytes(&encode_settlement_notice_bytes(&n)).unwrap(), n);
 }

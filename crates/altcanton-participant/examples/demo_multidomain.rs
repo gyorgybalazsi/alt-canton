@@ -91,7 +91,7 @@ struct Domain {
     name: DomainId,
     mediator: &'static str,
     admin: String,
-    topology_key: [u8; 32],
+    topology_key: altcanton_model::PublicKey,
     genesis: Topology,
 }
 
@@ -101,7 +101,7 @@ const COUNTER_WASM: &str = concat!(env!("CARGO_MANIFEST_DIR"),
 
 /// One domain: a sequencer stamping `domain`, a mediator named `mediator` behind it, and the
 /// admin call that orders its topology. Returns the address and the topology key's public half.
-async fn start_domain(domain: &str, mediator: &str) -> Result<(String, [u8; 32]), BoxError> {
+async fn start_domain(domain: &str, mediator: &str) -> Result<(String, altcanton_model::PublicKey), BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let domain = DomainId::new(domain)?;
@@ -109,7 +109,7 @@ async fn start_domain(domain: &str, mediator: &str) -> Result<(String, [u8; 32])
     // Piece 3: the domain starts empty. alice-node and its hosting arrive as topology
     // transactions, signed with a key this process makes for itself.
     let signer = Arc::new(Keypair::new());
-    let key = signer.pubkey().to_bytes();
+    let key = altcanton_model::PublicKey::ed25519(signer.pubkey().to_bytes());
     let state = SharedTopology::new(Topology::genesis());
     // Subscribe, then spawn: delivery is live-only.
     let cfg = MediatorConfig {
@@ -117,7 +117,7 @@ async fn start_domain(domain: &str, mediator: &str) -> Result<(String, [u8; 32])
         parties: state.clone(),
         deadline_offset: 20,
         deadline_backstop_ms: 30_000,
-        topology_key: Some(TopologyKey { domain: domain.clone(), key }),
+        topology_key: Some(TopologyKey { domain: domain.clone(), key: key.clone() }),
         domain: domain.clone(),
         // K11: the topology key signs the mediator's verdicts.
         signer: SigningKey::from_bytes(signer.secret_bytes()),
@@ -283,7 +283,7 @@ async fn main() -> Result<(), BoxError> {
             }
             let domains: Vec<Domain> = chains.iter().zip(names).map(|(c, (_, mediator))| Domain {
                 name: c.domain.clone(), mediator, admin: c.relay_url.clone(),
-                topology_key: c.topology_key, genesis: c.genesis() }).collect();
+                topology_key: c.topology_key.clone(), genesis: c.genesis() }).collect();
             // Each reader reads its members off the topology the apply worker folds, so the
             // topologies are built here and handed on.
             let topologies = Topologies::from_genesis(domains.iter().map(|d| (d.name.clone(), d.genesis.clone())));
@@ -337,7 +337,7 @@ where
     for (d, (stream, orderer)) in domains.iter().zip(opened) {
         streams.push((d.name.clone(), stream));
         routes.insert(d.name.clone(), Route { mediator: d.mediator.to_string(), orderer: orderer.clone(),
-            topology_key: d.topology_key, signer: signer.clone() });
+            topology_key: d.topology_key.clone(), signer: signer.clone() });
         submit_routes.insert(d.name.clone(), SubmitRoute {
             orderer, mediator: d.mediator.to_string(), signer: signer.clone() });
     }
@@ -359,10 +359,10 @@ where
     println!("on {NODE}: six topology transactions, each signed with its domain's topology key");
     println!("and co-signed by {NODE}'s own key, its consent to each.");
     // K12: alice's id names the key of the node that creates her.
-    let alice = PartyId::with_fingerprint("alice", &node_key.pubkey().to_bytes());
+    let alice = PartyId::with_fingerprint("alice", &altcanton_model::PublicKey::ed25519(node_key.pubkey().to_bytes()));
     // Piece 5: one key per participant process, registered on every domain (K2).
     for d in &domains {
-        let member = Mapping::Member { id: NODE.to_string(), key: Some(node_key.pubkey().to_bytes()) };
+        let member = Mapping::Member { id: NODE.to_string(), key: Some(altcanton_model::PublicKey::ed25519(node_key.pubkey().to_bytes())) };
         let hosting = Mapping::single_host(alice.clone(), NODE.to_string());
         // Code identity C5: the node creates only under a build it vetted on the domain. The
         // demo vets the committed fixture without rebuilding it, so it names a stand-in source;

@@ -968,7 +968,7 @@ async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
     // A verdict crediting nothing satisfies check 2 vacuously, so an empty
     // response would make the assertions below hold for the wrong reason.
     assert!(!counted.is_empty(), "the participant confirmed at least one view");
-    let verdict = Verdict { signature: [6; 64],
+    let verdict = Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         root_hash: response.root_hash,
         approve: true,
         reason: None,
@@ -978,7 +978,7 @@ async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
     let mut verdict = verdict;
     altcanton_validation::signature::sign_verdict(&altcanton_validation::testing::topology_key(),
         &altcanton_model::DomainId::default_domain(), &mut verdict);
-    let mut notice = SettlementNotice { signature: [0; 64], root_hash: response.root_hash, rejected: None };
+    let mut notice = SettlementNotice { signature: altcanton_model::Signature::unsigned(), root_hash: response.root_hash, rejected: None };
     altcanton_validation::signature::sign_notice(&altcanton_validation::testing::topology_key(),
         &altcanton_model::DomainId::default_domain(), &mut notice);
 
@@ -1108,7 +1108,7 @@ async fn a_response_still_ordering_does_not_hold_the_apply_loop() {
     assert_eq!(response.len(), 1, "{response:?}");
     assert_eq!(response[0].recipients, vec!["mediator".to_string()]);
 
-    let mut notice = SettlementNotice { signature: [0; 64], root_hash: tree.root_hash, rejected: None };
+    let mut notice = SettlementNotice { signature: altcanton_model::Signature::unsigned(), root_hash: tree.root_hash, rejected: None };
     altcanton_validation::signature::sign_notice(&altcanton_validation::testing::topology_key(),
         &altcanton_model::DomainId::default_domain(), &mut notice);
     handle
@@ -1509,7 +1509,7 @@ async fn a_verdict_under_another_domains_mediator_name_is_not_honoured() {
     assert!(response.views.iter().all(|v| v.approve), "{:?}", response.views);
 
     // The forgery: a reject carrying a reason, under domain A's mediator name, on B.
-    let forged = Verdict { signature: [6; 64],
+    let forged = Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         root_hash: response.root_hash,
         approve: false,
         reason: Some(altcanton_validation::ViewRejection::new(
@@ -1529,7 +1529,7 @@ async fn a_verdict_under_another_domains_mediator_name_is_not_honoured() {
         v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(),
             participant: "p1".into(), approve: true })
     }).collect();
-    let honest = Verdict { signature: [6; 64], root_hash: response.root_hash, approve: true, reason: None, counted,
+    let honest = Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), root_hash: response.root_hash, approve: true, reason: None, counted,
         reject_view_hash: None };
     let mut honest = honest;
     altcanton_validation::signature::sign_verdict(&altcanton_validation::testing::topology_key(),
@@ -1761,7 +1761,7 @@ async fn a_verdict_or_notice_whose_signature_fails_is_not_applied() {
     }).await.expect("the participant answers its own request");
     assert!(response.views.iter().all(|v| v.approve), "{:?}", response.views);
 
-    let mut forged = Verdict { signature: [0; 64], root_hash: response.root_hash, approve: false,
+    let mut forged = Verdict { signature: altcanton_model::Signature::unsigned(), root_hash: response.root_hash, approve: false,
         reason: Some(altcanton_validation::ViewRejection::new(
             altcanton_validation::ReasonCode::Timeout, "forged")),
         counted: vec![], reject_view_hash: None };
@@ -1770,7 +1770,7 @@ async fn a_verdict_or_notice_whose_signature_fails_is_not_applied() {
     handle.submit("mediator".to_string(),
         vec![Envelope::to(vec!["p1".to_string()], encode_verdict_bytes(&forged))]).await.unwrap();
     // And a forged notice, which would answer the pending request `Skipped`.
-    let mut notice = SettlementNotice { signature: [0; 64], root_hash: response.root_hash, rejected: None };
+    let mut notice = SettlementNotice { signature: altcanton_model::Signature::unsigned(), root_hash: response.root_hash, rejected: None };
     altcanton_validation::signature::sign_notice(&altcanton_validation::testing::member_key("p2"), &dom(),
         &mut notice);
     handle.submit("mediator".to_string(),
@@ -1780,7 +1780,7 @@ async fn a_verdict_or_notice_whose_signature_fails_is_not_applied() {
         v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(),
             participant: "p1".into(), approve: true })
     }).collect();
-    let mut honest = Verdict { signature: [0; 64], root_hash: response.root_hash, approve: true, reason: None,
+    let mut honest = Verdict { signature: altcanton_model::Signature::unsigned(), root_hash: response.root_hash, approve: true, reason: None,
         counted, reject_view_hash: None };
     altcanton_validation::signature::sign_verdict(&altcanton_validation::testing::topology_key(), &dom(),
         &mut honest);

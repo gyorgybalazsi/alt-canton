@@ -11,30 +11,36 @@
 //!
 //! **Piece 5 adds consent** (K7 and K8): the keys a mapping names co-sign the
 //! same hash, and the co-signatures present must be exactly the ones the state
-//! asks for. The topology key's own signature still runs first, and still
-//! through `verify`, so piece 3's stored signatures stay valid; every
-//! co-signature verifies through `verify_strict`.
+//! asks for. The topology key's own signature still runs first.
+//!
+//! **Since #285 A1 every signature here is scheme-tagged and goes through
+//! `signature::verify`**, so the topology key's is `verify_strict` too, as
+//! every co-signature's already was. A co-signature carries no key: its
+//! `signed_by` names one of the keys the consent asks for, and the key a
+//! mapping introduces is in the mapping itself, so the fold's consent already
+//! holds it (the design's §4.1, "carries the whole key only when the key is
+//! new", met by the mapping).
 
 use crate::hash::{hash_with, Hash, TOPOLOGY_DS};
 use altcanton_model::canon::{put_bool, put_str, put_u32};
 use altcanton_model::topology::{Mapping, Op, Permission, Topology, TopologyRejection, TopologyTransaction};
-use altcanton_model::DomainId;
-use ed25519_dalek::{Signature, Signer, Verifier, VerifyingKey};
+use altcanton_model::{DomainId, Fingerprint, PublicKey, Signature};
 /// Re-exported so that a caller co-signing with [`co_sign`] needs no
 /// dependency of its own on `ed25519-dalek`.
 pub use ed25519_dalek::SigningKey;
 use std::fmt;
 
-/// One consenting key and its signature over [`signing_hash`] (K8).
-pub type CoSignature = ([u8; 32], [u8; 64]);
+/// One consenting key's signature over [`signing_hash`] (K8). Its
+/// `signed_by` names the key.
+pub type CoSignature = Signature;
 
 /// A topology transaction, the domain topology key's signature over
 /// [`signing_hash`], and each consenting key's signature over the same hash
-/// (K8), as `(key, signature)`.
+/// (K8).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SignedTopologyTransaction {
     pub tx: TopologyTransaction,
-    pub signature: [u8; 64],
+    pub signature: Signature,
     pub co_signatures: Vec<CoSignature>,
 }
 
@@ -54,7 +60,7 @@ pub fn signing_hash(domain: &DomainId, tx: &TopologyTransaction) -> Hash {
             put_str(&mut out, id);
             match key {
                 None => put_bool(&mut out, false),
-                Some(k) => { put_bool(&mut out, true); out.extend_from_slice(k); }
+                Some(k) => { put_bool(&mut out, true); k.put(&mut out); }
             }
         }
         // Piece 6 retired tag 0x02, the one-host shape, so no hosting signed
@@ -76,7 +82,7 @@ pub fn signing_hash(domain: &DomainId, tx: &TopologyTransaction) -> Hash {
         Mapping::PartyKey { party, key } => {
             out.push(0x03);
             put_str(&mut out, &party.0);
-            out.extend_from_slice(key);
+            key.put(&mut out);
         }
         Mapping::VettedPackage { participant, module, package, source } => {
             out.push(0x04);
@@ -97,21 +103,21 @@ pub fn signing_hash(domain: &DomainId, tx: &TopologyTransaction) -> Hash {
 /// Sign `tx` for `domain`. The synchronizer's admin call and the tests use it;
 /// a chain domain's Solana keypair signs the same hash to the same bytes.
 pub fn sign(key: &SigningKey, domain: &DomainId, tx: TopologyTransaction) -> SignedTopologyTransaction {
-    let signature = key.sign(&signing_hash(domain, &tx).0).to_bytes();
+    let signature = crate::signature::sign(key, &signing_hash(domain, &tx));
     SignedTopologyTransaction { tx, signature, co_signatures: Vec::new() }
 }
 
-/// `key`'s consent to `tx` on `domain`: its public half and its signature over
-/// [`signing_hash`]. A Solana keypair signing the same hash gives the same bytes.
+/// `key`'s consent to `tx` on `domain`: its signature over [`signing_hash`],
+/// naming its fingerprint. A Solana keypair signing the same hash gives the
+/// same bytes.
 pub fn co_sign(key: &SigningKey, domain: &DomainId, tx: &TopologyTransaction) -> CoSignature {
-    (key.verifying_key().to_bytes(), key.sign(&signing_hash(domain, tx).0).to_bytes())
+    crate::signature::sign(key, &signing_hash(domain, tx))
 }
 
 /// Whether `signed` carries `topology_key`'s signature for `domain`. A key that
 /// is not a curve point verifies nothing.
-pub fn verify(topology_key: &[u8; 32], domain: &DomainId, signed: &SignedTopologyTransaction) -> bool {
-    let Ok(key) = VerifyingKey::from_bytes(topology_key) else { return false };
-    key.verify(&signing_hash(domain, &signed.tx).0, &Signature::from_bytes(&signed.signature)).is_ok()
+pub fn verify(topology_key: &PublicKey, domain: &DomainId, signed: &SignedTopologyTransaction) -> bool {
+    crate::signature::verify(topology_key, &signing_hash(domain, &signed.tx), &signed.signature)
 }
 
 /// Why a node refused a topology transaction (T11: logged, stored nowhere).
@@ -124,12 +130,12 @@ pub enum TopologyCheckError {
     /// Check 2: the signature does not verify against the domain's topology key.
     BadSignature,
     /// Piece 5's step 3: a key the state requires did not co-sign.
-    MissingConsent { key: [u8; 32] },
+    MissingConsent { key: Fingerprint },
     /// Piece 5's step 3: a co-signature by a key the state does not require,
     /// or a second one by the same key. Nothing unchecked is stored (K8).
-    UnexpectedSignature { key: [u8; 32] },
+    UnexpectedSignature { key: Fingerprint },
     /// Piece 5's step 3: a required key's co-signature does not verify.
-    BadCoSignature { key: [u8; 32] },
+    BadCoSignature { key: Fingerprint },
     /// Checks 3 to 6, from the fold.
     Refused(TopologyRejection),
 }
@@ -141,19 +147,17 @@ impl fmt::Display for TopologyCheckError {
             TopologyCheckError::BadSignature =>
                 write!(f, "the signature does not verify against this domain's topology key"),
             TopologyCheckError::MissingConsent { key } =>
-                write!(f, "key {} did not co-sign, and this transaction needs it", hex(key)),
+                write!(f, "key {key} did not co-sign, and this transaction needs it"),
             TopologyCheckError::UnexpectedSignature { key } =>
-                write!(f, "key {} co-signed, and this transaction does not ask it to", hex(key)),
+                write!(f, "key {key} co-signed, and this transaction does not ask it to"),
             TopologyCheckError::BadCoSignature { key } =>
-                write!(f, "the co-signature by key {} does not verify", hex(key)),
+                write!(f, "the co-signature by key {key} does not verify"),
             TopologyCheckError::Refused(r) => write!(f, "{r}"),
         }
     }
 }
 
 impl std::error::Error for TopologyCheckError {}
-
-fn hex(key: &[u8; 32]) -> String { key.iter().map(|b| format!("{b:02x}")).collect() }
 
 /// Piece 5's step 3: the co-signatures on `signed` are exactly the ones
 /// `topology`'s latest state asks for, and each verifies. Then the fold.
@@ -172,30 +176,35 @@ pub fn consent_and_fold(
     seq: u64,
     signed: &SignedTopologyTransaction,
 ) -> Result<(), TopologyCheckError> {
+    use std::collections::{BTreeMap, BTreeSet};
     let consent = topology.consent(&signed.tx).map_err(TopologyCheckError::Refused)?;
-    let allowed = consent.allowed();
-    let mut present = std::collections::BTreeSet::new();
-    for (key, _) in &signed.co_signatures {
-        if !present.insert(*key) || !allowed.contains(key) {
-            return Err(TopologyCheckError::UnexpectedSignature { key: *key });
+    // Each key that may sign, by the fingerprint a co-signature names it with.
+    let allowed: BTreeMap<Fingerprint, PublicKey> =
+        consent.allowed().into_iter().map(|k| (k.fingerprint(), k)).collect();
+    let mut present = BTreeSet::new();
+    for co in &signed.co_signatures {
+        let fp = co.signed_by();
+        if !present.insert(fp) || !allowed.contains_key(&fp) {
+            return Err(TopologyCheckError::UnexpectedSignature { key: fp });
         }
     }
-    if let Some(key) = consent.all.iter().find(|k| !present.contains(*k)) {
-        return Err(TopologyCheckError::MissingConsent { key: *key });
+    if let Some(key) = consent.all.iter().find(|k| !present.contains(&k.fingerprint())) {
+        return Err(TopologyCheckError::MissingConsent { key: key.fingerprint() });
     }
     // Each either-or clause (piece 6, H7) needs one of its keys.
     for set in &consent.any {
         if let Some(key) = set.first()
-            && !set.iter().any(|k| present.contains(k))
+            && !set.iter().any(|k| present.contains(&k.fingerprint()))
         {
-            return Err(TopologyCheckError::MissingConsent { key: *key });
+            return Err(TopologyCheckError::MissingConsent { key: key.fingerprint() });
         }
     }
     let hash = signing_hash(domain, &signed.tx);
-    for (key, signature) in &signed.co_signatures {
-        let ok = VerifyingKey::from_bytes(key)
-            .is_ok_and(|k| k.verify_strict(&hash.0, &Signature::from_bytes(signature)).is_ok());
-        if !ok { return Err(TopologyCheckError::BadCoSignature { key: *key }); }
+    for co in &signed.co_signatures {
+        let fp = co.signed_by();
+        if !crate::signature::verify(&allowed[&fp], &hash, co) {
+            return Err(TopologyCheckError::BadCoSignature { key: fp });
+        }
     }
     topology.fold(seq, signed.tx.clone()).map_err(TopologyCheckError::Refused)
 }
@@ -210,7 +219,7 @@ pub fn consent_and_fold(
 pub fn check_and_fold(
     topology: &mut Topology,
     domain: &DomainId,
-    topology_key: &[u8; 32],
+    topology_key: &PublicKey,
     seq: u64,
     signed: &SignedTopologyTransaction,
     broadcast: bool,
@@ -227,7 +236,7 @@ mod tests {
 
     fn domain(s: &str) -> DomainId { DomainId::new(s).unwrap() }
     fn key() -> SigningKey { SigningKey::from_bytes(&[3; 32]) }
-    fn pubkey() -> [u8; 32] { key().verifying_key().to_bytes() }
+    fn pubkey() -> PublicKey { crate::signature::public_key(&key()) }
     /// A member's or a party's own key, distinct per seed.
     fn own(seed: u8) -> SigningKey { SigningKey::from_bytes(&[seed; 32]) }
     /// A party as the fold names it, `name::fingerprint` (K12), under the key
@@ -235,15 +244,15 @@ mod tests {
     /// external under seed 21. Any other name stays plain.
     fn p(s: &str) -> PartyId {
         match s {
-            "alice" | "carol" => PartyId::with_fingerprint(s, &own(11).verifying_key().to_bytes()),
-            "bob" => PartyId::with_fingerprint(s, &own(21).verifying_key().to_bytes()),
+            "alice" | "carol" => PartyId::with_fingerprint(s, &crate::signature::public_key(&own(11))),
+            "bob" => PartyId::with_fingerprint(s, &crate::signature::public_key(&own(21))),
             other => PartyId(other.into()),
         }
     }
 
     fn member(serial: u32, id: &str, k: &SigningKey) -> TopologyTransaction {
         TopologyTransaction { op: Op::Replace, serial,
-            mapping: Mapping::Member { id: id.into(), key: Some(k.verifying_key().to_bytes()) } }
+            mapping: Mapping::Member { id: id.into(), key: Some(crate::signature::public_key(k)) } }
     }
 
     fn hosting(op: Op, serial: u32, party: &str, participant: &str) -> TopologyTransaction {
@@ -251,7 +260,7 @@ mod tests {
     }
 
     fn party_key(op: Op, serial: u32, party: &str, k: &SigningKey) -> TopologyTransaction {
-        TopologyTransaction { op, serial, mapping: Mapping::PartyKey { party: p(party), key: k.verifying_key().to_bytes() } }
+        TopologyTransaction { op, serial, mapping: Mapping::PartyKey { party: p(party), key: crate::signature::public_key(k) } }
     }
 
     /// `tx` signed by the topology key and co-signed by `co`.
@@ -308,7 +317,7 @@ mod tests {
         let s = SignedTopologyTransaction { co_signatures: vec![co_sign(&own(11), &domain("a"), &tx)],
             ..sign(&key(), &domain("b"), tx) };
         assert_eq!(fold(&mut t, &domain("b"), 0, &s),
-            Err(TopologyCheckError::BadCoSignature { key: own(11).verifying_key().to_bytes() }));
+            Err(TopologyCheckError::BadCoSignature { key: crate::signature::public_key(&own(11)).fingerprint() }));
     }
 
     #[test]
@@ -327,16 +336,16 @@ mod tests {
     fn every_field_is_signed() {
         let d = domain("a");
         let base = TopologyTransaction { op: Op::Replace, serial: 2,
-            mapping: Mapping::Member { id: "p1".into(), key: Some([9; 32]) } };
+            mapping: Mapping::Member { id: "p1".into(), key: Some(PublicKey::ed25519([9; 32])) } };
         let s = sign(&key(), &d, base.clone());
         let variants = [
             TopologyTransaction { op: Op::Remove, ..base.clone() },
             TopologyTransaction { serial: 3, ..base.clone() },
-            TopologyTransaction { mapping: Mapping::Member { id: "p2".into(), key: Some([9; 32]) }, ..base.clone() },
-            TopologyTransaction { mapping: Mapping::Member { id: "p1".into(), key: Some([8; 32]) }, ..base.clone() },
+            TopologyTransaction { mapping: Mapping::Member { id: "p2".into(), key: Some(PublicKey::ed25519([9; 32])) }, ..base.clone() },
+            TopologyTransaction { mapping: Mapping::Member { id: "p1".into(), key: Some(PublicKey::ed25519([8; 32])) }, ..base.clone() },
             TopologyTransaction { mapping: Mapping::Member { id: "p1".into(), key: None }, ..base.clone() },
             TopologyTransaction { mapping: Mapping::single_host(p("p1"), String::new()), ..base.clone() },
-            TopologyTransaction { mapping: Mapping::PartyKey { party: p("p1"), key: [9; 32] }, ..base.clone() },
+            TopologyTransaction { mapping: Mapping::PartyKey { party: p("p1"), key: PublicKey::ed25519([9; 32]) }, ..base.clone() },
             TopologyTransaction { mapping: Mapping::VettedPackage { participant: "p1".into(), module: String::new(),
                 package: PackageId([9; 32]), source: SourceId([9; 32]) }, ..base.clone() },
         ];
@@ -353,7 +362,7 @@ mod tests {
             ledger_time_tolerance_micros: 1, reconciliation_interval_secs: secs }, ..base.clone() };
         assert_ne!(signing_hash(&d, &interval(1)), signing_hash(&d, &interval(2)));
         let pk = |key| TopologyTransaction { mapping: Mapping::PartyKey { party: p("bob"), key }, ..base.clone() };
-        assert_ne!(signing_hash(&d, &pk([1; 32])), signing_hash(&d, &pk([2; 32])));
+        assert_ne!(signing_hash(&d, &pk(PublicKey::ed25519([1; 32]))), signing_hash(&d, &pk(PublicKey::ed25519([2; 32]))));
         let vet = |participant: &str, module: &str, b, s| TopologyTransaction { mapping: Mapping::VettedPackage {
             participant: participant.into(), module: module.into(), package: PackageId([b; 32]),
             source: SourceId([s; 32]) }, ..base.clone() };
@@ -385,7 +394,7 @@ mod tests {
         let s = sign(&key(), &d, member(1, "p1", &own(11)));
         let mut bad = [0u8; 32];
         bad[31] = 0x80; bad[0] = 2;
-        assert!(!verify(&bad, &d, &s));
+        assert!(!verify(&PublicKey::ed25519(bad), &d, &s));
     }
 
     /// K7: a member consents to its own admission. The topology key alone no
@@ -394,9 +403,9 @@ mod tests {
     fn a_member_admitted_without_its_own_signature_is_refused() {
         let mut t = Topology::genesis();
         let d = domain("a");
-        let k11 = own(11).verifying_key().to_bytes();
+        let k11 = crate::signature::public_key(&own(11));
         assert_eq!(fold(&mut t, &d, 0, &signed(&d, member(1, "p1", &own(11)), &[])),
-            Err(TopologyCheckError::MissingConsent { key: k11 }));
+            Err(TopologyCheckError::MissingConsent { key: k11.fingerprint() }));
         assert_eq!(t.head(), None);
     }
 
@@ -407,7 +416,7 @@ mod tests {
         let d = domain("a");
         let mut t = ledger(&d);
         assert_eq!(fold(&mut t, &d, 2, &signed(&d, hosting(Op::Replace, 1, "carol", "p1"), &[])),
-            Err(TopologyCheckError::MissingConsent { key: own(11).verifying_key().to_bytes() }));
+            Err(TopologyCheckError::MissingConsent { key: crate::signature::public_key(&own(11)).fingerprint() }));
         fold(&mut t, &d, 2, &signed(&d, hosting(Op::Replace, 1, "carol", "p1"), &[&own(11)])).unwrap();
     }
 
@@ -419,9 +428,9 @@ mod tests {
         let mut t = ledger(&d);
         let tx = hosting(Op::Replace, 1, "carol", "p1");
         assert_eq!(fold(&mut t, &d, 2, &signed(&d, tx.clone(), &[&own(11), &own(12)])),
-            Err(TopologyCheckError::UnexpectedSignature { key: own(12).verifying_key().to_bytes() }));
+            Err(TopologyCheckError::UnexpectedSignature { key: crate::signature::public_key(&own(12)).fingerprint() }));
         assert_eq!(fold(&mut t, &d, 2, &signed(&d, tx, &[&own(11), &own(11)])),
-            Err(TopologyCheckError::UnexpectedSignature { key: own(11).verifying_key().to_bytes() }));
+            Err(TopologyCheckError::UnexpectedSignature { key: crate::signature::public_key(&own(11)).fingerprint() }));
     }
 
     /// A co-signature in the right place by the wrong key does not verify.
@@ -430,10 +439,11 @@ mod tests {
         let d = domain("a");
         let mut t = ledger(&d);
         let tx = hosting(Op::Replace, 1, "carol", "p1");
-        let k11 = own(11).verifying_key().to_bytes();
-        let s = SignedTopologyTransaction { co_signatures: vec![(k11, co_sign(&own(12), &d, &tx).1)],
+        let k11 = crate::signature::public_key(&own(11));
+        let s = SignedTopologyTransaction { co_signatures: vec![Signature::new(k11.scheme(), k11.fingerprint(),
+            co_sign(&own(12), &d, &tx).bytes().to_vec()).unwrap()],
             ..sign(&key(), &d, tx) };
-        assert_eq!(fold(&mut t, &d, 2, &s), Err(TopologyCheckError::BadCoSignature { key: k11 }));
+        assert_eq!(fold(&mut t, &d, 2, &s), Err(TopologyCheckError::BadCoSignature { key: k11.fingerprint() }));
     }
 
     /// K6 and K7 together: an external party consents to its own hosting, and
@@ -445,12 +455,12 @@ mod tests {
         let mut t = ledger(&d);
         fold(&mut t, &d, 2, &signed(&d, party_key(Op::Replace, 1, "bob", &own(21)), &[&own(21)])).unwrap();
         assert_eq!(fold(&mut t, &d, 3, &signed(&d, hosting(Op::Replace, 1, "bob", "p1"), &[&own(11)])),
-            Err(TopologyCheckError::MissingConsent { key: own(21).verifying_key().to_bytes() }));
+            Err(TopologyCheckError::MissingConsent { key: crate::signature::public_key(&own(21)).fingerprint() }));
         fold(&mut t, &d, 3, &signed(&d, hosting(Op::Replace, 1, "bob", "p1"), &[&own(11), &own(21)])).unwrap();
         assert_eq!(fold(&mut t, &d, 4, &signed(&d, party_key(Op::Replace, 2, "bob", &own(22)), &[&own(22)])),
-            Err(TopologyCheckError::MissingConsent { key: own(21).verifying_key().to_bytes() }));
+            Err(TopologyCheckError::MissingConsent { key: crate::signature::public_key(&own(21)).fingerprint() }));
         fold(&mut t, &d, 4, &signed(&d, party_key(Op::Replace, 2, "bob", &own(22)), &[&own(21), &own(22)])).unwrap();
-        assert_eq!(t.party_key(&p("bob"), 5), Some(own(22).verifying_key().to_bytes()));
+        assert_eq!(t.party_key(&p("bob"), 5), Some(crate::signature::public_key(&own(22))));
     }
 
     /// K7: either side unhosts alone, and the topology key alone does not.
@@ -499,9 +509,11 @@ mod tests {
         let mut t = ledger(&d);
         let mut bad = [0u8; 32];
         bad[31] = 0x80; bad[0] = 2;
-        let tx = TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::PartyKey { party: p("bob"), key: bad } };
-        let s = SignedTopologyTransaction { co_signatures: vec![(bad, [0; 64])], ..sign(&key(), &d, tx) };
-        assert_eq!(fold(&mut t, &d, 2, &s), Err(TopologyCheckError::BadCoSignature { key: bad }));
+        let bad = PublicKey::ed25519(bad);
+        let tx = TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::PartyKey { party: p("bob"), key: bad.clone() } };
+        let co = Signature::ed25519(bad.fingerprint(), [0; 64]);
+        let s = SignedTopologyTransaction { co_signatures: vec![co], ..sign(&key(), &d, tx) };
+        assert_eq!(fold(&mut t, &d, 2, &s), Err(TopologyCheckError::BadCoSignature { key: bad.fingerprint() }));
         assert_eq!(t.party_key(&p("bob"), 3), None);
     }
 }

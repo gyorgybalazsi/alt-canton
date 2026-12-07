@@ -10,7 +10,7 @@ Topology used to be fixed at startup by flags such as `--party-map`. Nothing cou
 
 | Mapping | Unique key | Meaning |
 |---|---|---|
-| `Member {id, key}` | the member id | admits a participant, with its ed25519 key |
+| `Member {id, key}` | the member id | admits a participant, with its key, which names its scheme |
 | `Hosting {party, threshold, hosts}` | the party | places the party on its hosts, each with a permission (observe, confirm or submit), and sets how many confirming hosts must agree: see [Multi-host parties](multi-host-parties.md) |
 | `PartyKey {party, key}` | the party | makes the party **external**: it signs its own requests |
 | `VettedPackage {participant, module, package, source}` | the participant and package | says the participant runs that build of the module, rebuilt from that source bundle |
@@ -45,14 +45,14 @@ A party's **owner** is its own key for an external party, and for a local one th
 ```sh
 altcanton-sync --listen 127.0.0.1:50051 --domain domain-a --mediator med-a --topology-keypair topology-a.json
 altcanton-participant ... --domain domain-a --synchronizer http://127.0.0.1:50051 \
-  --mediator med-a --topology-key <base58 public key>
+  --mediator med-a --topology-key <key>
 
-just topology <synchronizer-url> add member p1 <p1-base58-key> --sign p1.json
+just topology <synchronizer-url> add member p1 <p1-key> --sign p1.json
 just topology <synchronizer-url> add hosting alice p1 --sign p1.json
 just topology <synchronizer-url> add vet p1 counter <bundle-dir> --sign p1.json
 ```
 
-Each `--sign` is a keypair file for one consenting key. A plain name like `alice` is completed to `name::fingerprint` from the key that creates the party. A hosting may list several hosts, `p1:confirm,p2:confirm,p3:observe --threshold 2`. `vet` rebuilds a source bundle (`altcanton-bundle pack` writes one) and orders the vetting only if the rebuild succeeds; it also takes a package's hex id or `.wasm` file and a source id. `add domain-parameters <tolerance-seconds> <interval-seconds>` sets the domain parameters, both at once, since a replace sets every one of them; an interval of 0 is refused. Every demo starts each domain with no participants and prints each topology transaction as it assembles the network.
+A key on the command line is `ed25519:<hex>`, or a base58 Solana address, which reads as an ed25519 key. Each `--sign` is a keypair file for one consenting key. A co-signature names its key by fingerprint and carries no key of its own: the key a transaction introduces is in its mapping. A plain name like `alice` is completed to `name::fingerprint` from the key that creates the party. A hosting may list several hosts, `p1:confirm,p2:confirm,p3:observe --threshold 2`. `vet` rebuilds a source bundle (`altcanton-bundle pack` writes one) and orders the vetting only if the rebuild succeeds; it also takes a package's hex id or `.wasm` file and a source id. `add domain-parameters <tolerance-seconds> <interval-seconds>` sets the domain parameters, both at once, since a replace sets every one of them; an interval of 0 is refused. Every demo starts each domain with no participants and prints each topology transaction as it assembles the network.
 
 ## Compared with Canton
 

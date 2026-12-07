@@ -24,17 +24,22 @@
 //!
 //! **Every check is `verify_strict`**, as every co-signature's is, so a small
 //! order key or a non-canonical signature fails rather than verifying.
+//!
+//! **[`verify`] is the one entry point, and it dispatches on the scheme** (the
+//! crypto agility design, #285, A1). It refuses a signature whose scheme is not
+//! its key's, or whose `signed_by` is not its key's fingerprint, before any
+//! curve arithmetic runs. Only Ed25519 exists in this stage.
 
 use crate::confirmation::{ConfirmationResponse, SettlementNotice, Verdict};
 use crate::commitment::AcsCommitment;
 use crate::hash::{hash_with, Hash, ACS_COMMITMENT_SIG_DS, PARTY_SIG_DS, REQUEST_SIG_DS, RESPONSE_SIG_DS, VERDICT_SIG_DS};
 use crate::reason::ViewRejection;
 use altcanton_model::canon::{put_bool, put_bytes, put_parties, put_str, put_u32, put_u64};
-use altcanton_model::DomainId;
+use altcanton_model::{DomainId, PublicKey, SigningScheme};
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 
-/// An ed25519 signature's 64 bytes.
-pub type Signature = [u8; 64];
+/// A scheme-tagged signature, from the model (#285 A1).
+pub use altcanton_model::Signature;
 
 /// What the submitting participant signs for one request.
 pub fn request_hash(domain: &DomainId, root_hash: &Hash) -> Hash {
@@ -131,16 +136,32 @@ pub fn commitment_hash(c: &AcsCommitment) -> Hash {
     hash_with(ACS_COMMITMENT_SIG_DS, &out)
 }
 
-/// Sign `hash` with `key`.
-pub fn sign(key: &SigningKey, hash: &Hash) -> Signature {
-    key.sign(&hash.0).to_bytes()
+/// `key`'s public half, tagged with its scheme.
+pub fn public_key(key: &SigningKey) -> PublicKey {
+    PublicKey::ed25519(key.verifying_key().to_bytes())
 }
 
-/// Whether `signature` is `key`'s over `hash`. A key that is not a curve point
-/// fails, as a signature that does not verify does.
-pub fn verify(key: &[u8; 32], hash: &Hash, signature: &Signature) -> bool {
-    VerifyingKey::from_bytes(key).is_ok_and(|k|
-        k.verify_strict(&hash.0, &ed25519_dalek::Signature::from_bytes(signature)).is_ok())
+/// Sign `hash` with `key`. The signature names `key`'s fingerprint.
+pub fn sign(key: &SigningKey, hash: &Hash) -> Signature {
+    Signature::ed25519(public_key(key).fingerprint(), key.sign(&hash.0).to_bytes())
+}
+
+/// Whether `signature` is `key`'s over `hash`: its scheme is the key's, it
+/// names the key's fingerprint, and it verifies under that scheme. A key
+/// that is not a curve point fails, as a signature that does not verify does.
+pub fn verify(key: &PublicKey, hash: &Hash, signature: &Signature) -> bool {
+    if signature.scheme() != key.scheme() || signature.signed_by() != key.fingerprint() {
+        return false;
+    }
+    match key.scheme() {
+        SigningScheme::Ed25519 => {
+            let (Some(k), Ok(s)) = (key.as_ed25519(), <[u8; 64]>::try_from(signature.bytes())) else {
+                return false;
+            };
+            VerifyingKey::from_bytes(&k).is_ok_and(|k|
+                k.verify_strict(&hash.0, &ed25519_dalek::Signature::from_bytes(&s)).is_ok())
+        }
+    }
 }
 
 /// Sign every field of `verdict` but its signature, in place.
@@ -172,16 +193,16 @@ mod tests {
 
     fn d(s: &str) -> DomainId { DomainId::new(s).unwrap() }
     fn key(seed: u8) -> SigningKey { SigningKey::from_bytes(&[seed; 32]) }
-    fn public(seed: u8) -> [u8; 32] { key(seed).verifying_key().to_bytes() }
+    fn public(seed: u8) -> PublicKey { public_key(&key(seed)) }
 
     fn response() -> ConfirmationResponse {
-        ConfirmationResponse { sender: "p1".into(), root_hash: Hash([1; 32]), signature: [0; 64],
+        ConfirmationResponse { sender: "p1".into(), root_hash: Hash([1; 32]), signature: Signature::unsigned(),
             views: vec![ViewResponse { view_hash: Hash([2; 32]), parties: vec![PartyId("alice".into())],
                 approve: false, reason: Some(ViewRejection::new(ReasonCode::Conflict, "x")) }] }
     }
 
     fn verdict() -> Verdict {
-        Verdict { root_hash: Hash([1; 32]), approve: false, signature: [0; 64],
+        Verdict { root_hash: Hash([1; 32]), approve: false, signature: Signature::unsigned(),
             reason: Some(ViewRejection::new(ReasonCode::Conflict, "x")),
             counted: vec![CountedResponse { view_hash: Hash([2; 32]), party: PartyId("alice".into()),
                 participant: "p1".into(), approve: false }],
@@ -189,7 +210,7 @@ mod tests {
     }
 
     fn notice() -> SettlementNotice {
-        SettlementNotice { root_hash: Hash([1; 32]), rejected: Some(ReasonCode::Conflict), signature: [0; 64] }
+        SettlementNotice { root_hash: Hash([1; 32]), rejected: Some(ReasonCode::Conflict), signature: Signature::unsigned() }
     }
 
     /// Section 10: a signature replayed on another domain fails, for each of
@@ -268,8 +289,8 @@ mod tests {
     fn a_verdict_and_a_notice_never_share_a_hash() {
         let a = d("domain-a");
         let v = Verdict { root_hash: Hash([1; 32]), approve: true, reason: None, counted: Vec::new(),
-            reject_view_hash: None, signature: [0; 64] };
-        let n = SettlementNotice { root_hash: Hash([1; 32]), rejected: None, signature: [0; 64] };
+            reject_view_hash: None, signature: Signature::unsigned() };
+        let n = SettlementNotice { root_hash: Hash([1; 32]), rejected: None, signature: Signature::unsigned() };
         assert_ne!(verdict_hash(&a, &v), notice_hash(&a, &n));
     }
 
@@ -283,6 +304,21 @@ mod tests {
         let mut off = [0u8; 32];
         off[0] = 2;
         assert!(VerifyingKey::from_bytes(&off).is_err());
-        assert!(!verify(&off, &h, &s));
+        let off = PublicKey::ed25519(off);
+        let claimed = Signature::new(s.scheme(), off.fingerprint(), s.bytes().to_vec()).unwrap();
+        assert!(!verify(&off, &h, &claimed));
+    }
+
+    /// #285 A1: a signature verifies only under the key its `signed_by`
+    /// names. The same bytes, claimed by another fingerprint, fail, so an
+    /// owner with several keys is checked against the one that signed.
+    #[test]
+    fn a_signature_naming_another_key_fails() {
+        let h = request_hash(&d("domain-a"), &Hash([9; 32]));
+        let s = sign(&key(3), &h);
+        assert_eq!(s.signed_by(), public(3).fingerprint());
+        assert!(verify(&public(3), &h, &s));
+        let renamed = Signature::new(s.scheme(), public(4).fingerprint(), s.bytes().to_vec()).unwrap();
+        assert!(!verify(&public(3), &h, &renamed));
     }
 }

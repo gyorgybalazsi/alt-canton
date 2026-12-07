@@ -616,7 +616,7 @@ pub enum CommitmentRefusal {
 /// it was received at, and is signed by `sender_key`, the sender's member key
 /// at the sequence of the period's end.
 pub fn check_received(c: &AcsCommitment, domain: &DomainId, me: &str, received_at: i64,
-    sender_key: Option<[u8; 32]>) -> Result<(), CommitmentRefusal>
+    sender_key: Option<&altcanton_model::PublicKey>) -> Result<(), CommitmentRefusal>
 {
     if c.domain != *domain {
         return Err(CommitmentRefusal::WrongDomain(c.domain.as_str().to_string()));
@@ -631,7 +631,7 @@ pub fn check_received(c: &AcsCommitment, domain: &DomainId, me: &str, received_a
         return Err(CommitmentRefusal::PeriodInFuture(c.to_inclusive, received_at));
     }
     let key = sender_key.ok_or_else(|| CommitmentRefusal::UnknownSender(c.sender.clone()))?;
-    if !verify(&key, &commitment_hash(c), &c.signature) {
+    if !verify(key, &commitment_hash(c), &c.signature) {
         return Err(CommitmentRefusal::BadSignature(c.sender.clone()));
     }
     Ok(())
@@ -1132,7 +1132,7 @@ mod tests {
     fn signed(key: &SigningKey) -> AcsCommitment {
         let mut c = AcsCommitment { domain: DomainId::default_domain(), sender: "P".into(),
             counter_participant: "Q".into(), from_exclusive: 10, to_inclusive: 60,
-            digest: Hash([4; 32]), signature: [0; 64] };
+            digest: Hash([4; 32]), signature: altcanton_model::Signature::unsigned() };
         sign_commitment(key, &mut c);
         c
     }
@@ -1140,28 +1140,28 @@ mod tests {
     #[test]
     fn a_received_commitment_is_checked_before_matching() {
         let key = SigningKey::from_bytes(&[7; 32]);
-        let pk = Some(key.verifying_key().to_bytes());
+        let pk = Some(crate::signature::public_key(&key));
         let dom = DomainId::default_domain();
         let c = signed(&key);
-        assert_eq!(check_received(&c, &dom, "Q", 60, pk), Ok(()));
-        assert!(matches!(check_received(&c, &DomainId::new("other").unwrap(), "Q", 60, pk),
+        assert_eq!(check_received(&c, &dom, "Q", 60, pk.as_ref()), Ok(()));
+        assert!(matches!(check_received(&c, &DomainId::new("other").unwrap(), "Q", 60, pk.as_ref()),
             Err(CommitmentRefusal::WrongDomain(_))));
-        assert!(matches!(check_received(&c, &dom, "R", 60, pk), Err(CommitmentRefusal::NotForMe(_))));
-        assert!(matches!(check_received(&c, &dom, "Q", 59, pk),
+        assert!(matches!(check_received(&c, &dom, "R", 60, pk.as_ref()), Err(CommitmentRefusal::NotForMe(_))));
+        assert!(matches!(check_received(&c, &dom, "Q", 59, pk.as_ref()),
             Err(CommitmentRefusal::PeriodInFuture(60, 59))));
         assert!(matches!(check_received(&c, &dom, "Q", 60, None), Err(CommitmentRefusal::UnknownSender(_))));
-        let other = Some(SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes());
-        assert!(matches!(check_received(&c, &dom, "Q", 60, other), Err(CommitmentRefusal::BadSignature(_))));
+        let other = Some(crate::signature::public_key(&SigningKey::from_bytes(&[8; 32])));
+        assert!(matches!(check_received(&c, &dom, "Q", 60, other.as_ref()), Err(CommitmentRefusal::BadSignature(_))));
         let mut empty = c.clone();
         empty.from_exclusive = 60;
-        assert!(matches!(check_received(&empty, &dom, "Q", 60, pk), Err(CommitmentRefusal::EmptyPeriod(60, 60))));
+        assert!(matches!(check_received(&empty, &dom, "Q", 60, pk.as_ref()), Err(CommitmentRefusal::EmptyPeriod(60, 60))));
     }
 
     /// Every field is under the signature: changing any one fails it.
     #[test]
     fn the_signature_covers_every_field() {
         let key = SigningKey::from_bytes(&[7; 32]);
-        let pk = key.verifying_key().to_bytes();
+        let pk = crate::signature::public_key(&key);
         let c = signed(&key);
         let edits: [fn(&mut AcsCommitment); 6] = [
             |c| c.domain = DomainId::new("other").unwrap(),

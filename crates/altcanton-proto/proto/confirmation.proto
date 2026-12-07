@@ -2,13 +2,15 @@ syntax = "proto3";
 package altcanton.confirmation;
 
 import "transaction.proto";
+import "crypto.proto";
 
 // What the mediator receives. It holds hashes and the informee data, never
 // content. core_hash, inputs_hash and anchors_hash are opaque to it, and it
 // recomputes view_hash from all six fields (spec 6.6).
 // Piece 5-2: request_signature is the submitting participant's member key over
 // H(request-sig || domain || root_hash), the same signature every ViewEnvelope of
-// the request carries. Every signature field here is exactly 64 bytes on decode.
+// the request carries. Every signature here is a scheme-tagged crypto.Signature
+// (#285 A1), and an absent one fails to decode.
 //
 // The ledger time design, L2: ledger_time is a transaction's ledger time in
 // microseconds since the epoch, which its root hash covers, and is absent for a
@@ -16,7 +18,7 @@ import "transaction.proto";
 // time, so only presence can tell the two kinds apart.
 message InformeeTree { bytes root_hash = 1; bytes submitters_hash = 2;
                        repeated bytes root_view_hashes = 3; repeated InformeeView views = 4;
-                       bytes request_signature = 5; optional int64 ledger_time = 6; }
+                       altcanton.crypto.Signature request_signature = 5; optional int64 ledger_time = 6; }
 message InformeeView { bytes view_hash = 1;
                        bytes core_hash = 2; bytes inputs_hash = 3; bytes anchors_hash = 4;
                        repeated Informee informees = 5; uint32 threshold = 6;
@@ -34,9 +36,9 @@ message Informee     { string party = 1; bool confirming = 2; }
 // field is refused rather than read as 1970.
 message ViewEnvelope { bytes root_hash = 1; repeated string submitters = 2;
                        repeated bytes root_view_hashes = 3; repeated TopView tops = 4;
-                       bytes request_signature = 5; repeated PartySignature party_signatures = 6;
+                       altcanton.crypto.Signature request_signature = 5; repeated PartySignature party_signatures = 6;
                        optional int64 ledger_time = 7; }
-message PartySignature { string party = 1; bytes signature = 2; }
+message PartySignature { string party = 1; altcanton.crypto.Signature signature = 2; }
 message TopView      { repeated AncestorStep spine = 1; FullView view = 2; }
 
 // One ancestor, root-first. These five fields are the whole preimage of that
@@ -99,14 +101,14 @@ message InputContract { string contract_id = 1; altcanton.transaction.CodeRef co
 // the body could disagree with it. The signature covers it all the same (piece
 // 5-2, K9): the signed hash takes the sender from the SequencedMessage.
 message ConfirmationResponse { bytes root_hash = 1; repeated ViewResponse views = 2;
-                               bytes signature = 3; }
+                               altcanton.crypto.Signature signature = 3; }
 message ViewResponse         { bytes view_hash = 1; repeated string parties = 2;
                                bool approve = 3; RejectReason reason = 4; }
 message Verdict              { bytes root_hash = 1; bool approve = 2; RejectReason reason = 3;
                                repeated CountedResponse counted = 4;
                                optional bytes reject_view_hash = 5;
                                // Piece 5-2, K11: the domain's topology key.
-                               bytes signature = 6; }
+                               altcanton.crypto.Signature signature = 6; }
 // Piece 6, H10: participant names the host whose vote this is. An empty one
 // is refused, so a dropped field fails to decode.
 message CountedResponse      { bytes view_hash = 1; string party = 2; bool approve = 3;
@@ -130,7 +132,7 @@ message CountedResponse      { bytes view_hash = 1; string party = 2; bool appro
 message SettlementNotice     { string kind = 1; bytes root_hash = 2;
                                bool approve = 3; string reason_code = 4;
                                // Piece 5-2, K11: the domain's topology key.
-                               bytes signature = 5; }
+                               altcanton.crypto.Signature signature = 5; }
 // The code is spec 7.2's closed set, so the mediator can aggregate on it. The
 // detail is free text and is never parsed: it is attacker-influenced.
 message RejectReason         { string code = 1; string detail = 2; }
@@ -145,7 +147,8 @@ message RejectReason         { string code = 1; string detail = 2; }
 message ReassignmentEnvelope { string kind = 1; string submitter = 2; ReassignmentView view = 3;
                                // Piece 5-3, K13: the participant's, on both halves, and an
                                // external submitter's own, on the unassignment only.
-                               bytes request_signature = 4; optional bytes party_signature = 5; }
+                               altcanton.crypto.Signature request_signature = 4;
+                               altcanton.crypto.Signature party_signature = 5; }
 message ReassignmentView     { bytes seed = 1; uint64 counter = 2; string source = 3; string target = 4;
                                InputContract contract = 5; repeated Informee informees = 6;
                                uint32 threshold = 7;
