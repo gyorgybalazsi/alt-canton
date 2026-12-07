@@ -47,12 +47,18 @@ pub struct ChainDomain {
 pub struct Retention {
     pub receipt_ttl: std::time::Duration,
     pub pruning_interval: std::time::Duration,
+    /// `--retention-ms`: how old in record time a batch may be force-compacted.
+    pub period: std::time::Duration,
+    /// `--retention-min-sequences`.
+    pub min_sequences: u64,
 }
 
 impl Default for Retention {
     fn default() -> Retention {
         Retention { receipt_ttl: crate::relay::DEFAULT_RECEIPT_TTL,
-            pruning_interval: crate::relay::DEFAULT_PRUNING_INTERVAL }
+            pruning_interval: crate::relay::DEFAULT_PRUNING_INTERVAL,
+            period: crate::relay::DEFAULT_RETENTION,
+            min_sequences: crate::relay::DEFAULT_RETENTION_MIN_SEQUENCES }
     }
 }
 
@@ -93,7 +99,8 @@ impl ChainDomain {
             relay_keypair, batch_dir, lock_ttl: crate::order_locks::DEFAULT_LOCK_TTL,
             confirmation_timeout_ms: DEFAULT_CONFIRMATION_TIMEOUT_MS, deadline_backstop_ms: DEFAULT_DEADLINE_BACKSTOP_MS,
             limits: crate::config::MediatorLimits::default(),
-            receipt_ttl: retention.receipt_ttl, pruning_interval: retention.pruning_interval };
+            receipt_ttl: retention.receipt_ttl, pruning_interval: retention.pruning_interval,
+            retention: crate::relay::Retention { period: retention.period, min_sequences: retention.min_sequences } };
         let Running { serving, reading, mediator: mediating } = on_chain::start(&chain, cfg, listener).await?;
         this.tasks = vec![serving.abort_handle(), reading.abort_handle(), mediating.abort_handle()];
         // The binary stops when any of the three ends. Here nothing else would say the domain

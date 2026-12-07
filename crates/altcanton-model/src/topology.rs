@@ -615,6 +615,28 @@ impl Topology {
             .collect()
     }
 
+    /// **Every member's latest membership**: the sequence it last took effect from, and the
+    /// sequence a removal after that took effect from, if one did (issue #128's design, §5.2).
+    /// A key rotation continues a membership; only a `Replace` after a `Remove`, or the first
+    /// one, starts one. A genesis member starts at 0.
+    pub fn member_spans(&self) -> BTreeMap<String, (u64, Option<u64>)> {
+        let mut spans = BTreeMap::new();
+        for (key, entries) in &self.history {
+            let MappingKey::Member(id) = key else { continue };
+            let mut span: Option<(u64, Option<u64>)> = None;
+            for e in entries {
+                span = match (e.tx.op, span) {
+                    (Op::Replace, Some((from, None))) => Some((from, None)),
+                    (Op::Replace, _) => Some((e.from, None)),
+                    (Op::Remove, Some((from, None))) => Some((from, Some(e.from))),
+                    (Op::Remove, other) => other,
+                };
+            }
+            if let Some(span) = span { spans.insert(id.clone(), span); }
+        }
+        spans
+    }
+
     /// Whether `participant` vets `package` as `module` as of `seq` (C5). A package vetted
     /// under another module's name does not count for this one.
     pub fn vets(&self, participant: &str, module: &str, package: &PackageId, seq: u64) -> bool {
@@ -1305,6 +1327,22 @@ mod tests {
         assert_eq!(t.member_key("p2", 4), None);
         t.fold(5, remove(member(3, "p1", Some(PublicKey::ed25519([8; 32]))), 3)).unwrap();
         assert_eq!(t.member_key("p1", 6), None);
+    }
+
+    /// Issue #128: a rotation continues a membership, a removal ends it, and a readmission
+    /// starts a new one, each from the sequence after its own.
+    #[test]
+    fn member_spans_follow_admission_rotation_removal_and_readmission() {
+        let mut t = Topology::genesis_with_members([("mediator".to_string(), k("mediator"))]);
+        t.fold(0, member(1, "p1", Some(PublicKey::ed25519([7; 32])))).unwrap();
+        t.fold(3, member(2, "p1", Some(PublicKey::ed25519([8; 32])))).unwrap();
+        t.fold(4, member(1, "p2", k("p2"))).unwrap();
+        assert_eq!(t.member_spans(), BTreeMap::from([("mediator".to_string(), (0, None)),
+            ("p1".to_string(), (1, None)), ("p2".to_string(), (5, None))]));
+        t.fold(5, remove(member(3, "p1", Some(PublicKey::ed25519([8; 32]))), 3)).unwrap();
+        assert_eq!(t.member_spans()["p1"], (1, Some(6)));
+        t.fold(9, member(4, "p1", Some(PublicKey::ed25519([9; 32])))).unwrap();
+        assert_eq!(t.member_spans()["p1"], (10, None));
     }
 
     #[test]

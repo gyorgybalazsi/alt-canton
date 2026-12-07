@@ -73,6 +73,12 @@ pub enum ReadError {
     /// reads on without it.
     #[error("the chain no longer holds transaction {signature}, where this node stopped reading; a validator reset causes this")]
     LedgerGone { signature: String },
+    /// The relay compacted this batch behind its retention, and this node still needed its own
+    /// leaf of it (issue #128's design, D7). Canton disables a member a forced prune passes; this
+    /// node must rejoin as a new participant.
+    #[error("this node fell behind the relay's retention at sequence {sequence}: the relay at {relay} \
+             compacted root {root}; it must rejoin as a new participant")]
+    Pruned { relay: String, sequence: u64, root: Hash },
     /// The chain could not be read within the fetch timeout.
     #[error("the chain could not be read within the fetch timeout: {last}")]
     Unreadable { last: String },
@@ -215,6 +221,11 @@ pub struct ReaderConfig {
     /// configuration's own claim**, so a participant's comparison of it against its stream's
     /// domain cannot fail on this path; the counter check on the relay key is the real guard.
     pub domain: String,
+    /// Below this sequence a relay's `pruned` answer is accepted, and the node reads the broadcast
+    /// leaf alone (issue #128's design, D7). The synchronizer sets it to the live head it read at
+    /// start, below which it folds topology and settles nothing; a participant sets 0, because it
+    /// needs its own leaf of every sequence it reads.
+    pub own_leaves_from: u64,
 }
 
 /// Start reading. It returns once the start position is fixed, so an order submitted after it
@@ -545,8 +556,17 @@ impl Reader {
         loop {
             match tokio::time::timeout_at(deadline, self.relay.clone().fetch(request.clone())).await {
                 Ok(Ok(response)) => {
-                    return self.proven(order, response.into_inner()).map_err(|reason| Fault::Stop(ReadError::Lied {
-                        relay: self.config.relay_uri.clone(), sequence: order.sequence, root: order.root, reason }));
+                    return self.proven(order, response.into_inner()).map_err(|refused| Fault::Stop(match refused {
+                        Refused::Pruned => {
+                            let e = ReadError::Pruned { relay: self.config.relay_uri.clone(),
+                                sequence: order.sequence, root: order.root };
+                            tracing::error!(node = %self.config.id, seq = order.sequence, error = %e,
+                                "this node fell behind the relay's retention");
+                            e
+                        }
+                        Refused::Lied(reason) => ReadError::Lied { relay: self.config.relay_uri.clone(),
+                            sequence: order.sequence, root: order.root, reason },
+                    }));
                 }
                 Ok(Err(status)) => last = status.to_string(),
                 // The one place the deadline ends a fetch. A deadline that passes during the sleep
@@ -559,41 +579,70 @@ impl Reader {
         }
     }
 
-    /// **The relay names the topology sequence the batch was built at**, and the root binds it, so
-    /// a relay that names another fails the proof. It is at most the order's own sequence (T8),
-    /// whose state this reader already holds, so its members are known without waiting.
-    fn proven(&self, order: &Ordered, response: FetchResponse) -> Result<Vec<Envelope>, String> {
-        let h = response.topology_seq;
-        if h > order.sequence {
-            return Err(format!("the batch names topology sequence {h}, after its own sequence {}",
-                order.sequence));
-        }
-        let keys = self.config.members.members_at(h)
-            .ok_or_else(|| format!("topology sequence {h} is not folded yet"))?;
-        let members = keys.members().at(h);
-        // **A node that was no member at `h` has no leaf in this batch**, and receives its
-        // broadcasts alone. That is how a participant admitted later reads the topology ordered
-        // before it, its own admission included.
-        let own = match (keys.key_of(&self.config.id), response.own) {
-            (Some(_), Some(own)) => {
-                let own = relay::leaf_from_wire(own).map_err(|e| e.to_string())?;
-                batch::verify(&order.root, &members, &self.config.id, &own)
-                    .map_err(|e| format!("this node's leaf: {e}"))?
-            }
-            (Some(_), None) => return Err("the relay served no leaf for this node".into()),
-            (None, Some(_)) => return Err(format!(
-                "the relay served a leaf for this node, which is no member at topology sequence {h}")),
-            (None, None) => vec![],
-        };
-        // After this node's own leaf, as before piece 3, so a relay serving another batch is named
-        // by the leaf this node relies on first.
-        let broadcast = response.broadcast.ok_or("the relay served no broadcast leaf")?;
-        let broadcast = relay::leaf_from_wire(broadcast).map_err(|e| e.to_string())?;
-        let broadcasts = batch::verify(&order.root, &members, BROADCAST, &broadcast)
-            .map_err(|e| format!("the broadcast leaf: {e}"))?;
-        let merged = batch::interleave(&own, &broadcasts).map_err(|e| e.to_string())?;
-        Ok(merged.into_iter().map(|d| Envelope { recipients: d.recipients, payload: d.payload }).collect())
+    fn proven(&self, order: &Ordered, response: FetchResponse) -> Result<Vec<Envelope>, Refused> {
+        verify_fetched(&self.config, order, response)
     }
+}
+
+/// **The relay names the topology sequence the batch was built at**, and the root binds it, so
+/// a relay that names another fails the proof. It is at most the order's own sequence (T8),
+/// whose state this reader already holds, so its members are known without waiting.
+pub fn verify_fetched(config: &ReaderConfig, order: &Ordered, response: FetchResponse)
+    -> Result<Vec<Envelope>, Refused>
+{
+    let h = response.topology_seq;
+    if h > order.sequence {
+        return Err(format!("the batch names topology sequence {h}, after its own sequence {}",
+            order.sequence).into());
+    }
+    let keys = config.members.members_at(h)
+        .ok_or_else(|| format!("topology sequence {h} is not folded yet"))?;
+    let members = keys.members().at(h);
+    // **A node that was no member at `h` has no leaf in this batch**, and receives its
+    // broadcasts alone. That is how a participant admitted later reads the topology ordered
+    // before it, its own admission included.
+    let own = match (keys.key_of(&config.id), response.own) {
+        (Some(_), Some(_)) if response.pruned =>
+            return Err("the relay served this node's leaf and said it was pruned".into()),
+        (Some(_), Some(own)) => {
+            let own = relay::leaf_from_wire(own).map_err(|e| e.to_string())?;
+            batch::verify(&order.root, &members, &config.id, &own)
+                .map_err(|e| format!("this node's leaf: {e}"))?
+        }
+        // **A compacted batch** (D7). Below `own_leaves_from` this node needs only the
+        // broadcasts; at or past it, its own leaf is gone and it cannot read on.
+        (Some(_), None) if response.pruned && order.sequence < config.own_leaves_from => vec![],
+        (Some(_), None) if response.pruned => return Err(Refused::Pruned),
+        (Some(_), None) => return Err("the relay served no leaf for this node".into()),
+        (None, Some(_)) => return Err(format!(
+            "the relay served a leaf for this node, which is no member at topology sequence {h}").into()),
+        (None, None) => vec![],
+    };
+    // After this node's own leaf, as before piece 3, so a relay serving another batch is named
+    // by the leaf this node relies on first.
+    let broadcast = response.broadcast.ok_or("the relay served no broadcast leaf")?;
+    let broadcast = relay::leaf_from_wire(broadcast).map_err(|e| e.to_string())?;
+    let broadcasts = batch::verify(&order.root, &members, BROADCAST, &broadcast)
+        .map_err(|e| format!("the broadcast leaf: {e}"))?;
+    let merged = batch::interleave(&own, &broadcasts).map_err(|e| e.to_string())?;
+    Ok(merged.into_iter().map(|d| Envelope { recipients: d.recipients, payload: d.payload }).collect())
+}
+
+/// Why a fetched answer is not delivered.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The batch was compacted and this node needed its own leaf.
+    Pruned,
+    /// The root does not prove what the relay served.
+    Lied(String),
+}
+
+impl From<String> for Refused {
+    fn from(reason: String) -> Refused { Refused::Lied(reason) }
+}
+
+impl From<&str> for Refused {
+    fn from(reason: &str) -> Refused { Refused::Lied(reason.to_string()) }
 }
 
 /// The JSON-RPC error code a server answered with, if the failure was one.

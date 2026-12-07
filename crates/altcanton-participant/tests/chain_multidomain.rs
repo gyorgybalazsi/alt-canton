@@ -85,7 +85,7 @@ async fn net() -> Net {
         // Domain-a's relay sweeps its orphans every 500 ms, under receipts that last 15 s, so
         // step 8 sees a sweep within the test (#128 R2).
         ChainDomain::start_with(&v.rpc_url, DomainId::new("domain-a").unwrap(), "med-a",
-            Retention { receipt_ttl: ORPHAN_TTL, pruning_interval: Duration::from_millis(500) }),
+            Retention { receipt_ttl: ORPHAN_TTL, pruning_interval: Duration::from_millis(500), ..Retention::default() }),
         ChainDomain::start(&v.rpc_url, DomainId::new("domain-b").unwrap(), "med-b"),
         altcanton_sync::testing::fund(&v.rpc_url, &node)).unwrap();
     let domains = vec![a, b];
@@ -344,7 +344,9 @@ async fn two_chain_domains_route_reassign_and_resume() {
     //    deletes it once domain-a's chain moves past its receipt's deadline, and keeps every
     //    batch that was ordered (#128 R2).
     let a = net.domain("domain-a");
-    let ordered = batch_files(a);
+    // Whole or compacted: the relay has compacted, since start, what was ordered before the node's
+    // admission, which no member's leaf is in (R4).
+    let ordered = kept(a);
     let orphan = store_orphan(&net, a, &topologies).await;
     assert!(batch_files(a).contains(&orphan), "the relay holds the stored batch");
     tokio::time::sleep(ORPHAN_TTL + Duration::from_secs(1)).await;
@@ -360,8 +362,60 @@ async fn two_chain_domains_route_reassign_and_resume() {
         }
     }
     assert!(!batch_files(a).contains(&orphan), "the orphan {orphan} was never swept");
-    let left = batch_files(a);
+    // R4 may have compacted an ordered batch by now, so its root is kept whole or compacted.
+    let left = kept(a);
     assert!(ordered.iter().all(|f| left.contains(f)), "an ordered batch was swept: {ordered:?} left {left:?}");
+    assert!(!left.contains(&orphan), "the orphan was compacted, not deleted");
+
+    // 9. The node acknowledges how far it applied on domain-a (#128 R3), and the relay compacts the
+    //    batches behind it to their broadcasts (R4). A reader from genesis as the node, which had
+    //    a leaf in them, then stops as pruned; the node's own cursor is past them.
+    use altcanton_proto::relay_proto::relay_client::RelayClient;
+    use tokio_stream::StreamExt;
+    let applied = net.applied("domain-a").await;
+    // What was ordered before the node's admission is compacted already; the acknowledgement
+    // must add to it.
+    let before = compacted(a).len();
+    let counter = altcanton_chain::solana::counter_address(&a.relay_key);
+    let mut relay = RelayClient::connect(a.relay_url.clone()).await.unwrap();
+    let held = relay.acknowledge(altcanton_participant::acknowledge::request(&net.node_key, &counter, NODE,
+        applied as u64 + 1)).await.unwrap().into_inner();
+    assert_eq!(held.next, applied as u64 + 1);
+    let start = Instant::now();
+    while compacted(a).len() <= before && start.elapsed() < Duration::from_secs(40) {
+        order_broadcast(&net, a, &topologies).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    let cut = compacted(a);
+    assert!(cut.len() > before, "nothing was compacted behind the node's acknowledgement");
+    assert!(cut.iter().all(|r| ordered.contains(r)), "only batches ordered before step 8 are behind it: {cut:?}");
+    let config = a.config(net.node_key.insecure_clone());
+    let mut genesis = reader::read(config.reader(NODE, "domain-a", &topologies.members(&a.domain)),
+        reader::Start::Genesis).await.unwrap();
+    let stopped = loop {
+        match tokio::time::timeout(Duration::from_secs(30), genesis.next()).await.expect("the reader stalled") {
+            Some(Ok(_)) => continue,
+            Some(Err(e)) => break e,
+            None => panic!("the reader ended without an error"),
+        }
+    };
+    assert!(matches!(stopped, altcanton_chain::reader::ReadError::Pruned { .. }), "{stopped}");
+}
+
+/// The roots `d`'s relay holds, whole or compacted, as `<root>.batch` names.
+fn kept(d: &ChainDomain) -> Vec<String> {
+    let mut kept = batch_files(d);
+    kept.extend(compacted(d));
+    kept
+}
+
+/// The roots `d`'s relay has compacted, as `<root>.batch` names, so they compare with
+/// [`batch_files`].
+fn compacted(d: &ChainDomain) -> Vec<String> {
+    std::fs::read_dir(&d.batch_dir).unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter_map(|n| n.strip_suffix(".compact").map(|r| format!("{r}.batch")))
+        .collect()
 }
 
 /// How long a receipt from domain-a's relay lasts in this test.

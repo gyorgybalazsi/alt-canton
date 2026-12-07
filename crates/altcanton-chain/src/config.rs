@@ -198,6 +198,7 @@ impl ChainConfig {
             poll_interval: self.poll_interval,
             fetch_timeout: self.fetch_timeout,
             domain: domain.to_string(),
+            own_leaves_from: 0,
         }
     }
 }

@@ -23,21 +23,27 @@
 //! design, D3 and §4.3, part R2). [`Orphans`] learns from this synchronizer's own chain reader which
 //! roots were ordered and how far record time has moved. A root none named, whose recorded
 //! deadline that record time has passed, can never be named, because the program refuses an order
-//! stamped after the deadline and record time never goes back. Nothing deletes an ordered batch
-//! yet; that is R4.
+//! stamped after the deadline and record time never goes back.
 //!
 //! **A member acknowledges how far it has read** (issue #128's design, D4, part R3). It signs
 //! `next`, "I will never need my own leaf of a sequence below this", bound to this domain's
-//! counter, and the relay keeps the largest `next` per member in `<batch-dir>/acks`. Nothing reads
-//! them yet; R4's prune point does.
+//! counter, and the relay keeps the largest `next` per member in `<batch-dir>/acks`.
+//!
+//! **An ordered batch behind the prune point is compacted to its broadcast leaf** (D5 to D7, part
+//! R4). The prune point is the earliest `next` any counted member has acknowledged, forced forward
+//! once batches are older than the retention period in record time, but never into the last
+//! `min_sequences` sequences ([`prune_point`]). A compacted batch serves its broadcast leaf to
+//! anyone, which is all a reader from genesis needs, and answers a member that asks for its own
+//! leaf with `pruned`. Nothing is deleted outright: a reader from genesis needs the broadcasts
+//! until a new node can start from a topology snapshot (#331).
 //!
 //! **Every file operation runs on tokio's blocking pool.** `sync_all` is `F_FULLFSYNC` on macOS,
 //! and the synchronizer's sequencer and mediator share this runtime.
 
 use altcanton_chain::relay::{self, MemberView};
 use altcanton_proto::relay_proto::relay_server::Relay;
-use altcanton_proto::relay_proto::{AcknowledgeRequest, AcknowledgeResponse, FetchRequest, FetchResponse,
-    StoreRequest, StoreResponse, StoredAcknowledgements};
+use altcanton_proto::relay_proto::{AcknowledgeRequest, AcknowledgeResponse, CompactedBatch, FetchRequest,
+    FetchResponse, StoreRequest, StoreResponse, StoredAcknowledgements};
 use altcanton_validation::batch::{Batch, BatchError, Members, BROADCAST};
 use std::time::Duration;
 use altcanton_validation::Hash;
@@ -181,6 +187,9 @@ const FOLD_WAIT: Duration = Duration::from_millis(500);
 
 fn path_of(dir: &Path, root: &Hash) -> PathBuf { dir.join(format!("{root}.batch")) }
 
+/// Where a batch compacted behind the prune point lives.
+fn compact_path_of(dir: &Path, root: &Hash) -> PathBuf { dir.join(format!("{root}.compact")) }
+
 /// Microseconds since the Unix epoch, as the chain stamps record time.
 fn now_micros() -> i64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -254,6 +263,93 @@ fn write_durably(dir: &Path, path: &Path, stem: &str, bytes: &[u8]) -> std::io::
     write(&tmp).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
 }
 
+/// `--retention-ms`'s default (issue #128's design, Q5): 30 days of record time, Canton's Super
+/// Validator `retentionPeriod`.
+pub const DEFAULT_RETENTION: Duration = Duration::from_secs(30 * 24 * 3_600);
+
+/// `--retention-min-sequences`'s default (Q8): a domain-wide outage force-compacts nothing among
+/// the last 100 000 sequences.
+pub const DEFAULT_RETENTION_MIN_SEQUENCES: u64 = 100_000;
+
+/// When the relay may compact a batch nobody acknowledged (D6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Retention {
+    /// A batch older than this in record time may be compacted without every acknowledgement.
+    pub period: Duration,
+    /// The last this many sequences are never force-compacted.
+    pub min_sequences: u64,
+}
+
+impl Default for Retention {
+    fn default() -> Retention {
+        Retention { period: DEFAULT_RETENTION, min_sequences: DEFAULT_RETENTION_MIN_SEQUENCES }
+    }
+}
+
+/// What [`prune_point`] reads.
+pub struct PruneView<'a> {
+    /// Every member's latest membership: the sequence it took effect from, and its removal's.
+    pub spans: &'a BTreeMap<String, (u64, Option<u64>)>,
+    /// Every member's largest acknowledged `next`.
+    pub acks: &'a BTreeMap<String, u64>,
+    /// The mediator, which acknowledges nothing: its position is the reader's.
+    pub mediator: &'a str,
+    /// The record time of every delivered sequence, from 0.
+    pub record_times: &'a [i64],
+    /// Whether the reader has reached the live head it read at start. Until it has, nothing is
+    /// forced: a restart alone must never force anything.
+    pub caught_up: bool,
+}
+
+/// The prune point, and its two terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrunePoint {
+    /// No sequence below this needs its batch whole.
+    pub point: u64,
+    /// The earliest `next` among the counted members.
+    pub acknowledged: u64,
+    /// How far the retention period forces it, 0 when nothing is forced.
+    pub forced: u64,
+}
+
+/// **`P = max(min over counted members of next, F)`**, capped at what the reader has delivered
+/// (issue #128's design, §5.2 and §5.4).
+///
+/// **Who counts.** Every current member, at `max(acknowledged, admitted)`: it has no leaf in a
+/// batch built before its admission, so a member admitted late, or admitted again, holds nothing
+/// back below it. A removed member counts the same way until that value reaches its removal,
+/// because a batch built at an older topology may still carry its leaf. The mediator counts at the
+/// reader's position, which it shares.
+///
+/// **`F`** is the first sequence whose record time is at least the latest record time less the
+/// retention period, but never past the last `min_sequences`, and 0 until the reader has caught
+/// up. Record time stands still while nothing is ordered, so an idle domain forces nothing more.
+pub fn prune_point(view: &PruneView, retention: Retention) -> PrunePoint {
+    let read = view.record_times.len() as u64;
+    let acknowledged = view.spans.iter()
+        .filter_map(|(id, &(admitted, removed))| {
+            if id == view.mediator { return Some(read); }
+            let next = view.acks.get(id).copied().unwrap_or(0).max(admitted);
+            match removed {
+                Some(r) if next >= r => None,
+                _ => Some(next),
+            }
+        })
+        .min()
+        .unwrap_or(read);
+    let forced = match view.record_times.last() {
+        Some(&latest) if view.caught_up => {
+            let period = i64::try_from(retention.period.as_micros()).unwrap_or(i64::MAX);
+            let bound = latest.saturating_sub(period);
+            let old = view.record_times.partition_point(|t| *t < bound) as u64;
+            old.min(read.saturating_sub(retention.min_sequences))
+        }
+        _ => 0,
+    };
+    PrunePoint { point: acknowledged.max(forced).min(read), acknowledged, forced }
+}
+
+
 /// `--pruning-interval-ms`'s default (issue #128's design, Q5): how often a chain domain sweeps its
 /// relay's orphans, Canton's Super Validator `pruningInterval`.
 pub const DEFAULT_PRUNING_INTERVAL: Duration = Duration::from_secs(3_600);
@@ -277,7 +373,14 @@ pub struct Orphans {
 struct Tracked {
     /// Batches on disk or stored since start that no delivered order has named.
     candidates: BTreeSet<Hash>,
-    ordered: BTreeSet<Hash>,
+    /// Every ordered root, and the last sequence that named it. A root is compacted only once
+    /// that sequence is behind the prune point.
+    ordered: BTreeMap<Hash, u64>,
+    /// Ordered roots whose full batch is on disk: the compaction's candidates.
+    full: BTreeSet<Hash>,
+    /// The record time of every sequence delivered, from 0, which the retention period is
+    /// measured against. Record time never goes back, so it is sorted.
+    record_times: Vec<i64>,
 }
 
 /// The root a batch file is named by, the inverse of `Hash`'s `Display`. Any other name is `None`.
@@ -316,15 +419,17 @@ impl Orphans {
         let mut state = self.state();
         let before = state.candidates.len();
         for root in found {
-            if !state.ordered.contains(&root) { state.candidates.insert(root); }
+            if state.ordered.contains_key(&root) { state.full.insert(root); } else { state.candidates.insert(root); }
         }
         Ok(state.candidates.len() - before)
     }
 
-    /// A store of `root` was answered with a receipt.
+    /// A store of `root` was answered with a receipt. **An ordered root stored again is whole on
+    /// disk again**, even one compacted earlier, so it is compacted again once its new deadline
+    /// passes (§4.4 item 4).
     fn stored(&self, root: Hash) {
         let mut state = self.state();
-        if !state.ordered.contains(&root) { state.candidates.insert(root); }
+        if state.ordered.contains_key(&root) { state.full.insert(root); } else { state.candidates.insert(root); }
     }
 
     /// The reader delivered an order of `root` stamped `record_time`. **The mark is what keeps an
@@ -334,13 +439,112 @@ impl Orphans {
     /// record time reaches that root's deadline. The root is marked before the time moves, though
     /// the deadline alone already keeps a concurrent sweep away from it: the program ordered it at a
     /// record time no later than its deadline.
-    pub fn ordered(&self, root: Hash, record_time: i64) {
+    ///
+    /// **The sequence and its record time are kept too**, the sequence as the last to name the
+    /// root and the time for the retention period. The reader delivers every sequence from 0 in
+    /// order, so the times are indexed by sequence; one delivered twice is not recorded again.
+    pub fn ordered(&self, root: Hash, sequence: u64, record_time: i64) {
         {
             let mut state = self.state();
-            state.candidates.remove(&root);
-            state.ordered.insert(root);
+            Self::sequenced(&mut state, sequence, record_time);
+            if state.candidates.remove(&root) { state.full.insert(root); }
+            let last = state.ordered.entry(root).or_insert(sequence);
+            *last = (*last).max(sequence);
         }
         self.observed.observe(record_time);
+    }
+
+    /// A delivered sequence's record time, at its index.
+    fn sequenced(state: &mut Tracked, sequence: u64, record_time: i64) {
+        let times = &mut state.record_times;
+        while (times.len() as u64) < sequence {
+            // A hole cannot come from the reader, which stops on a gap. Filled with the last time,
+            // so the vector stays indexed by sequence and sorted.
+            let last = times.last().copied().unwrap_or(i64::MIN);
+            times.push(last);
+        }
+        if times.len() as u64 == sequence { times.push(record_time); }
+    }
+
+    /// How many sequences the reader has delivered: the next it will deliver. The mediator reads
+    /// the same stream, so this is its position too.
+    pub fn read_through(&self) -> u64 { self.state().record_times.len() as u64 }
+
+    /// The prune point over what this tracker holds, for these memberships and acknowledgements.
+    pub fn prune_point(&self, spans: &BTreeMap<String, (u64, Option<u64>)>, acks: &BTreeMap<String, u64>,
+        mediator: &str, caught_up: bool, retention: Retention) -> PrunePoint
+    {
+        let state = self.state();
+        prune_point(&PruneView { spans, acks, mediator, record_times: &state.record_times, caught_up }, retention)
+    }
+
+    /// How many ordered batches are still whole on disk.
+    pub fn whole(&self) -> usize { self.state().full.len() }
+
+    /// **Compact every whole ordered batch that no sequence at or past `point` names**, and whose
+    /// recorded deadline the chain's record time has passed, and return their roots. Each runs
+    /// under its root's lock, like the orphan sweep: the batch is read, its broadcast leaf proven
+    /// from it, written durably as `<root>.compact`, and only then is `<root>.batch` removed, so a
+    /// fetch always finds one of the two. A batch whose topology the relay has not folded, or that
+    /// no longer forms its root, is left whole and logged.
+    pub async fn compact(self: &Arc<Self>, point: u64, members: MemberView) -> Vec<Hash> {
+        let now = self.observed.get();
+        let due: Vec<Hash> = {
+            let state = self.state();
+            state.full.iter().copied()
+                .filter(|r| state.ordered.get(r).is_some_and(|last| *last < point)).collect()
+        };
+        if due.is_empty() { return vec![]; }
+        let this = self.clone();
+        let compacted = tokio::task::spawn_blocking(move || {
+            let mut compacted = Vec::new();
+            for root in due {
+                let name = root.to_string();
+                let _held = root_lock(&name);
+                if !this.state().full.contains(&root) { continue; }
+                match this.compact_one(&root, &name, now, &members) {
+                    Ok(true) => {
+                        this.state().full.remove(&root);
+                        compacted.push(root);
+                    }
+                    Ok(false) => {}
+                    Err(e) => tracing::warn!(node = SYNCHRONIZER, %root, error = %e,
+                        "the relay could not compact an ordered batch; it tries again at the next sweep"),
+                }
+            }
+            compacted
+        }).await;
+        compacted.unwrap_or_else(|e| {
+            tracing::warn!(node = SYNCHRONIZER, error = %e, "the relay's compaction did not finish");
+            vec![]
+        })
+    }
+
+    /// One root, under its lock. `Ok(false)` leaves it whole for now: its deadline is not past.
+    fn compact_one(&self, root: &Hash, name: &str, now: i64, members: &MemberView) -> Result<bool, String> {
+        match read_deadline(&self.dir, name) {
+            Ok(Some(not_after)) if now > not_after => {}
+            Ok(_) => return Ok(false),
+            Err(e) => return Err(format!("its deadline file cannot be read: {e}")),
+        }
+        let bytes = match std::fs::read(path_of(&self.dir, root)) {
+            Ok(bytes) => bytes,
+            // Already compacted by an earlier run that stopped before it was told.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(e.to_string()),
+        };
+        let stored = StoreRequest::decode(bytes.as_slice()).map_err(|e| format!("it does not decode: {e}"))?;
+        let keys = members.members_at(stored.topology_seq)
+            .ok_or_else(|| format!("topology sequence {} is not folded", stored.topology_seq))?;
+        let batch = batch_of(keys.members(), &stored)?;
+        if batch.root() != *root { return Err(format!("it hashes to {}", batch.root())); }
+        let broadcast = batch.prove(BROADCAST).expect("every batch has a broadcast leaf");
+        let compact = CompactedBatch { topology_seq: stored.topology_seq,
+            broadcast: Some(relay::leaf_to_wire(&broadcast)) };
+        write_durably(&self.dir, &compact_path_of(&self.dir, root), &format!("{name}.compact"),
+            &compact.encode_to_vec()).map_err(|e| e.to_string())?;
+        remove_if_present(&path_of(&self.dir, root)).and_then(|()| sync_dir(&self.dir)).map_err(|e| e.to_string())?;
+        Ok(true)
     }
 
     /// How many stored batches no delivered order has named yet.
@@ -361,7 +565,7 @@ impl Orphans {
             for root in candidates {
                 let name = root.to_string();
                 let _held = root_lock(&name);
-                if this.state().ordered.contains(&root) { continue; }
+                if this.state().ordered.contains_key(&root) { continue; }
                 match read_deadline(&this.dir, &name) {
                     Ok(Some(not_after)) if now > not_after => {}
                     Ok(_) => continue,
@@ -411,7 +615,7 @@ where
     stream.map(move |item| {
         if let Ok(d) = &item {
             match d.root {
-                Some(root) => orphans.ordered(root, d.message.record_time),
+                Some(root) => orphans.ordered(root, d.message.sequence, d.message.record_time),
                 // Off the chain no root exists, and no relay either.
                 None => orphans.observed.observe(d.message.record_time),
             }
@@ -535,6 +739,39 @@ fn persist(dir: &Path, root: &Hash, bytes: &[u8]) -> std::io::Result<()> {
     write_durably(dir, &path, &root.to_string(), bytes)
 }
 
+/// A batch file as read: whole, or compacted behind the prune point.
+enum Stored { Whole(Vec<u8>), Compacted(Vec<u8>) }
+
+impl RelayService {
+    /// **A compacted batch serves its broadcast leaf to anyone**, proven against the root as the
+    /// whole batch's is, and tells a caller that proves a member's key at its topology sequence
+    /// that its own leaf is `pruned`. Any other caller had no leaf in it, so nothing is missing.
+    async fn fetch_compacted(&self, root: &Hash, req: &FetchRequest, bytes: &[u8])
+        -> Result<Response<FetchResponse>, Status>
+    {
+        let signature = relay::signature_of(&req.signature)
+            .map_err(|e| Status::invalid_argument(e.to_string()))?;
+        let compact = CompactedBatch::decode(bytes)
+            .map_err(|e| Status::internal(format!("compacted batch {root} does not decode: {e}")))?;
+        let keys = self.members_at(compact.topology_seq).await?;
+        let wire = compact.broadcast
+            .ok_or_else(|| Status::internal(format!("compacted batch {root} has no broadcast leaf")))?;
+        let leaf = relay::leaf_from_wire(wire.clone())
+            .map_err(|e| Status::internal(format!("compacted batch {root}: {e}")))?;
+        altcanton_validation::batch::verify(root, &keys.members().at(compact.topology_seq), BROADCAST, &leaf)
+            .map_err(|e| Status::internal(format!("compacted batch {root} no longer proves its broadcast leaf: {e}")))?;
+        let pruned = match keys.key_of(&req.member) {
+            Some(key) if signature.verify(key.as_ref(), &relay::fetch_message(root, &req.member)) => true,
+            Some(_) => return Err(Status::unauthenticated(format!(
+                "the fetch signature does not verify under {}'s key", req.member))),
+            None => false,
+        };
+        Ok(Response::new(FetchResponse { own: None, broadcast: Some(wire), topology_seq: compact.topology_seq,
+            pruned }))
+    }
+}
+
+
 #[tonic::async_trait]
 impl Relay for RelayService {
     async fn store(&self, request: Request<StoreRequest>) -> Result<Response<StoreResponse>, Status> {
@@ -579,11 +816,18 @@ impl Relay for RelayService {
         let root = relay::hash_of(&req.root).map_err(|e| Status::invalid_argument(e.to_string()))?;
         let signature = relay::signature_of(&req.signature)
             .map_err(|e| Status::invalid_argument(e.to_string()))?;
-        let path = path_of(&self.dir, &root);
-        let read = tokio::task::spawn_blocking(move || std::fs::read(path)).await
+        let dir = self.dir.clone();
+        // The whole batch first, then its compacted form: compaction writes the second before it
+        // removes the first, so a read that misses one finds the other.
+        let read = tokio::task::spawn_blocking(move || match std::fs::read(path_of(&dir, &root)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
+                std::fs::read(compact_path_of(&dir, &root)).map(Stored::Compacted),
+            other => other.map(Stored::Whole),
+        }).await
             .map_err(|e| Status::internal(format!("reading batch {root}: {e}")))?;
         let bytes = match read {
-            Ok(bytes) => bytes,
+            Ok(Stored::Whole(bytes)) => bytes,
+            Ok(Stored::Compacted(bytes)) => return self.fetch_compacted(&root, &req, &bytes).await,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(Status::not_found(format!("no batch under root {root}")));
             }
@@ -618,6 +862,7 @@ impl Relay for RelayService {
             own,
             broadcast: Some(relay::leaf_to_wire(&broadcast)),
             topology_seq: stored.topology_seq,
+            pruned: false,
         }))
     }
 
