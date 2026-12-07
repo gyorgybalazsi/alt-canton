@@ -46,6 +46,7 @@ use solana_address::Address;
 
 /// A key on the command line: `<scheme>:<hex>` (#285 A1), or a Solana
 /// address, which is an Ed25519 key in base58, as every key was before.
+/// `altcanton-topology`'s `key` is its twin: neither crate may depend on the other.
 pub fn parse_public_key(raw: &str) -> Result<altcanton_model::PublicKey, String> {
     if raw.contains(':') { return altcanton_model::PublicKey::parse(raw); }
     let key: Address = raw.parse().map_err(|e| format!("not a public key: {e}"))?;

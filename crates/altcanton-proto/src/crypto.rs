@@ -39,6 +39,9 @@ pub fn decode_signature(s: Option<&wire::Signature>, field: &'static str) -> Res
 
 pub fn decode_present_signature(s: &wire::Signature, field: &'static str) -> Result<Signature, CodecError> {
     let scheme = scheme_of(s.scheme, field)?;
+    // A short fingerprint and a short signature both fail, under the
+    // field's name: the fingerprint is always 32 bytes, and the length says
+    // which one was cut.
     let signed_by: [u8; 32] = s.signed_by.as_slice().try_into()
         .map_err(|_| CodecError::BadLength { field, len: s.signed_by.len() })?;
     Signature::new(scheme, Fingerprint(signed_by), s.signature.clone())

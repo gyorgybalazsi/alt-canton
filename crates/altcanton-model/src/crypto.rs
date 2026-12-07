@@ -62,6 +62,10 @@ pub enum CryptoError {
     BadKeyLength { scheme: SigningScheme, len: usize },
     /// A signature whose length is not its scheme's.
     BadSignatureLength { scheme: SigningScheme, len: usize },
+    /// Canonical bytes that end before a whole key or signature.
+    Truncated,
+    /// Canonical bytes of one key with more after it.
+    TrailingBytes(usize),
 }
 
 impl fmt::Display for CryptoError {
@@ -72,6 +76,8 @@ impl fmt::Display for CryptoError {
                 write!(f, "an {scheme} key is {} bytes, not {len}", scheme.key_len()),
             CryptoError::BadSignatureLength { scheme, len } =>
                 write!(f, "an {scheme} signature is {} bytes, not {len}", scheme.signature_len()),
+            CryptoError::Truncated => write!(f, "the bytes end inside a key or a signature"),
+            CryptoError::TrailingBytes(n) => write!(f, "{n} bytes follow the key"),
         }
     }
 }
@@ -92,11 +98,6 @@ pub struct Fingerprint(pub [u8; 32]);
 impl Fingerprint {
     /// 64 lowercase hex characters, the shape a party id carries.
     pub fn to_hex(&self) -> String { self.0.iter().map(|b| format!("{b:02x}")).collect() }
-
-    /// The fingerprint 64 hex characters spell, either case.
-    pub fn from_hex(s: &str) -> Option<Fingerprint> {
-        crate::PackageId::from_hex(s).map(|p| Fingerprint(p.0))
-    }
 }
 
 impl fmt::Display for Fingerprint {
@@ -158,16 +159,15 @@ impl PublicKey {
     /// exactly one key, of a known scheme and its length.
     pub fn from_canonical(b: &[u8]) -> Result<PublicKey, CryptoError> {
         let (k, rest) = PublicKey::read(b)?;
-        if !rest.is_empty() { return Err(CryptoError::BadKeyLength { scheme: k.scheme, len: k.bytes.len() + rest.len() }); }
+        if !rest.is_empty() { return Err(CryptoError::TrailingBytes(rest.len())); }
         Ok(k)
     }
 
     /// One canonical key off the front of `b`, and what follows it.
     pub fn read(b: &[u8]) -> Result<(PublicKey, &[u8]), CryptoError> {
-        let (tag, rest) = read_u32(b).ok_or(CryptoError::UnknownScheme(0))?;
+        let (tag, rest) = read_u32(b).ok_or(CryptoError::Truncated)?;
         let scheme = SigningScheme::from_tag(tag).ok_or(CryptoError::UnknownScheme(tag))?;
-        let (bytes, rest) = read_bytes(rest)
-            .ok_or(CryptoError::BadKeyLength { scheme, len: rest.len() })?;
+        let (bytes, rest) = read_bytes(rest).ok_or(CryptoError::Truncated)?;
         Ok((PublicKey::new(scheme, bytes.to_vec())?, rest))
     }
 
@@ -263,13 +263,11 @@ impl Signature {
 
     /// One canonical signature off the front of `b`, and what follows it.
     pub fn read(b: &[u8]) -> Result<(Signature, &[u8]), CryptoError> {
-        let (tag, rest) = read_u32(b).ok_or(CryptoError::UnknownScheme(0))?;
+        let (tag, rest) = read_u32(b).ok_or(CryptoError::Truncated)?;
         let scheme = SigningScheme::from_tag(tag).ok_or(CryptoError::UnknownScheme(tag))?;
-        let short = CryptoError::BadSignatureLength { scheme, len: rest.len() };
-        if rest.len() < 32 { return Err(short); }
-        let (fp, rest) = rest.split_at(32);
-        let (bytes, rest) = read_bytes(rest).ok_or(short)?;
-        let signed_by = Fingerprint(fp.try_into().expect("32 bytes"));
+        let (fp, rest) = rest.split_first_chunk::<32>().ok_or(CryptoError::Truncated)?;
+        let (bytes, rest) = read_bytes(rest).ok_or(CryptoError::Truncated)?;
+        let signed_by = Fingerprint(*fp);
         Ok((Signature::new(scheme, signed_by, bytes.to_vec())?, rest))
     }
 
@@ -370,12 +368,5 @@ mod tests {
         assert!(PublicKey::parse("ed25519:07").is_err());
         assert!(PublicKey::parse(&format!("mldsa:{}", "07".repeat(32))).is_err());
         assert!(PublicKey::parse(&"07".repeat(32)).is_err());
-    }
-
-    #[test]
-    fn a_fingerprint_round_trips_its_hex() {
-        let fp = PublicKey::ed25519([7; 32]).fingerprint();
-        assert_eq!(Fingerprint::from_hex(&fp.to_hex()), Some(fp));
-        assert_eq!(fp.to_hex().len(), 64);
     }
 }

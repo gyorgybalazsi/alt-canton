@@ -38,7 +38,7 @@ pub(crate) const BATCH_DS: &[u8] = b"altcanton-batch-v1";
 pub(crate) const REASSIGN_CORE_DS: &[u8] = b"altcanton-reassign-core-v1";
 pub(crate) const REASSIGNMENT_ID_DS: &[u8] = b"altcanton-reassignment-id-v1";
 // Piece 3's one, which `topology.rs` uses: the hash a domain's topology key signs.
-pub(crate) const TOPOLOGY_DS: &[u8] = b"altcanton-topology-tx-v1";
+pub(crate) const TOPOLOGY_DS: &[u8] = b"altcanton-topology-tx-v2";
 // Piece 4's one, which `nullifier.rs` uses: the value a request declares per contract it consumes.
 pub(crate) const NULLIFIER_DS: &[u8] = b"altcanton-nullifier-v1";
 // Piece 5-2's three, which `signature.rs` uses (K9): what a submitting participant signs, what a

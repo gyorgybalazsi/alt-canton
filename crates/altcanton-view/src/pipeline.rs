@@ -491,7 +491,7 @@ async fn write_projection(
     match request {
         // The party signatures are two fields in step: the signers in
         // order, and their canonical signatures back to back, each
-        //    self-delimiting (#285 A1).
+        // self-delimiting (#285 A1).
         Some((h, evidence)) => {
             let signers: Vec<String> = evidence.party_signatures.iter().map(|(p, _)| p.0.clone()).collect();
             let signatures: Vec<u8> = evidence.party_signatures.iter().flat_map(|(_, s)| s.canonical()).collect();

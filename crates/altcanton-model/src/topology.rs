@@ -1570,7 +1570,7 @@ mod tests {
         let c = t.consent(&multi(2, "alice", 1, &[("p1", S), ("p2", O)])).unwrap();
         assert!(c.all.is_empty());
         assert_eq!(c.any, vec![BTreeSet::from([owner.clone(), key_of("p3")])]);
-        // No change at all: the owner.clone(), Canton's fallback.
+        // No change at all: the owner, Canton's fallback.
         let c = t.consent(&multi(2, "alice", 1, &[("p1", S), ("p2", O), ("p3", C)])).unwrap();
         assert_eq!(c.all, BTreeSet::from([owner.clone()]));
     }

@@ -59,7 +59,8 @@ const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove mem
     its record times are whole seconds, so keep it well above 10 s there. 60 s is the default.";
 
 /// A key: `<scheme>:<hex>` (#285 A1), or a Solana address, which is an
-/// Ed25519 key in base58.
+/// Ed25519 key in base58. `altcanton_participant::config::parse_public_key`
+/// is its twin: neither crate may depend on the other.
 fn key(s: &str, what: &str) -> Result<PublicKey, String> {
     if s.contains(':') { return PublicKey::parse(s).map_err(|e| format!("{what}: {e}")); }
     let key: Address = s.parse().map_err(|e| format!("{what}: not a public key: {e}"))?;

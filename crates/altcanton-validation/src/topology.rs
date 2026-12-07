@@ -84,8 +84,11 @@ pub fn signing_hash(domain: &DomainId, tx: &TopologyTransaction) -> Hash {
             put_str(&mut out, &party.0);
             key.put(&mut out);
         }
+        // 0x06 since #321: a vetting shared 0x04 with a hosting, and a hosting
+        // with a 56-byte host and a vetting of a one-byte module could then
+        // write the same bytes.
         Mapping::VettedPackage { participant, module, package, source } => {
-            out.push(0x04);
+            out.push(0x06);
             put_str(&mut out, participant);
             put_str(&mut out, module);
             out.extend_from_slice(&package.0);
@@ -374,6 +377,26 @@ mod tests {
         for (i, a) in hashes.iter().enumerate() {
             for b in &hashes[i + 1..] { assert_ne!(a, b, "two vettings share a signing hash"); }
         }
+    }
+
+    /// A hosting and a vetting never share a signing hash. Before #321 both
+    /// opened with tag 0x04, and this pair wrote the same bytes: the vetting's
+    /// one-byte module and its package and source spell the hosting's
+    /// threshold, host count, 56-byte host and permission.
+    #[test]
+    fn a_hosting_and_a_vetting_never_share_a_signing_hash() {
+        let d = domain("a");
+        let host = "h".repeat(56);
+        let hosting = TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::Hosting {
+            party: PartyId("p".into()), threshold: 1,
+            hosts: std::collections::BTreeMap::from([(host.clone(), Permission::Confirmation)]) } };
+        let mut tail = vec![0, 0, 1, 0, 0, 0, 56];
+        tail.extend_from_slice(host.as_bytes());
+        tail.push(0x02);
+        let vetting = TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::VettedPackage {
+            participant: "p".into(), module: "\0".into(),
+            package: PackageId(tail[..32].try_into().unwrap()), source: SourceId(tail[32..].try_into().unwrap()) } };
+        assert_ne!(signing_hash(&d, &hosting), signing_hash(&d, &vetting));
     }
 
     /// A refused fold leaves the state as it was, whichever check refused it.
