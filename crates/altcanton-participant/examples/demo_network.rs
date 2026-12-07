@@ -473,6 +473,7 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
         domain: DomainId::default_domain(),
         // K11: the topology key signs the mediator's verdicts.
         signer: SigningKey::from_bytes(signer.secret_bytes()),
+        limits: altcanton_sync::MediatorLimits::default(),
     };
     let inbox = handle.subscribe(MEDIATOR.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
@@ -580,6 +581,7 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
         lock_ttl: altcanton_sync::order_locks::DEFAULT_LOCK_TTL,
         confirmation_timeout_ms: altcanton_sync::config::DEFAULT_CONFIRMATION_TIMEOUT_MS,
         deadline_backstop_ms: altcanton_sync::config::DEFAULT_DEADLINE_BACKSTOP_MS,
+        limits: altcanton_sync::MediatorLimits::default(),
     };
     let Running { serving, reading, mediator: mediating } = on_chain::start(&mediator, domain, listener).await?;
     // Any of the three ending stops the domain, so each says how it ended, an `Ok` included.

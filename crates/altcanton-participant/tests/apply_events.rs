@@ -74,6 +74,7 @@ async fn start_sequencer() -> String {
         topology_key: None,
         domain: dom(),
         signer: altcanton_validation::testing::topology_key(),
+        limits: altcanton_sync::MediatorLimits::default(),
     };
     let inbox = handle.subscribe("mediator".to_string()).await;
     tokio::spawn(mediator::run(handle.clone(), cfg, inbox));

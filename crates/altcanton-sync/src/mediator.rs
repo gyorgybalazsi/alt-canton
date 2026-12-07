@@ -4,7 +4,7 @@
 //! It reads hashes and the informee data, and never view content. §4's fourth
 //! rule is what that preserves, and the informee data was always its input.
 
-use crate::config::MediatorConfig;
+use crate::config::{MediatorConfig, MediatorLimits};
 use altcanton_chain::{OrderError, OrderItem, Orderer, Release};
 use altcanton_model::{DomainId, PartyId, Topology};
 use altcanton_proto::confirmation::{decode_confirmation_response_bytes,
@@ -702,7 +702,7 @@ pub async fn run<O>(orderer: O, cfg: MediatorConfig,
 where
     O: Orderer + Clone + Send + Sync + 'static,
 {
-    let mut live: BTreeMap<Hash, Aggregator> = BTreeMap::new();
+    let mut live = Live::default();
     // **Every verdict orders in a task of its own, and this set holds the tasks.**
     // An orderer may wait for finality before it answers. Awaited inline, that wait
     // holds this loop: no inbox is drained, no `on_record_time` runs, no tick is
@@ -1047,7 +1047,7 @@ async fn order<O: Orderer>(orderer: O, mediator: String, root_hash: Hash,
 /// traffic that was sent here on purpose and arrived unreadable.
 #[allow(clippy::too_many_arguments)]
 fn handle_payload<O>(orderer: &O, cfg: &MediatorConfig,
-    live: &mut BTreeMap<Hash, Aggregator>, in_flight: &mut InFlight, settled: &mut Settled,
+    live: &mut Live, in_flight: &mut InFlight, settled: &mut Settled,
     releases: &mut Releases, claimed: &mut bool, msg: &SequencedMessage, payload: &[u8])
 where
     O: Orderer + Clone + Send + Sync + 'static,
@@ -1115,8 +1115,13 @@ where
         let signed = cfg.parties.read().topology.member_key(&msg.sender, msg.sequence)
             .is_some_and(|key| verify(&key, &request_hash(&cfg.domain, &tree.root_hash),
                 &tree.request_signature));
+        // Issue #95: the view count before `check_tree`, whose own work is linear in
+        // it, and the mediator's room after both, so a tree that is malformed is
+        // reported as malformed whether or not the mediator is full.
         let checked = if signed {
-            check_tree(&tree, &cfg.parties.read().topology, msg.sequence)
+            check_tree_size(&tree, &cfg.limits)
+                .and_then(|()| check_tree(&tree, &cfg.parties.read().topology, msg.sequence))
+                .and_then(|()| live.room_for(payload.len(), &cfg.limits))
         } else {
             Err(ViewRejection::new(ReasonCode::SubmitterAuthentication, format!(
                 "the request signature does not verify against the sender's key at sequence {}",
@@ -1142,7 +1147,7 @@ where
         }
         live.insert(tree.root_hash, Aggregator::start(cfg.mediator.clone(), &cfg.domain, &tree,
             &cfg.parties.read().topology, msg.sequence, msg.record_time, cfg.confirmation_timeout_ms, now_ms(),
-            cfg.deadline_backstop_ms));
+            cfg.deadline_backstop_ms), payload.len());
         return;
     }
     match decode_confirmation_response_bytes(payload, &msg.sender) {
@@ -1306,19 +1311,84 @@ where
 /// clock each settle one, and a single exit is what keeps the three paths from
 /// each needing their own copy of this.
 fn settle_finished<O>(orderer: &O, cfg: &MediatorConfig,
-    live: &mut BTreeMap<Hash, Aggregator>, in_flight: &mut InFlight, settled: &mut Settled,
+    live: &mut Live, in_flight: &mut InFlight, settled: &mut Settled,
     releases: &mut Releases)
 where
     O: Orderer + Clone + Send + Sync + 'static,
 {
-    let finished: Vec<Hash> =
-        live.iter().filter(|(_, a)| a.verdict().is_some()).map(|(h, _)| *h).collect();
+    let finished: Vec<Hash> = live.finished();
     for root_hash in finished {
         let agg = live.remove(&root_hash).expect("just listed from this map");
         let verdict = agg.verdict().expect("only settled aggregations are listed").clone();
         let release = releases.by_root.remove(&root_hash);
         submit_addressed_verdict(orderer, cfg, in_flight, settled, &verdict, agg.recipients(),
             release);
+    }
+}
+
+/// Issue #95: a tree declaring more views than `max_tree_views` is malformed. Its
+/// detail names a count and a limit, never a party, as `check_tree`'s rule asks.
+pub fn check_tree_size(tree: &InformeeTree, limits: &MediatorLimits) -> Result<(), ViewRejection> {
+    if tree.views.len() > limits.max_tree_views {
+        return Err(ViewRejection::new(ReasonCode::MalformedTree, format!(
+            "the tree declares {} views and this mediator accepts at most {}",
+            tree.views.len(), limits.max_tree_views)));
+    }
+    Ok(())
+}
+
+/// **Every aggregation the mediator is running, with the bytes of the tree that
+/// started each** (issue #95). The total is kept as entries come and go, so the
+/// check a new tree passes costs nothing per live entry.
+#[derive(Default)]
+struct Live {
+    by_root: BTreeMap<Hash, (Aggregator, usize)>,
+    bytes: usize,
+}
+
+impl Live {
+    fn contains_key(&self, root_hash: &Hash) -> bool { self.by_root.contains_key(root_hash) }
+
+    fn get_mut(&mut self, root_hash: &Hash) -> Option<&mut Aggregator> {
+        self.by_root.get_mut(root_hash).map(|(agg, _)| agg)
+    }
+
+    fn values_mut(&mut self) -> impl Iterator<Item = &mut Aggregator> {
+        self.by_root.values_mut().map(|(agg, _)| agg)
+    }
+
+    /// Whether one more tree of `bytes` fits. **A full mediator rejects, and does
+    /// not drop.** The tree is already ordered, so its recipients hold a pending
+    /// request and its inputs' locks, and only a verdict releases them at once.
+    fn room_for(&self, bytes: usize, limits: &MediatorLimits) -> Result<(), ViewRejection> {
+        if self.by_root.len() >= limits.max_live {
+            return Err(ViewRejection::new(ReasonCode::MediatorOverloaded, format!(
+                "this mediator already runs {} aggregations, its limit", self.by_root.len())));
+        }
+        if self.bytes.saturating_add(bytes) > limits.max_live_bytes {
+            return Err(ViewRejection::new(ReasonCode::MediatorOverloaded, format!(
+                "a tree of {bytes} bytes would take this mediator's live trees past {} bytes",
+                limits.max_live_bytes)));
+        }
+        Ok(())
+    }
+
+    fn insert(&mut self, root_hash: Hash, agg: Aggregator, bytes: usize) {
+        // The caller checked `contains_key` first, so no entry is replaced and
+        // the total never counts one twice.
+        let replaced = self.by_root.insert(root_hash, (agg, bytes));
+        debug_assert!(replaced.is_none(), "a live root is never started twice");
+        self.bytes += bytes;
+    }
+
+    fn remove(&mut self, root_hash: &Hash) -> Option<Aggregator> {
+        let (agg, bytes) = self.by_root.remove(root_hash)?;
+        self.bytes -= bytes;
+        Some(agg)
+    }
+
+    fn finished(&self) -> Vec<Hash> {
+        self.by_root.iter().filter(|(_, (a, _))| a.verdict().is_some()).map(|(h, _)| *h).collect()
     }
 }
 

@@ -43,6 +43,8 @@ pub struct ChainDomainConfig {
     pub lock_ttl: u64,
     pub confirmation_timeout_ms: u64,
     pub deadline_backstop_ms: u64,
+    /// What the mediator holds at most (issue #95).
+    pub limits: crate::config::MediatorLimits,
 }
 
 /// The three tasks a running chain domain is. **Each one ending stops the domain**: the relay
@@ -108,6 +110,7 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
         topology_key: Some(key),
         domain: cfg.domain.clone(),
         signer: SigningKey::from_bytes(topology_keypair.secret_bytes()),
+        limits: cfg.limits,
     };
     let mediator = tokio::spawn(async move {
         crate::mediator::run(orderer, mediator_cfg, inbox).await.map_err(BoxError::from)

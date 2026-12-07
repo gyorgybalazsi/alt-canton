@@ -69,7 +69,8 @@ impl ChainDomain {
         tokio::try_join!(fund(rpc_url, &relay_key), fund(rpc_url, &mediator_key))?;
         let cfg = ChainDomainConfig { mediator: mediator.to_string(), domain: domain.clone(),
             relay_keypair, batch_dir, lock_ttl: crate::order_locks::DEFAULT_LOCK_TTL,
-            confirmation_timeout_ms: DEFAULT_CONFIRMATION_TIMEOUT_MS, deadline_backstop_ms: DEFAULT_DEADLINE_BACKSTOP_MS };
+            confirmation_timeout_ms: DEFAULT_CONFIRMATION_TIMEOUT_MS, deadline_backstop_ms: DEFAULT_DEADLINE_BACKSTOP_MS,
+            limits: crate::config::MediatorLimits::default() };
         let Running { serving, reading, mediator: mediating } = on_chain::start(&chain, cfg, listener).await?;
         this.tasks = vec![serving.abort_handle(), reading.abort_handle(), mediating.abort_handle()];
         // The binary stops when any of the three ends. Here nothing else would say the domain

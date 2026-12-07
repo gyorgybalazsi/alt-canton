@@ -432,6 +432,7 @@ version = "0.1.0"
 dependencies = [
  "altcanton-bundle",
  "altcanton-chain",
+ "altcanton-execution",
  "altcanton-model",
  "altcanton-participant",
  "altcanton-proto",

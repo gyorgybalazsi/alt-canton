@@ -721,6 +721,7 @@ exist today at `pipeline.rs:159-182`, and 3d adds twelve: eleven that PRs #67 an
 | `unvetted_package` | the vetting check, before the input check and §9's check 3 | yes |
 | `ledger_time` | the ledger time design's tolerance check (L5), with check 1 | yes |
 | `input_from_the_future` | the ledger time design's input check (L5), after §9's check 2 | yes |
+| `mediator_overloaded` | the mediator's live limits (issue #95), after §10's shape check | yes |
 
 **`wrong_domain` is piece 2a's row, added 2026-09-26**, and it makes seventeen. A recipient raises
 it when a view targets a contract its store holds on a domain other than the one that delivered
@@ -757,6 +758,14 @@ must derive from its own salt, creation time and fields, or the view is refused 
 and only an authentic copy's creation time is compared. Since that id check, issue #71's
 `input_contract` comparison can fire only where a participant's own record disagrees with an
 authentic copy, because both derive the same id.
+
+**`mediator_overloaded` is issue #95's row, added 2026-12-07.** The mediator, not a recipient,
+raises it, for a well-formed tree that arrives while it already runs `--max-live-requests`
+aggregations, or whose encoded bytes would take its live trees past `--max-live-bytes`. It names
+the mediator's load rather than the transaction, so a client may resubmit. The tree is already
+ordered, so the mediator rejects rather than drops it: a verdict is what releases its recipients'
+pending requests and locks at once. Canton's nearest is the sequencer's `Overloaded` refusal,
+which comes before ordering.
 
 **`reassembly` is the row the pilot added on 2026-09-04**, and §19's twelfth point carries the
 decision. Two places raise it and they disagreed before: `grounding.rs`'s `check_view` reported `conformance`
@@ -1346,6 +1355,12 @@ rather than assuming it. And the first run after a fixture rebuild pays the cold
 confirmation timeout (`--confirmation-timeout-ms`, 30 s by default as in Canton, in record time
 since issue #86; it was a sequence offset before), the deadline's wall-clock backstop, and the
 mediator's recipient identifier.
+
+**Issue #95 adds three limits, on 2026-12-07.** `--max-live-requests` (10,000) bounds how many
+aggregations the mediator runs at once, `--max-live-bytes` (256 MiB) the encoded trees they were
+started from, summed, and `--max-tree-views` (1,000, a guest transaction's whole action budget)
+the views one tree may declare. A tree past the view limit is `malformed_tree`; one past either
+live limit is `mediator_overloaded` (§7.2). Each must be at least 1.
 
 **The map's flag is `--party-map`, in both binaries.** §19's fourteenth point renames the
 synchronizer's `--parties` to it. The participant's `--parties` already names the parties that

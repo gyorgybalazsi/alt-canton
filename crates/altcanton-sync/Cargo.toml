@@ -45,6 +45,8 @@ path = "src/bin/topology.rs"
 # once every task is idle, whatever the machine's load.
 tokio = { workspace = true, features = ["test-util"] }
 altcanton-participant = { path = "../altcanton-participant" }
+# Issue #95: `mediator_limits.rs` checks the default view limit against a guest's `MAX_NODES`.
+altcanton-execution = { path = "../altcanton-execution" }
 # Piece 5-2: deterministic member keys, because every request and response is signed.
 altcanton-validation = { path = "../altcanton-validation", features = ["testing"] }
 serde_json = { workspace = true }

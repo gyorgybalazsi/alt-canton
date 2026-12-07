@@ -73,6 +73,14 @@ pub enum ReasonCode {
     /// (`participant/protocol/validation/ContractConsistencyChecker.scala`, read
     /// 2026-12-04 at `3694e3f`).
     InputFromTheFuture,
+    /// Issue #95. The mediator already holds as many live aggregations, or as many
+    /// bytes of informee trees, as its configuration allows, so it rejects a new tree
+    /// rather than start one. It names the mediator's load, not the transaction:
+    /// the same transaction may succeed when resubmitted later. Canton's nearest is the
+    /// sequencer's `SequencerErrors.Overloaded`, which refuses a submission before it
+    /// is ordered; here the tree is already ordered, so a verdict is what releases
+    /// its recipients' pending requests and locks.
+    MediatorOverloaded,
 }
 
 impl ReasonCode {
@@ -105,12 +113,13 @@ impl ReasonCode {
             ReasonCode::UnvettedPackage => "unvetted_package",
             ReasonCode::LedgerTime => "ledger_time",
             ReasonCode::InputFromTheFuture => "input_from_the_future",
+            ReasonCode::MediatorOverloaded => "mediator_overloaded",
         }
     }
 
     /// Every variant, so a test can quantify over the set without a second list
     /// that drifts from the enum.
-    pub const ALL: [ReasonCode; 26] = [
+    pub const ALL: [ReasonCode; 27] = [
         ReasonCode::ViewHash, ReasonCode::ContractId, ReasonCode::Conformance,
         ReasonCode::Consistency, ReasonCode::RootAuthorization, ReasonCode::Grounding,
         ReasonCode::Informees, ReasonCode::Conflict, ReasonCode::Payload,
@@ -120,7 +129,7 @@ impl ReasonCode {
         ReasonCode::NotReassigning, ReasonCode::UnassignmentUnknown,
         ReasonCode::UndeclaredConsumption, ReasonCode::SubmitterAuthentication,
         ReasonCode::InputContract, ReasonCode::UnvettedPackage, ReasonCode::LedgerTime,
-        ReasonCode::InputFromTheFuture,
+        ReasonCode::InputFromTheFuture, ReasonCode::MediatorOverloaded,
     ];
 
     /// Whether this code is an abstain: the participant did not judge the view,
@@ -174,7 +183,7 @@ mod tests {
         assert_eq!(spellings.len(), ReasonCode::ALL.len());
     }
 
-    /// The twenty-six rows of §7.2's table, written out. If somebody renames a
+    /// The twenty-seven rows of §7.2's table, written out. If somebody renames a
     /// variant's string without editing the design, this is what says so.
     #[test]
     fn the_spellings_are_the_ones_the_design_table_gives() {
@@ -186,7 +195,7 @@ mod tests {
             "duplicate_request", "reassembly", "wrong_domain", "reassignment",
             "not_reassigning", "unassignment_unknown", "undeclared_consumption",
             "submitter_authentication", "input_contract", "unvetted_package", "ledger_time",
-            "input_from_the_future",
+            "input_from_the_future", "mediator_overloaded",
         ]);
     }
 
@@ -194,9 +203,9 @@ mod tests {
     /// skips one. The compiler cannot check an array against an enum, so the
     /// count is the guard.
     #[test]
-    fn the_all_array_holds_twenty_six_distinct_variants() {
+    fn the_all_array_holds_twenty_seven_distinct_variants() {
         let distinct: BTreeSet<ReasonCode> = ReasonCode::ALL.into_iter().collect();
-        assert_eq!(distinct.len(), 26);
+        assert_eq!(distinct.len(), 27);
     }
 
     /// Exactly two codes abstain. A third would let a participant that judged a
