@@ -63,7 +63,9 @@ pub mod altcanton_ordering_probe {
         let d = &receipt.data;
         let at = |i: usize| u16::from_le_bytes([d[i], d[i + 1]]) as usize;
         let (key_at, msg_at, msg_len) = (at(6), at(10), at(12));
-        require!(d[0] == 1 && msg_len == 64, ProbeError::Rejected);
+        // The receipt's length since issue #128: root, submitter and deadline. The deadline itself is
+        // not this probe's concern.
+        require!(d[0] == 1 && msg_len == 72, ProbeError::Rejected);
         require!(&d[key_at..key_at + 32] == relay.as_ref(), ProbeError::Rejected);
         require!(&d[msg_at..msg_at + 32] == batch_root.as_slice(), ProbeError::Rejected);
         require!(&d[msg_at + 32..msg_at + 64] == ctx.accounts.submitter.key().as_ref(), ProbeError::Rejected);

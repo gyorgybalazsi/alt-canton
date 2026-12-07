@@ -27,8 +27,9 @@ The rest of the protocol is unchanged: both orderings sit behind the `Orderer` t
 **A node believes the chain about order, and nobody else.**
 
 1. **Each node signs its own order.** The chain records the signer, so who ordered each sequence is authenticated by Solana.
-2. **The relay must prove it holds a batch before it can be ordered.** Storing a batch returns the relay's signature over `root ‖ submitter`, and the program refuses an order without that receipt. A node that later cannot fetch an ordered batch knows the relay is at fault.
-3. **Each member's delivery is proven against the ordered root.** The root is a Merkle tree with one salted leaf per member, plus one for broadcasts, so a withheld envelope cannot pass as "nothing for you".
+2. **The relay must prove it holds a batch before it can be ordered.** Storing a batch returns the relay's signature over `root ‖ submitter ‖ not_after`, and the program refuses an order without that receipt. A node that later cannot fetch an ordered batch knows the relay is at fault.
+3. **A receipt expires** ([#128's design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/128-relay-retention.md)). `not_after` is a record time, by default two minutes past the later of the relay's clock and the latest record time its reader has seen (`--receipt-ttl-ms`), and the program refuses an order stamped after it with `ReceiptExpired`, which a participant answers `ABORTED`: submit again. The relay records each root's latest deadline beside the batch, as `<root>.until`, before it signs, and gives a batch stored before deadlines existed one at start. Once the chain's record time passes a root's deadline, no new sequence can name it, which is what will let the relay delete a batch nobody ordered.
+4. **Each member's delivery is proven against the ordered root.** The root is a Merkle tree with one salted leaf per member, plus one for broadcasts, so a withheld envelope cannot pass as "nothing for you".
 
 ## The program and the batch
 

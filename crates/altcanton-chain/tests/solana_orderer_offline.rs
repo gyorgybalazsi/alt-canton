@@ -180,7 +180,7 @@ fn an_order_of_the_cap_fits_a_transaction_and_one_more_does_not() {
     let root = Hash([7; 32]);
     let size = |n: usize| {
         let nullifiers: Vec<Hash> = (0..n).map(|i| Hash([i as u8 + 1; 32])).collect();
-        let receipt = solana::receipt_instruction(&relay, &[3; 64], &solana_signature::Signature::from([5; 64]));
+        let receipt = solana::receipt_instruction(&relay, &[3; 72], &solana_signature::Signature::from([5; 64]));
         // With a `max_record_time`, as every request will carry one (the ledger time design's L8).
         wire_size(&submitter, &[receipt,
             solana::order_instruction(&submitter, &relay, &root, &nullifiers, None, Some(i64::MAX))])
@@ -192,7 +192,7 @@ fn an_order_of_the_cap_fits_a_transaction_and_one_more_does_not() {
 
     let locks = (0..MAX_NULLIFIERS).map(|_| (Keypair::new().pubkey(), Keypair::new().pubkey())).collect();
     let release = solana::ChainRelease { holder: u64::MAX, locks };
-    let receipt = solana::receipt_instruction(&relay, &[3; 64], &solana_signature::Signature::from([5; 64]));
+    let receipt = solana::receipt_instruction(&relay, &[3; 72], &solana_signature::Signature::from([5; 64]));
     let releasing = wire_size(&submitter,
         &[receipt, solana::order_instruction(&submitter, &relay, &root, &[], Some(&release), None)]);
     eprintln!("MEASURED a release of {MAX_NULLIFIERS} locks with distinct payers: {releasing} bytes");
