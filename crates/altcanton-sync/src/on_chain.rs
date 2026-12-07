@@ -129,7 +129,7 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
 
     let svc = RelayService::new(cfg.relay_keypair, members, cfg.batch_dir)
         .with_receipt_ttl(cfg.receipt_ttl).with_observed(observed);
-    svc.adopt_undated()?;
+    svc.adopt_undated().await?;
     tracing::info!(node = SYNCHRONIZER, %listen, domain = %cfg.domain, "relay listening");
     // `serve_with_incoming` ignores the builder's TCP options, so the incoming stream sets
     // TCP_NODELAY itself, as `serve(addr)` did by default before the listener was bound here.

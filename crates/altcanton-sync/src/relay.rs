@@ -47,9 +47,16 @@ pub struct RelayService {
     dir: PathBuf,
     receipt_ttl: Duration,
     observed: ObservedRecordTime,
-    /// Serializes every raise of a deadline file, so two stores of one root cannot both read the
-    /// old deadline and the earlier one land last.
-    deadlines: Arc<Mutex<()>>,
+}
+
+/// **Serializes every raise of a deadline file in this process**, so two stores of one root cannot
+/// both read the old deadline and the earlier one land last. Process-wide rather than per service,
+/// so two services over one directory, which only tests build, share it too. One lock for every
+/// root serializes their fsyncs; R2's sweep needs a per-root lock, and replaces this one.
+static DEADLINES: Mutex<()> = Mutex::new(());
+
+fn deadline_lock() -> std::sync::MutexGuard<'static, ()> {
+    DEADLINES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// `--receipt-ttl-ms`'s default (issue #128's design, Q2): twice a public cluster's blockhash
@@ -74,7 +81,7 @@ impl RelayService {
     /// says otherwise.
     pub fn new(keypair: Arc<Keypair>, members: MemberView, dir: PathBuf) -> RelayService {
         RelayService { keypair, members, dir, receipt_ttl: DEFAULT_RECEIPT_TTL,
-            observed: ObservedRecordTime::default(), deadlines: Arc::default() }
+            observed: ObservedRecordTime::default() }
     }
 
     /// `--receipt-ttl-ms`.
@@ -93,20 +100,32 @@ impl RelayService {
     /// many it gave. Such a batch was stored before receipts carried a deadline (issue #128's
     /// design, §4.2). That is sound only once the ordering program refuses the old 64-byte receipt,
     /// which the program this version is built against does, so a synchronizer calls this once at
-    /// start, before it serves.
-    pub fn adopt_undated(&self) -> std::io::Result<usize> {
+    /// start, before it serves. It runs on the blocking pool, like every other file operation here.
+    ///
+    /// **A deadline file that cannot be read is left alone**, logged at ERROR: overwriting it could
+    /// lower a real deadline, and leaving it keeps the batch undeletable, which is the safe side.
+    pub async fn adopt_undated(&self) -> std::io::Result<usize> {
         let not_after = deadline(self.receipt_ttl, self.observed.get());
-        let _held = self.deadlines.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut adopted = 0usize;
-        for entry in std::fs::read_dir(&self.dir)? {
-            let path = entry?.path();
-            let Some(root) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".batch"))
-            else { continue };
-            if read_deadline(&self.dir, root)?.is_none() {
-                write_deadline(&self.dir, root, not_after)?;
-                adopted += 1;
+        let dir = self.dir.clone();
+        let adopted = tokio::task::spawn_blocking(move || -> std::io::Result<usize> {
+            let _held = deadline_lock();
+            let mut adopted = 0usize;
+            for entry in std::fs::read_dir(&dir)? {
+                let path = entry?.path();
+                let Some(root) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".batch"))
+                else { continue };
+                match read_deadline(&dir, root) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        write_deadline(&dir, root, not_after)?;
+                        adopted += 1;
+                    }
+                    Err(e) => tracing::error!(node = SYNCHRONIZER, root, error = %e,
+                        "a batch's deadline file cannot be read; leaving it, so the batch is never deleted"),
+                }
             }
-        }
+            Ok(adopted)
+        }).await.map_err(std::io::Error::other)??;
         if adopted > 0 {
             tracing::info!(node = SYNCHRONIZER, adopted, not_after,
                 "the relay gave batches stored without a deadline one");
@@ -243,11 +262,10 @@ impl Relay for RelayService {
         let dir = self.dir.clone();
         let bytes = stored.encode_to_vec();
         let not_after = deadline(self.receipt_ttl, self.observed.get());
-        let deadlines = self.deadlines.clone();
         // The batch first, then its deadline, both durable before anything is signed.
         let written = tokio::task::spawn_blocking(move || {
             persist(&dir, &root, &bytes)?;
-            let _held = deadlines.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _held = deadline_lock();
             raise_deadline(&dir, &root, not_after)
         }).await
             .map_err(|e| Status::internal(format!("writing batch {root}: {e}")))?;

@@ -573,11 +573,45 @@ async fn a_batch_without_a_deadline_is_adopted_and_one_with_a_deadline_is_kept()
     let service = RelayService::new(net.relay.clone(), MemberView::fixed(net.keys.clone()), net.dir.clone())
         .with_receipt_ttl(ttl);
     let before = now_micros();
-    assert_eq!(service.adopt_undated().unwrap(), 1);
+    assert_eq!(service.adopt_undated().await.unwrap(), 1);
     let adopted = deadline_on_disk(&net, &undated).expect("adopted");
     assert!(adopted >= before + ttl.as_micros() as i64, "{adopted}");
     assert_eq!(deadline_on_disk(&net, &root), Some(dated), "a dated batch keeps its deadline");
-    assert_eq!(service.adopt_undated().unwrap(), 0, "adoption happens once");
+    assert_eq!(service.adopt_undated().await.unwrap(), 0, "adoption happens once");
     // Only the two batches and their two deadlines: no temporary file left behind.
     assert_eq!(std::fs::read_dir(&net.dir).unwrap().count(), 4);
+
+    // A deadline file that cannot be read is neither adopted over nor fatal.
+    let torn = Hash([0xCD; 32]);
+    std::fs::copy(net.dir.join(format!("{root}.batch")), net.dir.join(format!("{torn}.batch"))).unwrap();
+    std::fs::write(net.dir.join(format!("{torn}.until")), [1, 2, 3]).unwrap();
+    assert_eq!(service.adopt_undated().await.unwrap(), 0);
+    assert_eq!(std::fs::read(net.dir.join(format!("{torn}.until"))).unwrap(), vec![1, 2, 3]);
+}
+
+/// **Concurrent stores of one root under different TTLs leave the largest deadline any of them
+/// returned.** The raise is read-then-write, so without the deadline lock a store with an earlier
+/// deadline can read the old value and land last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_stores_with_different_deadlines_keep_the_latest() {
+    let net = Net::new();
+    let root = root_of(&net, &envelopes(), &salts());
+    // Eight services over one directory, each with its own TTL, so the stores' deadlines differ.
+    let mut clients = Vec::new();
+    for i in 1..=8u64 {
+        clients.push(serve_at(RelayService::new(net.relay.clone(), MemberView::fixed(net.keys.clone()),
+            net.dir.clone()).with_receipt_ttl(std::time::Duration::from_secs(1_000 * i))).await);
+    }
+    // Twenty rounds: without the lock, three runs of five rounds failed two times in three.
+    for round in 0..20 {
+        let _ = std::fs::remove_file(net.dir.join(format!("{root}.until")));
+        let stores = clients.iter().map(|(client, _)| {
+            let mut client = client.clone();
+            let request = store_request(&net.alice, &net.alice, &root, envelopes(), &salts());
+            tokio::spawn(async move { client.store(request).await.unwrap().into_inner().not_after })
+        }).collect::<Vec<_>>();
+        let mut latest = i64::MIN;
+        for store in stores { latest = latest.max(store.await.unwrap()); }
+        assert_eq!(deadline_on_disk(&net, &root), Some(latest), "round {round}");
+    }
 }

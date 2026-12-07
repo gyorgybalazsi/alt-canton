@@ -1808,9 +1808,7 @@ fn may_have_landed(e: &OrderError) -> bool {
 fn order_status(e: OrderError) -> Status {
     match e {
         OrderError::Conflict { .. } => Status::aborted(format!("{}: {e}", ReasonCode::Conflict)),
-        OrderError::OrderedTooLate { .. } => Status::aborted(format!(
-            "not sequenced in time: {e}; submit the change again, or Prepare it again for an Execute")),
-        OrderError::ReceiptExpired { .. } => Status::aborted(format!(
+        OrderError::OrderedTooLate { .. } | OrderError::ReceiptExpired { .. } => Status::aborted(format!(
             "not sequenced in time: {e}; submit the change again, or Prepare it again for an Execute")),
         e => Status::unavailable(e.to_string()),
     }
@@ -1897,6 +1895,14 @@ mod tests {
         assert!(!may_have_landed(&OrderError::NotAMember("p1".into())));
         assert!(!may_have_landed(&OrderError::OrderedTooLate { max_record_time: 0 }));
         assert!(!may_have_landed(&OrderError::ReceiptExpired { not_after: 0 }));
+    }
+
+    /// Issue #128's Q9: an expired receipt is `ABORTED`, like a request ordered too late, because
+    /// submitting again fixes it. `UNAVAILABLE` would tell the client to retry the same call.
+    #[test]
+    fn an_expired_receipt_is_aborted_not_unavailable() {
+        assert_eq!(order_status(OrderError::ReceiptExpired { not_after: 1 }).code(), tonic::Code::Aborted);
+        assert_eq!(order_status(OrderError::OrderedTooLate { max_record_time: 1 }).code(), tonic::Code::Aborted);
     }
     use altcanton_validation::{ReasonCode, ViewRejection};
     use tokio::sync::broadcast;
