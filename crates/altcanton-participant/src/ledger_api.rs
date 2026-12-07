@@ -1,0 +1,360 @@
+//! #260's read API on the wire: Canton's `StateService` and `UpdateService`, served on the
+//! participant's `--listen` address beside `Submission` (R1), over the store reads in
+//! `altcanton_view::reads`.
+//!
+//! **No authentication yet** (R14): the transport has none, and #317 adds Canton's
+//! `CanReadAs` in front of exactly these calls. Every read names its parties, and a party
+//! this participant does not host sees nothing, because an event's witnesses hold only
+//! hosted parties (R5).
+
+use crate::run::ReportedOutcome;
+use altcanton_model::{CodeRef, DomainId, PartyId};
+use altcanton_proto::ledger as pb;
+use altcanton_proto::transaction as tx;
+use altcanton_view::reads::{self, EventFormat, Filters, Shape, TransactionFormat, UpdateFormat};
+use altcanton_view::ParticipantStore;
+use std::pin::Pin;
+use tokio::sync::broadcast::Receiver;
+use tokio_stream::Stream;
+use tonic::{Request, Response, Status};
+
+/// How many offsets one store read covers, and how many contracts one ACS page holds.
+pub const PAGE: usize = 100;
+
+fn store_status(e: altcanton_validation::StoreError) -> Status {
+    Status::unavailable(format!("the participant's store failed: {e:?}"))
+}
+
+// ---------------------------------------------------------------------------------------
+// Wire to model
+
+fn filters_of(f: &pb::Filters) -> Result<Filters, Status> {
+    use pb::cumulative_filter::IdentifierFilter;
+    let mut out = Filters::default();
+    for c in &f.cumulative {
+        match &c.identifier_filter {
+            Some(IdentifierFilter::WildcardFilter(_)) | None => out.wildcard = true,
+            Some(IdentifierFilter::TemplateFilter(t)) => {
+                let id = t.template_id.as_ref()
+                    .ok_or_else(|| Status::invalid_argument("a template filter names no template"))?;
+                out.templates.push(CodeRef::new(&id.module, &id.name));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A wire event format. It must name a party or use `filters_for_any_party` (R14).
+pub fn event_format_of(f: Option<&pb::EventFormat>) -> Result<EventFormat, Status> {
+    let f = f.ok_or_else(|| Status::invalid_argument("event_format is not set"))?;
+    let mut out = EventFormat::default();
+    for (party, filters) in &f.filters_by_party {
+        if party.is_empty() { return Err(Status::invalid_argument("a filter names an empty party")); }
+        out.by_party.insert(PartyId(party.clone()), filters_of(filters)?);
+    }
+    out.any_party = f.filters_for_any_party.as_ref().map(filters_of).transpose()?;
+    if out.is_empty() {
+        return Err(Status::invalid_argument("an event format must name a party or use filters_for_any_party"));
+    }
+    Ok(out)
+}
+
+fn shape_of(s: i32) -> Result<Shape, Status> {
+    match pb::TransactionShape::try_from(s) {
+        Ok(pb::TransactionShape::Unspecified) | Ok(pb::TransactionShape::AcsDelta) => Ok(Shape::AcsDelta),
+        Ok(pb::TransactionShape::LedgerEffects) => Ok(Shape::LedgerEffects),
+        Err(_) => Err(Status::invalid_argument(format!("unknown transaction shape {s}"))),
+    }
+}
+
+pub fn transaction_format_of(f: &pb::TransactionFormat) -> Result<TransactionFormat, Status> {
+    Ok(TransactionFormat { event_format: event_format_of(f.event_format.as_ref())?,
+        shape: shape_of(f.transaction_shape)? })
+}
+
+pub fn update_format_of(f: Option<&pb::UpdateFormat>) -> Result<UpdateFormat, Status> {
+    let f = f.ok_or_else(|| Status::invalid_argument("update_format is not set"))?;
+    let out = UpdateFormat {
+        transactions: f.include_transactions.as_ref().map(transaction_format_of).transpose()?,
+        reassignments: f.include_reassignments.as_ref().map(|e| event_format_of(Some(e))).transpose()?,
+    };
+    if out.transactions.is_none() && out.reassignments.is_none() {
+        return Err(Status::invalid_argument("an update format must include transactions or reassignments"));
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------
+// Model to wire
+
+fn code_ref(c: &CodeRef) -> tx::CodeRef { tx::CodeRef { module: c.module.clone(), name: c.name.clone() } }
+
+fn names(ps: &[PartyId]) -> Vec<String> { ps.iter().map(|p| p.0.clone()).collect() }
+
+fn record(fm: &altcanton_model::fieldmap::FieldMap) -> tx::Value {
+    altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Record(fm.0.clone()))
+}
+
+pub fn created_event(e: &reads::CreatedEvent) -> pb::CreatedEvent {
+    pb::CreatedEvent {
+        offset: e.offset,
+        node_id: e.node_id,
+        contract_id: e.contract_id.0.clone(),
+        package: e.package.0.to_vec(),
+        template_id: Some(code_ref(&e.template)),
+        create_arguments: Some(record(&e.create_arguments)),
+        witness_parties: names(&e.witness_parties),
+        signatories: names(&e.signatories),
+        observers: names(&e.observers),
+        created_at: e.created_at,
+    }
+}
+
+fn event(e: &reads::Event) -> pb::Event {
+    use pb::event::Event as E;
+    pb::Event { event: Some(match e {
+        reads::Event::Created(c) => E::Created(created_event(c)),
+        reads::Event::Archived(a) => E::Archived(pb::ArchivedEvent {
+            offset: a.offset, node_id: a.node_id, contract_id: a.contract_id.0.clone(),
+            package: a.package.map(|p| p.0.to_vec()).unwrap_or_default(),
+            template_id: a.template.as_ref().map(code_ref), witness_parties: names(&a.witness_parties) }),
+        reads::Event::Exercised(x) => E::Exercised(pb::ExercisedEvent {
+            offset: x.offset, node_id: x.node_id, contract_id: x.contract_id.0.clone(),
+            package: x.package.map(|p| p.0.to_vec()).unwrap_or_default(),
+            template_id: x.template.as_ref().map(code_ref), choice: x.choice.clone(),
+            choice_argument: Some(record(&x.choice_argument)), acting_parties: names(&x.acting_parties),
+            consuming: x.consuming, witness_parties: names(&x.witness_parties),
+            last_descendant_node_id: x.last_descendant_node_id,
+            exercise_result: x.exercise_result.as_ref().map(altcanton_proto::codec::value_to_proto) }),
+    }) }
+}
+
+pub fn transaction(t: &reads::Transaction) -> pb::Transaction {
+    pb::Transaction {
+        update_id: t.update_id.clone(),
+        command_id: t.command_id.clone().unwrap_or_default(),
+        effective_at: t.effective_at.unwrap_or_default(),
+        events: t.events.iter().map(event).collect(),
+        offset: t.offset,
+        domain: t.domain.as_str().to_string(),
+        record_time: t.record_time.unwrap_or_default(),
+        transaction_hash: t.transaction_hash.map(|h| h.to_vec()).unwrap_or_default(),
+    }
+}
+
+fn reassignment(r: &reads::Reassignment) -> pb::Reassignment {
+    use pb::reassignment::Event as E;
+    let event = match &r.event {
+        reads::ReassignmentEvent::Unassigned { contract_id, source, target, counter, reassignment_id,
+            package, template, witness_parties } => E::Unassigned(pb::UnassignedEvent {
+            reassignment_id: reassignment_id.to_vec(), contract_id: contract_id.0.clone(),
+            package: package.map(|p| p.0.to_vec()).unwrap_or_default(),
+            template_id: template.as_ref().map(code_ref), source: source.as_str().to_string(),
+            target: target.as_str().to_string(), reassignment_counter: *counter,
+            witness_parties: names(witness_parties) }),
+        reads::ReassignmentEvent::Assigned { source, target, counter, reassignment_id, created_event: c } =>
+            E::Assigned(pb::AssignedEvent { reassignment_id: reassignment_id.to_vec(),
+                source: source.as_str().to_string(), target: target.as_str().to_string(),
+                reassignment_counter: *counter, created_event: Some(created_event(c)) }),
+    };
+    pb::Reassignment { update_id: r.update_id.clone(), offset: r.offset, domain: r.domain.as_str().to_string(),
+        record_time: r.record_time.unwrap_or_default(),
+        submitter: r.submitter.as_ref().map(|p| p.0.clone()).unwrap_or_default(), event: Some(event) }
+}
+
+fn update(u: &reads::Update) -> pb::get_updates_response::Update {
+    match u {
+        reads::Update::Transaction(t) => pb::get_updates_response::Update::Transaction(transaction(t)),
+        reads::Update::Reassignment(r) => pb::get_updates_response::Update::Reassignment(reassignment(r)),
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The services
+
+/// Both read services over one participant's store. `outcomes` is the apply loop's
+/// broadcast: every write that takes an offset is followed by one message on it, so a
+/// stream with no end waits on it rather than polling the store (R7).
+pub struct LedgerApi {
+    store: ParticipantStore,
+    outcomes: Receiver<ReportedOutcome>,
+}
+
+impl LedgerApi {
+    pub fn new(store: ParticipantStore, outcomes: Receiver<ReportedOutcome>) -> LedgerApi {
+        LedgerApi { store, outcomes }
+    }
+
+    fn store(&self) -> ParticipantStore {
+        ParticipantStore { inner: self.store.inner.clone(), node: self.store.node.clone() }
+    }
+
+    async fn check_offset(&self, offset: i64, what: &str) -> Result<i64, Status> {
+        if offset < 0 { return Err(Status::invalid_argument(format!("{what} is negative"))); }
+        let end = self.store.ledger_end().await.map_err(store_status)?;
+        if offset > end {
+            return Err(Status::out_of_range(format!("{what} {offset} is after the ledger end {end}")));
+        }
+        Ok(end)
+    }
+}
+
+type BoxStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
+
+#[tonic::async_trait]
+impl pb::state_service_server::StateService for LedgerApi {
+    type GetActiveContractsStream = BoxStream<pb::GetActiveContractsResponse>;
+
+    async fn get_active_contracts(&self, request: Request<pb::GetActiveContractsRequest>)
+        -> Result<Response<Self::GetActiveContractsStream>, Status>
+    {
+        let r = request.into_inner();
+        if r.include_incomplete_reassignments {
+            return Err(Status::unimplemented("contracts in transit are not returned yet (#260, Q4)"));
+        }
+        let format = event_format_of(r.event_format.as_ref())?;
+        self.check_offset(r.active_at_offset, "active_at_offset").await?;
+        let store = self.store();
+        let at = r.active_at_offset;
+        let (tx, rx) = tokio::sync::mpsc::channel(PAGE);
+        tokio::spawn(async move {
+            let mut after = None;
+            loop {
+                let page = reads::active_contracts(&store, at, &format, after.as_ref(), PAGE).await;
+                let (entries, next) = match page {
+                    Ok(p) => p,
+                    Err(e) => { let _ = tx.send(Err(store_status(e))).await; return; }
+                };
+                for c in entries {
+                    let entry = pb::GetActiveContractsResponse { contract_entry: Some(
+                        pb::get_active_contracts_response::ContractEntry::ActiveContract(pb::ActiveContract {
+                            created_event: Some(created_event(&c.created_event)),
+                            domain: c.domain.as_str().to_string(),
+                            reassignment_counter: c.reassignment_counter })) };
+                    if tx.send(Ok(entry)).await.is_err() { return; }
+                }
+                match next { Some(n) => after = Some(n), None => return }
+            }
+        });
+        Ok(Response::new(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx))))
+    }
+
+    async fn get_ledger_end(&self, _: Request<pb::GetLedgerEndRequest>)
+        -> Result<Response<pb::GetLedgerEndResponse>, Status>
+    {
+        let (offset, times) = reads::ledger_end(&self.store).await.map_err(store_status)?;
+        Ok(Response::new(pb::GetLedgerEndResponse { offset, domain_times: times.into_iter()
+            .map(|(d, t)| pb::DomainTime { domain: d.as_str().to_string(), record_time: t }).collect() }))
+    }
+}
+
+#[tonic::async_trait]
+impl pb::update_service_server::UpdateService for LedgerApi {
+    type GetUpdatesStream = BoxStream<pb::GetUpdatesResponse>;
+
+    async fn get_updates(&self, request: Request<pb::GetUpdatesRequest>)
+        -> Result<Response<Self::GetUpdatesStream>, Status>
+    {
+        let r = request.into_inner();
+        let format = update_format_of(r.update_format.as_ref())?;
+        // The race rule (R7): the receiver is taken before the first read, so a write
+        // that lands between a read and the wait is seen as a message.
+        let mut wake = self.outcomes.resubscribe();
+        self.check_offset(r.begin_exclusive, "begin_exclusive").await?;
+        if let Some(end) = r.end_inclusive {
+            self.check_offset(end, "end_inclusive").await?;
+            if end < r.begin_exclusive {
+                return Err(Status::invalid_argument("end_inclusive is before begin_exclusive"));
+            }
+        }
+        let store = self.store();
+        let (tx, rx) = tokio::sync::mpsc::channel(PAGE);
+        let end_inclusive = r.end_inclusive;
+        tokio::spawn(async move {
+            let mut cursor = r.begin_exclusive;
+            loop {
+                let end = match store.ledger_end().await {
+                    Ok(e) => end_inclusive.map_or(e, |x| x.min(e)),
+                    Err(e) => { let _ = tx.send(Err(store_status(e))).await; return; }
+                };
+                // Bounded by the end it observed: one worker commits offsets in order, so
+                // nothing at or below it is still missing (R2).
+                while cursor < end {
+                    match reads::updates(&store, cursor, end, PAGE, &format).await {
+                        Ok((found, next)) => {
+                            for u in &found {
+                                let m = pb::GetUpdatesResponse { update: Some(update(u)) };
+                                if tx.send(Ok(m)).await.is_err() { return; }
+                            }
+                            cursor = next;
+                        }
+                        Err(e) => { let _ = tx.send(Err(store_status(e))).await; return; }
+                    }
+                }
+                if end_inclusive.is_some_and(|x| cursor >= x) { return; }
+                use tokio::sync::broadcast::error::RecvError;
+                tokio::select! {
+                    m = wake.recv() => match m {
+                        // A lag only means several writes landed: the next read covers them.
+                        Ok(_) | Err(RecvError::Lagged(_)) => {}
+                        Err(RecvError::Closed) => {
+                            let _ = tx.send(Err(Status::aborted("the apply loop stopped"))).await;
+                            return;
+                        }
+                    },
+                    _ = tx.closed() => return,
+                }
+            }
+        });
+        Ok(Response::new(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx))))
+    }
+
+    async fn get_update_by_offset(&self, request: Request<pb::GetUpdateByOffsetRequest>)
+        -> Result<Response<pb::GetUpdateResponse>, Status>
+    {
+        let r = request.into_inner();
+        let format = update_format_of(r.update_format.as_ref())?;
+        let found = reads::update_at(&self.store, r.offset, &format).await.map_err(store_status)?;
+        let u = found.ok_or_else(|| Status::not_found(format!("no visible update at offset {}", r.offset)))?;
+        Ok(Response::new(one(&u)))
+    }
+
+    async fn get_update_by_id(&self, request: Request<pb::GetUpdateByIdRequest>)
+        -> Result<Response<pb::GetUpdateResponse>, Status>
+    {
+        let r = request.into_inner();
+        let format = update_format_of(r.update_format.as_ref())?;
+        let found = reads::update_by_id(&self.store, &r.update_id, &format).await.map_err(store_status)?;
+        let u = found.ok_or_else(|| Status::not_found(format!("no visible update {}", r.update_id)))?;
+        Ok(Response::new(one(&u)))
+    }
+}
+
+fn one(u: &reads::Update) -> pb::GetUpdateResponse {
+    use pb::get_update_response::Update as U;
+    pb::GetUpdateResponse { update: Some(match u {
+        reads::Update::Transaction(t) => U::Transaction(transaction(t)),
+        reads::Update::Reassignment(r) => U::Reassignment(reassignment(r)),
+    }) }
+}
+
+/// The transaction a submission applied here, read back by its offset under `format`
+/// (R10). Without a format, Canton's default: `ACS_DELTA`, wildcard for every `act_as`.
+pub async fn applied_transaction(store: &ParticipantStore, offset: i64, format: Option<&pb::TransactionFormat>,
+    act_as: &[String]) -> Result<Option<pb::Transaction>, Status>
+{
+    let format = match format {
+        Some(f) => transaction_format_of(f)?,
+        None => TransactionFormat { event_format: EventFormat::wildcard_for(act_as.iter().cloned().map(PartyId)),
+            shape: Shape::AcsDelta },
+    };
+    let t = reads::transaction_by(store, reads::TransactionKey::Offset(offset), &format).await
+        .map_err(store_status)?;
+    Ok(t.as_ref().map(transaction))
+}
+
+/// `<domain>:<sequence>`'s parts, for a caller that has an update id.
+pub fn parse_update_id(id: &str) -> Option<(DomainId, i64)> {
+    let (d, q) = id.rsplit_once(':')?;
+    Some((DomainId::new(d).ok()?, q.parse().ok()?))
+}

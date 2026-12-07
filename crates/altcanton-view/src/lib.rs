@@ -5,6 +5,7 @@
 pub mod commitment;
 pub mod dedup;
 pub mod pipeline;
+pub mod reads;
 pub mod reassign;
 pub mod store;
 pub mod topology;

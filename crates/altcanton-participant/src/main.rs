@@ -287,6 +287,10 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
             topologies.clone(),
         )
         .with_priorities(&priorities)));
+    // #260's read services, on the same address. Their receiver only wakes a stream with
+    // no end; built only when something serves them.
+    let ledger_api = cfg.listen.is_some().then(|| Arc::new(altcanton_participant::ledger_api::LedgerApi::new(
+        ParticipantStore { inner: store.inner.clone(), node: store.node.clone() }, outcomes.subscribe())));
     let assigner = match (&svc, cfg.auto_assign_delay) {
         (Some(svc), Some(delay)) => {
             tracing::info!(node = %cfg.id, delay_ms = delay.as_millis() as u64, "automatic assignment on");
@@ -316,8 +320,12 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     // inside the spawned `serve` below, after this reports.
     tracing::info!(node = %cfg.id, listen = %listen, "submission service starting");
     let addr = listen.parse()?;
-    let mut serving =
-        tokio::spawn(Server::builder().add_service(SubmissionServer::from_arc(svc)).serve(addr));
+    let ledger_api = ledger_api.expect("--listen was Some");
+    let mut serving = tokio::spawn(Server::builder()
+        .add_service(SubmissionServer::from_arc(svc))
+        .add_service(altcanton_proto::ledger::state_service_server::StateServiceServer::from_arc(ledger_api.clone()))
+        .add_service(altcanton_proto::ledger::update_service_server::UpdateServiceServer::from_arc(ledger_api))
+        .serve(addr));
 
     // A participant whose apply loop stopped would accept submissions whose
     // outcome it can never report, answering every one with Aborted. Stop
