@@ -63,7 +63,7 @@ fn take_x() -> OrderItem {
 }
 
 async fn approve(handle: &SequencerHandle, t: &InformeeTree) {
-    let response = signed_response(ConfirmationResponse { signature: [0; 64], sender: "p1".into(),
+    let response = signed_response(ConfirmationResponse { signature: altcanton_model::Signature::unsigned(), sender: "p1".into(),
         root_hash: t.root_hash, views: vec![ViewResponse { view_hash: t.views[0].view_hash,
             parties: vec![p("alice")], approve: true, reason: None }] }, &DomainId::default_domain());
     handle.submit("p1".into(), vec![Envelope::to(vec!["mediator".into()],

@@ -40,7 +40,7 @@ fn unsigned(counter: u64) -> ReassignmentEnvelope {
     let c = contract();
     let (informees, threshold) = stakeholder_informees(&c);
     ReassignmentEnvelope {
-        request_signature: [0; 64], party_signature: None,
+        request_signature: altcanton_model::Signature::unsigned(), party_signature: None,
         submitter: p("alice"),
         view: ReassignmentView {
             seed: Seed([2; 32]),
@@ -167,7 +167,7 @@ fn a_reassignment_verdict_crediting_a_non_confirming_host_is_evidence() {
     assert_eq!(s2.pending(&dom("b"), &root_hash_of(&env)).unwrap().rules[&p("alice")].confirmers,
         BTreeSet::from(["alice-node".to_string()]), "read from b, the delivering domain");
     let vh = altcanton_validation::reassignment::view_hash(&env.view);
-    let verdict = |host: &str| altcanton_validation::Verdict { signature: [6; 64],
+    let verdict = |host: &str| altcanton_validation::Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         root_hash: root_hash_of(&env), approve: true, reason: None, reject_view_hash: None,
         counted: vec![altcanton_validation::CountedResponse { view_hash: vh, party: p("alice"),
             participant: host.into(), approve: true }] };

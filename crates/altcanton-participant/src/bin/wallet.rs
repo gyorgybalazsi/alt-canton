@@ -44,7 +44,7 @@ fn read(path: &str) -> Result<Keypair, BoxError> {
 }
 
 fn party_of(name: &str, keypair: &Keypair) -> PartyId {
-    PartyId::with_fingerprint(name, &keypair.pubkey().to_bytes())
+    PartyId::with_fingerprint(name, &altcanton_model::PublicKey::ed25519(keypair.pubkey().to_bytes()))
 }
 
 /// `field=value` pairs, typed by the rule the module doc gives.

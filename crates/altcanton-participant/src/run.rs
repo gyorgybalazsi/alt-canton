@@ -108,13 +108,13 @@ async fn skip(store: &ParticipantStore, id: &str, domain: &DomainId, seq: u64, c
 pub struct Route<O> {
     pub mediator: String,
     pub orderer: O,
-    pub topology_key: [u8; 32],
+    pub topology_key: altcanton_model::PublicKey,
     pub signer: Arc<SigningKey>,
 }
 
 /// The routes of a node that reads one domain, [`DomainId::DEFAULT`] — every
 /// node whose configuration names no domain.
-pub fn default_route<O>(mediator: String, orderer: O, topology_key: [u8; 32], signer: Arc<SigningKey>)
+pub fn default_route<O>(mediator: String, orderer: O, topology_key: altcanton_model::PublicKey, signer: Arc<SigningKey>)
     -> BTreeMap<DomainId, Route<O>>
 {
     BTreeMap::from([(DomainId::default_domain(),

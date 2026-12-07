@@ -60,6 +60,9 @@ pub enum CodecError {
     /// A ledger time outside SurrealDB's datetime range (the ledger time design,
     /// L2), which no store could record. Carries the field's path and the time.
     UnstorableLedgerTime { field: &'static str, micros: i64 },
+    /// A key's or a signature's scheme tag that names no scheme, 0 included
+    /// (#285 A1). Carries the field's path and the tag.
+    UnknownScheme { field: &'static str, tag: u32 },
 }
 
 impl std::fmt::Display for CodecError {
@@ -81,6 +84,7 @@ impl std::fmt::Display for CodecError {
             CodecError::BadValue { field, error } => write!(f, "payload field `{field}` is not a value: {error}"),
             CodecError::UnknownPermission(n) => write!(f, "host permission {n} is not 1, 2 or 3"),
             CodecError::DuplicateHost(h) => write!(f, "host {h} is named twice"),
+            CodecError::UnknownScheme { field, tag } => write!(f, "{field} names scheme {tag}, which is no signing scheme"),
         }
     }
 }

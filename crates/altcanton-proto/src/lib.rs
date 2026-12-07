@@ -30,9 +30,14 @@ pub mod commitment_proto {
     tonic::include_proto!("altcanton.commitment");
 }
 
+pub mod crypto_proto {
+    tonic::include_proto!("altcanton.crypto");
+}
+
 pub mod codec;
 pub mod commitment;
 pub mod confirmation;
+pub mod crypto;
 pub mod order;
 pub mod topology;
 

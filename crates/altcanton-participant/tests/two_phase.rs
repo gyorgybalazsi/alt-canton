@@ -504,7 +504,7 @@ fn honest_counted(state: &ApplyState, root: &Hash) -> Vec<CountedResponse> {
 }
 
 fn approve_verdict(root: Hash, counted: Vec<CountedResponse>) -> Verdict {
-    Verdict { signature: [6; 64], root_hash: root, approve: true, reason: None, counted, reject_view_hash: None }
+    Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), root_hash: root, approve: true, reason: None, counted, reject_view_hash: None }
 }
 
 /// §18.4's fourth item, and check 3. A response that never reached the mediator,
@@ -633,7 +633,7 @@ async fn a_rejected_batchs_later_entries_are_absent_and_that_is_not_tampering() 
         participant: "node".into(),
         approve: false,
     }];
-    let verdict = Verdict { signature: [6; 64],
+    let verdict = Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         root_hash: env.root_hash,
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::ContractId, "a view failed its checks")),
@@ -749,7 +749,7 @@ async fn a_conflicting_pair_commits_once_and_both_participants_agree_which() {
     // two verdicts, in the same order.
     let approve = approve_verdict(winner.root_hash,
         honest_counted(&first_node, &winner.root_hash));
-    let reject = Verdict { signature: [6; 64],
+    let reject = Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         root_hash: loser.root_hash,
         approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Conflict, "a participant reported a conflict")),
@@ -984,7 +984,7 @@ async fn a_settlement_notice_frees_a_lock_the_mediator_addressed_no_verdict_for(
 
     // **The fix, on the same fixture.** The notice broadcasts beside those
     // addressed verdicts, so this node drops the entry and frees a#0.
-    let notice = SettlementNotice { signature: [6; 64], root_hash: env.root_hash, rejected: None };
+    let notice = SettlementNotice { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), root_hash: env.root_hash, rejected: None };
     assert!(state.on_settlement_notice(&dom(), &notice),
         "the notice must find the entry it is for, or it released nothing");
     assert!(state.pending(&dom(), &env.root_hash).is_none(), "and the entry is gone");
@@ -1018,7 +1018,7 @@ fn a_settlement_notice_does_not_decode_as_a_verdict() {
     // fixture is what a dropped field decodes to, so it would prove nothing
     // about the outcome travelling.
     for rejected in [None, Some(ReasonCode::Conflict)] {
-        let n = SettlementNotice { signature: [6; 64], root_hash: root, rejected };
+        let n = SettlementNotice { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), root_hash: root, rejected };
         let bytes = codec::encode_settlement_notice_bytes(&n);
         assert!(codec::decode_verdict_bytes(&bytes).is_err(),
             "a notice's 7-byte `kind` sits where a verdict's 32-byte root hash goes");
@@ -1053,7 +1053,7 @@ async fn a_notice_after_its_verdict_changes_nothing() {
     // nothing, which is not the case this test is about.
     assert!(!settled.subtrees.is_empty(), "the verdict applied this transaction");
 
-    let notice = SettlementNotice { signature: [6; 64], root_hash: env.root_hash, rejected: None };
+    let notice = SettlementNotice { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), root_hash: env.root_hash, rejected: None };
     assert!(!state.on_settlement_notice(&dom(), &notice),
         "the verdict already took this root, so the notice reports no release");
     assert!(state.pending(&dom(), &env.root_hash).is_none(), "and there is nothing left to take");
@@ -1130,7 +1130,7 @@ async fn a_reject_verdict_tolerates_nothing_because_it_writes_nothing() {
         .expect("alice confirms the transfer view");
 
     let settled = state
-        .on_verdict(&dom(), &Verdict { signature: [6; 64],
+        .on_verdict(&dom(), &Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
             root_hash: env.root_hash,
             approve: false,
             reason: Some(ViewRejection::new(ReasonCode::Conflict, "the network rejected it")),
@@ -1210,7 +1210,7 @@ async fn a_verdict_delivered_on_another_domain_does_not_settle_a_request_pending
 #[tokio::test]
 async fn a_settlement_notice_from_another_domain_releases_nothing_here() {
     let (mut state, env) = answered(&two_top_views().await, &["alice", "bob"]).await;
-    let notice = SettlementNotice { signature: [6; 64], root_hash: env.root_hash, rejected: None };
+    let notice = SettlementNotice { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), root_hash: env.root_hash, rejected: None };
     assert!(!state.on_settlement_notice(&named("domain-b"), &notice));
     assert!(state.pending(&dom(), &env.root_hash).is_some());
 

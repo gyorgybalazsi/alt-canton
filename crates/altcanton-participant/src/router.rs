@@ -474,7 +474,7 @@ mod tests {
     /// refused naming the wallet, before anything is ordered.
     #[test]
     fn an_external_submitter_never_moves_a_contract() {
-        let key = altcanton_validation::testing::member_key("alice's wallet").verifying_key().to_bytes();
+        let key = altcanton_validation::signature::public_key(&altcanton_validation::testing::member_key("alice's wallet"));
         let alice = PartyId::with_fingerprint("alice", &key);
         let hosted = || Topology::from_hostings([Mapping::single_host(alice.clone(), "n1")]);
         // The key first: a party hosted without one is local for good (K4).

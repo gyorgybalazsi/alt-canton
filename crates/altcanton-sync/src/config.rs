@@ -204,7 +204,7 @@ impl SyncConfig {
     /// `topology` is the state the mediator folds into, and `signer` the
     /// topology key, which signs every verdict (K11).
     pub fn mediator_config(&self, topology: SharedTopology, signer: SigningKey) -> MediatorConfig {
-        let key = signer.verifying_key().to_bytes();
+        let key = altcanton_validation::signature::public_key(&signer);
         MediatorConfig {
             mediator: self.mediator.clone(),
             parties: topology,

@@ -36,13 +36,13 @@ fn dom() -> DomainId { DomainId::default_domain() }
 fn carol_key() -> SigningKey { member_key("carol's wallet") }
 
 /// Carol, `name::fingerprint` of her own key (K12).
-fn carol() -> PartyId { PartyId::with_fingerprint("carol", &carol_key().verifying_key().to_bytes()) }
+fn carol() -> PartyId { PartyId::with_fingerprint("carol", &altcanton_validation::signature::public_key(&carol_key())) }
 
 /// p1 hosts alice, local, and carol, whose key is on the domain. Carol's mappings are folded at
 /// 0, so they take effect from 1 (T2): each test orders alice's request at 0 first.
 fn topology() -> Topology {
     let mut t = altcanton_execution::testing::vet_fixtures(keyed(Topology::parse("alice=p1").unwrap()));
-    for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
+    for mapping in [Mapping::PartyKey { party: carol(), key: altcanton_validation::signature::public_key(&carol_key()) },
         Mapping::single_host(carol(), NODE)]
     {
         t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
@@ -145,9 +145,10 @@ async fn an_external_party_submits_through_prepare_and_execute() {
     assert_eq!(rows.len(), 1, "the transaction is stored");
     assert_eq!(rows[0].strs("party_signers").unwrap(), vec![carol().0]);
     let sigs: Vec<u8> = rows[0].bytes("party_signatures").unwrap();
-    let sig: [u8; 64] = sigs.try_into().expect("one 64-byte signature");
+    let [sig]: [altcanton_model::Signature; 1] = altcanton_model::Signature::read_all(&sigs)
+        .expect("canonical signatures").try_into().expect("one signature");
     let hash = altcanton_validation::signature::party_hash(&dom(), &reviewed.root_hash);
-    assert!(altcanton_validation::signature::verify(&carol_key().verifying_key().to_bytes(), &hash, &sig),
+    assert!(altcanton_validation::signature::verify(&altcanton_validation::signature::public_key(&carol_key()), &hash, &sig),
         "the stored signature is carol's over this request");
 }
 

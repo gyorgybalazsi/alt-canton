@@ -55,7 +55,7 @@ fn unassign(counter: u64) -> ReassignmentEnvelope {
     let c = contract();
     let (informees, threshold) = stakeholder_informees(&c);
     ReassignmentEnvelope {
-        request_signature: [0; 64], party_signature: None,
+        request_signature: altcanton_model::Signature::unsigned(), party_signature: None,
         submitter: p("alice"),
         view: ReassignmentView {
             seed: Seed([3; 32]),
@@ -365,12 +365,12 @@ mod signatures {
     fn key(seed: u8) -> SigningKey { SigningKey::from_bytes(&[seed; 32]) }
     fn p1() -> SigningKey { key(1) }
     fn carol_key() -> SigningKey { key(3) }
-    fn carol() -> PartyId { PartyId::with_fingerprint("carol", &carol_key().verifying_key().to_bytes()) }
+    fn carol() -> PartyId { PartyId::with_fingerprint("carol", &altcanton_validation::signature::public_key(&carol_key())) }
 
     /// p1, keyed, hosts alice (local) and carol (external), from 1.
     fn topo() -> Topology {
-        let mut t = Topology::parse("alice=p1").unwrap().with_member_keys(|_| p1().verifying_key().to_bytes());
-        for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
+        let mut t = Topology::parse("alice=p1").unwrap().with_member_keys(|_| altcanton_validation::signature::public_key(&p1()));
+        for mapping in [Mapping::PartyKey { party: carol(), key: altcanton_validation::signature::public_key(&carol_key()) },
             Mapping::single_host(carol(), "p1")]
         {
             t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();

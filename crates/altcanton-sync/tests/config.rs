@@ -54,15 +54,15 @@ fn the_mediator_config_carries_the_settings_and_not_the_listen_address() {
         "--confirmation-timeout-ms", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0"]
         .map(String::from)).unwrap();
     let signer = altcanton_validation::topology::SigningKey::from_bytes(&[7; 32]);
-    let public = signer.verifying_key().to_bytes();
+    let public = altcanton_validation::signature::public_key(&signer);
     let m = cfg.mediator_config(SharedTopology::default(), signer);
     assert_eq!(m.confirmation_timeout_ms, 7);
     assert_eq!(m.deadline_backstop_ms, 1234);
     assert_eq!(m.mediator, "m0");
     let key = m.topology_key.expect("the mediator checks topology against the key");
-    assert_eq!((key.domain.as_str(), key.key), ("default", public));
+    assert_eq!((key.domain.as_str(), key.key), ("default", public.clone()));
     // K11: the key that signs the domain's topology signs its verdicts too.
-    assert_eq!((m.domain.as_str(), m.signer.verifying_key().to_bytes()), ("default", public));
+    assert_eq!((m.domain.as_str(), altcanton_validation::signature::public_key(&m.signer)), ("default", public));
 }
 
 /// Issue #86: a zero timeout would time out every request at the next later record time,

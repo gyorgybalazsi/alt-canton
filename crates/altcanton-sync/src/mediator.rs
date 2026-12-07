@@ -631,7 +631,7 @@ impl Aggregator {
         reject_view_hash: Option<Hash>)
     {
         self.verdict = Some(Verdict { root_hash: self.root_hash, approve, reason,
-            counted: self.counted.clone(), reject_view_hash, signature: [0; 64] });
+            counted: self.counted.clone(), reject_view_hash, signature: altcanton_model::Signature::unsigned() });
     }
 
     /// Every event carries `node` as a field of its own, at every level. A span
@@ -1131,7 +1131,7 @@ where
             *claimed |= release.is_some();
             submit_verdict(orderer, cfg, in_flight, settled, &Verdict { root_hash: tree.root_hash,
                 approve: false, reason: Some(rejection), counted: Vec::new(),
-                reject_view_hash: None, signature: [0; 64] }, release);
+                reject_view_hash: None, signature: altcanton_model::Signature::unsigned() }, release);
             return;
         }
         tracing::info!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
@@ -1196,7 +1196,7 @@ fn narrow(v: &Verdict, views: &BTreeSet<Hash>) -> Verdict {
         reject_view_hash: v.reject_view_hash.filter(|h| views.contains(h)),
         // Signed after narrowing, by `verdict_bytes`, so each copy's signature
         // covers exactly what its recipient reads.
-        signature: [0; 64],
+        signature: altcanton_model::Signature::unsigned(),
     }
 }
 
@@ -1240,7 +1240,7 @@ where
         root_hash: verdict.root_hash, approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Timeout,
             "the request's locks expired before its verdict")),
-        counted: Vec::new(), reject_view_hash: None, signature: [0; 64] }, cfg, recipients));
+        counted: Vec::new(), reject_view_hash: None, signature: altcanton_model::Signature::unsigned() }, cfg, recipients));
     send_verdict(orderer, cfg, in_flight, settled, verdict.root_hash, verdict.approve, envelopes,
         release, fallback);
 }
@@ -1276,7 +1276,7 @@ fn addressed_batch(verdict: &Verdict, cfg: &MediatorConfig,
         // party, which is the same split `narrow` makes for a recipient that
         // did not receive the rejecting view.
         rejected: if verdict.approve { None } else { verdict.reason.as_ref().map(|r| r.code) },
-        signature: [0; 64],
+        signature: altcanton_model::Signature::unsigned(),
     };
     sign_notice(&cfg.signer, &cfg.domain, &mut notice);
     envelopes.push(Envelope::broadcast(encode_settlement_notice_bytes(&notice)));

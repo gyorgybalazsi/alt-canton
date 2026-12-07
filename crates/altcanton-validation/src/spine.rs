@@ -100,7 +100,7 @@ pub fn envelope_for(root_views: &[View], submitters: &[PartyId], ledger_time: i6
         root_view_hashes,
         ledger_time,
         tops,
-        request_signature: [0; 64],
+        request_signature: altcanton_model::Signature::unsigned(),
         party_signatures: vec![],
     }
 }

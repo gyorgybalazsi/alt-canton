@@ -44,6 +44,15 @@ use altcanton_chain::config::{ChainConfig, ChainOptions, Ordering};
 use altcanton_model::DomainId;
 use solana_address::Address;
 
+/// A key on the command line: `<scheme>:<hex>` (#285 A1), or a Solana
+/// address, which is an Ed25519 key in base58, as every key was before.
+/// `altcanton-topology`'s `key` is its twin: neither crate may depend on the other.
+pub fn parse_public_key(raw: &str) -> Result<altcanton_model::PublicKey, String> {
+    if raw.contains(':') { return altcanton_model::PublicKey::parse(raw); }
+    let key: Address = raw.parse().map_err(|e| format!("not a public key: {e}"))?;
+    Ok(altcanton_model::PublicKey::ed25519(key.to_bytes()))
+}
+
 #[derive(Debug)]
 pub struct ParticipantConfig {
     pub id: String,
@@ -81,7 +90,7 @@ pub struct DomainConfig {
     pub chain: Option<ChainConfig>,
     /// The domain's topology key (piece 3, T6): every topology transaction on
     /// this domain must carry its signature. Required with `--store-uri`.
-    pub topology_key: Option<[u8; 32]>,
+    pub topology_key: Option<altcanton_model::PublicKey>,
     /// §13's mediator identifier. A submitter addresses the informee tree to
     /// it. One misspelling between the two processes sends every tree nowhere
     /// and every transaction to a timeout, so the default matches
@@ -97,7 +106,7 @@ struct Block {
     /// `None` for the implicit block a command line with no `--domain` fills.
     id: Option<DomainId>,
     synchronizer: Option<String>,
-    topology_key: Option<[u8; 32]>,
+    topology_key: Option<altcanton_model::PublicKey>,
     mediator: String,
     priority: i32,
     chain: ChainOptions,
@@ -124,9 +133,8 @@ impl Block {
             "--synchronizer" => self.synchronizer = Some(it.next().ok_or("--synchronizer needs a value")?),
             "--topology-key" => {
                 let raw = it.next().ok_or("--topology-key needs a value")?;
-                let key: Address = raw.parse()
-                    .map_err(|e| format!("--topology-key: not a public key: {e}"))?;
-                self.topology_key = Some(key.to_bytes());
+                self.topology_key = Some(parse_public_key(&raw)
+                    .map_err(|e| format!("--topology-key: {e}"))?);
             }
             "--mediator" => self.mediator = it.next().ok_or("--mediator needs a value")?,
             "--priority" => {

@@ -102,7 +102,7 @@ fn topo() -> Topology {
 fn answer(sender: &str, root: Hash, view: Hash, party: &str, approve: bool)
     -> ConfirmationResponse
 {
-    ConfirmationResponse { signature: [6; 64],
+    ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         sender: sender.to_string(), root_hash: root,
         views: vec![ViewResponse {
             view_hash: view, parties: vec![p(party)], approve,

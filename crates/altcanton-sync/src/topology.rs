@@ -10,7 +10,8 @@
 
 use altcanton_chain::Orderer;
 use altcanton_model::topology::{Mapping, Op, Topology, TopologyTransaction};
-use altcanton_model::DomainId;
+use altcanton_model::{DomainId, PublicKey};
+use altcanton_validation::topology::SigningKey;
 use altcanton_proto::topology::{co_signatures_from_wire, decode_topology_transaction_bytes,
     encode_topology_transaction_bytes, hosting_from_wire, member_from_wire, op_from_wire,
     party_key_from_wire, vetted_package_from_wire, domain_parameters_from_wire, domain_parameters_to_wire};
@@ -21,7 +22,6 @@ use altcanton_proto::{Envelope, SequencedMessage};
 use altcanton_validation::topology::{check_and_fold, consent_and_fold, signing_hash,
     SignedTopologyTransaction};
 use solana_keypair::Keypair;
-use solana_signer::Signer;
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::time::Duration;
 use tonic::{Request, Response, Status};
@@ -88,7 +88,7 @@ impl SharedTopology {
 /// mediator's reader and submitter each hold one.
 impl altcanton_chain::relay::MemberHistory for SharedTopology {
     fn members_at(&self, seq: u64) -> altcanton_chain::relay::MemberKeys {
-        altcanton_chain::relay::MemberKeys::keyed(self.read().topology.members(seq))
+        altcanton_chain::relay::MemberKeys::keyed(chain_members(self.read().topology.members(seq)))
     }
     fn folded(&self) -> Option<u64> { self.read().seen }
 }
@@ -120,7 +120,17 @@ pub fn describe(m: &Mapping) -> String {
 #[derive(Clone, Debug)]
 pub struct TopologyKey {
     pub domain: DomainId,
-    pub key: [u8; 32],
+    pub key: PublicKey,
+}
+
+/// A topology's members as the chain's member list reads them: the Solana
+/// path is Ed25519 only (the crypto agility design's §4.7), so a member whose
+/// key is of any other scheme has no chain address and signs no order. Stage
+/// B2 gives every member a chain address of its own.
+pub fn chain_members(members: impl IntoIterator<Item = (String, Option<PublicKey>)>)
+    -> Vec<(String, Option<[u8; 32]>)>
+{
+    members.into_iter().map(|(id, k)| (id, k.and_then(|k| k.as_ed25519()))).collect()
 }
 
 /// How long the admin call waits for its own sequence to be read back.
@@ -145,8 +155,9 @@ where
     fn sign(&self, tx: TopologyTransaction, co_signatures: Vec<altcanton_validation::topology::CoSignature>)
         -> SignedTopologyTransaction
     {
-        let signature = self.signer.sign_message(&signing_hash(&self.domain, &tx).0);
-        SignedTopologyTransaction { tx, signature: signature.into(), co_signatures }
+        let signer = SigningKey::from_bytes(self.signer.secret_bytes());
+        let signature = altcanton_validation::signature::sign(&signer, &signing_hash(&self.domain, &tx));
+        SignedTopologyTransaction { tx, signature, co_signatures }
     }
 
     /// The serial the next transaction on `mapping`'s key takes. A co-signer
@@ -286,7 +297,7 @@ pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&K
     let tx = TopologyTransaction { op, serial: prepared.serial, mapping: mapping.clone() };
     let hash = signing_hash(&domain, &tx);
     let co_signatures: Vec<altcanton_validation::topology::CoSignature> = co_signers.iter()
-        .map(|k| (k.pubkey().to_bytes(), k.sign_message(&hash.0).into())).collect();
+        .map(|k| altcanton_validation::signature::sign(&SigningKey::from_bytes(k.secret_bytes()), &hash)).collect();
     let r = client.order(OrderTopologyRequest { op: op_to_wire(op), mapping: Some(order_wire),
         co_signatures: co_signatures_to_wire(&co_signatures), serial: prepared.serial }).await?
         .into_inner();

@@ -55,7 +55,7 @@ pub struct Running {
 
 /// The genesis of a chain domain: the mediator alone, admitted under the topology key (T6), so
 /// the reader can attribute the first topology transaction.
-pub fn genesis(mediator: &str, topology_key: [u8; 32]) -> Topology {
+pub fn genesis(mediator: &str, topology_key: altcanton_model::PublicKey) -> Topology {
     Topology::genesis_with_members([(mediator.to_string(), Some(topology_key))])
 }
 
@@ -75,8 +75,8 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     // T6: on the chain the synchronizer's own `--keypair` is the topology key, and
     // the mediator's member entry is implied by genesis.
     let topology_keypair = Arc::new(chain.keypair.insecure_clone());
-    let topology_key = topology_keypair.pubkey().to_bytes();
-    let topology = SharedTopology::new(genesis(&cfg.mediator, topology_key));
+    let topology_key = altcanton_model::PublicKey::ed25519(topology_keypair.pubkey().to_bytes());
+    let topology = SharedTopology::new(genesis(&cfg.mediator, topology_key.clone()));
     // Piece 3: the relay, the mediator's submitter and its reader all read the member list off
     // this one topology, which the pump and the mediator fold.
     let members = MemberView::new(topology.clone());

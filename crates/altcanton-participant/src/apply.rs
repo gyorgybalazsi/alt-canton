@@ -311,7 +311,7 @@ impl ApplyState {
             rules: hosted.rules.clone(),
             root_hash: env.root_hash,
             submitters: env.submitters.clone(),
-            request_signature: env.request_signature,
+            request_signature: env.request_signature.clone(),
             party_signatures: env.party_signatures.clone(),
             passed,
             overrulable,
@@ -433,8 +433,8 @@ impl ApplyState {
             rules,
             root_hash: root,
             submitters: vec![env.submitter.clone()],
-            request_signature: env.request_signature,
-            party_signatures: env.party_signature.map(|s| (env.submitter.clone(), s)).into_iter().collect(),
+            request_signature: env.request_signature.clone(),
+            party_signatures: env.party_signature.clone().map(|s| (env.submitter.clone(), s)).into_iter().collect(),
             passed: Vec::new(),
             overrulable: Vec::new(),
             discarded: if writes { Vec::new() } else { outcome.clone().err().into_iter().collect() },
@@ -766,7 +766,7 @@ fn response(node: &str, root_hash: Hash, views: Vec<ViewResponse>)
 {
     if views.is_empty() { return None; }
     // Signed by `run::respond`, which holds this node's key for the domain.
-    Some(ConfirmationResponse { sender: node.to_string(), root_hash, views, signature: [0; 64] })
+    Some(ConfirmationResponse { sender: node.to_string(), root_hash, views, signature: altcanton_model::Signature::unsigned() })
 }
 
 /// Every view refused under one rejection, for the three paths that reject an

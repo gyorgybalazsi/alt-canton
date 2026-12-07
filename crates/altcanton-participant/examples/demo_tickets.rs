@@ -81,19 +81,19 @@ fn wasm_path() -> String {
 
 /// The sequencer and its mediator, starting from an empty topology, with the admin call beside
 /// them. Returns the address and the topology key's public half.
-async fn start_sequencer() -> Result<(String, [u8; 32]), BoxError> {
+async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let handle = SequencerHandle::spawn(1024);
     let signer = Arc::new(Keypair::new());
-    let key = signer.pubkey().to_bytes();
+    let key = altcanton_model::PublicKey::ed25519(signer.pubkey().to_bytes());
     let state = SharedTopology::new(Topology::genesis());
     let cfg = MediatorConfig {
         mediator: MEDIATOR.to_string(),
         parties: state.clone(),
         confirmation_timeout_ms: 30_000,
         deadline_backstop_ms: 30_000,
-        topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key }),
+        topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: key.clone() }),
         domain: DomainId::default_domain(),
         signer: SigningKey::from_bytes(signer.secret_bytes()),
     };
@@ -128,9 +128,9 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, nodes
     let mut parties = BTreeMap::new();
     for (node, name) in NODES {
         let key = members[node].as_ref();
-        let party = PartyId::with_fingerprint(name, &key.pubkey().to_bytes());
+        let party = PartyId::with_fingerprint(name, &altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes()));
         for m in [
-            Mapping::Member { id: node.to_string(), key: Some(key.pubkey().to_bytes()) },
+            Mapping::Member { id: node.to_string(), key: Some(altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes())) },
             Mapping::VettedPackage { participant: node.to_string(), module: Cash::MODULE.to_string(), package, source },
             Mapping::single_host(party.clone(), node),
         ] {
@@ -152,7 +152,7 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, nodes
 
 /// One participant: its store, its apply loop and its submission service. Returns the store and
 /// a client of the service.
-async fn start_node(node: &str, addr: &str, store_cfg: &StoreConfig, topology_key: [u8; 32],
+async fn start_node(node: &str, addr: &str, store_cfg: &StoreConfig, topology_key: altcanton_model::PublicKey,
     signer: Arc<SigningKey>, components: Vec<(String, PathBuf)>)
     -> Result<(ParticipantStore, SubmissionClient<Channel>, Topologies), BoxError>
 {
@@ -266,7 +266,7 @@ async fn main() -> Result<(), BoxError> {
     let mut topologies = Vec::new();
     for (node, _) in NODES {
         let signer = Arc::new(SigningKey::from_bytes(members[node].secret_bytes()));
-        let (store, client, t) = start_node(node, &addr, &store_cfg(node), topology_key, signer,
+        let (store, client, t) = start_node(node, &addr, &store_cfg(node), topology_key.clone(), signer,
             components.clone()).await?;
         stores.insert(node, store);
         clients.insert(node, client);

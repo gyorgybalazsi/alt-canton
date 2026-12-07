@@ -28,7 +28,7 @@ fn env() -> ReassignmentEnvelope {
     };
     let (informees, threshold) = stakeholder_informees(&contract);
     ReassignmentEnvelope {
-        request_signature: [0; 64], party_signature: None,
+        request_signature: altcanton_model::Signature::unsigned(), party_signature: None,
         submitter: p("alice"),
         view: ReassignmentView {
             seed: Seed([3; 32]), kind: ReassignmentKind::Unassign { target_topology_seq: 2 },
@@ -42,7 +42,7 @@ fn topo() -> Topology { Topology::parse("alice=p1,bob=p2").unwrap() }
 
 fn answer(approve: bool, code: Option<ReasonCode>) -> ConfirmationResponse {
     let e = env();
-    ConfirmationResponse { signature: [6; 64],
+    ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         sender: "p1".into(),
         root_hash: informee_tree(&e).root_hash,
         views: vec![ViewResponse {

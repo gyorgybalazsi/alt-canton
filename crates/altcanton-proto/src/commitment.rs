@@ -22,7 +22,7 @@ pub fn encode_acs_commitment(c: &AcsCommitment) -> wire::AcsCommitment {
         from_exclusive: c.from_exclusive,
         to_inclusive: c.to_inclusive,
         digest: c.digest.0.to_vec(),
-        signature: c.signature.to_vec(),
+        signature: Some(crate::crypto::encode_signature(&c.signature)),
     }
 }
 
@@ -39,8 +39,7 @@ pub fn decode_acs_commitment(c: &wire::AcsCommitment) -> Result<AcsCommitment, C
     }
     let digest: [u8; 32] = c.digest.as_slice().try_into()
         .map_err(|_| CodecError::BadHashLength(c.digest.len()))?;
-    let signature: [u8; 64] = c.signature.as_slice().try_into()
-        .map_err(|_| CodecError::BadLength { field: "AcsCommitment.signature", len: c.signature.len() })?;
+    let signature = crate::crypto::decode_signature(c.signature.as_ref(), "AcsCommitment.signature")?;
     Ok(AcsCommitment {
         domain: DomainId::new(&c.domain).map_err(|_| CodecError::BadDomain(c.domain.clone()))?,
         sender: c.sender.clone(),

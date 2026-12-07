@@ -41,7 +41,7 @@ async fn an_applied_request_marks_its_own_record_accepted() {
     dedup::record_pending(&store.inner, "c1", &alice, dom().as_str(), &root.0, None, 1).await.unwrap();
     dedup::record_pending(&store.inner, "c2", &alice, dom().as_str(), &[8u8; 32], None, 1).await.unwrap();
 
-    let out = apply_views(&store, &dom(), 4, root, altcanton_view::Evidence::request([7; 64]),
+    let out = apply_views(&store, &dom(), 4, root, altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])),
         &[PartyId("alice".into())], vec![a_create_action("x0")], 0, None, None).await.unwrap();
     assert_eq!(out, ApplyOutcome::Applied);
 
@@ -235,10 +235,10 @@ async fn every_path_that_moves_the_watermark_writes_its_record_time() {
     let at = |n: i64| Value::Number(Number::Int(n));
     record_skipped(&store, &dom(), 0, None, Some(10)).await.unwrap();
     assert_eq!(watermark_record_time(&store).await, at(10));
-    apply_views(&store, &dom(), 1, Hash([1u8; 32]), altcanton_view::Evidence::request([7; 64]),
+    apply_views(&store, &dom(), 1, Hash([1u8; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])),
         &[PartyId("alice".into())], vec![a_create_action("x1")], 0, None, Some(11)).await.unwrap();
     assert_eq!(watermark_record_time(&store).await, at(11));
-    apply_views(&store, &dom(), 2, Hash([2u8; 32]), altcanton_view::Evidence::request([7; 64]),
+    apply_views(&store, &dom(), 2, Hash([2u8; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])),
         &[PartyId("alice".into())], vec![], 1, None, Some(12)).await.unwrap();
     assert_eq!(watermark_record_time(&store).await, at(12));
     altcanton_view::apply_topology(&store, &dom(), 3, &[], None, Some(13)).await.unwrap();

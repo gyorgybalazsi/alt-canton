@@ -227,20 +227,16 @@ pub fn derive_transaction_seed(client: &Seed, participant: &str, entropy: &[u8; 
     Seed(h.finalize().into())
 }
 
-pub const FINGERPRINT_DS: &[u8] = b"altcanton-fingerprint-v1";
+pub use crate::crypto::FINGERPRINT_DS;
 
-/// A key's fingerprint (piece 5, K12): `SHA-256(DS ‖ key)`, hex-rendered, 64
-/// characters. A party id's second half is one.
-pub fn fingerprint(key: &[u8; 32]) -> String {
-    let mut h = Sha256::new();
-    h.update(FINGERPRINT_DS);
-    h.update(key);
-    hex(h.finalize().as_slice())
-}
+/// A key's fingerprint (piece 5, K12), hex-rendered, 64 characters. A party
+/// id's second half is one. Since #285 A2 it binds the key's scheme:
+/// [`crate::crypto::Fingerprint`] says how.
+pub fn fingerprint(key: &crate::crypto::PublicKey) -> String { key.fingerprint().to_hex() }
 
 impl PartyId {
     /// `name::fingerprint`, the shape of every party a topology hosts (K12).
-    pub fn with_fingerprint(name: &str, key: &[u8; 32]) -> PartyId {
+    pub fn with_fingerprint(name: &str, key: &crate::crypto::PublicKey) -> PartyId {
         PartyId(format!("{name}::{}", fingerprint(key)))
     }
 
@@ -301,11 +297,12 @@ mod tests {
     /// every malformed shape is refused.
     #[test]
     fn a_party_id_splits_into_its_name_and_its_keys_fingerprint() {
-        let p = PartyId::with_fingerprint("alice", &[1; 32]);
-        assert_eq!(p.split(), Some(("alice", fingerprint(&[1; 32]).as_str())));
+        let k = |b: u8| crate::crypto::PublicKey::ed25519([b; 32]);
+        let p = PartyId::with_fingerprint("alice", &k(1));
+        assert_eq!(p.split(), Some(("alice", fingerprint(&k(1)).as_str())));
         assert_eq!(p.name(), "alice");
-        assert_ne!(fingerprint(&[1; 32]), fingerprint(&[2; 32]));
-        let fp = fingerprint(&[1; 32]);
+        assert_ne!(fingerprint(&k(1)), fingerprint(&k(2)));
+        let fp = fingerprint(&k(1));
         for bad in ["alice".to_string(), format!("::{fp}"), format!("a::b::{fp}"),
             format!("alice::{}", &fp[..63]), format!("alice::{}", fp.to_uppercase()),
             format!("alice::{fp}0")]

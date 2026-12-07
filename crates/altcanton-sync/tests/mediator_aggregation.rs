@@ -83,7 +83,7 @@ fn agg(t: &InformeeTree) -> Aggregator {
 fn answer(sender: &str, root: Hash, view: Hash, party: &str, approve: bool)
     -> ConfirmationResponse
 {
-    ConfirmationResponse { signature: [6; 64],
+    ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         sender: sender.to_string(), root_hash: root,
         views: vec![ViewResponse {
             view_hash: view, parties: vec![p(party)], approve,
@@ -153,7 +153,7 @@ fn a_batch_that_rejects_then_approves_counts_only_the_rejection() {
     // at the request's sequence, when the aggregation starts.
     let mut a = Aggregator::start("mediator", &altcanton_model::DomainId::default_domain(), &t,
         &one_host, 10, RT, 5, 1_000, 500);
-    let batch = ConfirmationResponse { signature: [6; 64],
+    let batch = ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         sender: "participant-a".into(), root_hash: root,
         views: vec![
             ViewResponse { view_hash: v1, parties: vec![p("bob")], approve: false,
@@ -317,7 +317,7 @@ fn a_party_the_sender_does_not_host_is_reported_even_when_the_entry_counts() {
     let (root, v0, v1) = (t.root_hash, t.views[0].view_hash, t.views[1].view_hash);
     let mut a = agg(&t);
 
-    let ignored = respond(&mut a, &ConfirmationResponse { signature: [6; 64],
+    let ignored = respond(&mut a, &ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         sender: "participant-a".into(), root_hash: root,
         views: vec![ViewResponse { view_hash: v0, parties: vec![p("alice"), p("bob")],
             approve: true, reason: None }],
@@ -353,7 +353,7 @@ fn a_batch_with_one_ignorable_entry_keeps_the_valid_ones() {
     let t = tree();
     let (root, v0, v1) = (t.root_hash, t.views[0].view_hash, t.views[1].view_hash);
     let mut a = agg(&t);
-    respond(&mut a, &ConfirmationResponse { signature: [6; 64],
+    respond(&mut a, &ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         sender: "participant-a".into(), root_hash: root,
         views: vec![
             ViewResponse { view_hash: Hash([9u8; 32]), parties: vec![p("alice")],
@@ -412,7 +412,7 @@ fn the_aggregator_keeps_the_requests_own_sequence() {
 fn an_aggregator_with_no_views_never_approves_and_times_out() {
     let t = informee_tree(&[], &[p("alice")], LT);
     let mut a = agg(&t);
-    let ignored = respond(&mut a, &ConfirmationResponse { signature: [6; 64],
+    let ignored = respond(&mut a, &ConfirmationResponse { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         sender: "participant-a".into(), root_hash: t.root_hash, views: vec![],
     }, &topo());
     assert!(ignored.is_empty());

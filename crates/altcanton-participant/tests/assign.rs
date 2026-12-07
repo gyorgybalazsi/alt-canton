@@ -323,13 +323,13 @@ fn carol_key() -> altcanton_validation::topology::SigningKey {
     altcanton_validation::testing::member_key("carol's wallet")
 }
 
-fn carol() -> PartyId { PartyId::with_fingerprint("carol", &carol_key().verifying_key().to_bytes()) }
+fn carol() -> PartyId { PartyId::with_fingerprint("carol", &altcanton_validation::signature::public_key(&carol_key())) }
 
 /// alice local on alice-node, and carol external, with her key. Her mappings fold at 0.
 fn with_carol() -> Topology {
     use altcanton_model::topology::{Op, TopologyTransaction};
     let mut t = alice_alone();
-    for mapping in [Mapping::PartyKey { party: carol(), key: carol_key().verifying_key().to_bytes() },
+    for mapping in [Mapping::PartyKey { party: carol(), key: altcanton_validation::signature::public_key(&carol_key()) },
         Mapping::single_host(carol(), NODE)]
     {
         t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();

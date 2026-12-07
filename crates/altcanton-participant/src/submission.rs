@@ -473,7 +473,7 @@ where
         // else. Piece 5-3, K13: every recipient verifies the envelope's.
         let request_signature = altcanton_validation::signature::sign(&route.signer,
             &altcanton_validation::signature::request_hash(domain, &root_hash));
-        tree.request_signature = request_signature;
+        tree.request_signature = request_signature.clone();
         let env = &ReassignmentEnvelope { request_signature, ..env.clone() };
         let envelopes = vec![
             Envelope::to(vec![route.mediator.clone()], encode_informee_tree_bytes(&tree)),
@@ -585,7 +585,7 @@ where
             seed: Seed(seed), kind: ReassignmentKind::Unassign { target_topology_seq },
             contract, counter, source: source.clone(), target: target.clone(), informees, threshold,
         };
-        Ok(ReassignmentEnvelope { submitter, view, request_signature: [0; 64], party_signature: None })
+        Ok(ReassignmentEnvelope { submitter, view, request_signature: altcanton_model::Signature::unsigned(), party_signature: None })
     }
 
     /// `PrepareReassign` (K13): the unassignment kept, and what its wallet signs over.
@@ -633,7 +633,7 @@ where
         let signed = match (key, signatures.as_slice()) {
             (None, []) => Ok(None),
             (Some(key), [(party, sig)]) if *party == env.submitter
-                && altcanton_validation::signature::verify(&key, &hash, sig) => Ok(Some(*sig)),
+                && altcanton_validation::signature::verify(&key, &hash, sig) => Ok(Some(sig.clone())),
             (key, _) => Err(format!("{} party signatures, and the unassignment takes {}: its submitter's \
                 own, verifying, when it is external", signatures.len(), key.map_or(0, |_| 1))),
         };
@@ -827,7 +827,7 @@ where
             kind: ReassignmentKind::Assign { unassignment_seq: u.request_seq, reassignment_id: u.reassignment_id },
             contract, counter: u.counter, source: u.source.clone(), target: target.clone(), informees, threshold,
         };
-        Ok(ReassignmentEnvelope { submitter, view, request_signature: [0; 64], party_signature: None })
+        Ok(ReassignmentEnvelope { submitter, view, request_signature: altcanton_model::Signature::unsigned(), party_signature: None })
     }
 
     /// Issue #245's `Assign`: finish a contract this node holds in transit.
@@ -1349,7 +1349,7 @@ where
 
     /// The prepared request's external submitters and their keys, on its domain
     /// at this node's applied head (K4).
-    fn external(&self, p: &Prepared) -> Vec<(PartyId, [u8; 32])> {
+    fn external(&self, p: &Prepared) -> Vec<(PartyId, altcanton_model::PublicKey)> {
         let topo = self.topologies.snapshot(&p.domain);
         p.submitters.iter()
             .filter_map(|s| topo.party_key(s, LATEST).map(|k| (s.clone(), k)))

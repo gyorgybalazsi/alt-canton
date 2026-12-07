@@ -291,7 +291,7 @@ pub fn confirmation_request_signed(
     let mut tree = informee_tree(views, submitters, ledger_time);
     let root_hash = tree.root_hash;
     let request_signature = sign(signer, &request_hash(domain, &root_hash));
-    tree.request_signature = request_signature;
+    tree.request_signature = request_signature.clone();
     let mut envelopes = vec![Envelope::to(
         vec![mediator.to_string()],
         encode_informee_tree_bytes(&tree),
@@ -300,7 +300,7 @@ pub fn confirmation_request_signed(
         // §6.5's addressing: the maximal views whose informees meet this
         // participant's parties, each with its own spine. The subviews travel
         // inside them, so no view is sent twice.
-        let env = ViewEnvelope { request_signature, party_signatures: party_signatures.to_vec(),
+        let env = ViewEnvelope { request_signature: request_signature.clone(), party_signatures: party_signatures.to_vec(),
             ..envelope_for(views, submitters, ledger_time, &parties) };
         envelopes.push(Envelope::to(vec![participant], encode_view_envelope_bytes(&env)));
     }

@@ -30,7 +30,7 @@ fn commitment() -> AcsCommitment {
         from_exclusive: 1_764_000_029_999_999,
         to_inclusive: 1_764_000_060_000_000,
         digest: Hash([7; 32]),
-        signature: [9; 64],
+        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([9; 32]), [9; 64]),
     }
 }
 
@@ -46,9 +46,9 @@ fn a_dropped_digest_signature_or_kind_fails_to_decode() {
     w.digest.clear();
     assert!(matches!(decode_acs_commitment_bytes(&w.encode_to_vec()), Err(CodecError::BadHashLength(0))));
     let mut w = encode_acs_commitment(&commitment());
-    w.signature.clear();
+    w.signature = None;
     assert!(matches!(decode_acs_commitment_bytes(&w.encode_to_vec()),
-        Err(CodecError::BadLength { len: 0, .. })));
+        Err(CodecError::MissingField("AcsCommitment.signature"))));
     let mut w = encode_acs_commitment(&commitment());
     w.kind.clear();
     assert!(matches!(decode_acs_commitment_bytes(&w.encode_to_vec()), Err(CodecError::MissingField(_))));
@@ -60,20 +60,20 @@ fn a_dropped_digest_signature_or_kind_fails_to_decode() {
 #[test]
 fn a_commitment_and_every_other_payload_never_decode_as_each_other() {
     let view = encode_view_envelope_bytes(&ViewEnvelope { ledger_time: 1_764_000_000_000_000,
-        request_signature: [6; 64], party_signatures: vec![], root_hash: Hash([1; 32]),
+        request_signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), party_signatures: vec![], root_hash: Hash([1; 32]),
         submitters: vec![altcanton_model::PartyId("alice".into())],
         root_view_hashes: vec![Hash([2; 32])], tops: Vec::new() });
-    let verdict = encode_verdict_bytes(&Verdict { signature: [6; 64], root_hash: Hash([1; 32]),
+    let verdict = encode_verdict_bytes(&Verdict { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), root_hash: Hash([1; 32]),
         approve: false, reason: Some(ViewRejection::new(ReasonCode::Conflict, "x")),
         counted: Vec::new(), reject_view_hash: None });
-    let notice = encode_settlement_notice_bytes(&SettlementNotice { signature: [6; 64],
+    let notice = encode_settlement_notice_bytes(&SettlementNotice { signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]),
         root_hash: Hash([1; 32]), rejected: None });
     let reassignment = conf::ReassignmentEnvelope { kind: "reassignment".into(),
         submitter: "alice".into(), ..Default::default() }.encode_to_vec();
     let topology = encode_topology_transaction_bytes(&SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 3,
-            mapping: Mapping::Member { id: "participant-a".into(), key: Some([3; 32]) } },
-        signature: [5; 64], co_signatures: vec![([11; 32], [12; 64])] });
+            mapping: Mapping::Member { id: "participant-a".into(), key: Some(altcanton_model::PublicKey::ed25519([3; 32])) } },
+        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([5; 32]), [5; 64]), co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([11; 32]), [12; 64])] });
     for other in [&view, &verdict, &notice, &reassignment, &topology] {
         assert!(decode_acs_commitment_bytes(other).is_err());
     }

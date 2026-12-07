@@ -453,12 +453,12 @@ fn guide() -> String {
 /// **It starts with an empty topology** (piece 3). It serves the admin call beside the
 /// sequencer, and returns the topology key's public half with the address, so the participants
 /// can check what the admin call orders.
-async fn start_sequencer() -> Result<(String, [u8; 32]), BoxError> {
+async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let handle = SequencerHandle::spawn(1024);
     let signer = Arc::new(Keypair::new());
-    let key = signer.pubkey().to_bytes();
+    let key = altcanton_model::PublicKey::ed25519(signer.pubkey().to_bytes());
     let state = SharedTopology::new(Topology::genesis());
     // Subscribe, then spawn. Delivery is live-only, so a mediator that
     // subscribed inside its own spawned future could miss a tree submitted
@@ -469,7 +469,7 @@ async fn start_sequencer() -> Result<(String, [u8; 32]), BoxError> {
         parties: state.clone(),
         confirmation_timeout_ms: 30_000,
         deadline_backstop_ms: 30_000,
-        topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key }),
+        topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: key.clone() }),
         domain: DomainId::default_domain(),
         // K11: the topology key signs the mediator's verdicts.
         signer: SigningKey::from_bytes(signer.secret_bytes()),
@@ -504,7 +504,7 @@ struct Chain {
 /// public half, and the Solana key each member transaction names, which only a chain needs.
 struct Admin {
     url: String,
-    key: [u8; 32],
+    key: altcanton_model::PublicKey,
     member_keys: std::collections::BTreeMap<String, Arc<Keypair>>,
 }
 
@@ -526,7 +526,7 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
     // Piece 3: the domain starts with the mediator alone, and the participants join as
     // topology transactions the demo orders through the admin call. The mediator's key is the
     // topology key, as `altcanton-sync`'s own `--keypair` is on the chain.
-    let topology_key = mediator_key.pubkey().to_bytes();
+    let topology_key = altcanton_model::PublicKey::ed25519(mediator_key.pubkey().to_bytes());
     let member_keys = [("alice-node".to_string(), Arc::new(alice_key.insecure_clone())),
         ("bob-node".to_string(), Arc::new(bob_key.insecure_clone()))].into();
     let funded = [relay_key, alice_key.pubkey(), bob_key.pubkey(), mediator_key.pubkey()];
@@ -684,7 +684,7 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         .map(|id| (id.clone(), admin.member_keys.get(id).cloned().unwrap_or_else(|| Arc::new(Keypair::new()))))
         .collect();
     let mut mappings: Vec<(Mapping, &Keypair)> = members.iter()
-        .map(|id| (Mapping::Member { id: id.clone(), key: Some(keys[id].pubkey().to_bytes()) },
+        .map(|id| (Mapping::Member { id: id.clone(), key: Some(altcanton_model::PublicKey::ed25519(keys[id].pubkey().to_bytes())) },
             keys[id].as_ref()))
         .collect();
     // Code identity C5: each participant vets the component it runs, named by the hash of the
@@ -703,7 +703,7 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
     let mut parties = std::collections::BTreeMap::new();
     for id in &members {
         for named in map.parties_of(id, 0) {
-            let party = PartyId::with_fingerprint(&named.0, &keys[id].pubkey().to_bytes());
+            let party = PartyId::with_fingerprint(&named.0, &altcanton_model::PublicKey::ed25519(keys[id].pubkey().to_bytes()));
             parties.insert(named.0, party.clone());
             mappings.push((Mapping::single_host(party, id.clone()), keys[id].as_ref()));
         }
@@ -721,10 +721,10 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         println!("  {} at sequence {seq}, serial {serial}", topology_line(mapping));
     }
     println!("and carol, an external party: her own key names her, and co-signs her key and her hosting.");
-    let carol_id = PartyId::with_fingerprint("carol", &carol.pubkey().to_bytes());
+    let carol_id = PartyId::with_fingerprint("carol", &altcanton_model::PublicKey::ed25519(carol.pubkey().to_bytes()));
     parties.insert("carol".to_string(), carol_id.clone());
     for (mapping, consent) in [
-        (Mapping::PartyKey { party: carol_id.clone(), key: carol.pubkey().to_bytes() }, vec![carol]),
+        (Mapping::PartyKey { party: carol_id.clone(), key: altcanton_model::PublicKey::ed25519(carol.pubkey().to_bytes()) }, vec![carol]),
         (Mapping::single_host(carol_id, "alice-node"),
             vec![keys["alice-node"].as_ref(), carol]),
     ] {
@@ -1001,7 +1001,7 @@ async fn main() -> Result<(), BoxError> {
         Ordering::Solana => {
             let chain = start_chain(&rpc_url).await?;
             let genesis = || Topologies::from_genesis([(DomainId::default_domain(),
-                on_chain::genesis(MEDIATOR, chain.admin.key))]);
+                on_chain::genesis(MEDIATOR, chain.admin.key.clone()))]);
             let (alice_topologies, bob_topologies) = (genesis(), genesis());
             let alice_members = alice_topologies.members(&DomainId::default_domain());
             let bob_members = bob_topologies.members(&DomainId::default_domain());
@@ -1075,7 +1075,7 @@ where
     } = demo;
     // Piece 5-2: each node signs with its member key, and checks verdicts against the topology key.
     let signer = |id: &str| Arc::new(SigningKey::from_bytes(admin.member_keys[id].secret_bytes()));
-    let route = |orderer: O, id: &str| run::default_route(MEDIATOR.to_string(), orderer, admin.key, signer(id));
+    let route = |orderer: O, id: &str| run::default_route(MEDIATOR.to_string(), orderer, admin.key.clone(), signer(id));
     let (alice_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let (bob_outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
 

@@ -24,7 +24,7 @@ fn envelope(kind: ReassignmentKind) -> ReassignmentEnvelope {
     };
     let (informees, threshold) = stakeholder_informees(&contract);
     ReassignmentEnvelope {
-        request_signature: [6; 64], party_signature: Some([9; 64]),
+        request_signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), party_signature: Some(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([9; 32]), [9; 64])),
         submitter: p("carol"),
         view: ReassignmentView {
             seed: Seed([5; 32]),
@@ -59,7 +59,7 @@ fn an_assignment_round_trips() {
 /// direction is the one a view envelope's safety rests on.
 #[test]
 fn a_reassignment_and_a_view_envelope_never_decode_as_each_other() {
-    let view = ViewEnvelope { ledger_time: 1_764_000_000_000_000, request_signature: [6; 64], party_signatures: vec![], root_hash: Hash([1; 32]), submitters: vec![p("alice")],
+    let view = ViewEnvelope { ledger_time: 1_764_000_000_000_000, request_signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), party_signatures: vec![], root_hash: Hash([1; 32]), submitters: vec![p("alice")],
         root_view_hashes: vec![Hash([2; 32])], tops: Vec::new() };
     assert!(decode_reassignment_envelope_bytes(&encode_view_envelope_bytes(&view)).is_err());
     let r = envelope(ReassignmentKind::Unassign { target_topology_seq: 41 });
@@ -78,7 +78,7 @@ fn a_malformed_domain_is_a_decode_failure() {
     assert!(matches!(got, Err(CodecError::BadDomain(_))), "{got:?}");
 }
 
-/// K13: both signatures are exactly 64 bytes, the party's when present.
+/// K13: both signatures are exactly their scheme's 64 bytes, the party's when present.
 #[test]
 fn a_reassignment_signature_of_the_wrong_width_is_a_decode_failure() {
     use prost::Message;
@@ -86,9 +86,9 @@ fn a_reassignment_signature_of_the_wrong_width_is_a_decode_failure() {
     let good = altcanton_proto::confirmation_proto::ReassignmentEnvelope::decode(
         encode_reassignment_envelope_bytes(&e).as_slice()).unwrap();
     let mut short_request = good.clone();
-    short_request.request_signature.pop();
+    short_request.request_signature.as_mut().unwrap().signature.pop();
     let mut short_party = good;
-    short_party.party_signature.as_mut().unwrap().pop();
+    short_party.party_signature.as_mut().unwrap().signature.pop();
     for (field, wire) in [("ReassignmentEnvelope.request_signature", short_request),
         ("ReassignmentEnvelope.party_signature", short_party)]
     {

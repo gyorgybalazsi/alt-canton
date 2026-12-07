@@ -113,7 +113,7 @@ fn agg(t: &InformeeTree, topo: &Topology) -> Aggregator {
 }
 
 fn answer(sender: &str, t: &InformeeTree, approve: bool) -> ConfirmationResponse {
-    signed_response(ConfirmationResponse { signature: [0; 64], sender: sender.into(),
+    signed_response(ConfirmationResponse { signature: altcanton_model::Signature::unsigned(), sender: sender.into(),
         root_hash: t.root_hash, views: vec![ViewResponse { view_hash: t.views[0].view_hash,
             parties: vec![p("alice")], approve,
             reason: (!approve).then(|| ViewRejection::new(ReasonCode::RootAuthorization, "no")) }] },
@@ -186,7 +186,7 @@ fn a_vote_after_the_party_settled_is_not_counted() {
     a.on_response(&answer("p1", &t, true), &topo);
     a.on_response(&answer("p2", &t, false), &topo);
     assert!(a.verdict().is_none(), "alice settled at p1's approve; p2's reject is late");
-    let carol = signed_response(ConfirmationResponse { signature: [0; 64], sender: "p5".into(),
+    let carol = signed_response(ConfirmationResponse { signature: altcanton_model::Signature::unsigned(), sender: "p5".into(),
         root_hash: t.root_hash, views: vec![ViewResponse { view_hash: t.views[0].view_hash,
             parties: vec![p("carol")], approve: true, reason: None }] }, &DomainId::default_domain());
     a.on_response(&carol, &topo);

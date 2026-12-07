@@ -247,7 +247,7 @@ pub async fn record_received(store: &SurrealStore, seq: u64, c: &AcsCommitment) 
     let f = s.bind(int(c.from_exclusive));
     let t = s.bind(int(c.to_inclusive));
     let dg = s.bind(bytes(c.digest.0.to_vec()));
-    let sig = s.bind(bytes(c.signature.to_vec()));
+    let sig = s.bind(bytes(c.signature.canonical()));
     let at = s.bind(int(i64::try_from(seq).map_err(backend)?));
     s.stmt(format!("UPSERT type::record('acs_received', [{d}, {q}, {f}, {t}, {dg}]) SET domain = {d}, \
         sender = {q}, from_exclusive = {f}, to_inclusive = {t}, digest = {dg}, signature = {sig}, \

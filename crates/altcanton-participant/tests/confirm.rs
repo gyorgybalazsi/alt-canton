@@ -568,7 +568,7 @@ async fn a_fabricated_parent_switches_check_five_off_and_check_six_rejects_at_th
         root_view_hashes: vec![fake_root],
         ledger_time: LT,
         tops: vec![TopView { spine: vec![fake], view: real_root }],
-        request_signature: [0; 64],
+        request_signature: altcanton_model::Signature::unsigned(),
         party_signatures: vec![],
     };
     check_inclusion(&fabricated).expect("check 1 compares only values mallory chose");
