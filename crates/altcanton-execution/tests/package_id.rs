@@ -170,6 +170,39 @@ async fn a_create_the_vettings_cannot_place_is_refused() {
     assert!(matches!(&err, ExErr::MissingModule(m) if m.contains("serves module token")), "got {err:?}");
 }
 
+/// U1 of the smart contract upgrading design: a build runs only at the version its vetting names.
+/// The fixture says 1.0.0, so a vetting at 1.0.0 creates and one at another version is refused,
+/// naming both.
+#[tokio::test]
+async fn a_create_under_a_vetting_of_another_version_is_refused() {
+    use altcanton_execution::interp::ExErr;
+    use altcanton_model::schema::Version;
+    let at = |v: &str| interp().with_vetted([("counter".to_string(),
+        (counter_package(), Version::parse(v).unwrap()))].into());
+    assert_eq!(create_under(&at("1.0.0")).await.unwrap(), counter_package());
+    let err = create_under(&at("1.0.1")).await.unwrap_err();
+    assert!(matches!(&err, ExErr::MissingModule(m) if m.contains("is version 1.0.0, and its vetting says 1.0.1")),
+        "got {err:?}");
+}
+
+/// U1 and U2: every committed fixture reports its module, its version and a schema that reads
+/// back, at the version it declares, listing the templates it serves.
+#[test]
+fn every_fixture_declares_its_version_and_a_schema() {
+    use altcanton_execution::testing::{fixture_path, fixture_version, FIXTURE_MODULES};
+    for module in FIXTURE_MODULES {
+        let registry = std::sync::Arc::new(ComponentRegistry::new(vec![(module.into(), fixture_path(module).into())]).unwrap());
+        let package = registry.package_of(module).unwrap();
+        let id = altcanton_execution::interp::identity_of(&registry, package).unwrap();
+        assert_eq!((id.module.as_str(), &id.version), (module, &fixture_version(module)));
+        assert!(!id.schema.templates.is_empty(), "{module} lists no template");
+    }
+    // `market` uses `token`'s types, so `token` 1.0.0 is its declared dependency.
+    let registry = std::sync::Arc::new(ComponentRegistry::new(vec![("market".into(), fixture_path("market").into())]).unwrap());
+    let id = altcanton_execution::interp::identity_of(&registry, registry.package_of("market").unwrap()).unwrap();
+    assert_eq!(id.schema.dependencies().get("token"), Some(&fixture_version("token")), "{:?}", id.schema.dependencies());
+}
+
 /// An existing contract runs its recorded build whatever the vettings say: a contract
 /// created under the unchecked build keeps it after the checked one is vetted.
 #[tokio::test]

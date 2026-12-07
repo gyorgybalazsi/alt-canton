@@ -30,7 +30,7 @@
 use altcanton_contract::prelude::*;
 pub use altcanton_contract::Numeric;
 
-altcanton_contract::module!("ticket");
+altcanton_contract::module!("ticket", "1.0.0");
 
 /// Daml's `Decimal`: a fixed-point number with ten digits after the point.
 pub type Decimal = Numeric<10>;

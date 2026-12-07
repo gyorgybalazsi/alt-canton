@@ -8,6 +8,7 @@ use altcanton_model::fieldmap::FieldMap;
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, Value};
 use altcanton_validation::view::InputContract;
 use anyhow::anyhow;
+use altcanton_model::schema::{Schema, Version};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -84,37 +85,67 @@ fn package_for_create(ctx: &InterpCtx, code_ref: &CodeRef) -> Result<PackageId, 
     if ctx.registry.component(&package).is_none() {
         return Err(ExErr::MissingModule(format!("{module} (package {package})")));
     }
-    let served = module_of(&ctx.registry, package).map_err(ExErr::Trap)?;
-    if &served != module {
-        return Err(ExErr::MissingModule(format!("{module} (package {package} serves module {served})")));
+    let served = identity_of(&ctx.registry, package).map_err(ExErr::Trap)?;
+    if &served.module != module {
+        return Err(ExErr::MissingModule(format!("{module} (package {package} serves module {})", served.module)));
+    }
+    // U1: a build runs only at the version its vetting names.
+    if let Some(vetted) = ctx.versions.as_ref().and_then(|v| v.get(&package))
+        && *vetted != served.version
+    {
+        return Err(ExErr::MissingModule(format!(
+            "{module} (package {package} is version {}, and its vetting says {vetted})", served.version)));
     }
     Ok(package)
 }
 
-/// The module a component says it serves, through its `module()` export. Read once per
-/// package per process: `ComponentRegistry::new` runs per request and calls this for
-/// every component, and the answer is a property of the bytes.
-pub(crate) fn module_of(registry: &Arc<ComponentRegistry>, package: PackageId) -> anyhow::Result<String> {
-    static KNOWN: std::sync::OnceLock<Mutex<std::collections::HashMap<PackageId, String>>> =
+/// What a component says it is: its `module()`, its `version()` and its decoded `schema()`
+/// (the smart contract upgrading design, U1 and U2).
+#[derive(Clone, Debug)]
+pub struct Identity {
+    pub module: String,
+    pub version: Version,
+    pub schema: Arc<Schema>,
+}
+
+/// A component's [`Identity`], through its `module()`, `version()` and `schema()` exports. Read
+/// once per package per process: `ComponentRegistry::new` runs per request and calls this for
+/// every component, and the answer is a property of the bytes. A version that is not one, a
+/// schema that does not decode, and a schema whose module or version differs from the exports'
+/// are all refused.
+pub fn identity_of(registry: &Arc<ComponentRegistry>, package: PackageId) -> anyhow::Result<Identity> {
+    static KNOWN: std::sync::OnceLock<Mutex<std::collections::HashMap<PackageId, Identity>>> =
         std::sync::OnceLock::new();
     let known = KNOWN.get_or_init(Default::default);
-    if let Some(m) = known.lock().expect("module cache lock poisoned").get(&package) {
-        return Ok(m.clone());
+    if let Some(i) = known.lock().expect("identity cache lock poisoned").get(&package) {
+        return Ok(i.clone());
     }
     let builder = Arc::new(Mutex::new(PartialTx::new(Vec::new(), altcanton_model::Seed::ZERO)));
     let ctx = InterpCtx::new(registry.clone(), Arc::new(EmptyReader), builder);
     let comp = registry.component(&package).expect("the caller loaded this package");
     // No ledger import runs and nothing awaits I/O, so a plain executor serves, inside a
-    // runtime or outside one.
-    let served = pollster::block_on(async {
+    // runtime or outside one. One store serves all three calls: none of them writes state.
+    let (module, version, schema) = pollster::block_on(async {
         let mut store = store_for(&ctx, Mode::Pure, vec![]).map_err(|e| anyhow!("{e:?}"))?;
         let b = Contract::instantiate_async(&mut store, comp, registry.linker()).await
             .map_err(anyhow::Error::from)?;
         let r = b.call_module(&mut store).await;
-        metered(&store, r).map_err(|e| anyhow!("calling module(): {e:?}"))
+        let module = metered(&store, r).map_err(|e| anyhow!("calling module(): {e:?}"))?;
+        let r = b.call_version(&mut store).await;
+        let version = metered(&store, r).map_err(|e| anyhow!("calling version(): {e:?}"))?;
+        let r = b.call_schema(&mut store).await;
+        let schema = metered(&store, r).map_err(|e| anyhow!("calling schema(): {e:?}"))?;
+        anyhow::Ok((module, version, schema))
     })?;
-    known.lock().expect("module cache lock poisoned").insert(package, served.clone());
-    Ok(served)
+    let version = Version::parse(&version).map_err(|e| anyhow!("its version(): {e}"))?;
+    let schema = altcanton_model::schema::decode(&schema).map_err(|e| anyhow!("its schema(): {e}"))?;
+    if schema.module != module || schema.version != version {
+        return Err(anyhow!("its schema() describes {} {}, but module() and version() say {module} {version}",
+            schema.module, schema.version));
+    }
+    let identity = Identity { module, version, schema: Arc::new(schema) };
+    known.lock().expect("identity cache lock poisoned").insert(package, identity.clone());
+    Ok(identity)
 }
 
 /// One transaction's interpretation. It is `Send`, because a `fetch` awaits the store and the
@@ -128,6 +159,9 @@ pub struct InterpCtx {
     /// The package each module's new contracts are created under, from the
     /// submitting participant's vettings. `None` uses the registry's configuration.
     pub packages: Option<Arc<BTreeMap<String, PackageId>>>,
+    /// The version each vetted package is vetted at (the smart contract upgrading design, U1).
+    /// A create refuses a package whose own `version()` differs. `None` checks nothing.
+    pub versions: Option<Arc<BTreeMap<PackageId, Version>>>,
     pub depth: Arc<AtomicU32>,
     /// What the whole transaction may still spend, shared by every store it starts.
     pub budget: Arc<Budget>,
@@ -157,7 +191,7 @@ impl InterpCtx {
     pub fn with_budget(registry: Arc<ComponentRegistry>, reader: Arc<dyn ContractReader>,
         builder: Arc<Mutex<PartialTx>>, budget: Arc<Budget>) -> Self
     {
-        Self { registry, reader, builder, packages: None, depth: Arc::new(AtomicU32::new(0)),
+        Self { registry, reader, builder, packages: None, versions: None, depth: Arc::new(AtomicU32::new(0)),
             budget, store_failure: Arc::default(), ledger_time: None, auth_failure: Arc::default() }
     }
 
@@ -509,6 +543,7 @@ pub struct Interpreter {
     registry: Arc<ComponentRegistry>,
     reader: Arc<dyn ContractReader>,
     packages: Option<Arc<BTreeMap<String, PackageId>>>,
+    versions: Option<Arc<BTreeMap<PackageId, Version>>>,
     core_budget: Arc<Budget>,
     ledger_time: Option<i64>,
 }
@@ -516,7 +551,7 @@ pub struct Interpreter {
 impl Interpreter {
     pub fn new(components: Vec<(String, std::path::PathBuf)>) -> anyhow::Result<Self> {
         Ok(Self { registry: Arc::new(ComponentRegistry::new(components)?), reader: Arc::new(EmptyReader),
-            packages: None, core_budget: Arc::new(Budget::new()), ledger_time: None })
+            packages: None, versions: None, core_budget: Arc::new(Budget::new()), ledger_time: None })
     }
     pub fn with_reader(mut self, reader: Arc<dyn ContractReader>) -> Self { self.reader = reader; self }
 
@@ -525,6 +560,15 @@ impl Interpreter {
     /// configuration. A module absent from it cannot be created (design C4(b)).
     pub fn with_packages(mut self, packages: BTreeMap<String, PackageId>) -> Self {
         self.packages = Some(Arc::new(packages));
+        self
+    }
+
+    /// `with_packages`, with the version each package is vetted at
+    /// (`Topology::vetted_builds`), so a create also refuses a package whose own `version()`
+    /// differs from its vetting's (the smart contract upgrading design, U1).
+    pub fn with_vetted(mut self, vetted: BTreeMap<String, (PackageId, Version)>) -> Self {
+        self.versions = Some(Arc::new(vetted.values().map(|(p, v)| (*p, v.clone())).collect()));
+        self.packages = Some(Arc::new(vetted.into_iter().map(|(m, (p, _))| (m, p)).collect()));
         self
     }
 
@@ -542,6 +586,7 @@ impl Interpreter {
             .at(self.ledger_time.unwrap_or(0))));
         let mut ctx = InterpCtx::new(self.registry.clone(), self.reader.clone(), builder.clone());
         ctx.packages = self.packages.clone();
+        ctx.versions = self.versions.clone();
         ctx.ledger_time = self.ledger_time;
         ctx.builder().push_frame(); // root frame
         (ctx, builder)
@@ -635,6 +680,7 @@ impl Interpreter {
         let mut ctx = InterpCtx::with_budget(self.registry.clone(), reader, builder.clone(),
             self.core_budget.clone());
         ctx.packages = self.packages.clone();
+        ctx.versions = self.versions.clone();
         ctx.ledger_time = self.ledger_time;
         ctx.builder().push_frame();
         let r = run_one(&ctx, authorizers, command).await;

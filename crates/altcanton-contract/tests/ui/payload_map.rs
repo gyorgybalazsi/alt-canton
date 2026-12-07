@@ -10,6 +10,8 @@
 
 use altcanton_contract::Payload;
 
+altcanton_contract::module!("t");
+
 #[derive(Payload)]
 pub struct Bad { pub m: std::collections::HashMap<String, i64> }
 

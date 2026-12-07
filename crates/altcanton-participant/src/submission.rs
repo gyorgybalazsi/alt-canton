@@ -1080,7 +1080,7 @@ where
     /// on one domain, and where the router sends it: to `named` if the client named one,
     /// and never to a domain in `dead`, whose time cannot be read.
     async fn interpret(&self, submitters: &[PartyId], seed: Seed, commands: &[Command],
-        packages: BTreeMap<String, altcanton_model::PackageId>, ledger_time: i64,
+        packages: BTreeMap<String, (altcanton_model::PackageId, altcanton_model::schema::Version)>, ledger_time: i64,
         (named, dead): (Option<&DomainId>, &BTreeMap<DomainId, String>)) -> Result<(Routed, DomainId), Status>
     {
         // The interpreter awaits: a guest's `fetch` reads the store through
@@ -1089,7 +1089,7 @@ where
         let interp = Interpreter::new(self.components.clone())
             .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
             .with_reader(reader)
-            .with_packages(packages)
+            .with_vetted(packages)
             .with_ledger_time(ledger_time);
         let txn = interp.run_commands(submitters.to_vec(), seed, commands).await.map_err(status_of)?;
         let routed = self.route(txn, submitters, named, dead).await?;
@@ -1188,7 +1188,7 @@ where
         // pre-selects a synchronizer for the same reason
         // (`computeHighestRankedSynchronizerFromAdmissible`). Inputs run their recorded packages,
         // so the second pass routes the same way unless a new contract's code chose them.
-        let vetted = |d: &DomainId| self.topologies.snapshot(d).vetted_modules(&self.id, LATEST);
+        let vetted = |d: &DomainId| self.topologies.snapshot(d).vetted_builds(&self.id, LATEST);
         let guess = named.clone()
             .or_else(|| (self.routes.len() == 1).then(|| self.routes.keys().next().expect("one route").clone()));
         //

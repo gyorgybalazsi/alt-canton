@@ -747,7 +747,7 @@ where
                     let topology = topologies.snapshot(domain);
                     let interp = Interpreter::new(components.clone())
                         .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?
-                        .with_packages(topology.vetted_modules(&msg.sender, msg.sequence))
+                        .with_vetted(topology.vetted_builds(&msg.sender, msg.sequence))
                         // The ledger time design, L2: every view re-runs at the time the
                         // submitter chose, which the root hash binds and check 1 verifies.
                         .with_ledger_time(decoded.ledger_time);
