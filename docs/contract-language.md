@@ -334,7 +334,8 @@ inside another crate's macro, they also refuse a guest crate whose source names 
 library such as `token-lib` could otherwise carry `unsafe` into the component that calls its
 macro. The rule covers the publisher's own crates; a registry dependency's source is vendored in
 the bundle and reviewed as a dependency. The crate holds one `guest!` invocation,
-which derives the seven dispatch exports from your types:
+which derives the WIT world's nine exports from your types: the eight dispatch exports, and
+`module()`, which names the module:
 
 ```rust
 altcanton_contract::guest! {
@@ -355,10 +356,10 @@ If you already define any of them, you get a duplicate-definition error.
 
 ### Every export can report a fault
 
-All eight exports carry an error channel. The four party-list exports return
-`result<list<string>, string>`, `consuming` returns `result<bool, string>`, `agreement` returns
-`result<option<string>, string>`, and `precond` and `exercise-choice` return `result<_, string>` as
-they always did.
+All eight dispatch exports carry an error channel; `module()`, which only names the module,
+does not. The four party-list exports return `result<list<string>, string>`, `consuming` returns
+`result<bool, string>`, `agreement` returns `result<option<string>, string>`, `precond` returns
+`result<_, string>`, and `exercise-choice` returns `result<value, string>`.
 
 The generated table uses that channel on its fall-throughs. A per-template export answers
 `unknown template`, and a per-choice export answers `no choice <name>`. The dispatch helpers use it
