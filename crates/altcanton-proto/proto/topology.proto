@@ -74,7 +74,13 @@ message DomainParameters { int64 ledger_time_tolerance_micros = 1; uint64 reconc
 service TopologyAdmin {
   rpc Prepare(PrepareTopologyRequest) returns (PrepareTopologyResponse);
   rpc Order(OrderTopologyRequest) returns (OrderTopologyResponse);
+  // The builds a participant vets for a module, as the synchronizer's topology
+  // stands: the lineage `vet` checks a new build against (smart contract
+  // upgrading, U3). Each VettedPackage's source is left empty.
+  rpc Lineage(LineageRequest) returns (LineageResponse);
 }
+message LineageRequest  { string participant = 1; string module = 2; }
+message LineageResponse { repeated VettedPackage vettings = 1; }
 // op as in TopologyTransaction: 1 replace, 2 remove.
 message OrderTopologyRequest  { uint32 op = 1;
                                 oneof mapping { Member member = 2; Hosting hosting = 3; PartyKey party_key = 4;

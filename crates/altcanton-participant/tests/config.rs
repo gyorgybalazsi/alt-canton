@@ -581,6 +581,20 @@ fn parses_the_automatic_assignment_flags() {
     }
 }
 
+/// Issue #128, R3: a node acknowledges to each chain domain's relay once a minute by default,
+/// as Canton's members do, and `--ack-interval-ms` sets it; 0 would spin, so it is refused.
+#[test]
+fn parses_the_acknowledgement_interval() {
+    let parse = |extra: &[&str]| ParticipantConfig::parse(
+        ["--id", "p1", "--synchronizer", "http://x"].iter().chain(extra).map(|s| s.to_string()));
+    assert_eq!(parse(&[]).unwrap().ack_interval, std::time::Duration::from_secs(60));
+    assert_eq!(parse(&["--ack-interval-ms", "250"]).unwrap().ack_interval, std::time::Duration::from_millis(250));
+    for bad in ["0", "-1", "soon"] {
+        let err = parse(&["--ack-interval-ms", bad]).unwrap_err();
+        assert!(err.contains("--ack-interval-ms"), "{bad}: {err}");
+    }
+}
+
 /// #285 A1: `--topology-key` also reads a scheme-tagged key, `<scheme>:<hex>`, and
 /// refuses one whose scheme is unknown.
 #[test]

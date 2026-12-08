@@ -154,21 +154,28 @@ impl ChainConfig {
     /// disagree about the commitment level, which is the one setting this design does not make
     /// configurable.
     pub fn orderer(&self, id: &str, members: &MemberView) -> Result<crate::solana::SolanaOrderer, String> {
-        let channel = tonic::transport::Endpoint::from_shared(self.relay.clone())
-            .map_err(|e| format!("--relay {}: {e}", self.relay))?
-            .connect_lazy();
         crate::solana::SolanaOrderer::new(
             id.to_string(),
             self.keypair.insecure_clone(),
             self.relay_key,
             members.clone(),
-            altcanton_proto::relay_proto::relay_client::RelayClient::new(channel),
+            self.relay_client()?,
             self.rpc(),
             crate::solana::Timing {
                 finality_timeout: self.finality_timeout,
                 poll_interval: self.poll_interval,
             },
         )
+    }
+
+    /// A client of this domain's relay, over a lazy channel: nothing connects until the first call.
+    pub fn relay_client(&self)
+        -> Result<altcanton_proto::relay_proto::relay_client::RelayClient<tonic::transport::Channel>, String>
+    {
+        let channel = tonic::transport::Endpoint::from_shared(self.relay.clone())
+            .map_err(|e| format!("--relay {}: {e}", self.relay))?
+            .connect_lazy();
+        Ok(altcanton_proto::relay_proto::relay_client::RelayClient::new(channel))
     }
 
     /// An RPC client at finalized, the only commitment this design uses.

@@ -216,6 +216,24 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
             None => grpc_signer.clone().expect("the config requires --signing-keypair on a gRPC domain"),
         };
         let topology_key = domain.topology_key.expect("the config requires --topology-key with a store");
+        // Issue #128, R3: a chain domain's relay hears this node's watermark every interval.
+        if let Some(chain) = &domain.chain {
+            let watermark_store = ParticipantStore { inner: store.inner.clone(), node: cfg.id.clone() };
+            let watermark_domain = name.clone();
+            tokio::spawn(altcanton_participant::acknowledge::run(
+                cfg.id.clone(),
+                name.to_string(),
+                chain.relay_client()?,
+                chain.keypair.insecure_clone(),
+                altcanton_chain::solana::counter_address(&chain.relay_key),
+                cfg.ack_interval,
+                move || {
+                    let (store, domain) = (ParticipantStore { inner: watermark_store.inner.clone(),
+                        node: watermark_store.node.clone() }, watermark_domain.clone());
+                    async move { store.applied_seq(&domain).await.map_err(|e| format!("{e:?}")) }
+                },
+            ));
+        }
         let (stream, orderer, wait): (Deliveries, AnyOrderer, Duration) = match opened {
             Opened::Chain { stream, orderer, wait } => (stream, orderer, wait),
             Opened::Grpc { mut client } => {

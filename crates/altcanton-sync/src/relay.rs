@@ -26,12 +26,18 @@
 //! stamped after the deadline and record time never goes back. Nothing deletes an ordered batch
 //! yet; that is R4.
 //!
+//! **A member acknowledges how far it has read** (issue #128's design, D4, part R3). It signs
+//! `next`, "I will never need my own leaf of a sequence below this", bound to this domain's
+//! counter, and the relay keeps the largest `next` per member in `<batch-dir>/acks`. Nothing reads
+//! them yet; R4's prune point does.
+//!
 //! **Every file operation runs on tokio's blocking pool.** `sync_all` is `F_FULLFSYNC` on macOS,
 //! and the synchronizer's sequencer and mediator share this runtime.
 
 use altcanton_chain::relay::{self, MemberView};
 use altcanton_proto::relay_proto::relay_server::Relay;
-use altcanton_proto::relay_proto::{FetchRequest, FetchResponse, StoreRequest, StoreResponse};
+use altcanton_proto::relay_proto::{AcknowledgeRequest, AcknowledgeResponse, FetchRequest, FetchResponse,
+    StoreRequest, StoreResponse, StoredAcknowledgements};
 use altcanton_validation::batch::{Batch, BatchError, Members, BROADCAST};
 use std::time::Duration;
 use altcanton_validation::Hash;
@@ -39,7 +45,7 @@ use prost::Message;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use altcanton_chain::Delivery;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -54,6 +60,7 @@ pub struct RelayService {
     receipt_ttl: Duration,
     observed: ObservedRecordTime,
     orphans: Arc<Orphans>,
+    acks: Arc<Acknowledgements>,
 }
 
 /// How many locks the roots are spread over. A root's lock is chosen by its first byte.
@@ -97,8 +104,9 @@ impl RelayService {
     /// says otherwise.
     pub fn new(keypair: Arc<Keypair>, members: MemberView, dir: PathBuf) -> RelayService {
         let orphans = Arc::new(Orphans::new(dir.clone()));
+        let acks = Arc::new(Acknowledgements::new(dir.clone()));
         RelayService { keypair, members, dir, receipt_ttl: DEFAULT_RECEIPT_TTL,
-            observed: ObservedRecordTime::default(), orphans }
+            observed: ObservedRecordTime::default(), orphans, acks }
     }
 
     /// `--receipt-ttl-ms`.
@@ -117,6 +125,9 @@ impl RelayService {
 
     /// The tracker this synchronizer's chain reader feeds through [`track`], and sweeps.
     pub fn orphans(&self) -> Arc<Orphans> { self.orphans.clone() }
+
+    /// Every member's acknowledged `next`, which the prune point reads.
+    pub fn acknowledgements(&self) -> Arc<Acknowledgements> { self.acks.clone() }
 
     /// **Give every batch that has no deadline file one**, `receipt_ttl` from now, and return how
     /// many it gave. Such a batch was stored before receipts carried a deadline (issue #128's
@@ -409,6 +420,88 @@ where
     })
 }
 
+/// The file a relay keeps its members' acknowledgements in, beside the batches.
+const ACKS: &str = "acks";
+
+/// **The largest `next` each member has acknowledged** (issue #128's design, §5.2), persisted in
+/// `<batch-dir>/acks` before the relay answers, so an acknowledgement the member saw accepted
+/// survives a restart.
+///
+/// **Only a larger value counts.** A replay on the same domain therefore changes nothing, and a
+/// member that acknowledges beyond what it has read harms only itself, as in Canton.
+///
+/// **Loaded on first use**, so building a relay cannot fail; a chain domain calls
+/// [`Acknowledgements::load`] before it serves, so a damaged file stops it at start. A file that
+/// does not decode is never overwritten: every acknowledgement is refused until an operator looks.
+pub struct Acknowledgements {
+    dir: PathBuf,
+    /// `None` until the file is read. The lock is held across each write, so two acknowledgements
+    /// never write the file out of order.
+    state: Mutex<Option<BTreeMap<String, u64>>>,
+}
+
+impl Acknowledgements {
+    fn new(dir: PathBuf) -> Acknowledgements { Acknowledgements { dir, state: Mutex::new(None) } }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, Option<BTreeMap<String, u64>>> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn read(dir: &Path) -> std::io::Result<BTreeMap<String, u64>> {
+        match std::fs::read(dir.join(ACKS)) {
+            Ok(bytes) => StoredAcknowledgements::decode(bytes.as_slice())
+                .map(|s| s.next.into_iter().collect())
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData,
+                    format!("{} does not decode: {e}", dir.join(ACKS).display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The loaded map, reading the file on first use. The caller holds the lock.
+    fn loaded<'a>(dir: &Path, state: &'a mut Option<BTreeMap<String, u64>>)
+        -> std::io::Result<&'a mut BTreeMap<String, u64>>
+    {
+        if state.is_none() { *state = Some(Self::read(dir)?); }
+        Ok(state.as_mut().expect("just loaded"))
+    }
+
+    /// Read the file now, and return how many members it names.
+    pub async fn load(self: &Arc<Self>) -> std::io::Result<usize> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut state = this.state();
+            Self::loaded(&this.dir, &mut state).map(|m| m.len())
+        }).await.map_err(std::io::Error::other)?
+    }
+
+    /// Every member's largest acknowledged `next`.
+    pub async fn get(self: &Arc<Self>) -> std::io::Result<BTreeMap<String, u64>> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut state = this.state();
+            Self::loaded(&this.dir, &mut state).cloned()
+        }).await.map_err(std::io::Error::other)?
+    }
+
+    /// **Raise `member`'s `next`, never lower it**, durably before it returns, and return what is
+    /// held for `member` afterwards.
+    async fn raise(self: &Arc<Self>, member: String, next: u64) -> std::io::Result<u64> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut state = this.state();
+            let map = Self::loaded(&this.dir, &mut state)?;
+            if let Some(&held) = map.get(&member) && held >= next { return Ok(held); }
+            let mut raised = map.clone();
+            raised.insert(member, next);
+            let bytes = StoredAcknowledgements { next: raised.clone().into_iter().collect() }.encode_to_vec();
+            write_durably(&this.dir, &this.dir.join(ACKS), ACKS, &bytes)?;
+            *map = raised;
+            Ok(next)
+        }).await.map_err(std::io::Error::other)?
+    }
+}
+
 /// `sync_all` on the directory, which is what makes a rename inside it durable.
 fn sync_dir(dir: &Path) -> std::io::Result<()> { std::fs::File::open(dir)?.sync_all() }
 
@@ -526,5 +619,37 @@ impl Relay for RelayService {
             broadcast: Some(relay::leaf_to_wire(&broadcast)),
             topology_seq: stored.topology_seq,
         }))
+    }
+
+    async fn acknowledge(&self, request: Request<AcknowledgeRequest>)
+        -> Result<Response<AcknowledgeResponse>, Status>
+    {
+        let req = request.into_inner();
+        // `next` 0 says nothing: no sequence lies below it.
+        if req.next == 0 {
+            return Err(Status::invalid_argument("an acknowledgement of 0 covers no sequence"));
+        }
+        let signature = relay::signature_of(&req.signature)
+            .map_err(|e| Status::invalid_argument(e.to_string()))?;
+        // **The key as of `next - 1`, the last sequence the acknowledgement covers**, so a member
+        // whose key was replaced or who was removed since can still acknowledge what it read.
+        let at = req.next - 1;
+        let keys = self.members_at(at).await?;
+        let Some(key) = keys.key_of(&req.member) else {
+            return Err(Status::permission_denied(format!("{} is not a member at sequence {at}", req.member)));
+        };
+        let counter = altcanton_chain::solana::counter_address(&self.keypair.pubkey());
+        if !signature.verify(key.as_ref(), &relay::ack_message(&counter, &req.member, req.next)) {
+            return Err(Status::unauthenticated(format!(
+                "the acknowledgement does not verify under {}'s key for this domain's counter", req.member)));
+        }
+        let held = self.acks.raise(req.member.clone(), req.next).await.map_err(|e| {
+            tracing::error!(node = SYNCHRONIZER, member = %req.member, error = %e,
+                "the relay could not record an acknowledgement");
+            Status::internal(format!("recording {}'s acknowledgement: {e}", req.member))
+        })?;
+        tracing::debug!(node = SYNCHRONIZER, member = %req.member, next = req.next, held,
+            "relay recorded an acknowledgement");
+        Ok(Response::new(AcknowledgeResponse { next: held }))
     }
 }
