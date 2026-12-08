@@ -584,6 +584,7 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
         limits: altcanton_sync::MediatorLimits::default(),
         receipt_ttl: altcanton_sync::relay::DEFAULT_RECEIPT_TTL,
         pruning_interval: altcanton_sync::relay::DEFAULT_PRUNING_INTERVAL,
+        retention: altcanton_sync::relay::Retention::default(),
     };
     let Running { serving, reading, mediator: mediating } = on_chain::start(&mediator, domain, listener).await?;
     // Any of the three ending stops the domain, so each says how it ended, an `Ok` included.
@@ -700,7 +701,8 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         for (module, path) in components {
             let package = altcanton_model::PackageId::of_bytes(&std::fs::read(path)?);
             let source = altcanton_execution::testing::fixture_source(module);
-            mappings.push((Mapping::VettedPackage { participant: id.clone(), module: module.clone(), package, source },
+            mappings.push((Mapping::VettedPackage { participant: id.clone(), module: module.clone(), package,
+                version: altcanton_execution::testing::fixture_version(module), source },
                 keys[id].as_ref()));
         }
     }

@@ -61,6 +61,12 @@ pub struct SyncConfig {
     /// `--pruning-interval-ms`, `--ordering solana` only: how often the relay sweeps batches no
     /// order named (issue #128's design, Q5).
     pub pruning_interval_ms: u64,
+    /// `--retention-ms`, `--ordering solana` only: how old in record time an ordered batch may be
+    /// compacted without every member's acknowledgement (issue #128's design, D6, Q5).
+    pub retention_ms: u64,
+    /// `--retention-min-sequences`, `--ordering solana` only: the last this many sequences are
+    /// never force-compacted (Q8).
+    pub retention_min_sequences: u64,
     /// The one domain this process orders (D1). Stamped on every message the gRPC sequencer
     /// delivers, and on every message the mediator's chain reader builds.
     pub domain: DomainId,
@@ -171,6 +177,8 @@ impl SyncConfig {
         let mut batch_dir: Option<PathBuf> = None;
         let mut receipt_ttl_ms: Option<u64> = None;
         let mut pruning_interval_ms: Option<u64> = None;
+        let mut retention_ms: Option<u64> = None;
+        let mut retention_min_sequences: Option<u64> = None;
         let mut chain = ChainOptions::default();
         let mut domain = DomainId::default_domain();
         let mut limits = MediatorLimits::default();
@@ -223,6 +231,18 @@ impl SyncConfig {
                     // tokio's interval panics on a zero period.
                     if ms == 0 { return Err("--pruning-interval-ms must be at least 1".into()); }
                     pruning_interval_ms = Some(ms);
+                }
+                "--retention-ms" => {
+                    let v = it.next().ok_or("--retention-ms needs a value")?;
+                    let ms: u64 = v.parse().map_err(|_| format!("--retention-ms: not a number: {v}"))?;
+                    // A zero period would force-compact every batch a member has not read yet.
+                    if ms == 0 { return Err("--retention-ms must be at least 1".into()); }
+                    retention_ms = Some(ms);
+                }
+                "--retention-min-sequences" => {
+                    let v = it.next().ok_or("--retention-min-sequences needs a value")?;
+                    retention_min_sequences = Some(v.parse()
+                        .map_err(|_| format!("--retention-min-sequences: not a number: {v}"))?);
                 }
                 "--lock-ttl" => {
                     let v = it.next().ok_or("--lock-ttl needs a value")?;
@@ -307,14 +327,25 @@ impl SyncConfig {
             if pruning_interval_ms.is_some() {
                 return Err("--pruning-interval-ms needs --ordering solana; under grpc no relay runs".into());
             }
+            if retention_ms.is_some() {
+                return Err("--retention-ms needs --ordering solana; under grpc no relay runs".into());
+            }
+            if retention_min_sequences.is_some() {
+                return Err("--retention-min-sequences needs --ordering solana; under grpc no relay runs".into());
+            }
         }
         let receipt_ttl_ms = receipt_ttl_ms
             .unwrap_or(crate::relay::DEFAULT_RECEIPT_TTL.as_millis() as u64);
         let pruning_interval_ms = pruning_interval_ms
             .unwrap_or(crate::relay::DEFAULT_PRUNING_INTERVAL.as_millis() as u64);
+        let retention_ms = retention_ms
+            .unwrap_or(crate::relay::DEFAULT_RETENTION.as_millis() as u64);
+        let retention_min_sequences = retention_min_sequences
+            .unwrap_or(crate::relay::DEFAULT_RETENTION_MIN_SEQUENCES);
         let chain = chain.resolve()?;
-        Ok(SyncConfig { listen, topology_keypair, next_topology_keypairs, confirmation_timeout_ms, deadline_backstop_ms, lock_ttl,
-            mediator, ordering, chain, relay_keypair, batch_dir, receipt_ttl_ms, pruning_interval_ms, domain, limits })
+        Ok(SyncConfig { listen, topology_keypair, next_topology_keypairs, confirmation_timeout_ms, deadline_backstop_ms,
+            lock_ttl, mediator, ordering, chain, relay_keypair, batch_dir, receipt_ttl_ms, pruning_interval_ms, retention_ms,
+            retention_min_sequences, domain, limits })
     }
 
     /// The mediator's own view of this config, with the listen address dropped.

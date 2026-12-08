@@ -83,7 +83,11 @@ derive. A client in another language reads the contract source and writes the fi
 hand.
 
 Nothing declares a template's payload schema. The WIT world declares `leaves: list<leaf>`, a
-list of names and scalars. `ComponentRegistry::new` takes package-name-to-path pairs and
+list of names and scalars.
+*(Note, 2026-12-07: stale since the nested payload values work. A payload's `args` is now one
+`value`, carried as an arena of nodes; see
+[the nested payload values design](2026-12-01-altcanton-nested-payload-values-design.md).)*
+`ComponentRegistry::new` takes package-name-to-path pairs and
 cannot enumerate the templates inside a package. A describe RPC therefore needs a new WIT
 export, which rebuilds all six committed fixtures. Issue #30 records why a fixture diff is not
 a signal today, so 3c does not spend that cost.

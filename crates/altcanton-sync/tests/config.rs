@@ -256,6 +256,17 @@ fn the_receipt_ttl_is_read_defaults_to_two_minutes_and_refuses_zero() {
     assert_eq!(solana(&["--pruning-interval-ms", "0"]).unwrap_err(), "--pruning-interval-ms must be at least 1");
     let e = SyncConfig::parse(sync_args(&["--pruning-interval-ms", "250"])).unwrap_err();
     assert_eq!(e, "--pruning-interval-ms needs --ordering solana; under grpc no relay runs");
+    // R4's retention: Canton's 30 days, and Q8's 100 000 sequences kept.
+    assert_eq!(solana(&[]).unwrap().retention_ms, 2_592_000_000);
+    assert_eq!(solana(&[]).unwrap().retention_min_sequences, 100_000);
+    assert_eq!(solana(&["--retention-ms", "750"]).unwrap().retention_ms, 750);
+    assert_eq!(solana(&["--retention-ms", "0"]).unwrap_err(), "--retention-ms must be at least 1");
+    assert_eq!(solana(&["--retention-min-sequences", "0"]).unwrap().retention_min_sequences, 0);
+    assert_eq!(solana(&["--retention-min-sequences", "x"]).unwrap_err(), "--retention-min-sequences: not a number: x");
+    for flag in ["--retention-ms", "--retention-min-sequences"] {
+        let e = SyncConfig::parse(sync_args(&[flag, "5"])).unwrap_err();
+        assert_eq!(e, format!("{flag} needs --ordering solana; under grpc no relay runs"));
+    }
 }
 
 #[test]

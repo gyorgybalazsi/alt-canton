@@ -84,7 +84,18 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   `#42 Add retry to sync client`. A reused thread is renamed for its new work; where it cannot be
   renamed, start a new thread.
 - Every PR gets an independent review by a fresh reviewer that did not write the code, and its
-  findings are addressed.
+  findings are addressed. Same model, no ultra review. The review follows four rules:
+  - **Brief the reviewer from the sources, not the author.** Give it the issue's acceptance
+    criteria, the design document if one exists, and the diff. Leave out the author's summary of
+    what was done, so the reviewer does not adopt the author's story.
+  - **The reviewer answers a fixed checklist**, besides its own findings: Does each acceptance
+    criterion have a test? Does every bug fix have a test that fails without the fix? Is every
+    departure from Canton named in the PR? Are the error, restart and concurrency paths covered?
+  - **Re-check the blockers.** After the fixes, a second quick look, reading only the fix,
+    confirms that each blocker is closed.
+  - **A high-risk PR gets a second independent reviewer.** High risk means consensus or mediator
+    logic, crypto or keys, or a change to an on-disk or wire format. Every other PR keeps one.
+  - **The PR body lists the findings and their status.**
 - Watch each PR's CI until it passes, and fix failures.
 - **Never merge a PR.** György reviews and merges every one.
 - An issue that gets stuck or grows much bigger than expected goes back to the backlog with a
@@ -342,8 +353,10 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   It applies the interpreter's authorization and precondition rules natively, and checks no
   vetting, privacy or resource limits beyond the exercise depth. `altcanton-execution/tests/mock_parity.rs` runs one set of
   scenarios both ways; a rule changed in the interpreter changes there too.
-- **`#[derive(Payload)]` implements `ToValue`, `FromValue` and `MapKey`, and for a struct
-  `PayloadRecord` too**, which `Template` and `Choice` require. A template or a choice is
+- **`#[derive(Payload)]` implements `ToValue`, `FromValue`, `MapKey` and `PayloadType`, and for a
+  struct `PayloadRecord` too**, which `Template` and `Choice` require. `PayloadType` describes the
+  type for the `schema()` export under its crate's `module!` and version, so **every crate that
+  derives a payload declares `module!`**, a test file included. A template or a choice is
   therefore a named struct, never an enum. Its generated code names `::altcanton_contract`
   absolutely, so a guest cannot shadow it. `tests/derive_roundtrip.rs` runs the generated code.
 - **A guest's kinds are strict, so a host test's fixture must match them.** A `Party` field
@@ -406,7 +419,9 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `hostile/counter_without_agreement.wasm` is `counter` as main built it at e064c5d, before the
   `agreement` export, kept as the component an older WIT produced; never rebuild it either.
   `hostile/counter_without_self.wasm` is `counter` as main built it at f82628e, before
-  `exercise-choice` took `cid` (#284); never rebuild it.
+  `exercise-choice` took `cid` (#284); never rebuild it. `hostile/counter_without_schema.wasm` is
+  `counter` as main built it at 063eb1e, before the `version` and `schema` exports (#332, U1
+  and U2); never rebuild it.
 - **A guest's limits are per transaction.** `altcanton-execution::limits` holds the transaction's
   shared fuel, node, memory and deadline budget; a store charges its fuel after every call.
   `tests/guest_limits.rs` drives each through a probe choice, so a regression fails a test.
@@ -430,16 +445,22 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   like `5#0`. A test that interprets a view a confirmer checks runs the interpreter
   `with_ledger_time` the envelope's, or check 2 refuses every create as stamped at the wrong time.
 - **A domain's topology says which build a new create runs** (code identity part 3). A
-  `VettedPackage { participant, module, package, source }` topology mapping, co-signed by the participant,
+  `VettedPackage { participant, module, package, version, source }` topology mapping, co-signed by the participant,
   says it runs that build; it may vet several builds of one module, and loads each with its own
   `--component module=path`. A new create runs the build its submitting participant vetted most
   recently for the module, and a recipient resolves the same way through the **sender's**
-  vettings at the request's sequence (`Interpreter::with_packages`). Without vettings the registry
+  vettings at the request's sequence (`Interpreter::with_vetted`, which also refuses a build whose
+  own `version()` is not its vetting's; `with_packages` checks no version). Without vettings the registry
   creates under a module's one configured build and refuses a module with several. Every view
   must run only packages each informee's host vetted, or it is rejected as `unvetted_package`,
   and the submitter checks the same before ordering. A test that submits through a participant
   starts from `altcanton_execution::testing::vet_fixtures(topology)`, which vets every fixture for
   every member; `just topology <url> add vet <participant> <module> <bundle-dir>` orders one.
+  The builds a registry loads for one module must form a lineage (#332 U3,
+  `schema::check_lineage`): each an upgrade of the one below it, and two at one version only
+  with equal schemas, as `counter` and `counter_unchecked` are. A test that needs another build
+  of a module patches `counter.wasm`'s data at equal length (`package_id.rs`'s `patched`) rather
+  than adding a guest.
 - **A vetting names the source bundle its package was rebuilt from** (the overflow guarantee
   design, O2). `VettedPackage` carries `source`, a `SourceId`, which the topology key and the
   participant sign, the wire requires at 32 bytes, and the store keeps. The fold refuses an
@@ -557,7 +578,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 | Crate | Owns |
 |---|---|
-| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, party ids (`name::fingerprint`, piece 5's K12: `fingerprint`, `PartyId::split`), `canon` (the canonical byte convention every hash goes through), `value` (a payload `Value`, its canonical encoding, the strict decoder and `validate`) and `topology` (a domain's topology ledger: `Member`, `Hosting`, `PartyKey`, `VettedPackage`, `DomainParameters` and `DomainKey` transactions folded into a history that `hosts`, `parties_of`, `members`, `party_keys` (A4b: a key set with a threshold), `owner_member` (A4b: the member that created a local party), `vets`, `vetted_modules`, `ledger_time_tolerance`, `reconciliation_interval` and `topology_key` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), `domain` (`DomainId`, the configured name of one ordering authority), and `crypto` (#285 A1–A2: `SigningScheme`, the scheme-tagged `PublicKey` and `Signature`, and the scheme-bound `Fingerprint`; `altcanton-validation::signature::verify` dispatches on the scheme, and refuses ML-DSA-65 until stage B). A3's `signing_schemes` domain parameter is in `topology`, and its `testing` feature adds `Topology::fold_unchecked`, for a history no fold reaches yet. No I/O. |
+| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, party ids (`name::fingerprint`, piece 5's K12: `fingerprint`, `PartyId::split`), `canon` (the canonical byte convention every hash goes through), `value` (a payload `Value`, its canonical encoding, the strict decoder and `validate`) and `topology` (a domain's topology ledger: `Member`, `Hosting`, `PartyKey`, `VettedPackage`, `DomainParameters` and `DomainKey` transactions folded into a history that `hosts`, `parties_of`, `members`, `party_keys` (A4b: a key set with a threshold), `owner_member` (A4b: the member that created a local party), `vets`, `vetted_modules`, `ledger_time_tolerance`, `reconciliation_interval` and `topology_key` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), `domain` (`DomainId`, the configured name of one ordering authority), `schema` (#332 U1–U2: a build's `Version` and the strict decoder of its `schema()` export, whose types are `altcanton-contract`'s `schema::Ty`; U3: `check_upgrade` and `check_lineage`, Canton's upgrade rules), and `crypto` (#285 A1–A2: `SigningScheme`, the scheme-tagged `PublicKey` and `Signature`, and the scheme-bound `Fingerprint`; `altcanton-validation::signature::verify` dispatches on the scheme, and refuses ML-DSA-65 until stage B). A3's `signing_schemes` domain parameter is in `topology`, and its `testing` feature adds `Topology::fold_unchecked`, for a history no fold reaches yet. No I/O. |
 | `altcanton-validation` | Layer 1: consistency, authorization, projection. Also 3d's view tree (`view`, `decompose`, `seeds`) and its wire-facing half: `hash` (the four field hashes and the view hash), `spine` (the inclusion spine and §9's check 1), `checks` (§9's checks 4, 5 and 7, piece 5-2's check 0: the request signature and the sender hosting every submitter, and the ledger time design's L5, `check_ledger_time`), `signature` (piece 5-2: the hashes a request, a response, a verdict and a settlement notice are signed over, each binding its domain), `grounding` (§9's check 6), `locks` (the in-flight lock registry and §9's check 8), `informee` (the mediator's tree and its shape checks), `reason` (§7.2's closed reason-code set), `topology` (piece 3: the hash a domain's topology key signs, the ed25519 check, and the broadcast rule before the fold; piece 5: the co-signature check against `consent`), `testing` (behind the `testing` feature: deterministic member keys and signed fixtures for tests), `commitment` (the ACS commitments design's pure half: `LtHash16Blake3`, the per-party and per-participant digests, the record-time grid, period matching and the check a received commitment passes), and `batch` (the Solana ordering design's per-member Merkle commitment, with a salted leaf for every configured member, and its delivery proofs). It carries payloads and reads one in a single place, where `seeds` hashes a create's arguments to re-derive its id. |
 | `altcanton-contract` | The contract-author surface: `Template`, `Choice`, `Ledger`, the payload traits, `guest!`. Compiled into every guest, so it stays small and must **never** depend on `altcanton-model`. |
 | `altcanton-contract-macros` | `#[template]`, `#[choice]`, `#[derive(Payload)]`. |
@@ -566,7 +587,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 | `altcanton-view` | Layer 3: a participant's project → validate → apply pipeline, and piece 3's topology store: a `TopologyTransaction` node per accepted transaction, written with the watermark, and `rebuild_topology`. |
 | `altcanton-proto` | The protobuf wire and its codec. Decoding is the untrusted path. This crate depends on `altcanton-validation`, because its confirmation codec maps that crate's types. |
 | `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It holds the ordering program's address and the program's LiteSVM tests, which load the committed `.so`. `altcanton_chain::relay` holds what the Solana ordering design's relay and its members agree on: the bytes each one signs, the member-key map, and the wire's conversions to the batch commitment. `altcanton_chain::solana` holds the Solana submitter, `SolanaOrderer`, and `initialize`. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
-| `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-participant::wallet` and the `altcanton-wallet` binary are an external party's wallet: it recomputes the root hash `Prepare` answers with and signs it for `Execute`. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, and serves a member its own leaf and the broadcast leaf. `altcanton-sync::on_chain::start` starts a chain domain: the counter, the mediator reading the chain, and the relay. The binary's `--ordering solana` and `altcanton_sync::testing::ChainDomain` both call it. |
+| `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-participant::wallet` and the `altcanton-wallet` binary are an external party's wallet: it recomputes the root hash `Prepare` answers with and signs it for `Execute`. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, serves a member its own leaf and the broadcast leaf, keeps the members' acknowledgements, deletes orphans and compacts ordered batches behind the prune point (#128). `altcanton-sync::on_chain::start` starts a chain domain: the counter, the mediator reading the chain, and the relay. The binary's `--ordering solana` and `altcanton_sync::testing::ChainDomain` both call it. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
 | `altcanton-bundle` | The overflow guarantee design's O2: a guest's source bundle (its path crates, the WIT, a pruned lockfile, vendored registry sources, the toolchain pin), its `SourceId`, and the offline rebuild that must reproduce the published component byte for byte. The `altcanton-bundle` binary packs, builds and verifies one. |
 

@@ -19,6 +19,8 @@ pub trait Guest {
     fn precond(code: CodeRef, ca: Payload) -> Result<(), String>;
     fn agreement(code: CodeRef, ca: Payload) -> Result<Option<String>, String>;
     fn module() -> String;
+    fn version() -> String;
+    fn schema() -> Vec<u8>;
 }
 
 pub mod alt { pub mod contract { pub mod ledger {

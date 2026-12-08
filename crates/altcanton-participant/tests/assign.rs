@@ -447,6 +447,7 @@ async fn unvet_counter(node: &Node, domain: &str, addr: &str) {
     let tx = TopologyTransaction { op: Op::Remove, serial: 2, mapping: Mapping::VettedPackage {
         participant: NODE.into(), module: "counter".into(),
         package: altcanton_execution::testing::fixture_package("counter"),
+        version: altcanton_execution::testing::fixture_version("counter"),
         source: altcanton_execution::testing::fixture_source("counter") } };
     let d = named(domain);
     let mut signed = sign(&altcanton_validation::testing::topology_key(), &d, tx.clone());

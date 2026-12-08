@@ -126,7 +126,8 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, dave:
     let package = altcanton_model::PackageId::of_bytes(&std::fs::read(wasm_path())?);
     let source = altcanton_execution::testing::fixture_source(Private::MODULE);
     for (id, key) in members {
-        let v = Mapping::VettedPackage { participant: id.to_string(), module: Private::MODULE.to_string(), package, source };
+        let v = Mapping::VettedPackage { participant: id.to_string(), module: Private::MODULE.to_string(), package,
+            version: altcanton_execution::testing::fixture_version(Private::MODULE), source };
         let (seq, _) = order_remote(url, Op::Replace, &v, &[key.as_ref()]).await?;
         println!("  {} at sequence {seq}", topology_line(&v));
     }

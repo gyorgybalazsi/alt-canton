@@ -18,7 +18,7 @@ use altcanton_proto::topology::{co_signatures_from_wire, decode_topology_transac
     domain_key_from_wire, domain_key_to_wire};
 use altcanton_proto::topology_proto::{order_topology_request, prepare_topology_request,
     topology_admin_server::TopologyAdmin, OrderTopologyRequest, OrderTopologyResponse,
-    PrepareTopologyRequest, PrepareTopologyResponse};
+    PrepareTopologyRequest, PrepareTopologyResponse, LineageRequest, LineageResponse};
 use altcanton_proto::{Envelope, SequencedMessage};
 use altcanton_validation::topology::{check_and_fold, consent_and_fold, signing_hash,
     SignedTopologyTransaction};
@@ -110,8 +110,8 @@ pub fn describe(m: &Mapping) -> String {
         Mapping::Hosting { party, threshold, hosts } => format!("{} on {} ({threshold} of {})", party.0,
             hosts.iter().map(|(h, p)| format!("{h}:{}", p.as_str())).collect::<Vec<_>>().join(","), hosts.len()),
         Mapping::PartyKey { party, .. } => format!("{}'s own key", party.0),
-        Mapping::VettedPackage { participant, module, package, source } =>
-            format!("{participant} vets {module} as package {package}, from source {source}"),
+        Mapping::VettedPackage { participant, module, package, version, source } =>
+            format!("{participant} vets {module} {version} as package {package}, from source {source}"),
         Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs, signing_schemes } =>
             format!("ledger time tolerance {ledger_time_tolerance_micros} µs, reconciliation interval {reconciliation_interval_secs} s, \
                 signing schemes {}", signing_schemes.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(",")),
@@ -336,6 +336,16 @@ where
             domain: self.domain.as_str().to_string() }))
     }
 
+    async fn lineage(&self, request: Request<LineageRequest>) -> Result<Response<LineageResponse>, Status> {
+        let LineageRequest { participant, module } = request.into_inner();
+        let vettings = self.state.read().topology.lineage(&participant, &module, u64::MAX).into_iter()
+            .map(|(package, version)| altcanton_proto::topology_proto::VettedPackage {
+                participant: participant.clone(), module: module.clone(), package: package.0.to_vec(),
+                source: Vec::new(), version: version.to_string() })
+            .collect();
+        Ok(Response::new(LineageResponse { vettings }))
+    }
+
     async fn order(&self, request: Request<OrderTopologyRequest>)
         -> Result<Response<OrderTopologyResponse>, Status>
     {
@@ -380,9 +390,9 @@ pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&K
         Mapping::PartyKey { party, keys } =>
             (order_topology_request::Mapping::PartyKey(party_key_to_wire(party, keys)),
              prepare_topology_request::Mapping::PartyKey(party_key_to_wire(party, keys))),
-        Mapping::VettedPackage { participant, module, package, source } =>
-            (order_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, source)),
-             prepare_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, source))),
+        Mapping::VettedPackage { participant, module, package, version, source } =>
+            (order_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, version, source)),
+             prepare_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, version, source))),
         Mapping::DomainParameters { ledger_time_tolerance_micros: t, reconciliation_interval_secs: i, signing_schemes: s } =>
             (order_topology_request::Mapping::DomainParameters(domain_parameters_to_wire(*t, *i, s)),
              prepare_topology_request::Mapping::DomainParameters(domain_parameters_to_wire(*t, *i, s))),
@@ -401,4 +411,20 @@ pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&K
         co_signatures: co_signatures_to_wire(&co_signatures), serial: prepared.serial }).await?
         .into_inner();
     Ok((r.sequence, r.serial))
+}
+
+/// The builds `participant` vets for `module` on the synchronizer at `url`, as its topology
+/// stands, each with its version (the smart contract upgrading design, U3).
+pub async fn lineage_remote(url: &str, participant: &str, module: &str)
+    -> Result<Vec<(altcanton_model::PackageId, altcanton_model::schema::Version)>, Box<dyn std::error::Error + Send + Sync>>
+{
+    use altcanton_proto::topology_proto::topology_admin_client::TopologyAdminClient;
+    let mut client = TopologyAdminClient::connect(url.to_string()).await?;
+    let r = client.lineage(LineageRequest { participant: participant.into(), module: module.into() }).await?
+        .into_inner();
+    r.vettings.into_iter().map(|v| {
+        let package = altcanton_model::PackageId(v.package.as_slice().try_into()
+            .map_err(|_| format!("the synchronizer answered a package of {} bytes", v.package.len()))?);
+        Ok((package, altcanton_model::schema::Version::parse(&v.version)?))
+    }).collect()
 }

@@ -73,6 +73,19 @@ fn a_component_with_the_old_exercise_choice_is_refused_at_load() {
     assert!(hint.contains("earlier contract.wit"), "{err}");
 }
 
+/// A component built before the `version` and `schema` exports (the smart contract upgrading
+/// design, U1 and U2): `counter.wasm` as main built it at 063eb1e. Every component built before
+/// the change is one, so the error names the exports it lacks.
+#[test]
+fn a_component_without_the_version_and_schema_exports_is_refused_at_load() {
+    let bytes = std::fs::read("tests/fixtures/hostile/counter_without_schema.wasm").unwrap();
+    assert!(admit(&bytes).is_ok());
+    let err = load(&bytes).err().expect("the registry loaded a component missing an export").to_string();
+    let (cause, hint) = err.split_once("; a component built against").expect("the host's hint");
+    assert!(cause.contains("no export `schema`"), "{err}");
+    assert!(hint.contains("`version` and `schema`"), "{err}");
+}
+
 /// Rule 1 admits the ledger itself. Without this, a rule refusing every import would pass the
 /// test above.
 #[test]

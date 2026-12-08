@@ -8,7 +8,7 @@
 //! - **seed**: the scenario's input contracts written as one transaction of
 //!   root creates, so the large write is measured once on its own.
 //! - **snapshot**: `snapshot_for_subtrees`, the read a recipient makes before
-//!   §9's checks. It costs one round trip per contract the subtrees reference.
+//!   §9's checks. It reads every contract the subtrees reference in one round trip (#291).
 //! - **apply**: `apply_views` of the whole transaction as one participant's
 //!   subtrees, the worst case: a participant hosting every informee writes
 //!   every node.

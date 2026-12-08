@@ -170,6 +170,39 @@ async fn a_create_the_vettings_cannot_place_is_refused() {
     assert!(matches!(&err, ExErr::MissingModule(m) if m.contains("serves module token")), "got {err:?}");
 }
 
+/// U1 of the smart contract upgrading design: a build runs only at the version its vetting names.
+/// The fixture says 1.0.0, so a vetting at 1.0.0 creates and one at another version is refused,
+/// naming both.
+#[tokio::test]
+async fn a_create_under_a_vetting_of_another_version_is_refused() {
+    use altcanton_execution::interp::ExErr;
+    use altcanton_model::schema::Version;
+    let at = |v: &str| interp().with_vetted([("counter".to_string(),
+        (counter_package(), Version::parse(v).unwrap()))].into());
+    assert_eq!(create_under(&at("1.0.0")).await.unwrap(), counter_package());
+    let err = create_under(&at("1.0.1")).await.unwrap_err();
+    assert!(matches!(&err, ExErr::MissingModule(m) if m.contains("is version 1.0.0, and its vetting says 1.0.1")),
+        "got {err:?}");
+}
+
+/// U1 and U2: every committed fixture reports its module, its version and a schema that reads
+/// back, at the version it declares, listing the templates it serves.
+#[test]
+fn every_fixture_declares_its_version_and_a_schema() {
+    use altcanton_execution::testing::{fixture_path, fixture_version, FIXTURE_MODULES};
+    for module in FIXTURE_MODULES {
+        let registry = std::sync::Arc::new(ComponentRegistry::new(vec![(module.into(), fixture_path(module).into())]).unwrap());
+        let package = registry.package_of(module).unwrap();
+        let id = altcanton_execution::interp::identity_of(&registry, package).unwrap();
+        assert_eq!((id.module.as_str(), &id.version), (module, &fixture_version(module)));
+        assert!(!id.schema.templates.is_empty(), "{module} lists no template");
+    }
+    // `market` uses `token`'s types, so `token` 1.0.0 is its declared dependency.
+    let registry = std::sync::Arc::new(ComponentRegistry::new(vec![("market".into(), fixture_path("market").into())]).unwrap());
+    let id = altcanton_execution::interp::identity_of(&registry, registry.package_of("market").unwrap()).unwrap();
+    assert_eq!(id.schema.dependencies().get("token"), Some(&fixture_version("token")), "{:?}", id.schema.dependencies());
+}
+
 /// An existing contract runs its recorded build whatever the vettings say: a contract
 /// created under the unchecked build keeps it after the checked one is vetted.
 #[tokio::test]
@@ -187,4 +220,67 @@ async fn an_existing_contract_keeps_its_build_under_any_vetting() {
     let created: Vec<PackageId> = ex.consequences.iter().filter_map(|a| match a {
         Action::Create(c) => Some(c.package), _ => None }).collect();
     assert_eq!(created, vec![counter_package()], "the successor is a new create, under the vetted build");
+}
+
+/// U1 holds for an existing contract too: the build its exercise runs is checked against the
+/// version its vetting names, not only the build a create picks.
+#[tokio::test]
+async fn an_exercise_under_a_build_vetted_at_another_version_is_refused() {
+    use altcanton_execution::interp::ExErr;
+    use altcanton_execution::reader::InMemoryContracts;
+    use altcanton_model::schema::Version;
+    use std::sync::Arc;
+    let run = |v: &'static str| async move {
+        let mut reader = InMemoryContracts::new();
+        reader.insert(counter_package(), "c0", CodeRef::new("counter", "Counter"),
+            fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}, &["alice"], &[]);
+        interp().with_package_versions([(counter_package(), Version::parse(v).unwrap())].into())
+            .with_reader(Arc::new(reader))
+            .run_commands(vec![PartyId("alice".into())], Seed([3u8; 32]), &[Command::Exercise {
+                target: "c0".into(), code_ref: None, choice: "IncrementOther".into(),
+                arg: fm!{"other" => altcanton_model::Value::ContractId("c0".into())} }])
+            .await
+    };
+    let err = run("2.0.0").await.unwrap_err();
+    assert!(matches!(&err, ExErr::MissingModule(m) if m.contains("is version 1.0.0, and its vetting says 2.0.0")),
+        "got {err:?}");
+    assert!(!matches!(run("1.0.0").await, Err(ExErr::MissingModule(_))));
+}
+
+/// `counter`'s bytes with each `from` replaced by `to`, of the same length, written to a file of
+/// its own: a second build of the module whose data says something else, made without a guest
+/// crate. Only the data changes, so admission and the exports still load.
+fn patched(name: &str, edits: &[(&[u8], &[u8])]) -> std::path::PathBuf {
+    let mut bytes = std::fs::read(COUNTER).unwrap();
+    for (from, to) in edits {
+        assert_eq!(from.len(), to.len());
+        let at: Vec<usize> = bytes.windows(from.len()).enumerate().filter(|(_, w)| w == from).map(|(i, _)| i).collect();
+        assert!(!at.is_empty(), "{} is not in counter.wasm", String::from_utf8_lossy(from));
+        for i in at { bytes[i..i + to.len()].copy_from_slice(to); }
+    }
+    let path = std::env::temp_dir().join(format!("altcanton-{name}-{}.wasm", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+fn load_with_counter(other: std::path::PathBuf) -> anyhow::Result<ComponentRegistry> {
+    let r = ComponentRegistry::new(vec![("counter".into(), COUNTER.into()), ("counter".into(), other.clone())]);
+    std::fs::remove_file(other).unwrap();
+    r
+}
+
+/// U3: the builds a participant loads for one module must form a lineage. A 1.0.1 that renames
+/// `count` drops a field 1.0.0 has, so the node refuses to start; the same 1.0.1 without the
+/// rename upgrades 1.0.0 and loads.
+#[test]
+fn builds_of_one_module_that_are_no_lineage_are_refused_at_load() {
+    let version: (&[u8], &[u8]) = (b"counter1.0.0", b"counter1.0.1");
+    let rename: (&[u8], &[u8]) = (b"ownercount", b"ownercoint");
+    let registry = load_with_counter(patched("lineage-ok", &[version])).expect("1.0.1 upgrades 1.0.0");
+    assert_eq!(registry.packages_of("counter").len(), 2);
+    let err = load_with_counter(patched("lineage-bad", &[version, rename])).err().expect("a dropped field").to_string();
+    assert!(err.contains("no lineage") && err.contains("RecordFieldsMissing"), "{err}");
+    // Two builds at one version must describe the same types.
+    let err = load_with_counter(patched("lineage-same", &[rename])).err().expect("one version, two schemas").to_string();
+    assert!(err.contains("UpgradeVersion"), "{err}");
 }

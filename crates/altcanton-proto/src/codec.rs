@@ -67,6 +67,9 @@ pub enum CodecError {
     DuplicateScheme { tag: u32 },
     /// A party's key set names one key twice (#306, A4b). Carries the party.
     DuplicatePartyKey(String),
+    /// A version that is not dot-separated non-negative integers in their one spelling (the
+    /// smart contract upgrading design, U1). A dropped field reads as empty and lands here.
+    BadVersion { field: &'static str, value: String },
 }
 
 impl std::fmt::Display for CodecError {
@@ -91,6 +94,7 @@ impl std::fmt::Display for CodecError {
             CodecError::DuplicatePartyKey(p) => write!(f, "party {p}'s key set names one key twice"),
             CodecError::UnknownScheme { field, tag } => write!(f, "{field} names scheme {tag}, which is no signing scheme"),
             CodecError::DuplicateScheme { tag } => write!(f, "the domain's signing schemes name scheme {tag} twice"),
+            CodecError::BadVersion { field, value } => write!(f, "{field} is {value:?}, which is not a version"),
         }
     }
 }

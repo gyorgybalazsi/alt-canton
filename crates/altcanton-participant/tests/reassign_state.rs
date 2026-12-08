@@ -55,7 +55,7 @@ fn unsigned(counter: u64) -> ReassignmentEnvelope {
 /// check on the target reads.
 fn vet_iou(t: Topology, hosts: &[&str]) -> Topology {
     hosts.iter().fold(t, |t, h| t.with_vetting(h, "iou", altcanton_model::PackageId([7; 32]),
-        altcanton_model::SourceId([1; 32])))
+        altcanton_model::schema::Version::parse("1.0.0").unwrap(), altcanton_model::SourceId([1; 32])))
 }
 
 /// bob-node's view of domains `a` and `b`: alice on alice-node, bob on bob-node, on both.

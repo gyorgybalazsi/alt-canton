@@ -11,6 +11,7 @@ use ticket_lib::{Accept, Cash, TicketAgreement, TicketOffer, Transfer};
 
 altcanton_contract::guest! {
     module:    "ticket",
+    version:   "1.0.0",
     templates: [Cash, TicketOffer, TicketAgreement],
     choices:   [Transfer, Accept],
 }

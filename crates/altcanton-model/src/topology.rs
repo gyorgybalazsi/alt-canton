@@ -20,6 +20,7 @@
 //! The accessors live here rather than in the synchronizer because
 //! participants need the same state, to learn who else is an informee.
 
+use crate::schema::Version;
 use crate::{PackageId, PartyId, PublicKey, SigningScheme, SourceId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -57,6 +58,15 @@ use std::fmt;
 /// checked and check the same bundle. The fold refuses a vetting whose source is
 /// all zeros, the value an absent one would take (O-Q5).
 ///
+/// **`version` is the build's version, as its `version()` export declares it** (the smart
+/// contract upgrading design, U1), signed with the rest, so a module's builds order by version
+/// from the topology alone. The fold refuses a vetting that repeats the version of another
+/// active vetting of the same participant and module, Canton's `UpgradeVersion` check
+/// (`PackageUpgradeValidator.validateVersion` in `digital-asset/canton` at `3694e3f`, read
+/// 2026-12-07), and one that vets a package at another version than any earlier vetting of it,
+/// by any participant. A participant refuses to run a build whose own
+/// `version()` differs from its vetting's.
+///
 /// **`DomainParameters` holds the domain's dynamic parameters** (the ledger time
 /// design, L7): today only the ledger-time/record-time tolerance, in microseconds.
 /// One entry per domain, under the topology key alone. Every confirmer reads it as
@@ -75,7 +85,7 @@ pub enum Mapping {
     Member { id: String, key: Option<PublicKey> },
     Hosting { party: PartyId, threshold: u32, hosts: BTreeMap<String, Permission> },
     PartyKey { party: PartyId, keys: PartyKeys },
-    VettedPackage { participant: String, module: String, package: PackageId, source: SourceId },
+    VettedPackage { participant: String, module: String, package: PackageId, version: Version, source: SourceId },
     /// The ACS commitments design adds `reconciliation_interval_secs`: the spacing of the
     /// record-time grid commitments are exchanged on, Canton's
     /// `DynamicSynchronizerParameters.reconciliationInterval`. Positive, in whole seconds.
@@ -344,10 +354,17 @@ pub enum TopologyRejection {
     /// (K12): a local party's first hosting under another member's key, or an
     /// external party's first key under another key.
     FingerprintMismatch { party: PartyId },
-    /// A `VettedPackage` naming a package this participant already vetted under
+    /// A `VettedPackage` naming a package some participant already vetted under
     /// another module. A package's module is a property of its bytes, which
     /// `module()` reports, so one package never serves two modules.
     PackageModuleChanged { package: PackageId, module: String },
+    /// A `VettedPackage` naming a package some participant already vetted at
+    /// another version. A version is a property of the bytes, as a module is.
+    PackageVersionChanged { package: PackageId, version: Version },
+    /// A `VettedPackage` whose version another active vetting of the same
+    /// participant and module already holds (U1, Canton's `UpgradeVersion`, from
+    /// `PackageUpgradeValidator.validateVersion` at `3694e3f`, read 2026-12-07).
+    DuplicateVersion { module: String, version: Version, other: PackageId },
     /// A `VettedPackage` whose source is all zeros: no bundle was named (O-Q5).
     MissingSource { package: PackageId },
     /// A `DomainParameters` whose tolerance is not positive. A zero tolerance
@@ -418,6 +435,10 @@ impl fmt::Display for TopologyRejection {
                 write!(f, "party {}'s fingerprint does not name the key that creates it", party.0),
             PackageModuleChanged { package, module } =>
                 write!(f, "package {package} was vetted for module {module}, and a package's module never changes"),
+            PackageVersionChanged { package, version } =>
+                write!(f, "package {package} was vetted at version {version}, and a package's version never changes"),
+            DuplicateVersion { module, version, other } =>
+                write!(f, "package {other} is already vetted as {module} {version}, and two active builds of a module never share a version"),
             MissingSource { package } => write!(f, "package {package} is vetted with no source bundle"),
             BadTolerance { micros } =>
                 write!(f, "a ledger time tolerance of {micros} µs, and it must be positive"),
@@ -529,10 +550,12 @@ impl Topology {
     /// it: a participant runs a new create only under a package its topology says
     /// it vetted.
     /// A genesis skips the fold, so this asserts the fold's O-Q5 rule itself: `source` is no zero hash.
-    pub fn with_vetting(mut self, participant: &str, module: &str, package: PackageId, source: SourceId) -> Topology {
+    pub fn with_vetting(mut self, participant: &str, module: &str, package: PackageId, version: Version,
+        source: SourceId) -> Topology
+    {
         assert!(source != SourceId([0; 32]), "package {package} is vetted with no source bundle");
         self.insert_genesis(Mapping::VettedPackage { participant: participant.to_string(),
-            module: module.to_string(), package, source });
+            module: module.to_string(), package, version, source });
         self
     }
 
@@ -735,6 +758,45 @@ impl Topology {
             .collect()
     }
 
+    /// Every build `participant` vets for `module` as of `seq`, with its version: the
+    /// participant's lineage of the module, which `vet` checks a new build against (the smart
+    /// contract upgrading design, U3).
+    pub fn lineage(&self, participant: &str, module: &str, seq: u64) -> Vec<(PackageId, Version)> {
+        self.history.keys()
+            .filter_map(|k| match k {
+                MappingKey::VettedPackage(p, _) if p == participant => self.active_at(k, seq),
+                _ => None,
+            })
+            .filter_map(|tx| match &tx.mapping {
+                Mapping::VettedPackage { module: m, package, version, .. } if m == module =>
+                    Some((*package, version.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// **Every member's latest membership**: the sequence it last took effect from, and the
+    /// sequence a removal after that took effect from, if one did (issue #128's design, §5.2).
+    /// A key rotation continues a membership; only a `Replace` after a `Remove`, or the first
+    /// one, starts one. A genesis member starts at 0.
+    pub fn member_spans(&self) -> BTreeMap<String, (u64, Option<u64>)> {
+        let mut spans = BTreeMap::new();
+        for (key, entries) in &self.history {
+            let MappingKey::Member(id) = key else { continue };
+            let mut span: Option<(u64, Option<u64>)> = None;
+            for e in entries {
+                span = match (e.tx.op, span) {
+                    (Op::Replace, Some((from, None))) => Some((from, None)),
+                    (Op::Replace, _) => Some((e.from, None)),
+                    (Op::Remove, Some((from, None))) => Some((from, Some(e.from))),
+                    (Op::Remove, other) => other,
+                };
+            }
+            if let Some(span) = span { spans.insert(id.clone(), span); }
+        }
+        spans
+    }
+
     /// Whether `participant` vets `package` as `module` as of `seq` (C5). A package vetted
     /// under another module's name does not count for this one.
     pub fn vets(&self, participant: &str, module: &str, package: &PackageId, seq: u64) -> bool {
@@ -747,21 +809,44 @@ impl Topology {
     /// module, the one it vetted most recently. A module it vets nothing for is
     /// absent, and a create of it is refused.
     pub fn vetted_modules(&self, participant: &str, seq: u64) -> BTreeMap<String, PackageId> {
-        let mut newest: BTreeMap<String, (u64, u64, PackageId)> = BTreeMap::new();
+        self.vetted_builds(participant, seq).into_iter().map(|(m, (p, _))| (m, p)).collect()
+    }
+
+    /// The version of every package any participant has vetted at or before `seq`, active or
+    /// removed (U1). The fold keeps one version per package, so this is the version a package's
+    /// own `version()` must report wherever it runs, whoever vetted it.
+    pub fn package_versions(&self, seq: u64) -> BTreeMap<PackageId, Version> {
+        let mut out = BTreeMap::new();
+        for (k, entries) in &self.history {
+            let MappingKey::VettedPackage(_, package) = k else { continue };
+            for e in entries.iter().filter(|e| e.from <= seq) {
+                if let Mapping::VettedPackage { version, .. } = &e.tx.mapping {
+                    out.insert(*package, version.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// [`vetted_modules`](Self::vetted_modules), with the version each package is vetted at
+    /// (the smart contract upgrading design, U1), so a participant refuses to run a build whose
+    /// own `version()` says otherwise.
+    pub fn vetted_builds(&self, participant: &str, seq: u64) -> BTreeMap<String, (PackageId, Version)> {
+        let mut newest: BTreeMap<String, ((u64, u64, PackageId), Version)> = BTreeMap::new();
         for (k, entries) in &self.history {
             let MappingKey::VettedPackage(p, _) = k else { continue };
             if p != participant { continue; }
             let Some(entry) = entries.iter().rev().find(|e| e.from <= seq) else { continue };
-            let Mapping::VettedPackage { module, package, .. } = &entry.tx.mapping else { continue };
+            let Mapping::VettedPackage { module, package, version, .. } = &entry.tx.mapping else { continue };
             if entry.tx.op != Op::Replace { continue; }
             // When it took effect, then its place in the fold, so a vetting that
             // lands in the same batch as another still has a well-defined rank.
             let rank = (entry.from, entry.order, *package);
-            if newest.get(module).is_none_or(|n| rank > *n) {
-                newest.insert(module.clone(), rank);
+            if newest.get(module).is_none_or(|(n, _)| rank > *n) {
+                newest.insert(module.clone(), (rank, version.clone()));
             }
         }
-        newest.into_iter().map(|(m, (_, _, p))| (m, p)).collect()
+        newest.into_iter().map(|(m, ((_, _, p), v))| (m, (p, v))).collect()
     }
 
     /// The ledger-time/record-time tolerance as of `seq`, in microseconds
@@ -1207,20 +1292,39 @@ impl Topology {
                     }
                     for k in &keys.keys { self.check_accepted(k)?; }
                 }
-                Mapping::VettedPackage { participant, module, package, source } => {
+                Mapping::VettedPackage { participant, module, package, version, source } => {
                     if *source == SourceId([0; 32]) {
                         return Err(MissingSource { package: *package });
                     }
                     if self.member_key_latest(participant).is_none() {
                         return Err(UnknownMember { participant: participant.clone() });
                     }
-                    let earlier = self.history.get(&key).into_iter().flatten()
-                        .find_map(|e| match &e.tx.mapping {
-                            Mapping::VettedPackage { module: m, .. } if m != module => Some(m),
-                            _ => None,
-                        });
-                    if let Some(m) = earlier {
-                        return Err(PackageModuleChanged { package: *package, module: m.clone() });
+                    // A package's module and version are properties of its bytes, so every
+                    // vetting of it, by any participant and at any time, must agree on both.
+                    let vettings_of_package = self.history.iter()
+                        .filter(|(k, _)| matches!(k, MappingKey::VettedPackage(_, p) if p == package))
+                        .flat_map(|(_, entries)| entries.iter());
+                    for e in vettings_of_package {
+                        let Mapping::VettedPackage { module: m, version: v, .. } = &e.tx.mapping else { continue };
+                        if m != module {
+                            return Err(PackageModuleChanged { package: *package, module: m.clone() });
+                        }
+                        if v != version {
+                            return Err(PackageVersionChanged { package: *package, version: v.clone() });
+                        }
+                    }
+                    // U1: two active builds of one module never share a version.
+                    let twin = self.history.keys().find_map(|k| match k {
+                        MappingKey::VettedPackage(p, other) if p == participant && other != package =>
+                            match self.active_latest(k).map(|a| &a.mapping) {
+                                Some(Mapping::VettedPackage { module: m, version: v, .. })
+                                    if m == module && v == version => Some(*other),
+                                _ => None,
+                            },
+                        _ => None,
+                    });
+                    if let Some(other) = twin {
+                        return Err(DuplicateVersion { module: module.clone(), version: version.clone(), other });
                     }
                 }
                 Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs, signing_schemes } => {
@@ -1497,6 +1601,22 @@ mod tests {
         assert_eq!(t.member_key("p2", 4), None);
         t.fold(5, remove(member(3, "p1", Some(PublicKey::ed25519([8; 32]))), 3)).unwrap();
         assert_eq!(t.member_key("p1", 6), None);
+    }
+
+    /// Issue #128: a rotation continues a membership, a removal ends it, and a readmission
+    /// starts a new one, each from the sequence after its own.
+    #[test]
+    fn member_spans_follow_admission_rotation_removal_and_readmission() {
+        let mut t = Topology::genesis_with_members([("mediator".to_string(), k("mediator"))]);
+        t.fold(0, member(1, "p1", Some(PublicKey::ed25519([7; 32])))).unwrap();
+        t.fold(3, member(2, "p1", Some(PublicKey::ed25519([8; 32])))).unwrap();
+        t.fold(4, member(1, "p2", k("p2"))).unwrap();
+        assert_eq!(t.member_spans(), BTreeMap::from([("mediator".to_string(), (0, None)),
+            ("p1".to_string(), (1, None)), ("p2".to_string(), (5, None))]));
+        t.fold(5, remove(member(3, "p1", Some(PublicKey::ed25519([8; 32]))), 3)).unwrap();
+        assert_eq!(t.member_spans()["p1"], (1, Some(6)));
+        t.fold(9, member(4, "p1", Some(PublicKey::ed25519([9; 32])))).unwrap();
+        assert_eq!(t.member_spans()["p1"], (10, None));
     }
 
     #[test]
@@ -2089,7 +2209,7 @@ mod tests {
     fn vet(serial: u32, participant: &str, module: &str, b: u8) -> TopologyTransaction {
         TopologyTransaction { op: Op::Replace, serial, mapping: Mapping::VettedPackage {
             participant: participant.into(), module: module.into(), package: PackageId([b; 32]),
-            source: SourceId([b ^ 0x80; 32]) } }
+            version: Version::parse(&format!("1.{b}.0")).unwrap(), source: SourceId([b ^ 0x80; 32]) } }
     }
 
     /// O-Q5: a vetting names the source it was rebuilt from, and the fold refuses one that names
@@ -2157,6 +2277,50 @@ mod tests {
         t.fold(10, vet(3, "p1", "token", 1)).unwrap();
     }
 
+    fn at(mut tx: TopologyTransaction, v: &str) -> TopologyTransaction {
+        if let Mapping::VettedPackage { version, .. } = &mut tx.mapping { *version = Version::parse(v).unwrap(); }
+        tx
+    }
+
+    /// U1: two active builds of one module, on one participant, never share a version. Another
+    /// participant, another module, or a removed build does not count.
+    #[test]
+    fn two_active_builds_of_a_module_never_share_a_version() {
+        let mut t = ledger();
+        t.fold(5, member(1, "p2", k("p2"))).unwrap();
+        t.fold(6, at(vet(1, "p1", "token", 1), "1.0.0")).unwrap();
+        assert_eq!(t.fold(7, at(vet(1, "p1", "token", 2), "1.0.0")),
+            Err(TopologyRejection::DuplicateVersion { module: "token".into(),
+                version: Version::parse("1.0.0").unwrap(), other: PackageId([1; 32]) }));
+        t.fold(7, at(vet(1, "p2", "token", 2), "1.0.0")).unwrap();
+        t.fold(7, at(vet(1, "p1", "iou", 3), "1.0.0")).unwrap();
+        t.fold(7, at(vet(1, "p1", "token", 4), "1.1.0")).unwrap();
+        t.fold(8, remove(at(vet(1, "p1", "token", 1), "1.0.0"), 2)).unwrap();
+        t.fold(9, at(vet(1, "p1", "token", 2), "1.0.0")).unwrap();
+    }
+
+    /// A package's version is a property of its bytes, so re-vetting one at another version is
+    /// refused, even after the first was removed.
+    #[test]
+    fn a_package_s_version_never_changes() {
+        let mut t = ledger();
+        t.fold(6, at(vet(1, "p1", "token", 1), "1.0.0")).unwrap();
+        t.fold(7, remove(at(vet(1, "p1", "token", 1), "1.0.0"), 2)).unwrap();
+        assert_eq!(t.fold(8, at(vet(3, "p1", "token", 1), "1.0.1")),
+            Err(TopologyRejection::PackageVersionChanged { package: PackageId([1; 32]),
+                version: Version::parse("1.0.0").unwrap() }));
+        t.fold(8, at(vet(3, "p1", "token", 1), "1.0.0")).unwrap();
+        // The bytes decide, not the participant: another participant cannot vet the same package
+        // at another version, or under another module.
+        t.fold(9, member(1, "p2", k("p2"))).unwrap();
+        assert_eq!(t.fold(10, at(vet(1, "p2", "token", 1), "2.0.0")),
+            Err(TopologyRejection::PackageVersionChanged { package: PackageId([1; 32]),
+                version: Version::parse("1.0.0").unwrap() }));
+        assert_eq!(t.fold(10, at(vet(1, "p2", "iou", 1), "1.0.0")),
+            Err(TopologyRejection::PackageModuleChanged { package: PackageId([1; 32]), module: "token".into() }));
+        t.fold(10, at(vet(1, "p2", "token", 1), "1.0.0")).unwrap();
+    }
+
     /// A vetting names an active member and a module.
     #[test]
     fn a_vetting_needs_a_member_and_a_module() {
@@ -2183,7 +2347,8 @@ mod tests {
     /// `with_vetting` is a genesis vetting, in effect from sequence 0.
     #[test]
     fn with_vetting_vets_from_genesis() {
-        let t = topo().with_vetting("participant-a", "token", PackageId([4; 32]), SourceId([5; 32]));
+        let t = topo().with_vetting("participant-a", "token", PackageId([4; 32]),
+            Version::parse("1.0.0").unwrap(), SourceId([5; 32]));
         assert!(t.vets("participant-a", "token", &PackageId([4; 32]), 0));
         assert_eq!(t.vetted_modules("participant-a", 0)["token"], PackageId([4; 32]));
     }
