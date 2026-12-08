@@ -402,8 +402,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **The default cuts `surrealdb` to WARN, and must not cut it further.** A driver's INFO lines are
   about its connection, not the ledger, and cutting to WARN keeps every warning the client raises.
   The directive applies only when `RUST_LOG` is unset, so the variable stays authoritative.
-- **Two lines can reach stderr without being JSON.** A config error, or a synchronizer whose
-  mediator stopped, leaves `main` with an `Err`, and Rust's `Termination` writes `Error: <Debug>`
+- **Two lines can reach stderr without being JSON.** A config error, a synchronizer whose
+  mediator stopped, or a participant whose subscription ended (issue #61), leaves `main` with an `Err`, and Rust's `Termination` writes `Error: <Debug>`
   itself. An unparseable `RUST_LOG` makes
   `from_env_lossy` print `ignoring ...` and then run at the default, so a typo'd level shows
   neither events nor a machine-readable reason.

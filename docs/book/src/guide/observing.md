@@ -29,7 +29,7 @@ Every event carries a **`node` field**, so filter on it rather than on span cont
 
 **A node never waits for whoever reads its stderr.** A background thread writes the stream from a queue of 16,384 lines, so a reader that stops draining a pipe costs events, not progress. While the queue is full, new events are dropped, and once it has room again the node writes a `WARN` `events dropped: the stderr reader fell behind`, with `dropped_total`, so a gap is never silent. A process that is killed loses what the queue still holds.
 
-`RUST_LOG` sets the level with the usual `tracing` syntax (`RUST_LOG=info,altcanton_view=debug`). When it is unset, the default also cuts the `surrealdb` client to `warn`. A configuration error ends a process with a plain `Error: ...` line, and a misspelled `RUST_LOG` prints `ignoring ...` and runs at the default.
+`RUST_LOG` sets the level with the usual `tracing` syntax (`RUST_LOG=info,altcanton_view=debug`). When it is unset, the default also cuts the `surrealdb` client to `warn`. A configuration error, or a participant whose subscription ended, ends a process with a plain `Error: ...` line and a non-zero exit, and a misspelled `RUST_LOG` prints `ignoring ...` and runs at the default.
 
 The demos narrate on **stdout** and log to **stderr**, so `2>/dev/null` reads the story alone and `1>/dev/null` the events alone.
 
