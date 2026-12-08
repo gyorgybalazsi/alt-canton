@@ -5,13 +5,20 @@
 //! transaction as the update that made it: a witnessed create, or an assignment. Its key is
 //! `[contract id, domain, activation offset]`.
 //!
-//! - **`active` holds the activations still open at the ledger end.** A read at the end scans
+//! - **`active` holds the activations still open at the ledger end.** A read at the end walks
 //!   exactly these, in key order, so it costs the size of the ACS and nothing more.
 //! - **`deactivation` holds the closed ones**, keyed `[deactivation offset, contract id, domain,
 //!   activation offset]`. A deactivation (a witnessed consuming exercise, or an unassignment)
 //!   moves the open activation of that contract on that domain from `active` to here. A read
 //!   at an earlier offset X adds the activations closed after X, a key range that starts at
 //!   `[X + 1]`, so its overhead is the updates since X, never the history before it.
+//!
+//! **A create opens a record only where a hosted witness is a stakeholder.** Only those see
+//! the contract in the ACS, and only a stakeholder's participant is told of its archive, so a
+//! record opened for a mere witness would never close.
+//!
+//! **A read is stable while updates apply.** `reads::active_contracts` fixes the ledger end at
+//! its first page and reads the records as they stood then (its `AcsCursor` says how).
 //!
 //! **These records hold R6's rule exactly** (`docs/design/260-read-api.md`): a contract is
 //! active on D at X when its latest activation on D at or before X has no later deactivation

@@ -141,3 +141,63 @@ async fn a_store_that_applied_updates_before_activation_facts_is_refused() {
     let err = store.bootstrap().await.unwrap_err();
     assert!(err.to_string().contains("#338"), "{err}");
 }
+
+/// #338's review: the stream reads the ACS as it stood when it began. A contract archived
+/// after the stream returned it does not come back from the closed records, and one archived
+/// before the stream reached it is still returned, since it was active at the offset read.
+/// Pages of 1 also cover a moved record beyond a full page's last key.
+#[tokio::test]
+async fn updates_applied_while_the_acs_streams_change_nothing_it_returns() {
+    let server = TestServer::start().await;
+    for limit in [2, 1] {
+        let store = ParticipantStore::connect("alice-node", &server.database(&format!("s{limit}")).await).await.unwrap();
+        store.bootstrap().await.unwrap();
+        let ids: Vec<String> = (0..4).map(|i| format!("a{i:02}")).collect();
+        assert_eq!(apply(&store, 0, ids.iter().map(|c| create(c)).collect()).await, 1);
+        let format = EventFormat::wildcard_for([p("alice")]);
+        let (mut seen, mut after) = (Vec::new(), None);
+        while seen.len() < 2 {
+            let (page, next) = reads::active_contracts(&store, 1, &format, after.as_ref(), limit).await.unwrap();
+            seen.extend(page.into_iter().map(|c| c.created_event.contract_id.0));
+            after = next;
+        }
+        assert_eq!(seen, ["a00", "a01"]);
+        // One already returned, one not reached yet, and a new contract the read must not see.
+        apply(&store, 1, vec![archive("a00"), archive("a03"), create("n1")]).await;
+        while let Some(c) = after {
+            let (page, next) = reads::active_contracts(&store, 1, &format, Some(&c), limit).await.unwrap();
+            seen.extend(page.into_iter().map(|c| c.created_event.contract_id.0));
+            after = next;
+        }
+        assert_eq!(seen, ids, "pages of {limit}");
+        // A stream begun now reads the new state.
+        assert_eq!(acs_ids(&store, 2, limit).await, ["a01", "a02", "n1"]);
+        assert_eq!(acs_ids(&store, 1, limit).await, ids);
+    }
+}
+
+/// #338's review: a contract this node only witnesses, through an exercise above its create,
+/// is never in its ACS and is not told of its archive, so it opens no activation record.
+#[tokio::test]
+async fn a_contract_seen_only_as_a_witness_opens_no_record() {
+    let server = TestServer::start().await;
+    let store = ParticipantStore::connect("alice-node", &server.database("store").await).await.unwrap();
+    store.bootstrap().await.unwrap();
+    let mut bobs = match create("w1") { Action::Create(c) => c, _ => unreachable!() };
+    bobs.signatories = NonEmpty::one(p("bob"));
+    let exercise = Action::Exercise(Exercise { target: ContractId("t0".into()), choice: "Make".into(),
+        actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm! {}, consuming: false,
+        consequences: vec![Action::Create(bobs)] });
+    let tops = vec![create("t0"), exercise];
+    let mut meta = ApplyMeta { ledger_time: Some(0), hosted: Some([p("alice")].into()), ..Default::default() };
+    meta.push_top(&tops[0], vec![None], vec![]);
+    meta.push_top(&tops[1], vec![Some(altcanton_model::Value::Unit), None], vec![]);
+    let (outcome, _) = apply_views_with(&store, &altcanton_model::DomainId::default_domain(), 0, Hash([3; 32]),
+        altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])),
+        &[p("alice")], tops, 0, None, Some(5), meta).await.unwrap();
+    assert!(matches!(outcome, ApplyOutcome::Applied), "{outcome:?}");
+    // alice witnessed w1's create.
+    assert_eq!(altcanton_store::testing::count(&store.inner, "SELECT id FROM created:w1 WHERE witnesses CONTAINS 'alice'").await, 1);
+    assert_eq!(altcanton_store::testing::count(&store.inner, "SELECT id FROM active").await, 1, "t0 only");
+    assert_eq!(acs_ids(&store, 1, 100).await, ["t0"]);
+}

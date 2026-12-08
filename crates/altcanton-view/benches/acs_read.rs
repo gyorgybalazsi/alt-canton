@@ -6,8 +6,8 @@
 //! whole ACS at the ledger end, in pages of 100 as `GetActiveContracts` does, and once more
 //! at the offset of the last batch's create, where that batch is active and its archive
 //! not yet applied. For each read it prints the wall time, the entries returned,
-//! and the rows the read took from the store's activation records, as `EXPLAIN FULL`
-//! counts them (`reads::active_contracts_rows_read`).
+//! and the activation records the read walks, counted from the key ranges its pages scan
+//! (`reads::active_contracts_rows_read` says why they are counted, not observed).
 //!
 //! Like `store_throughput`, it starts its own in-memory `surreal` server and skips itself
 //! without the program. `ALTCANTON_BENCH_SIZES` replaces the default sizes, 1,000 and
@@ -88,7 +88,7 @@ async fn main() {
         return;
     }
     let server = TestServer::start().await;
-    println!("| archived | active | read at | entries | rows read | ms |");
+    println!("| archived | active | read at | entries | records walked | ms |");
     println!("|---:|---:|---|---:|---:|---:|");
     for n in sizes() {
         let mut store = ParticipantStore::connect("bench-node", &server.database(&format!("acs{n}")).await).await.unwrap();

@@ -784,7 +784,18 @@ async fn write_projection(
             _ => None,
         })
         .collect();
-    crate::acs_facts::created(&mut sc, &d, &lo, created_here.into_iter().collect());
+    // A contract opens a record only where a hosted witness of its create is a stakeholder:
+    // only those see it in the ACS, and only a stakeholder is told of its archive, so a
+    // record opened for a mere witness would stay in `active` for ever.
+    let opened: Vec<String> = nodes.iter()
+        .filter(|n| witnessed.contains(&n.index))
+        .filter_map(|n| match n.action {
+            Action::Create(c) if witnesses[n.index].iter()
+                .any(|w| c.signatories.contains(w) || c.observers.contains(w)) => Some(c.contract_id.0.clone()),
+            _ => None,
+        })
+        .collect();
+    crate::acs_facts::created(&mut sc, &d, &lo, opened);
     crate::acs_facts::deactivated(&mut sc, &d, &lo, consumed);
     // 5. the watermark (next expected sequence), in the same transaction.
     advance_watermark(&mut sc, domain, seq, cursor, record_time);
