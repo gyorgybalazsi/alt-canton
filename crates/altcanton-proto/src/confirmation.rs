@@ -576,7 +576,7 @@ pub fn encode_reassignment_envelope(e: &ReassignmentEnvelope) -> conf::Reassignm
             kind: Some(kind),
         }),
         request_signature: Some(encode_signature(&e.request_signature)),
-        party_signature: e.party_signature.as_ref().map(encode_signature),
+        party_signatures: e.party_signatures.iter().map(encode_signature).collect(),
     }
 }
 
@@ -605,8 +605,8 @@ pub fn decode_reassignment_envelope(e: &conf::ReassignmentEnvelope)
     };
     Ok(ReassignmentEnvelope {
         request_signature: sig_of(&e.request_signature, "ReassignmentEnvelope.request_signature")?,
-        party_signature: e.party_signature.as_ref()
-            .map(|s| decode_present_signature(s, "ReassignmentEnvelope.party_signature")).transpose()?,
+        party_signatures: e.party_signatures.iter()
+            .map(|s| decode_present_signature(s, "ReassignmentEnvelope.party_signatures")).collect::<Result<_, _>>()?,
         submitter: PartyId(e.submitter.clone()),
         view: ReassignmentView {
             seed: seed_of(&v.seed)?,

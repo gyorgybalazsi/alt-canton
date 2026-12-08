@@ -455,7 +455,7 @@ impl ApplyState {
             root_hash: root,
             submitters: vec![env.submitter.clone()],
             request_signature: env.request_signature.clone(),
-            party_signatures: env.party_signature.clone().map(|s| (env.submitter.clone(), s)).into_iter().collect(),
+            party_signatures: env.party_signatures.iter().map(|s| (env.submitter.clone(), s.clone())).collect(),
             passed: Vec::new(),
             overrulable: Vec::new(),
             discarded: if writes { Vec::new() } else { outcome.clone().err().into_iter().collect() },

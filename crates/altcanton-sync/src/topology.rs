@@ -387,9 +387,9 @@ pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&K
         Mapping::Hosting { party, threshold, hosts } =>
             (order_topology_request::Mapping::Hosting(hosting_to_wire(party, *threshold, hosts)),
              prepare_topology_request::Mapping::Hosting(hosting_to_wire(party, *threshold, hosts))),
-        Mapping::PartyKey { party, key } =>
-            (order_topology_request::Mapping::PartyKey(party_key_to_wire(party, key)),
-             prepare_topology_request::Mapping::PartyKey(party_key_to_wire(party, key))),
+        Mapping::PartyKey { party, keys } =>
+            (order_topology_request::Mapping::PartyKey(party_key_to_wire(party, keys)),
+             prepare_topology_request::Mapping::PartyKey(party_key_to_wire(party, keys))),
         Mapping::VettedPackage { participant, module, package, version, source } =>
             (order_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, version, source)),
              prepare_topology_request::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, version, source))),

@@ -53,7 +53,7 @@ fn half(kind: ReassignmentKind) -> ReassignmentEnvelope {
     let c = contract();
     let (informees, threshold) = stakeholder_informees(&c);
     ReassignmentEnvelope {
-        request_signature: altcanton_model::Signature::unsigned(), party_signature: None,
+        request_signature: altcanton_model::Signature::unsigned(), party_signatures: Vec::new(),
         submitter: p("alice"),
         view: ReassignmentView { seed: Seed([2; 32]), kind, contract: c, counter: 1,
             source: dom("a"), target: dom("b"), informees, threshold },

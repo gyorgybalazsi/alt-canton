@@ -58,9 +58,10 @@ pub struct ViewEnvelope {
     /// `signature::request_hash`, the same one its informee tree carries.
     /// [`envelope_for`] leaves it zero; check 0 verifies it.
     pub request_signature: Signature,
-    /// Piece 5-3 (K4): one signature per external submitter, by its own
-    /// party key over `signature::party_hash`. Empty for a request whose
-    /// submitters are all local; check 0 requires exactly the external ones.
+    /// Piece 5-3 (K4): each external submitter's signatures, by its own party
+    /// keys over `signature::party_hash`, as many as its threshold asks (A4b).
+    /// Empty for a request whose submitters are all local; check 0 requires
+    /// exactly the external ones.
     pub party_signatures: Vec<(PartyId, Signature)>,
 }
 
