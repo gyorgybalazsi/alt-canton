@@ -7,6 +7,8 @@
 
 use altcanton_contract::Payload;
 
+altcanton_contract::module!("t");
+
 #[derive(Payload)]
 pub struct Bad { pub n: u64 }
 

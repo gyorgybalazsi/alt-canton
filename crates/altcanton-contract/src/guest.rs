@@ -237,6 +237,11 @@ macro_rules! payload_bridge {
 macro_rules! guest {
     // B5 of the contract boilerplate design: a component names its module here, in place of a
     // separate `module!`. A crate that writes both declares the constant twice, and rustc says so.
+    // The smart contract upgrading design's U1: a component names its version beside its module.
+    (module: $m:literal, version: $v:literal, $($rest:tt)*) => {
+        $crate::module!($m, $v);
+        $crate::guest! { $($rest)* }
+    };
     (module: $m:literal, $($rest:tt)*) => {
         $crate::module!($m);
         $crate::guest! { $($rest)* }
@@ -397,6 +402,10 @@ macro_rules! guest {
         $crate::payload_bridge!();
         $crate::panic_handler!();
 
+        /// The version this crate's `module!` declares, named once so a missing declaration is
+        /// reported once more, not once per export.
+        const __ALTCANTON_SELF_VERSION: &str = crate::__ALTCANTON_VERSION;
+
         struct HostLedger;
         impl $crate::Ledger for HostLedger {
             fn create_payload(&self, args: &$crate::Payload) -> $crate::__private::String {
@@ -494,6 +503,17 @@ macro_rules! guest {
             // report a missing declaration twice.
             fn module() -> $crate::__private::String {
                 $crate::__private::String::from(<$first as $crate::Template>::MODULE)
+            }
+            // U1 and U2 of the smart contract upgrading design. The host reads both at load.
+            fn version() -> $crate::__private::String {
+                $crate::__private::String::from(__ALTCANTON_SELF_VERSION)
+            }
+            fn schema() -> $crate::__private::Vec<u8> {
+                let mut a = $crate::schema::Assembly::new();
+                a.template::<$first>();
+                $(a.template::<$tpl>();)*
+                $(a.choice::<$ch>();)*
+                a.encode(<$first as $crate::Template>::MODULE, __ALTCANTON_SELF_VERSION)
             }
             fn consuming(code: $crate::bindings::CodeRef, c: $crate::__private::String) -> ::core::result::Result<bool, $crate::__private::String> {
                 match (code.module.as_str(), code.name.as_str(), c.as_str()) {

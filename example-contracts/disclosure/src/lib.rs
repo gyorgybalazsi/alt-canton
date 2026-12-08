@@ -18,6 +18,7 @@ use disclosure_lib::{Private, Reveal, Revealed, Shared};
 // package.
 altcanton_contract::guest! {
     module:    "disclosure",
+    version:   "1.0.0",
     templates: [Shared, Private, Revealed],
     choices:   [Reveal],
 }

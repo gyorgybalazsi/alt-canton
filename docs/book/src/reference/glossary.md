@@ -76,7 +76,7 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Verdict.** The mediator's decision on a request: accept or reject. A participant commits a view only on an accepting verdict.
 
-**Vetting.** A participant's statement on a domain's topology ledger, co-signed by that participant, that it runs one package of a module. A participant may vet several builds of one module. A view that runs a package some informee's host has not vetted is rejected. Canton calls the same mapping vetted packages.
+**Vetting.** A participant's statement on a domain's topology ledger, co-signed by that participant, that it runs one package of a module, at the version the package declares. A participant may vet several builds of one module, at different versions. A view that runs a package some informee's host has not vetted is rejected. Canton calls the same mapping vetted packages.
 
 **View.** The part of a request one set of informees receives: a subtree of actions with its inputs. Views nest, forming a view tree.
 

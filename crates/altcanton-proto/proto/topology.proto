@@ -43,7 +43,10 @@ message PartyKey { string party = 1; altcanton.crypto.PublicKey key = 2; }
 // package and source are 32 bytes each. source is the SHA-256 of the source bundle the
 // package was rebuilt from (the overflow guarantee design, O2); an absent one decodes to no
 // bytes and fails the length check.
-message VettedPackage { string participant = 1; string module = 2; bytes package = 3; bytes source = 4; }
+// version (the smart contract upgrading design, U1): the build's own version()
+// answer, in its one spelling. A dropped field reads as empty, which is no version.
+message VettedPackage { string participant = 1; string module = 2; bytes package = 3; bytes source = 4;
+                        string version = 5; }
 // The ledger time design, L7: the domain's dynamic parameters, set by its
 // topology key alone. ledger_time_tolerance_micros must be positive, so a dropped
 // field decodes as 0 and the fold refuses it. reconciliation_interval_secs is the
@@ -71,7 +74,13 @@ message DomainParameters { int64 ledger_time_tolerance_micros = 1; uint64 reconc
 service TopologyAdmin {
   rpc Prepare(PrepareTopologyRequest) returns (PrepareTopologyResponse);
   rpc Order(OrderTopologyRequest) returns (OrderTopologyResponse);
+  // The builds a participant vets for a module, as the synchronizer's topology
+  // stands: the lineage `vet` checks a new build against (smart contract
+  // upgrading, U3). Each VettedPackage's source is left empty.
+  rpc Lineage(LineageRequest) returns (LineageResponse);
 }
+message LineageRequest  { string participant = 1; string module = 2; }
+message LineageResponse { repeated VettedPackage vettings = 1; }
 // op as in TopologyTransaction: 1 replace, 2 remove.
 message OrderTopologyRequest  { uint32 op = 1;
                                 oneof mapping { Member member = 2; Hosting hosting = 3; PartyKey party_key = 4;

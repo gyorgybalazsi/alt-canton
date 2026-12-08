@@ -8,7 +8,7 @@ use bindings::Guest;
 use bindings::alt::contract::ledger as imports;
 use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload, Template};
 
-altcanton_contract::module!("probes");
+altcanton_contract::module!("probes", "1.0.0");
 
 // This guest hand-writes its dispatch table, so it never calls `guest!` and cannot
 // reach the payload conversion that macro generates. `payload_bridge!` is the same
@@ -381,6 +381,24 @@ impl Guest for Component {
     }
     fn choice_observers(_code: bindings::CodeRef, _ca: bindings::Payload, _c: String, _a: bindings::Payload) -> Result<Vec<String>, String> { Ok(vec![]) }
     fn module() -> String { crate::__ALTCANTON_MODULE.into() }
+    fn version() -> String { crate::__ALTCANTON_VERSION.into() }
+    fn schema() -> Vec<u8> {
+        let mut a = ac::schema::Assembly::new();
+        a.template::<Ticker>();
+        a.template::<Silent>();
+        a.template::<Burner>();
+        a.choice::<Tick>();
+        a.choice::<Mute>();
+        a.choice::<Fanout>();
+        a.choice::<Burn>();
+        a.choice::<Dive>();
+        a.choice::<Stamp>();
+        a.choice::<Malformed>();
+        a.choice::<Swallow>();
+        a.choice::<Peek>();
+        a.choice::<Selfish>();
+        a.encode(crate::__ALTCANTON_MODULE, crate::__ALTCANTON_VERSION)
+    }
     fn consuming(code: bindings::CodeRef, c: String) -> Result<bool, String> {
         match (code.module.as_str(), code.name.as_str(), c.as_str()) {
             ("probes", "Ticker", "Tick") => Ok(ac::choice_consuming::<Tick>()),

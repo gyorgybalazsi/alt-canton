@@ -19,6 +19,10 @@ use altcanton_contract::{
 };
 use std::collections::BTreeMap;
 
+// A derived type records the module and version its crate declares (the smart contract
+// upgrading design, U2), so every crate that derives a payload declares them.
+altcanton_contract::module!("roundtrip");
+
 #[derive(Payload, Debug, PartialEq, Clone)]
 struct Everything {
     owner: PartyId,

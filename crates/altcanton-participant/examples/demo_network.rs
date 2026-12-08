@@ -701,7 +701,8 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         for (module, path) in components {
             let package = altcanton_model::PackageId::of_bytes(&std::fs::read(path)?);
             let source = altcanton_execution::testing::fixture_source(module);
-            mappings.push((Mapping::VettedPackage { participant: id.clone(), module: module.clone(), package, source },
+            mappings.push((Mapping::VettedPackage { participant: id.clone(), module: module.clone(), package,
+                version: altcanton_execution::testing::fixture_version(module), source },
                 keys[id].as_ref()));
         }
     }

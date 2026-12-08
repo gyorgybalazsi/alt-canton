@@ -8,6 +8,7 @@ pub mod nonempty;
 pub mod topology;
 pub mod domain;
 pub mod crypto;
+pub mod schema;
 
 pub use ids::{CodeRef, ContractId, Offset, PackageId, PartyId, Salt, Seed, SourceId, derive_contract_id, derive_node_seed, derive_salt, fingerprint};
 pub use fieldmap::FieldMap;

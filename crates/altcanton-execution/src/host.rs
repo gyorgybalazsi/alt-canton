@@ -265,19 +265,45 @@ impl ComponentRegistry {
         // swapped path or a copied `module!` declaration fails here, not as "unknown
         // template" on every later call. The participant builds one registry at startup for
         // exactly this, before its apply loop and submission service build their own.
+        let mut lineages: HashMap<String, Vec<(PackageId, std::sync::Arc<altcanton_model::schema::Schema>)>> = HashMap::new();
         for (id, path, package) in paths {
             // A component built against an earlier `contract.wit` lacks an export this host
             // calls, or exports one with an older signature, and fails to instantiate here. The
-            // latest changes are `exercise-choice`'s `cid` parameter (#284) and the `agreement`
-            // export. The error says so, rather than leaving wasmtime's message to explain it.
-            let served = crate::interp::module_of(&registry, package).map_err(|e| anyhow!(
-                "{} could not be instantiated as a contract component: {e:#}; a component built \
-                 against an earlier contract.wit, such as one whose `exercise-choice` export lacks the \
-                 `cid` parameter or one without the `agreement` export, must be rebuilt", path.display()))?;
+            // latest changes are the `version` and `schema` exports (the smart contract
+            // upgrading design, U1 and U2), `exercise-choice`'s `cid` parameter (#284) and the
+            // `agreement` export. The error says so, rather than leaving wasmtime's message to
+            // explain it. A version or schema that does not read is refused here too.
+            let identity = crate::interp::identity_of(&registry, package).map_err(|e| anyhow!(
+                "{} could not be loaded as a contract component: {e:#}; a component built \
+                 against an earlier contract.wit, such as one without the `version` and `schema` \
+                 exports, one whose `exercise-choice` export lacks the `cid` parameter or one without \
+                 the `agreement` export, must be rebuilt", path.display()))?;
+            let served = identity.module;
             if served != id {
                 return Err(anyhow!("{} is configured as module {id}, but the component serves module {served}",
                     path.display()));
             }
+            lineages.entry(id).or_default().push((package, identity.schema));
+        }
+        // The smart contract upgrading design, U3: the participant has the final say, as in
+        // Canton, so the builds it loads for one module must form a lineage, each an upgrade of
+        // the one below it, whoever ordered their vettings. A vetting can only name a build
+        // loaded here, and the rules compose, so this covers every subset the topology vets. It
+        // is stricter than Canton, which checks only the vetted lineage: a loaded build that is
+        // no longer vetted must still fit. A verdict is a property of the packages, so it is
+        // reached once per set of builds per process, as `identity_of` is.
+        static CHECKED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<Vec<PackageId>>>> =
+            std::sync::OnceLock::new();
+        let checked = CHECKED.get_or_init(Default::default);
+        for (module, builds) in &lineages {
+            let mut set: Vec<PackageId> = builds.iter().map(|(p, _)| *p).collect();
+            set.sort();
+            if builds.len() < 2 || checked.lock().expect("lineage cache lock poisoned").contains(&set) {
+                continue;
+            }
+            altcanton_model::schema::check_lineage(builds.iter().map(|(_, s)| s.as_ref()))
+                .map_err(|e| anyhow!("the builds configured for module {module} are no lineage: {e}"))?;
+            checked.lock().expect("lineage cache lock poisoned").insert(set);
         }
         Ok(std::sync::Arc::try_unwrap(registry).unwrap_or_else(|_| unreachable!("no clone outlives the check")))
     }
