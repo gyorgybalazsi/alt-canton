@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 use tokio_stream::{Stream, StreamExt};
 
 pub mod config;
+pub mod logging;
 pub mod mediator;
 pub mod on_chain;
 pub mod order_locks;

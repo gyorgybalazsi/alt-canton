@@ -217,8 +217,9 @@ fn recipient_views(tree: &InformeeTree, topo: &Topology, seq: u64, node: &str)
     // view count nor the informee count, and its check 4 refuses only an
     // unhosted *confirming* party — so a plain informee list is attacker-chosen
     // and a warning per informee lets a sender choose how many lines this
-    // mediator writes. The subscriber writes stderr synchronously, so that is a
-    // stall of the process hosting the sequencer, not just noise. `on_response`
+    // mediator writes. The subscriber's queue is lossy (issue #62), so a flood of
+    // them would push out other nodes' events, `sequenced` and verdicts among
+    // them, and issue #63 carries that volume. `on_response`
     // draws the same line for `entry.parties` and for the same reason.
     let mut unplaced = 0usize;
     let mut unplaced_views: BTreeSet<Hash> = BTreeSet::new();

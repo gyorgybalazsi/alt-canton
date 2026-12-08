@@ -6,12 +6,13 @@
 //! One with a cursor, from the chain reader, waits for room, and stops the node
 //! only when the worker makes no progress within the wait bound (issue #161).
 //!
-//! **The worker writes an event per sequence, and that write can block it.** The
-//! subscriber writes to stderr synchronously, and every event below is INFO or
-//! above, so a reader that stops draining a pipe stalls this apply loop at the
-//! default filter. Delivery is live-only, so what the sequencer orders meanwhile
-//! is not queued for this node. Issue #62 carries the fix, a non-blocking writer,
-//! and covers the sequencer and the submission service for the same reason.
+//! **The worker writes an event per sequence, and that write never waits on the
+//! reader.** Every event below is INFO or above, so each reaches the stream at
+//! the default filter. The binary installs `crate::logging`'s subscriber, which
+//! queues the line for a background thread and drops it when the queue is full
+//! (issue #62). A reader that stops draining a pipe therefore loses events, not
+//! sequences: delivery is live-only, and a stalled worker would miss what the
+//! sequencer ordered meanwhile.
 
 use crate::apply::{refusal, ApplyState, Hosted, VoteRule};
 use altcanton_chain::{Delivery, Orderer};

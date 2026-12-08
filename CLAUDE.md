@@ -379,8 +379,15 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `with_timeout` shortens it for a test, and `a_call_to_a_frozen_store_fails_at_its_bound` pins it.
 - **Logging is `tracing`, and the stream is JSON on stderr.** `RUST_LOG` selects the level and
   the default is `info`, so an unconfigured run reports what each node did as well as what went
-  wrong. A node that says nothing did nothing. Each binary builds its own subscriber inline in
-  `main`; there is no shared helper, and the three copies are identical.
+  wrong. A node that says nothing did nothing. The two node binaries and the four participant demos call
+  `logging::init()` and hold what it returns for the whole of `main`. `altcanton-sync` and `altcanton-participant` each
+  hold a copy of `logging.rs`, because neither may depend on the other, and
+  `the_two_copies_of_the_logging_module_agree` keeps them identical.
+- **A node never waits on its stderr reader** (issue #62). `logging` writes through a lossy
+  background queue of 16,384 lines: a reader that stops draining a pipe loses events, never
+  ordering, applies or requests, and a WARN `events dropped: the stderr reader fell behind`
+  reports the running total once there is room. A test that installs its own synchronous writer
+  brings the stall back, which is fine for a test and wrong for a binary.
 - **The demo's narration is stdout; the events are stderr.** In a terminal the two interleave.
   `just demo-network-up 2>/dev/null` reads the story alone; `1>/dev/null` reads the events alone.
 - **A span is a convenience, not a guarantee of identity. The field is the guarantee.** Every
