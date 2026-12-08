@@ -84,7 +84,18 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   `#42 Add retry to sync client`. A reused thread is renamed for its new work; where it cannot be
   renamed, start a new thread.
 - Every PR gets an independent review by a fresh reviewer that did not write the code, and its
-  findings are addressed.
+  findings are addressed. Same model, no ultra review. The review follows four rules:
+  - **Brief the reviewer from the sources, not the author.** Give it the issue's acceptance
+    criteria, the design document if one exists, and the diff. Leave out the author's summary of
+    what was done, so the reviewer does not adopt the author's story.
+  - **The reviewer answers a fixed checklist**, besides its own findings: Does each acceptance
+    criterion have a test? Does every bug fix have a test that fails without the fix? Is every
+    departure from Canton named in the PR? Are the error, restart and concurrency paths covered?
+  - **Re-check the blockers.** After the fixes, a second quick look, reading only the fix,
+    confirms that each blocker is closed.
+  - **A high-risk PR gets a second independent reviewer.** High risk means consensus or mediator
+    logic, crypto or keys, or a change to an on-disk or wire format. Every other PR keeps one.
+  - **The PR body lists the findings and their status.**
 - Watch each PR's CI until it passes, and fix failures.
 - **Never merge a PR.** György reviews and merges every one.
 - An issue that gets stuck or grows much bigger than expected goes back to the backlog with a
