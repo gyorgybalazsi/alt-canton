@@ -24,6 +24,7 @@ fn the_four_settings_parse_with_their_defaults() {
         .map(String::from)).unwrap();
     assert_eq!(cfg.confirmation_timeout_ms, 30_000);
     assert_eq!(cfg.deadline_backstop_ms, 30_000);
+    assert_eq!(cfg.lock_ttl_ms, 60_000);
     assert_eq!(cfg.mediator, "mediator");
     assert_eq!(cfg.topology_keypair, Some(std::path::PathBuf::from("t.json")));
 }
@@ -37,10 +38,12 @@ fn the_four_settings_parse_with_their_defaults() {
 #[test]
 fn each_setting_takes_the_value_its_own_flag_carries() {
     let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
-        "--confirmation-timeout-ms", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0"]
+        "--confirmation-timeout-ms", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0",
+        "--lock-ttl-ms", "4321"]
         .map(String::from)).unwrap();
     assert_eq!(cfg.confirmation_timeout_ms, 7);
     assert_eq!(cfg.deadline_backstop_ms, 1234);
+    assert_eq!(cfg.lock_ttl_ms, 4321);
     assert_eq!(cfg.mediator, "m0");
     assert_eq!(cfg.listen, "127.0.0.1:9000");
 }
@@ -82,6 +85,30 @@ fn the_old_deadline_offset_flag_is_refused() {
     let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
         "--deadline-offset", "20"].map(String::from)).unwrap_err();
     assert!(err.contains("--deadline-offset"), "{err}");
+}
+
+/// Issue #310: a lock must outlive its request's record-time deadline, or another request
+/// could take it over while the first may still be approved. Equal is the floor.
+#[test]
+fn a_lock_ttl_below_the_confirmation_timeout_is_refused() {
+    let base = ["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json"];
+    let parse = |ttl: &str, timeout: &str| SyncConfig::parse(base.iter().copied()
+        .chain(["--lock-ttl-ms", ttl, "--confirmation-timeout-ms", timeout]).map(String::from));
+    let err = parse("29999", "30000").unwrap_err();
+    assert!(err.contains("--lock-ttl-ms"), "{err}");
+    assert!(parse("0", "1").is_err(), "zero is below every timeout");
+    parse("30000", "30000").expect("a lock TTL equal to the timeout is the floor");
+    // The default TTL sits above a default timeout, and is refused under a longer one.
+    assert!(SyncConfig::parse(base.iter().copied().chain(["--confirmation-timeout-ms", "60001"])
+        .map(String::from)).is_err());
+}
+
+/// Issue #310: the sequence-counted `--lock-ttl` is gone, and its flag with it.
+#[test]
+fn the_old_lock_ttl_flag_is_refused() {
+    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
+        "--lock-ttl", "40"].map(String::from)).unwrap_err();
+    assert!(err.contains("--lock-ttl"), "{err}");
 }
 
 /// T6: the gRPC path's topology key signs every topology transaction, and nothing else can.

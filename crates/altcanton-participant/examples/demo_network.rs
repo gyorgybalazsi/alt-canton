@@ -576,7 +576,7 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
         domain: DomainId::default_domain(),
         relay_keypair,
         batch_dir: batch_dir.clone(),
-        lock_ttl: altcanton_sync::order_locks::DEFAULT_LOCK_TTL,
+        lock_ttl_ms: altcanton_sync::order_locks::DEFAULT_LOCK_TTL_MS,
         confirmation_timeout_ms: altcanton_sync::config::DEFAULT_CONFIRMATION_TIMEOUT_MS,
         deadline_backstop_ms: altcanton_sync::config::DEFAULT_DEADLINE_BACKSTOP_MS,
         limits: altcanton_sync::MediatorLimits::default(),

@@ -131,8 +131,8 @@ struct Chain {
     counter: Address,
 }
 
-/// N9's `D` at its default.
-const LOCK_TTL: u64 = 40;
+/// N9's `D` at its default, 60 s in microseconds of record time (issue #310).
+const LOCK_TTL: u64 = 60_000_000;
 
 impl Chain {
     /// Both programs loaded, three funded keys, and the relay's counter initialized.
@@ -232,6 +232,12 @@ impl Chain {
         if account.lamports == 0 { return None; }
         assert_eq!(account.owner, ordering_id());
         Some(altcanton_chain::solana::lock_of(&account.data).expect("a lock account's layout"))
+    }
+
+    /// A lock account's `taken_at`, as the production reader parses it (issue #310).
+    fn taken_at(&self, nullifier: &[u8; 32]) -> Option<i64> {
+        let account = self.svm.get_account(&lock_address(&self.counter, nullifier))?;
+        altcanton_chain::solana::lock_taken_at(&account.data)
     }
 
     fn lamports(&self, key: &Address) -> u64 {
@@ -781,27 +787,56 @@ fn a_release_naming_another_payer_is_refused() {
     assert_eq!(chain.lock(&N1), Some((0, submitter.pubkey())));
 }
 
-/// N9's boundary, on both sides. With `D = 3`, a lock taken at sequence 0 still refuses at
-/// `next = 2`, and is taken over at `next = 3`, where `0 + D <= next`. The rent stays with the
-/// first payer, and a release by the first holder is then stale.
+/// N9's boundary, on both sides, in record time (issue #310). With `D` = 3 s, a lock taken at
+/// clock 1 000 s still refuses at 1 003 s, exactly `taken_at + D`, and is taken over at 1 004 s,
+/// strictly past it (the cluster's clock moves in whole seconds). The takeover records its own
+/// `taken_at`, the rent stays with the first payer, and a release by the first holder is then
+/// stale.
 #[test]
-fn a_lock_is_taken_over_exactly_when_it_has_been_held_d_sequences() {
-    let mut chain = Chain::with_ttl(3);
+fn a_lock_is_taken_over_only_strictly_past_its_record_time_ttl() {
+    let mut chain = Chain::with_ttl(3_000_000);
     let submitter = chain.submitter.insecure_clone();
     let other = Keypair::new();
     chain.svm.airdrop(&other.pubkey(), 1_000_000_000).unwrap();
+    chain.set_clock(1_000);
     chain.order_as(&submitter, [1u8; 32], &[N1], None).unwrap();
-    chain.order([2u8; 32]).unwrap();
-    assert_eq!(chain.next(), 2);
+    assert_eq!(chain.taken_at(&N1), Some(1_000_000_000));
+    chain.set_clock(1_003);
     assert_eq!(custom(chain.order_as(&other, [3u8; 32], &[N1], None)), (1, NULLIFIER_HELD));
+    chain.set_clock(1_004);
     chain.order([4u8; 32]).unwrap();
-    assert_eq!(chain.next(), 3);
-    chain.order_as(&other, [5u8; 32], &[N1], None).expect("held for D sequences, so taken over");
-    assert_eq!(chain.lock(&N1), Some((3, submitter.pubkey())));
+    assert_eq!(chain.next(), 2);
+    chain.order_as(&other, [5u8; 32], &[N1], None).expect("strictly past taken_at + D, so taken over");
+    assert_eq!(chain.lock(&N1), Some((2, submitter.pubkey())));
+    assert_eq!(chain.taken_at(&N1), Some(1_004_000_000), "a takeover restarts the lock's clock");
     let pairs = [(lock_address(&chain.counter, &N1), submitter.pubkey())];
     let mediator = chain.mediator.insecure_clone();
     assert_eq!(custom(chain.order_as(&mediator, [6u8; 32], &[], Some((0, &pairs)))), (1, STALE_RELEASE));
-    chain.order_as(&mediator, [7u8; 32], &[], Some((3, &pairs))).expect("the new holder's release");
+    chain.order_as(&mediator, [7u8; 32], &[], Some((2, &pairs))).expect("the new holder's release");
+}
+
+/// Issue #310: no count of orders expires a lock. With `D` = 3 s, sixty orders inside one
+/// second, half again the old default `D` of 40 sequences, leave the lock held: another
+/// submitter's order of the nullifier is refused, and the holder's release is not stale.
+#[test]
+fn many_orders_inside_the_ttl_do_not_expire_a_lock() {
+    let mut chain = Chain::with_ttl(3_000_000);
+    let submitter = chain.submitter.insecure_clone();
+    let other = Keypair::new();
+    chain.svm.airdrop(&other.pubkey(), 1_000_000_000).unwrap();
+    chain.set_clock(2_000);
+    chain.order_as(&submitter, [1u8; 32], &[N1], None).unwrap();
+    for i in 0..60u8 {
+        let mut root = [9u8; 32];
+        root[0] = i;
+        chain.order(root).unwrap();
+    }
+    assert_eq!(chain.next(), 61);
+    assert_eq!(custom(chain.order_as(&other, [3u8; 32], &[N1], None)), (1, NULLIFIER_HELD));
+    let pairs = [(lock_address(&chain.counter, &N1), submitter.pubkey())];
+    let mediator = chain.mediator.insecure_clone();
+    chain.order_as(&mediator, [4u8; 32], &[], Some((0, &pairs))).expect("the holder's release is not stale");
+    assert_eq!(chain.lock(&N1), None);
 }
 
 /// Lamports sent to a nullifier's address in advance would make `create_account` fail, and so

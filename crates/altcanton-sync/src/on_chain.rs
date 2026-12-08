@@ -39,8 +39,9 @@ pub struct ChainDomainConfig {
     pub relay_keypair: Arc<Keypair>,
     /// Where the relay writes its batches. It must exist.
     pub batch_dir: PathBuf,
-    /// Piece 4, N9's `D`, fixed in the counter when the counter is created.
-    pub lock_ttl: u64,
+    /// Piece 4, N9's `D`, in milliseconds of record time since issue #310, fixed in the counter
+    /// (in microseconds) when the counter is created.
+    pub lock_ttl_ms: u64,
     pub confirmation_timeout_ms: u64,
     pub deadline_backstop_ms: u64,
     /// What the mediator holds at most (issue #95).
@@ -81,10 +82,21 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     // Read before any task is spawned, so a failure here leaves nothing running.
     let listen = listener.local_addr()?;
     // Piece 4: the mediator orders with this process's `--keypair`, so that key alone may release
-    // locks, and `--lock-ttl` is N9's `D`. Both are fixed when the counter is created.
+    // locks, and `--lock-ttl-ms` is N9's `D`. Both are fixed when the counter is created.
     let mediator_key = chain.keypair.pubkey();
-    let created = solana::initialize_if_absent(&chain.rpc(), &cfg.relay_keypair, &mediator_key, cfg.lock_ttl)
-        .await?;
+    let created = solana::initialize_if_absent(&chain.rpc(), &cfg.relay_keypair, &mediator_key,
+        cfg.lock_ttl_ms.saturating_mul(1_000)).await?;
+    // Issue #310: a counter found keeps the `D` it was created with, so it must still cover the
+    // mediator's deadline, or a lock could be taken over while its request may yet be approved.
+    // A counter created before #310 holds 40, which read in microseconds fails here.
+    let held_ttl = solana::read_counter_lock_ttl(&chain.rpc(), &relay_key).await?
+        .ok_or("the ordering counter could not be read back after initialize")?;
+    let floor = cfg.confirmation_timeout_ms.saturating_mul(1_000);
+    if held_ttl < floor {
+        return Err(format!("the ordering counter's lock TTL is {held_ttl} µs, below the confirmation \
+            timeout of {floor} µs: a counter created with another --lock-ttl-ms, or before lock TTLs \
+            were in record time, needs a new relay key").into());
+    }
     tracing::info!(node = SYNCHRONIZER, counter = %solana::counter_address(&relay_key), created,
         "the ordering counter is ready");
 
