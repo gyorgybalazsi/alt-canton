@@ -76,6 +76,19 @@ pub fn genesis(mediator: &str, topology_key: altcanton_model::PublicKey) -> Topo
     Topology::genesis_with_members([(mediator.to_string(), Some(topology_key))])
 }
 
+/// Issue #310: the counter's `lock_ttl`, in microseconds, must be strictly above the mediator's
+/// confirmation timeout, as `--lock-ttl-ms` must. A counter created before lock TTLs were in record
+/// time holds a count of sequences, 40 by default, which fails here.
+pub fn check_counter_lock_ttl(held_ttl_us: u64, confirmation_timeout_ms: u64) -> Result<(), String> {
+    let floor = confirmation_timeout_ms.saturating_mul(1_000);
+    if held_ttl_us <= floor {
+        return Err(format!("the ordering counter's lock TTL is {held_ttl_us} µs, not above the \
+            confirmation timeout of {floor} µs: a counter created with another --lock-ttl-ms, or \
+            before lock TTLs were in record time, needs a new relay key"));
+    }
+    Ok(())
+}
+
 /// Create the counter if it is absent, then start the mediator and serve `listener`.
 pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpListener) -> Result<Running, BoxError> {
     let relay_key = cfg.relay_keypair.pubkey();
@@ -89,14 +102,16 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     // Issue #310: a counter found keeps the `D` it was created with, so it must still cover the
     // mediator's deadline, or a lock could be taken over while its request may yet be approved.
     // A counter created before #310 holds 40, which read in microseconds fails here.
-    let held_ttl = solana::read_counter_lock_ttl(&chain.rpc(), &relay_key).await?
-        .ok_or("the ordering counter could not be read back after initialize")?;
-    let floor = cfg.confirmation_timeout_ms.saturating_mul(1_000);
-    if held_ttl < floor {
-        return Err(format!("the ordering counter's lock TTL is {held_ttl} µs, below the confirmation \
-            timeout of {floor} µs: a counter created with another --lock-ttl-ms, or before lock TTLs \
-            were in record time, needs a new relay key").into());
+    // Read at finalized, so a counter another process created first may not be visible yet:
+    // retried for up to a minute rather than refused.
+    let mut held_ttl = None;
+    for _ in 0..60 {
+        held_ttl = solana::read_counter_lock_ttl(&chain.rpc(), &relay_key).await?;
+        if held_ttl.is_some() { break; }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
+    let held_ttl = held_ttl.ok_or("the ordering counter could not be read back after initialize")?;
+    check_counter_lock_ttl(held_ttl, cfg.confirmation_timeout_ms)?;
     tracing::info!(node = SYNCHRONIZER, counter = %solana::counter_address(&relay_key), created,
         "the ordering counter is ready");
 

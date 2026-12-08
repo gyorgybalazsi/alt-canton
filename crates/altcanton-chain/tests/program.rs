@@ -240,6 +240,11 @@ impl Chain {
         altcanton_chain::solana::lock_taken_at(&account.data)
     }
 
+    /// The counter's `lock_ttl`, as the synchronizer's start guard reads it (issue #310).
+    fn lock_ttl(&self) -> Option<u64> {
+        altcanton_chain::solana::counter_lock_ttl(&self.svm.get_account(&self.counter).unwrap().data)
+    }
+
     fn lamports(&self, key: &Address) -> u64 {
         self.svm.get_account(key).map(|a| a.lamports).unwrap_or(0)
     }
@@ -815,12 +820,14 @@ fn a_lock_is_taken_over_only_strictly_past_its_record_time_ttl() {
     chain.order_as(&mediator, [7u8; 32], &[], Some((2, &pairs))).expect("the new holder's release");
 }
 
-/// Issue #310: no count of orders expires a lock. With `D` = 3 s, sixty orders inside one
-/// second, half again the old default `D` of 40 sequences, leave the lock held: another
-/// submitter's order of the nullifier is refused, and the holder's release is not stale.
+/// Issue #310: no count of orders expires a lock. With `D` = 40, the old default read as
+/// sequences and now 40 µs, sixty orders at one clock second leave the lock held: every order is
+/// stamped the same record time, so none is past `taken_at + D`, another submitter's order of the
+/// nullifier is refused, and the holder's release is not stale. Under the old rule the sixtieth
+/// order is 40 sequences past the holder and takes the lock over.
 #[test]
 fn many_orders_inside_the_ttl_do_not_expire_a_lock() {
-    let mut chain = Chain::with_ttl(3_000_000);
+    let mut chain = Chain::with_ttl(40);
     let submitter = chain.submitter.insecure_clone();
     let other = Keypair::new();
     chain.svm.airdrop(&other.pubkey(), 1_000_000_000).unwrap();
@@ -837,6 +844,20 @@ fn many_orders_inside_the_ttl_do_not_expire_a_lock() {
     let mediator = chain.mediator.insecure_clone();
     chain.order_as(&mediator, [4u8; 32], &[], Some((0, &pairs))).expect("the holder's release is not stale");
     assert_eq!(chain.lock(&N1), None);
+}
+
+/// Issue #310: the start guard reads the counter's `lock_ttl` at a fixed offset. It reads back
+/// what `initialize` wrote, for the default and for a pre-#310 count of 40, and nothing from a
+/// lock account.
+#[test]
+fn the_counters_lock_ttl_reads_back_at_its_offset() {
+    assert_eq!(Chain::new().lock_ttl(), Some(LOCK_TTL));
+    assert_eq!(Chain::with_ttl(40).lock_ttl(), Some(40));
+    let mut chain = Chain::new();
+    let submitter = chain.submitter.insecure_clone();
+    chain.order_as(&submitter, [1u8; 32], &[N1], None).unwrap();
+    let lock = chain.svm.get_account(&lock_address(&chain.counter, &N1)).unwrap();
+    assert_eq!(altcanton_chain::solana::counter_lock_ttl(&lock.data), None);
 }
 
 /// Lamports sent to a nullifier's address in advance would make `create_account` fail, and so

@@ -42,7 +42,7 @@ pub struct SyncConfig {
     pub deadline_backstop_ms: u64,
     /// Piece 4, N9's `D`, in record time since issue #310: a lock may be taken over by
     /// an order stamped strictly more than this many milliseconds after the lock was
-    /// taken. `--lock-ttl-ms`, default 60 000, never below `--confirmation-timeout-ms`.
+    /// taken. `--lock-ttl-ms`, default 60 000, always above `--confirmation-timeout-ms`.
     /// The gRPC sequencer reads it, and under `--ordering solana` it is fixed in the
     /// counter when the counter is created. The old `--lock-ttl`, in sequences, is refused.
     pub lock_ttl_ms: u64,
@@ -293,10 +293,13 @@ impl SyncConfig {
         let listen = listen.ok_or("--listen is required")?;
         // Issue #310: a lock that expired before its request's deadline could be taken over
         // while the request may still be approved, and its verdict's release would then be
-        // stale. This also refuses zero, since the timeout is at least 1.
-        if lock_ttl_ms < confirmation_timeout_ms {
-            return Err(format!("--lock-ttl-ms {lock_ttl_ms} is below --confirmation-timeout-ms \
-                {confirmation_timeout_ms}: a lock must outlive its request's deadline"));
+        // stale. This also refuses zero.
+        // Strictly above: an approve decided on a response stamped at the deadline is ordered
+        // later still, and the difference is the time its verdict has to reach the orderer.
+        if lock_ttl_ms <= confirmation_timeout_ms {
+            return Err(format!("--lock-ttl-ms {lock_ttl_ms} is not above --confirmation-timeout-ms \
+                {confirmation_timeout_ms}: a lock must outlive its request's deadline, with room for \
+                the verdict to be ordered"));
         }
         // A batch keys its broadcast leaf by the empty string, so the mediator may not take it.
         if mediator.is_empty() {
