@@ -305,7 +305,8 @@ Each assumes Q1 is (A). Under (B), R1 and R3's ordering path change and the rest
   call here requires Canton's `ParticipantAdmin` right, checked by #317's auth layer, and the
   services are served on `--listen` beside the Ledger API, as Canton serves them. **With `--auth`
   off they are served only on a separate `--admin-listen` address**, and not at all without it,
-  so a node without authentication never offers them on its client port (Q3). Canton's
+  so a node without authentication never offers them on its client port (Q3). **With `--auth`
+  on, `--admin-listen` is refused at start**, so no unauthenticated admin door is left open. Canton's
   `user_id` field, which grants the new party's act-as right to a user, waits for #317's users
   and is reserved until then.
 - **R14. External parties are allocated through the participant too** (Q2). `GenerateExternalPartyTopology(domain, public_key, hint)`
