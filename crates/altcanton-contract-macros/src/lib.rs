@@ -292,6 +292,51 @@ fn read_record(ctor: TokenStream, idents: &[TokenStream], names: &[String], tys:
     }}
 }
 
+/// `#[derive(Payload)]`'s `PayloadType` impl: the type's key, `module:path`, with its generic
+/// arguments, and its definition, which `def` builds through the builder `b` (the smart
+/// contract upgrading design, U2). The module and version are the defining crate's `module!`.
+fn type_impl(input: &syn::DeriveInput, def: TokenStream) -> TokenStream {
+    let name = &input.ident;
+    let name_str = name.unraw().to_string();
+    // Every type and const parameter, in declaration order, so `Amt<2>` and `Amt<4>` are two keys.
+    let args: Vec<TokenStream> = input.generics.params.iter().filter_map(|p| match p {
+        syn::GenericParam::Type(t) => {
+            let id = &t.ident;
+            Some(quote! { <#id as ::altcanton_contract::PayloadType>::describe(b).render() })
+        }
+        syn::GenericParam::Const(c) => {
+            let id = &c.ident;
+            Some(quote! { ::altcanton_contract::__private::format!("{}", #id) })
+        }
+        syn::GenericParam::Lifetime(_) => None,
+    }).collect();
+    let g = bounded(input, quote! { ::altcanton_contract::PayloadType });
+    let (i, ty_g, w) = g.split_for_impl();
+    quote! {
+        impl #i ::altcanton_contract::PayloadType for #name #ty_g #w {
+            fn describe(b: &mut ::altcanton_contract::schema::SchemaBuilder) -> ::altcanton_contract::schema::Ty {
+                let mut __args = ::altcanton_contract::__private::Vec::new();
+                #(__args.push(#args);)*
+                let __path = ::altcanton_contract::schema::instance_path(
+                    ::altcanton_contract::schema::type_path(::core::module_path!(), #name_str), &__args);
+                b.named::<Self>(crate::__ALTCANTON_MODULE, crate::__ALTCANTON_VERSION, &__path, |b| #def)
+            }
+        }
+    }
+}
+
+/// `vec![(name, <ty>::describe(b)), …]`, each call spanned to its field's type.
+fn describe_fields(names: &[String], tys: &[&syn::Type]) -> TokenStream {
+    let ds = tys.iter().map(|ty| quote_spanned! { ty.span() =>
+        <#ty as ::altcanton_contract::PayloadType>::describe(b)
+    });
+    quote! {{
+        let mut v = ::altcanton_contract::__private::Vec::new();
+        #(v.push((::altcanton_contract::__private::ToString::to_string(#names), #ds));)*
+        v
+    }}
+}
+
 fn payload_impl(input: syn::DeriveInput) -> Result<TokenStream, Error> {
     if let Some(l) = input.generics.lifetimes().next() {
         return Err(Error::new(
@@ -333,6 +378,8 @@ fn struct_impl(input: &syn::DeriveInput, data: &syn::DataStruct) -> Result<Token
     }
     let write = write_record(&names, &access, &tys);
     let read = read_record(quote! { Self }, &idents, &names, &tys);
+    let fields_ty = describe_fields(&names, &tys);
+    let ty_impl = type_impl(input, quote! { ::altcanton_contract::schema::TyDef::Record(#fields_ty) });
 
     let to_g = bounded(input, quote! { ::altcanton_contract::ToValue });
     let from_g = bounded(input, quote! { ::altcanton_contract::FromValue });
@@ -370,6 +417,7 @@ fn struct_impl(input: &syn::DeriveInput, data: &syn::DataStruct) -> Result<Token
             }
         }
         impl #key_i ::altcanton_contract::MapKey for #name #ty_g #key_w {}
+        #ty_impl
     })
 }
 
@@ -385,6 +433,7 @@ fn enum_impl(input: &syn::DeriveInput, data: &syn::DataEnum) -> Result<TokenStre
     let mut writes = Vec::new();
     let mut reads = Vec::new();
     let mut cons = Vec::new();
+    let mut con_tys = Vec::new();
     for v in &data.variants {
         let vid = &v.ident;
         let con = wire_name(vid)?;
@@ -401,6 +450,27 @@ fn enum_impl(input: &syn::DeriveInput, data: &syn::DataEnum) -> Result<TokenStre
             |e: ::altcanton_contract::__private::String|
                 ::altcanton_contract::__private::format!("constructor `{}`: {}", #con, e)
         };
+        let con_ty = match &v.fields {
+            syn::Fields::Unit => quote! { ::altcanton_contract::schema::Ty::Unit },
+            syn::Fields::Unnamed(f) if f.unnamed.len() == 1 => {
+                let ty = &f.unnamed[0].ty;
+                quote_spanned! { ty.span() => <#ty as ::altcanton_contract::PayloadType>::describe(b) }
+            }
+            syn::Fields::Unnamed(f) => {
+                let names: Vec<String> = (1..=f.unnamed.len()).map(|i| format!("_{i}")).collect();
+                let tys: Vec<&syn::Type> = f.unnamed.iter().map(|f| &f.ty).collect();
+                let fs = describe_fields(&names, &tys);
+                quote! { ::altcanton_contract::schema::Ty::Record(#fs) }
+            }
+            syn::Fields::Named(f) => {
+                let names = f.named.iter().map(|f| wire_name(f.ident.as_ref().expect("named")))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let tys: Vec<&syn::Type> = f.named.iter().map(|f| &f.ty).collect();
+                let fs = describe_fields(&names, &tys);
+                quote! { ::altcanton_contract::schema::Ty::Record(#fs) }
+            }
+        };
+        con_tys.push(con_ty);
         let (pat, payload, read) = match &v.fields {
             syn::Fields::Unit => (
                 quote! { Self::#vid },
@@ -502,6 +572,20 @@ fn enum_impl(input: &syn::DeriveInput, data: &syn::DataEnum) -> Result<TokenStre
         }
     };
 
+    let def = if unit_only {
+        quote! {{
+            let mut v = ::altcanton_contract::__private::Vec::new();
+            #(v.push(::altcanton_contract::__private::ToString::to_string(#cons));)*
+            ::altcanton_contract::schema::TyDef::Enum(v)
+        }}
+    } else {
+        quote! {{
+            let mut v = ::altcanton_contract::__private::Vec::new();
+            #(v.push((::altcanton_contract::__private::ToString::to_string(#cons), #con_tys));)*
+            ::altcanton_contract::schema::TyDef::Variant(v)
+        }}
+    };
+    let ty_impl = type_impl(input, def);
     let to_g = bounded(input, quote! { ::altcanton_contract::ToValue });
     let from_g = bounded(input, quote! { ::altcanton_contract::FromValue });
     let key_g = bounded(input, quote! { ::altcanton_contract::MapKey });
@@ -509,6 +593,7 @@ fn enum_impl(input: &syn::DeriveInput, data: &syn::DataEnum) -> Result<TokenStre
     let (from_i, _, from_w) = from_g.split_for_impl();
     let (key_i, _, key_w) = key_g.split_for_impl();
     Ok(quote! {
+        #ty_impl
         impl #to_i ::altcanton_contract::ToValue for #name #ty_g #to_w {
             fn to_value(&self) -> ::altcanton_contract::Value {
                 match self { #(#writes)* }

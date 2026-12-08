@@ -10,6 +10,8 @@
 
 use altcanton_contract::Payload;
 
+altcanton_contract::module!("t");
+
 pub type Money = f64;
 
 #[derive(Payload)]

@@ -1,0 +1,406 @@
+//! A package's version and type description, read from its `version()` and `schema()` exports
+//! (the smart contract upgrading design, U1 and U2).
+//!
+//! `altcanton_contract::schema` writes the bytes inside every guest; this module reads them
+//! strictly, so a host compares two builds' schemas without trusting either. The type language,
+//! [`Ty`] and [`TyDef`], is the contract crate's own, because this crate already depends on it
+//! and the two sides must agree kind for kind.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+pub use altcanton_contract::schema::{Ty, TyDef, SCHEMA_TAG};
+
+use crate::value::MAX_NUMERIC_SCALE;
+
+/// A version: dot-separated non-negative integers, compared numerically, as Daml's package
+/// versions are. `1.10.0` is above `1.9.0`, and `1.0` is below `1.0.0`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Version(Vec<u64>);
+
+impl Version {
+    /// Parses `1.2.0`. Refuses an empty part, a sign, a leading zero (`01`), and anything but
+    /// ASCII digits and dots, so one version has one spelling.
+    pub fn parse(s: &str) -> Result<Version, SchemaError> {
+        let bad = || SchemaError::BadVersion(s.to_string());
+        if s.is_empty() || s.len() > 64 {
+            return Err(bad());
+        }
+        let mut parts = Vec::new();
+        for p in s.split('.') {
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || (p.len() > 1 && p.starts_with('0')) {
+                return Err(bad());
+            }
+            parts.push(p.parse::<u64>().map_err(|_| bad())?);
+        }
+        Ok(Version(parts))
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let parts: Vec<String> = self.0.iter().map(u64::to_string).collect();
+        f.write_str(&parts.join("."))
+    }
+}
+
+/// A named type in a schema, with the module and version whose `module!` declared it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedType {
+    pub module: String,
+    pub version: Version,
+    pub def: TyDef,
+}
+
+/// A choice's signature.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChoiceSig {
+    pub arg: Ty,
+    pub result: Ty,
+    pub consuming: bool,
+}
+
+/// A package's decoded schema.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Schema {
+    pub module: String,
+    pub version: Version,
+    /// Every named type the templates and choices reach, by key (`module:path`).
+    pub types: BTreeMap<String, NamedType>,
+    /// Each template's argument type, by template name.
+    pub templates: BTreeMap<String, Ty>,
+    /// Each choice's signature, by template name and choice name.
+    pub choices: BTreeMap<(String, String), ChoiceSig>,
+}
+
+impl Schema {
+    /// The other modules this build was compiled against, each at the version its types
+    /// declare: the build's declared dependencies (U2), which U6 reads.
+    pub fn dependencies(&self) -> BTreeMap<String, Version> {
+        self.types
+            .values()
+            .filter(|t| t.module != self.module)
+            .map(|t| (t.module.clone(), t.version.clone()))
+            .collect()
+    }
+}
+
+/// Why a schema's bytes, or a version, are refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SchemaError {
+    Truncated,
+    TrailingBytes(usize),
+    BadTag(String),
+    UnknownTyTag(u8),
+    UnknownDefTag(u8),
+    BadBool(u8),
+    NotUtf8,
+    BadVersion(String),
+    NumericScale(u8),
+    /// A type nested deeper than [`MAX_TY_DEPTH`].
+    TooDeep,
+    /// A list (types, templates, choices, fields or constructors) out of canonical order, or
+    /// holding one name twice.
+    NotCanonical(&'static str),
+    /// A module, template, choice, field or constructor name that is not an identifier.
+    BadName(String),
+    /// A named reference with no entry in the type table.
+    UnknownType(String),
+    /// An entry in the type table nothing reaches.
+    Unreached(String),
+    /// A key that is not `module:path` of its own entry's module.
+    BadKey(String),
+    /// A named type of the package's own module that declares another version: a library
+    /// crate's `module!` disagrees with the component's.
+    OwnVersion { key: String, declared: String },
+    /// One module declared at two versions.
+    TwoVersions(String),
+    /// A choice of a template the schema does not list.
+    UnlistedTemplate(String),
+    /// A template or a choice argument that is not a named record.
+    NotARecord(String),
+}
+
+impl fmt::Display for SchemaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SchemaError::Truncated => write!(f, "the schema ends early"),
+            SchemaError::TrailingBytes(n) => write!(f, "{n} bytes follow the schema"),
+            SchemaError::BadTag(t) => write!(f, "the schema's tag is {t:?}, not {SCHEMA_TAG:?}"),
+            SchemaError::UnknownTyTag(t) => write!(f, "unknown type tag {t}"),
+            SchemaError::UnknownDefTag(t) => write!(f, "unknown definition tag {t}"),
+            SchemaError::BadBool(b) => write!(f, "a flag byte of {b}"),
+            SchemaError::NotUtf8 => write!(f, "a name that is not UTF-8"),
+            SchemaError::BadVersion(v) => write!(f, "{v:?} is not a version: dot-separated non-negative integers, without leading zeros"),
+            SchemaError::NumericScale(s) => write!(f, "numeric scale {s} is above {MAX_NUMERIC_SCALE}"),
+            SchemaError::TooDeep => write!(f, "a type nests deeper than {MAX_TY_DEPTH}"),
+            SchemaError::NotCanonical(what) => write!(f, "the schema's {what} are out of order or repeat a name"),
+            SchemaError::BadName(n) => write!(f, "{n:?} is not a name: an identifier [A-Za-z_][A-Za-z0-9_]*"),
+            SchemaError::UnknownType(k) => write!(f, "the schema names type {k:?} and does not define it"),
+            SchemaError::Unreached(k) => write!(f, "the schema defines type {k:?} and nothing reaches it"),
+            SchemaError::BadKey(k) => write!(f, "type key {k:?} does not start with its own module"),
+            SchemaError::OwnVersion { key, declared } => write!(f, "type {key:?} of this package declares version {declared}"),
+            SchemaError::TwoVersions(m) => write!(f, "module {m:?} is declared at two versions"),
+            SchemaError::UnlistedTemplate(t) => write!(f, "a choice of template {t:?}, which the schema does not list"),
+            SchemaError::NotARecord(w) => write!(f, "{w} is not a named record"),
+        }
+    }
+}
+
+impl std::error::Error for SchemaError {}
+
+/// How deep a type may nest, as a payload value may (`value::validate`).
+pub const MAX_TY_DEPTH: usize = 100;
+
+struct Reader<'a> {
+    b: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], SchemaError> {
+        if self.b.len() < n {
+            return Err(SchemaError::Truncated);
+        }
+        let (h, t) = self.b.split_at(n);
+        self.b = t;
+        Ok(h)
+    }
+    fn u8(&mut self) -> Result<u8, SchemaError> { Ok(self.take(1)?[0]) }
+    fn u32(&mut self) -> Result<u32, SchemaError> {
+        Ok(u32::from_be_bytes(self.take(4)?.try_into().expect("four bytes")))
+    }
+    fn str(&mut self) -> Result<String, SchemaError> {
+        let n = self.u32()? as usize;
+        String::from_utf8(self.take(n)?.to_vec()).map_err(|_| SchemaError::NotUtf8)
+    }
+    /// A field, constructor, template, choice or module name: an identifier, as a payload's
+    /// names are (`value::is_name`), so no name holds a delimiter a type's rendering uses.
+    fn name(&mut self) -> Result<String, SchemaError> {
+        let n = self.str()?;
+        if crate::value::is_name(&n) { Ok(n) } else { Err(SchemaError::BadName(n)) }
+    }
+    /// A count, bounded by the bytes left so a forged count cannot reserve memory.
+    fn count(&mut self) -> Result<usize, SchemaError> {
+        let n = self.u32()? as usize;
+        if n > self.b.len() {
+            return Err(SchemaError::Truncated);
+        }
+        Ok(n)
+    }
+    fn ty(&mut self, depth: usize) -> Result<Ty, SchemaError> {
+        if depth > MAX_TY_DEPTH {
+            return Err(SchemaError::TooDeep);
+        }
+        Ok(match self.u8()? {
+            0 => Ty::Unit,
+            1 => Ty::Bool,
+            2 => Ty::Int64,
+            3 => {
+                let s = self.u8()?;
+                if s > MAX_NUMERIC_SCALE {
+                    return Err(SchemaError::NumericScale(s));
+                }
+                Ty::Numeric(s)
+            }
+            4 => Ty::Text,
+            5 => Ty::Timestamp,
+            6 => Ty::Date,
+            7 => Ty::Party,
+            8 => Ty::ContractId(Box::new(self.ty(depth + 1)?)),
+            9 => Ty::List(Box::new(self.ty(depth + 1)?)),
+            10 => Ty::Optional(Box::new(self.ty(depth + 1)?)),
+            11 => Ty::TextMap(Box::new(self.ty(depth + 1)?)),
+            12 => {
+                let k = self.ty(depth + 1)?;
+                Ty::GenMap(Box::new(k), Box::new(self.ty(depth + 1)?))
+            }
+            13 => Ty::Named(self.str()?),
+            14 => Ty::Record(self.fields(depth + 1, "record fields")?),
+            t => return Err(SchemaError::UnknownTyTag(t)),
+        })
+    }
+    /// Named entries, in the order the guest's `BTreeMap`-free writer keeps: declaration order.
+    /// A name twice is refused; order is the author's and is kept.
+    fn fields(&mut self, depth: usize, what: &'static str) -> Result<Vec<(String, Ty)>, SchemaError> {
+        // No `with_capacity`: a count is bounded by the bytes left, but each element is wider
+        // than a byte, and nested lists would each reserve that much at once.
+        let n = self.count()?;
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        for _ in 0..n {
+            let name = self.name()?;
+            if !seen.insert(name.clone()) {
+                return Err(SchemaError::NotCanonical(what));
+            }
+            out.push((name, self.ty(depth)?));
+        }
+        Ok(out)
+    }
+    fn def(&mut self) -> Result<TyDef, SchemaError> {
+        Ok(match self.u8()? {
+            0 => TyDef::Record(self.fields(0, "record fields")?),
+            1 => TyDef::Variant(self.fields(0, "constructors")?),
+            2 => {
+                let n = self.count()?;
+                let mut cs = Vec::new();
+                let mut seen = BTreeSet::new();
+                for _ in 0..n {
+                    let c = self.name()?;
+                    if !seen.insert(c.clone()) {
+                        return Err(SchemaError::NotCanonical("constructors"));
+                    }
+                    cs.push(c);
+                }
+                TyDef::Enum(cs)
+            }
+            t => return Err(SchemaError::UnknownDefTag(t)),
+        })
+    }
+}
+
+fn named_refs<'t>(t: &'t Ty, out: &mut Vec<&'t str>) {
+    match t {
+        Ty::List(x) | Ty::Optional(x) | Ty::TextMap(x) | Ty::ContractId(x) => named_refs(x, out),
+        Ty::GenMap(k, v) => { named_refs(k, out); named_refs(v, out); }
+        Ty::Named(n) => out.push(n),
+        Ty::Record(fs) => fs.iter().for_each(|(_, t)| named_refs(t, out)),
+        _ => {}
+    }
+}
+
+fn def_refs<'t>(d: &'t TyDef, out: &mut Vec<&'t str>) {
+    match d {
+        TyDef::Record(fs) | TyDef::Variant(fs) => fs.iter().for_each(|(_, t)| named_refs(t, out)),
+        TyDef::Enum(_) => {}
+    }
+}
+
+/// Reads a `schema()` export's bytes, strictly: the tag, canonical order in every sorted list,
+/// no trailing byte, every named reference defined and every definition reached, the
+/// package's own types at its own version, and one version per other module.
+pub fn decode(bytes: &[u8]) -> Result<Schema, SchemaError> {
+    let mut r = Reader { b: bytes };
+    let tag = r.str()?;
+    if tag != SCHEMA_TAG {
+        return Err(SchemaError::BadTag(tag));
+    }
+    let module = r.name()?;
+    let version_text = r.str()?;
+    let version = Version::parse(&version_text)?;
+
+    let mut types = BTreeMap::new();
+    let mut last: Option<String> = None;
+    for _ in 0..r.count()? {
+        let key = r.str()?;
+        if last.as_ref().is_some_and(|l| *l >= key) {
+            return Err(SchemaError::NotCanonical("types"));
+        }
+        last = Some(key.clone());
+        let m = r.name()?;
+        let v = r.str()?;
+        let def = r.def()?;
+        if !key.strip_prefix(m.as_str()).is_some_and(|rest| rest.starts_with(':') && rest.len() > 1) {
+            return Err(SchemaError::BadKey(key));
+        }
+        let v = Version::parse(&v)?;
+        types.insert(key, NamedType { module: m, version: v, def });
+    }
+
+    let mut templates = BTreeMap::new();
+    let mut last: Option<String> = None;
+    for _ in 0..r.count()? {
+        let name = r.name()?;
+        if last.as_ref().is_some_and(|l| *l >= name) {
+            return Err(SchemaError::NotCanonical("templates"));
+        }
+        last = Some(name.clone());
+        templates.insert(name, r.ty(0)?);
+    }
+
+    let mut choices = BTreeMap::new();
+    let mut last: Option<(String, String)> = None;
+    for _ in 0..r.count()? {
+        let key = (r.name()?, r.name()?);
+        if last.as_ref().is_some_and(|l| *l >= key) {
+            return Err(SchemaError::NotCanonical("choices"));
+        }
+        last = Some(key.clone());
+        let arg = r.ty(0)?;
+        let result = r.ty(0)?;
+        let consuming = match r.u8()? {
+            0 => false,
+            1 => true,
+            b => return Err(SchemaError::BadBool(b)),
+        };
+        choices.insert(key, ChoiceSig { arg, result, consuming });
+    }
+    if !r.b.is_empty() {
+        return Err(SchemaError::TrailingBytes(r.b.len()));
+    }
+
+    let s = Schema { module, version, types, templates, choices };
+    check(&s)?;
+    Ok(s)
+}
+
+fn check(s: &Schema) -> Result<(), SchemaError> {
+    let is_record = |t: &Ty| matches!(t, Ty::Named(k) if matches!(s.types.get(k), Some(NamedType { def: TyDef::Record(_), .. })));
+    for (name, t) in &s.templates {
+        if !is_record(t) {
+            return Err(SchemaError::NotARecord(format!("template {name}'s argument")));
+        }
+    }
+    for ((tpl, ch), sig) in &s.choices {
+        if !s.templates.contains_key(tpl) {
+            return Err(SchemaError::UnlistedTemplate(tpl.clone()));
+        }
+        if !is_record(&sig.arg) {
+            return Err(SchemaError::NotARecord(format!("choice {tpl}.{ch}'s argument")));
+        }
+    }
+
+    // Every reference resolves, and every definition is reached from a template or a choice.
+    let mut roots = Vec::new();
+    s.templates.values().for_each(|t| named_refs(t, &mut roots));
+    s.choices.values().for_each(|c| { named_refs(&c.arg, &mut roots); named_refs(&c.result, &mut roots); });
+    let mut reached: BTreeSet<&str> = BTreeSet::new();
+    let mut todo = roots;
+    while let Some(k) = todo.pop() {
+        let Some(t) = s.types.get(k) else { return Err(SchemaError::UnknownType(k.to_string())) };
+        if reached.insert(k) {
+            def_refs(&t.def, &mut todo);
+        }
+    }
+    if let Some(k) = s.types.keys().find(|k| !reached.contains(k.as_str())) {
+        return Err(SchemaError::Unreached(k.clone()));
+    }
+
+    let mut versions: BTreeMap<&str, &Version> = BTreeMap::new();
+    for (key, t) in &s.types {
+        if t.module == s.module && t.version != s.version {
+            return Err(SchemaError::OwnVersion { key: key.clone(), declared: t.version.to_string() });
+        }
+        if let Some(v) = versions.insert(&t.module, &t.version)
+            && v != &t.version
+        {
+            return Err(SchemaError::TwoVersions(t.module.clone()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_compare_numerically_and_have_one_spelling() {
+        let v = |s| Version::parse(s).unwrap();
+        assert!(v("1.10.0") > v("1.9.0"));
+        assert!(v("1.0") < v("1.0.0"));
+        assert_eq!(v("0.0.0").to_string(), "0.0.0");
+        for bad in ["", "1..0", "1.0.", "01.0", "1.-1", "+1", "1.a", " 1"] {
+            assert!(Version::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+}

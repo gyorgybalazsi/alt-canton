@@ -1,10 +1,21 @@
 error[E0425]: cannot find value `__ALTCANTON_MODULE` in the crate root
-  --> tests/ui/form_missing_module_declaration.rs:30:1
+  --> tests/ui/form_missing_module_declaration.rs:58:1
    |
-30 | / altcanton_contract::guest! {
-31 | |     templates: [Counter],
-32 | |     choices:   [],
-33 | | }
+58 | / altcanton_contract::guest! {
+59 | |     templates: [Counter],
+60 | |     choices:   [],
+61 | | }
+   | |_^ not found in the crate root
+   |
+   = note: this error originates in the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0425]: cannot find value `__ALTCANTON_VERSION` in the crate root
+  --> tests/ui/form_missing_module_declaration.rs:58:1
+   |
+58 | / altcanton_contract::guest! {
+59 | |     templates: [Counter],
+60 | |     choices:   [],
+61 | | }
    | |_^ not found in the crate root
    |
    = note: this error originates in the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)
