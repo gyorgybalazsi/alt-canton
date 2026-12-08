@@ -16,40 +16,16 @@ use altcanton_validation::topology::SigningKey;
 use std::time::Duration;
 use tokio_stream::{Stream, StreamExt};
 use tonic::transport::{Channel, Server};
-use tracing_subscriber::filter::LevelFilter;
-use tracing_subscriber::EnvFilter;
 
 type BoxError = Box<dyn std::error::Error>;
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // The same block as the synchronizer binary and the demo. See the comment in
-    // crates/altcanton-sync/src/main.rs for why there is no shared helper, and for
-    // the two ways stderr can carry a line that is not JSON.
-    let filter = EnvFilter::builder()
-        .with_default_directive(LevelFilter::INFO.into())
-        .from_env_lossy();
-    // The SurrealDB client's own events are about its connection, not the ledger.
-    // This cuts its target to WARN, which keeps every warning it raises and drops
-    // the rest. Neo4j's client needed the same cut for its pool chatter; `=error`
-    // would lose the client's warnings too, so it stays at WARN.
-    //
-    // Applied only when RUST_LOG carries directives, so the variable stays
-    // authoritative. Tested for a non-empty value rather than for presence:
-    // `RUST_LOG=` is set but supplies nothing, and `from_env_lossy` then yields the
-    // same filter as an unset one. Matching on presence alone would drop this cut
-    // for a shell wrapper or a compose file that exports the name empty.
-    let filter = match std::env::var("RUST_LOG") {
-        Ok(directives) if !directives.trim().is_empty() => filter,
-        _ => filter.add_directive("surrealdb=warn".parse().expect("a literal directive")),
-    };
-    tracing_subscriber::fmt()
-        .json()
-        .with_current_span(true)
-        .with_span_list(true)
-        .with_writer(std::io::stderr)
-        .with_env_filter(filter)
-        .init();
+    // Newline-delimited JSON on stderr, through a background writer (issue #62),
+    // so a reader that stops draining a pipe drops events rather than stalling the
+    // apply loop or a request. `logging` says what that trades, and why the guard
+    // lives as long as `main`.
+    let logging = altcanton_participant::logging::init();
 
     let mut cfg = ParticipantConfig::parse(std::env::args().skip(1))?;
     // Joined rather than recorded with `?`, for the reason submission.rs gives:
@@ -59,6 +35,7 @@ async fn main() -> Result<(), BoxError> {
         domains = %cfg.domains.iter().map(|d| d.id.as_str()).collect::<Vec<_>>().join(","),
         "participant starting"
     );
+    logging.report_drops(cfg.id.clone());
     for d in &cfg.domains {
         tracing::info!(
             node = %cfg.id,

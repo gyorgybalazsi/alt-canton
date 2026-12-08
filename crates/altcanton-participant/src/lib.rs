@@ -11,6 +11,7 @@ pub mod config;
 pub mod dedup;
 pub mod ledger_api;
 pub mod ledger_client;
+pub mod logging;
 pub mod confirm;
 pub mod request;
 pub mod router;

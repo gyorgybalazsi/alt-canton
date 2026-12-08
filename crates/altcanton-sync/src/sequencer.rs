@@ -3,16 +3,13 @@
 //! over an mpsc, so there is exactly one global order and every subscriber
 //! observes it identically.
 //!
-//! **The actor writes an event per submit, and that write can block it.** The
-//! subscriber writes to stderr synchronously, so a reader that stops draining a
-//! pipe stalls global ordering for every participant. `try_send`'s promise below
-//! covers the fan-out, not the whole body.
-//!
-//! **This is reachable in the default configuration.** `sequenced` is INFO and the
-//! default filter is INFO, so piping this binary's stderr into a consumer that
-//! blocks is enough. It was not reachable by default while the default was WARN,
-//! which is the premise issue #62 was filed under. Issue #62 carries the fix, a
-//! non-blocking writer, and now carries the corrected premise too.
+//! **The actor writes an event per submit, and that write never waits on the
+//! reader.** `sequenced` is INFO, the default, so the event reaches the stream on
+//! every submit. The binaries install `crate::logging`'s subscriber, which queues
+//! the line for a background thread and drops it when the queue is full (issue
+//! #62), so a reader that stops draining a pipe loses events but does not stall
+//! global ordering. A test or embedder that installs a synchronous writer of its
+//! own brings the stall back.
 
 use altcanton_model::DomainId;
 use altcanton_chain::{OrderError, OrderItem, Orderer};
