@@ -70,8 +70,8 @@ pub struct SyncConfig {
     /// The one domain this process orders (D1). Stamped on every message the gRPC sequencer
     /// delivers, and on every message the mediator's chain reader builds.
     pub domain: DomainId,
-    /// What the mediator holds at most (issue #95). `--max-live-requests`,
-    /// `--max-live-bytes` and `--max-tree-views`.
+    /// What the mediator holds at most (issues #95 and #165). `--max-live-requests`,
+    /// `--max-live-bytes`, `--max-tree-views`, `--max-settled-roots` and `--max-settled-bytes`.
     pub limits: MediatorLimits,
 }
 
@@ -107,6 +107,15 @@ pub struct MediatorLimits {
     /// `check_tree`'s own work, which is linear in the views. `--max-tree-views`, at
     /// least 1.
     pub max_tree_views: usize,
+    /// Settled roots the mediator remembers at once (issue #165). A root is kept for
+    /// twice the ledger time tolerance, and this bounds the memory a flood of trees can
+    /// take within that window; past it the root settled first is forgotten early, with
+    /// a warning. `--max-settled-roots`, at least 1.
+    pub max_settled_roots: usize,
+    /// The envelope bytes the settled roots keep, summed (issue #165). A rejected root
+    /// keeps its whole verdict batch, whose rejection details a confirmer wrote, so the
+    /// count alone does not bound it. `--max-settled-bytes`, at least 1.
+    pub max_settled_bytes: usize,
 }
 
 /// `--max-live-requests`'s default. Requests that nobody answers stay live for §13's
@@ -121,11 +130,20 @@ pub const DEFAULT_MAX_LIVE_BYTES: usize = 256 * 1024 * 1024;
 /// `altcanton_execution::limits::MAX_NODES` (1 000) actions and every view is rooted at
 /// one, so no honest transaction carries more views. A reassignment carries one.
 pub const DEFAULT_MAX_TREE_VIEWS: usize = 1_000;
+/// `--max-settled-roots`'s default. A root is kept for twice the ledger time tolerance,
+/// 120 s at the default 60 s, so the record forgets none early until roots settle at
+/// about 830 a second, two and a half times the rate `DEFAULT_MAX_LIVE` admits. An
+/// approved root keeps its settlement notice, a few hundred bytes; a rejected one keeps
+/// its whole verdict batch, which `DEFAULT_MAX_SETTLED_BYTES` bounds.
+pub const DEFAULT_MAX_SETTLED_ROOTS: usize = 100_000;
+/// `--max-settled-bytes`'s default: 256 MiB, as `--max-live-bytes`.
+pub const DEFAULT_MAX_SETTLED_BYTES: usize = 256 * 1024 * 1024;
 
 impl Default for MediatorLimits {
     fn default() -> MediatorLimits {
         MediatorLimits { max_live: DEFAULT_MAX_LIVE, max_live_bytes: DEFAULT_MAX_LIVE_BYTES,
-            max_tree_views: DEFAULT_MAX_TREE_VIEWS }
+            max_tree_views: DEFAULT_MAX_TREE_VIEWS, max_settled_roots: DEFAULT_MAX_SETTLED_ROOTS,
+            max_settled_bytes: DEFAULT_MAX_SETTLED_BYTES }
     }
 }
 
@@ -218,6 +236,8 @@ impl SyncConfig {
                 "--max-live-requests" => limits.max_live = limit(&a, it.next())?,
                 "--max-live-bytes" => limits.max_live_bytes = limit(&a, it.next())?,
                 "--max-tree-views" => limits.max_tree_views = limit(&a, it.next())?,
+                "--max-settled-roots" => limits.max_settled_roots = limit(&a, it.next())?,
+                "--max-settled-bytes" => limits.max_settled_bytes = limit(&a, it.next())?,
                 "--receipt-ttl-ms" => {
                     let v = it.next().ok_or("--receipt-ttl-ms needs a value")?;
                     let ms: u64 = v.parse().map_err(|_| format!("--receipt-ttl-ms: not a number: {v}"))?;

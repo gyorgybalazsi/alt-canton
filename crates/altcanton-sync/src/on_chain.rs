@@ -9,7 +9,7 @@
 
 use crate::config::MediatorConfig;
 use crate::relay::ObservedRecordTime;
-use crate::{CatchUp, RelayService, SharedTopology, TopologyAdminService, TopologyKey, INBOX, SYNCHRONIZER};
+use crate::{RelayService, SharedTopology, TopologyAdminService, TopologyKey, INBOX, SYNCHRONIZER};
 use altcanton_chain::config::ChainConfig;
 use altcanton_chain::reader::{self, Start};
 use altcanton_chain::relay::MemberView;
@@ -98,7 +98,8 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     let members = MemberView::new(topology.clone());
     // The mediator's own submitter and its own view of the chain. **It reads from genesis**
     // (T9), because every member and hosting is in that history, and it settles only what the
-    // chain orders from the live head on: this piece persists no mediator state.
+    // chain orders from the live head on. The history also holds every verdict it ordered
+    // before, which it reads back so a restart forgets no settled root (issue #165).
     let orderer = chain.orderer(&cfg.mediator, &members)?;
     let mut reading_config = chain.reader(&cfg.mediator, cfg.domain.as_str(), &members);
     let below = reader::live_head(&reading_config).await?;
@@ -127,10 +128,8 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     let admin = TopologyAdminService { orderer: chain.orderer(&cfg.mediator, &members)?,
         sender: cfg.mediator.clone(), signers: topology_keypair.as_ref().into(), domain: cfg.domain.clone(),
         state: topology.clone() };
-    let catch_up = CatchUp { below, topology: topology.clone(), key: key.clone(),
-        node: SYNCHRONIZER.to_string() };
     let reading = tokio::spawn(async move {
-        crate::pump(stream, tx, Some(catch_up)).await.map_err(BoxError::from)
+        crate::pump(stream, tx).await.map_err(BoxError::from)
     });
     tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, live_head = below,
         "mediator reading the chain from genesis");
@@ -146,7 +145,7 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
         limits: cfg.limits,
     };
     let mediator = tokio::spawn(async move {
-        crate::mediator::run(orderer, mediator_cfg, inbox).await.map_err(BoxError::from)
+        crate::mediator::run_from(orderer, mediator_cfg, inbox, below).await.map_err(BoxError::from)
     });
 
     let interval = cfg.pruning_interval;

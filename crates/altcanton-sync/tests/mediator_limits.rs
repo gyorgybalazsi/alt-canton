@@ -102,7 +102,7 @@ async fn next_verdict(rx: &mut mpsc::Receiver<SequencedMessage>) -> Verdict {
 }
 
 fn limits(max_live: usize, max_live_bytes: usize, max_tree_views: usize) -> MediatorLimits {
-    MediatorLimits { max_live, max_live_bytes, max_tree_views }
+    MediatorLimits { max_live, max_live_bytes, max_tree_views, ..MediatorLimits::default() }
 }
 
 /// The boundary in both directions: as many views as the limit pass, one more is

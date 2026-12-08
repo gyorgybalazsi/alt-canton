@@ -257,8 +257,27 @@ confirming party has approved, and the transaction when every view approves. **A
 longer approve settles a reject at once**, which releases everybody's locks sooner. A
 deadline, the request's record time plus a confirmation timeout (30 s by default, as in Canton),
 with a wall-clock backstop for a quiet network, turns silence into a `timeout` reject. Counting
-record time rather than messages means junk traffic cannot hurry it. The mediator remembers the verdict of every recent root, so a
-replayed tree cannot draw a second, contradictory verdict.
+record time rather than messages means junk traffic cannot hurry it.
+
+**The mediator remembers every root it settles, for twice the ledger time tolerance** (issue
+#165), counted in record time from the later of the record time it settled at and the ledger time
+its tree binds: 120 s at the default tolerance. A tree replayed in that window draws the same
+reject again, or an approved root's settlement notice. Past it, every honest confirmer rejects a
+tree for that root on its ledger time anyway, so a replay cannot draw an approve that contradicts
+the first verdict. This is Canton's `mediatorDeduplicationTimeout`, which must be at least twice
+its time tolerance. A raised tolerance stretches the window of every root still kept.
+
+Three cases fall outside that. A tree whose root binds no ledger time, a reassignment's or one
+that misstates its time, is kept from its record time alone, and a reassignment is held to its
+contract's activeness instead. A root forgotten before the tolerance is raised can be approved
+under the new one, a raise Canton refuses without a `force` flag. And `--max-settled-roots`
+(100,000) and `--max-settled-bytes` (256 MiB) cap the record against a flood: past either, the
+root settled first is forgotten early, with a warning.
+
+On a Solana domain the mediator reads the chain from genesis, and it reads its own verdicts back
+from that history, with each tree's ledger time, so a restart keeps every root whose window is
+still open, within the same caps. A gRPC domain's order lives in the synchronizer's memory, so its
+restart is a new history.
 
 The verdict is signed with the domain's topology key and ordered through the sequencer.
 
