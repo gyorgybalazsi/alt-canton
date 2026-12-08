@@ -157,7 +157,7 @@ pub struct SigningKey {
 
 #[derive(Clone)]
 enum Secret {
-    Ed25519(ed25519_dalek::SigningKey),
+    Ed25519(Box<ed25519_dalek::SigningKey>),
     /// `hedged` is false only for a key a test built, so its signatures are stable.
     MlDsa65 { key: Box<ml_dsa::SigningKey<MlDsa65>>, hedged: bool },
 }
@@ -171,7 +171,7 @@ impl SigningKey {
     /// An Ed25519 key.
     pub fn ed25519(key: ed25519_dalek::SigningKey) -> SigningKey {
         let public = PublicKey::ed25519(key.verifying_key().to_bytes());
-        SigningKey { secret: Secret::Ed25519(key), public }
+        SigningKey { secret: Secret::Ed25519(Box::new(key)), public }
     }
 
     /// An ML-DSA-65 key from its 32-byte FIPS 204 seed (ξ of `ML-DSA.KeyGen_internal`).
@@ -273,7 +273,7 @@ const ML_DSA_65_FILE_PREFIX: &str = "ml-dsa-65:";
 fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 || !s.is_ascii() { return None; }
+    if !s.len().is_multiple_of(2) || !s.is_ascii() { return None; }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
 }
 
