@@ -65,8 +65,6 @@ use tokio_stream::StreamExt as _;
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::{Channel, Server};
-use tracing_subscriber::filter::LevelFilter;
-use tracing_subscriber::EnvFilter;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -292,13 +290,8 @@ async fn purchases(api: &mut Api) -> Result<Vec<(i64, altcanton_contract::Contra
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
     // The same subscriber as the binaries: JSON events on stderr, the story on stdout.
-    let filter = EnvFilter::builder().with_default_directive(LevelFilter::INFO.into()).from_env_lossy();
-    let filter = match std::env::var("RUST_LOG") {
-        Ok(directives) if !directives.trim().is_empty() => filter,
-        _ => filter.add_directive("surrealdb=warn".parse().expect("a literal directive")),
-    };
-    tracing_subscriber::fmt().json().with_current_span(true).with_span_list(true)
-        .with_writer(std::io::stderr).with_env_filter(filter).init();
+    let logging = altcanton_participant::logging::init();
+    logging.report_drops("demo-tickets");
 
     let url = std::env::var("SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into());
     let namespace = std::env::var("SURREAL_NAMESPACE").unwrap_or_else(|_| "altcanton".into());

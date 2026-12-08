@@ -212,21 +212,9 @@ async fn counter_on(store: &ParticipantStore, domain: &str) -> Result<String, Bo
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // The same block as the participant binary; see its comment in src/main.rs.
-    let filter = tracing_subscriber::EnvFilter::builder()
-        .with_default_directive(tracing_subscriber::filter::LevelFilter::INFO.into())
-        .from_env_lossy();
-    let filter = match std::env::var("RUST_LOG") {
-        Ok(directives) if !directives.trim().is_empty() => filter,
-        _ => filter.add_directive("surrealdb=warn".parse().expect("a literal directive")),
-    };
-    tracing_subscriber::fmt()
-        .json()
-        .with_current_span(true)
-        .with_span_list(true)
-        .with_writer(std::io::stderr)
-        .with_env_filter(filter)
-        .init();
+    // The same subscriber as the binaries, through the background writer (issue #62).
+    let logging = altcanton_participant::logging::init();
+    logging.report_drops("demo-multidomain");
 
     let (ordering, rpc_url) = args()?;
     let store_cfg = altcanton_store::StoreConfig {

@@ -1,8 +1,10 @@
 //! The 3c submission service: one tonic server on `--listen`, serving `Submission`.
 //!
-//! **A request writes events on its own path, synchronously to stderr.** A reader
-//! that stops draining a pipe stalls the tonic worker thread serving it. Issue #62
-//! carries that, and issue #63 carries the volume a client can drive through it.
+//! **A request writes events on its own path, and never waits on the reader.**
+//! The binary's subscriber (`crate::logging`) queues each line for a background
+//! thread and drops it when the queue is full (issue #62), so a stalled reader
+//! costs events, not requests. Issue #63 carries the volume a client can drive
+//! through it.
 //!
 //! *The service* is that server. *A request* is one in-flight `SubmitCommands`
 //! exchange inside it — tonic's own noun. A request is not a process and not a
