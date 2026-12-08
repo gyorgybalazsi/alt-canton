@@ -7,7 +7,7 @@ allocate parties and upload packages) is its companion: its calls take the admin
 design defines.
 
 **Status:** design. Nothing is built until György merges it. Eight questions wait for him (§10),
-each with a recommendation.
+each with a recommendation. An independent review's eighteen findings are folded in.
 
 **Sources.** The repository was read at `7843ba3` (main). Canton was read on 2026-12-08 at
 `digital-asset/canton` `3694e3f`:
@@ -33,6 +33,9 @@ each with a recommendation.
 - `community/synchronizer/.../sequencing/authentication/MemberAuthenticationService.scala` and
   `community/base/.../sequencing/authentication/MemberAuthentication.scala` (the sequencer's
   nonce challenge);
+- `base/daml-tls/.../TlsConfig.scala` and the synchronizer's `PublicServerConfig.scala` (TLS
+  defaults), `ApiUserManagementService.scala` (the self-protection guards), and
+  `SubscriptionPool.scala` (a subscription closed at token expiry);
 - the security configuration reference at
   https://docs.canton.network/global-synchronizer/reference/security-configuration.md (TLS keys,
   `client-auth`, `max-token-lifetime`, the Admin API's `users` list).
@@ -58,8 +61,11 @@ user, rights on that user, and a member challenge at the sequencer.
 
 **TLS on every API, optional, with optional client certificates.** The Ledger API and the Admin
 API take the same `tls` block: `cert-chain-file`, `private-key-file`, an optional
-`trust-collection-file`, and `client-auth.type` of `none`, `optional` or `require`. The minimum
-protocol version defaults to the latest TLS.
+`trust-collection-file`, and `client-auth.type` of `none`, `optional` or `require`, defaulting to
+`optional` (`base/daml-tls/.../TlsConfig.scala`, `TlsServerConfig.clientAuth`). The minimum
+protocol version defaults to TLS 1.2 (`defaultMinimumServerProtocol = "TLSv1.2"`). The sequencer's
+public API takes TLS without client certificates, because "clients authenticate with a token based
+protocol" (`PublicServerConfig.scala`).
 
 **A bearer token names a user.** A call carries `Authorization: Bearer <JWT>`. The verifier is
 one of `unsafe-jwt-hmac-256` (a shared secret, "for testing only"), `jwt-rs-256-crt`,
@@ -106,10 +112,13 @@ startup that only Canton's own internal services use, because those services cal
 over gRPC.
 
 **A sequencer authenticates its members by challenge.** The member asks for a challenge and gets a
-nonce plus the fingerprints of its keys the topology allows. It signs the nonce concatenated with
-the synchronizer's id, under a key whose usage is `SequencerAuthentication`. The sequencer checks
-the signature against the member's topology keys, consumes the nonce, and issues a token with an
-expiry, which the member presents on every `Send` and `Subscribe`.
+nonce plus the fingerprints of its keys the topology allows; a name the topology holds no key for
+gets none. It signs the nonce concatenated with the synchronizer's id, under a key whose usage is
+`SequencerAuthentication`. The sequencer checks the signature against the member's topology keys,
+consumes the nonce, and issues a token with an expiry, which the member presents on every `Send`
+and `Subscribe`. Tokens are invalidated when the member's key is revoked or the member deactivated
+(`MemberAuthenticationService.scala`), and a running subscription is closed when its token expires
+(`SubscriptionPool.scala`, `TokenExpired`); Canton's client then resubscribes from where it stopped.
 
 ## 3. What this repository has today
 
@@ -129,40 +138,54 @@ relay client, `altcanton-wallet`, `altcanton-topology`, and the demos' `ledger_c
 ## 4. Decisions
 
 **D1. TLS is a flag on every listener and every client, and plaintext stays the default.** A
-listener takes `--tls-cert <pem>` and `--tls-key <pem>`; with `--tls-client-ca <pem>` it requires a
-client certificate signed by that CA (Canton's `client-auth` `require`; we leave out `optional`,
-which adds nothing a token does not). A client URL with `https://` uses TLS, verified against
-`--…-ca <pem>`, and presents `--…-client-cert`/`--…-client-key` where the server requires one. We
-accept TLS 1.3 only, which is what Canton's default of the latest version means today. `tonic` gets
-`tls-aws-lc`, the backend canton-event-graph-syncer already chose (its PR #43) and that is already in
-`Cargo.lock`. A node that turns on tokens on a non-loopback plaintext listener logs a warning at
-startup and still starts, as Canton does.
+listener takes `--tls-cert <pem>` and `--tls-key <pem>`. On the participant's listener and the
+synchronizer's admin service, `--tls-client-ca <pem>` also requires a client certificate signed by
+that CA (Canton's `client-auth` `require`). **Three departures from Canton, each named:** we leave
+out `optional`, Canton's default, because a certificate that is checked only when offered adds
+nothing a token does not; we accept TLS 1.3 only, where Canton's minimum is 1.2, because every
+client is in this repository and none needs 1.2; and the synchronizer's sequencing service, like
+Canton's public sequencer API, takes no client certificate, since members authenticate by
+challenge (D12). A client uses TLS for an `https://` URL. The participant takes
+`--synchronizer-ca <pem>`, `--synchronizer-client-cert <pem>` and `--synchronizer-client-key <pem>`
+inside each `--domain` block, since each domain may have its own CA (and `--relay-ca` the same way
+under `--ordering solana`); `altcanton-wallet`, `altcanton-topology` and the demos' `ledger_client`
+take `--ca`, `--client-cert` and `--client-key`. `tonic` gets `tls-aws-lc`, the backend
+canton-event-graph-syncer already chose (its PR #43) and that is already in `Cargo.lock`. A node
+that turns on tokens on a non-loopback plaintext listener logs a warning at startup and still
+starts. That warning is ours; Canton logs only that an API runs "without tls"
+(`ApiServiceOwner.scala`).
 
 **D2. A token is a JWT carried as `authorization: Bearer <token>` metadata, in Canton's
 audience-based format.** `sub` is the user id. `aud` must contain the target audience, by default
 `https://daml.com/jwt/aud/participant/<participant id>`, or `--auth-target-audience`. `exp` is
 honoured when present; `--auth-max-token-lifetime` makes it required and bounds it, as Canton's
 `max-token-lifetime` does. `--auth-leeway <seconds>` tolerates skew. We accept no scope-only token,
-because Canton main is removing that format; a token's `scope` is read only for Q4.
+because Canton main is removing that format, and we ignore a token's `scope` (Q4).
 
 **D3. The verifier is one flag, and the default keeps today's behaviour.** `--auth none` (the
 default) is Canton's `Wildcard`: every call holds every right and no token is read. The others are
 `--auth unsafe-hmac256=<secret file>`, `--auth rs256-crt=<cert pem>`, `--auth es256-crt=<cert pem>`
-and, per Q1, `--auth jwks=<url>`. The library is `jsonwebtoken` (12.0.0 today) on its `aws_lc_rs`
-backend.
+and, per Q1, `--auth jwks=<url>`. We leave out Canton's `jwt-es-512-crt`: one curve per family is
+enough until someone asks, and adding it is one match arm. The library is `jsonwebtoken` (12.0.0
+today) on its `aws_lc_rs` backend.
 
 **D4. Users and rights live in the participant's store, in two tables.** `ledger_user:⟨id⟩` holds
 `primary_party` and `is_deactivated`; `user_right:[user, kind, party]` holds one right (party empty
 for the rights that name none). Each write is one `Script`, so a grant of several rights lands
 whole. We name the table `ledger_user`, not `user`, to keep clear of SurrealDB's own `USER`
 statement. Ids follow Canton's syntax and length; a user holds at most 1000 rights
-(`maxRightsPerUser`). At startup the participant ensures `participant_admin` with
-`ParticipantAdmin`, and `--admin-user <id>` adds one more (Canton's `additional-admin-user-id`).
+(`maxRightsPerUser`). At startup the participant creates `participant_admin` with
+`ParticipantAdmin` when it is absent and leaves an existing one as it is, and `--admin-user <id>`
+does the same for one more (Canton's `additional-admin-user-id`). **Canton's three self-protection
+guards are adopted** (`ApiUserManagementService.scala`): a user cannot deactivate itself, delete
+itself, or revoke its own `ParticipantAdmin`, so the last administrator cannot lock everyone out by
+accident.
 
 **D5. The rights are Canton's, less the ones nothing here can use** (Q3). `ParticipantAdmin`,
 `CanActAs`, `CanReadAs`, `CanExecuteAs`, `CanActAsAnyParty`, `CanReadAsAnyParty`,
-`CanExecuteAsAnyParty`. `CanActAs(p)` contains `CanExecuteAs(p)` and `CanReadAs(p)`, and each
-`*AnyParty` right contains its per-party one. **`ParticipantAdmin` contains no party right**, as in
+`CanExecuteAsAnyParty`. `CanActAs(p)` contains `CanExecuteAs(p)` and `CanReadAs(p)`; each
+`*AnyParty` right contains its per-party one; and `CanActAsAnyParty` contains `CanReadAsAnyParty`
+and `CanExecuteAsAnyParty` (`Claims.scala`). **`ParticipantAdmin` contains no party right**, as in
 Canton: an administrator who wants to submit grants itself `CanActAs`. A right names a party by its
 full id, `name::fingerprint`; granting a right does not check that the party exists or is hosted
 here, as in Canton, and the existing hosting check still runs at submission.
@@ -175,8 +198,9 @@ here, as in Canton, and the existing hosting check still runs at submission.
 | `Reassign` | `CanActAs(submitter)` |
 | `Assign` | `CanActAs(submitter)`; with an empty submitter, see Q5 |
 | `Prepare`, `PrepareReassign` | `CanReadAs` for every submitter (Canton: "only reading") |
-| `Execute`, `ExecuteReassign`, `ExecuteAndWaitForTransaction` | `CanExecuteAs` for every submitter of the prepared request, read from the participant's own `prepared` map, plus the format's `CanReadAs` |
-| `GetActiveContracts`, `GetUpdates`, `GetUpdateByOffset`, `GetUpdateById` | `CanReadAs` for every key of `filters_by_party`; `CanReadAsAnyParty` when `filters_for_any_party` is set |
+| `Execute`, `ExecuteReassign`, `ExecuteAndWaitForTransaction` | for every submitter of the prepared request, read from the participant's own `prepared` map: `CanExecuteAs` when the submitter is external at execution, **`CanActAs` when it is local** (Q7); plus the format's `CanReadAs` |
+| `GetActiveContracts` | `CanReadAs` for every key of the event format's `filters_by_party`; `CanReadAsAnyParty` when `filters_for_any_party` is set |
+| `GetUpdates`, `GetUpdateByOffset`, `GetUpdateById` | the same, over every event format the `UpdateFormat` holds (`include_transactions` and `include_reassignments`), as `updateFormatClaims` unions them |
 | `GetLedgerEnd` | an authenticated, active user |
 | `UserManagementService.*` | `ParticipantAdmin`; `GetUser` and `ListUserRights` also for the caller's own id |
 | #315's calls | `ParticipantAdmin` |
@@ -184,49 +208,76 @@ here, as in Canton, and the existing hosting check still runs at submission.
 A deactivated user is refused every call. Errors are Canton's: `UNAUTHENTICATED` for a missing,
 malformed, unverifiable or expired token, `PERMISSION_DENIED` for a missing right.
 
-**D7. A submission names its user, and the user is part of the change id.** `SubmitCommandsRequest`
-and `ReassignRequest` gain `string user_id`, filled from the token when empty and refused when it
-names another user, as Canton's `MatchUserId` does. Canton's change id is `(user id, command id,
-act_as)`, so `dedup::ChangeId::new` takes the user id too. Under `--auth none` the user id is
-empty. The change ids the store already holds stop matching, which matters only for a request
-resent across the upgrade inside the deduplication window.
+**The Execute check reads the prepared request without taking it.** `execute_inner` removes the
+entry from `prepared` before it checks anything (`submission.rs`, `prepared.lock().remove`). The
+rights check runs on a look-up first, so a caller without the right cannot discard another user's
+prepared request. **We accept by name** that any user with read rights can fill the 1024 prepared
+slots (`PREPARED_CAPACITY`) and so delay others' `Prepare`: the slots are freed as they are
+executed or expire, and a per-user bound waits for a real deployment that needs one.
 
-**D8. The check is split where the async work starts.** A tonic interceptor reads the bearer token,
-verifies it (synchronous and cheap) and puts the claims in the request's extensions, or answers
-`UNAUTHENTICATED`. Each handler then resolves the user's rights through a cache with Canton's 5 s
-expiry, and runs one pure function, `authorize(&rights, &required) -> Result<(), Status>`. The pure
-function is where the table in D6 is tested.
+**D7. A submission names its user, and the user joins the change id.** `SubmitCommandsRequest`,
+`ReassignRequest`, `AssignRequest` and `ExecuteRequest` gain `string user_id`, filled from the
+token when empty and refused when it names another user, as Canton's `MatchUserId` does (Canton
+applies it to `ExecuteSubmission` too). An `Execute` must name the user that called `Prepare`,
+which the participant keeps beside the prepared request: one user cannot run another's preparation.
+Canton's change id is `(user id, command id, act_as)`, so `dedup::ChangeId::new` takes the user id,
+and `altcanton_view::dedup`'s record id becomes `dedup:[user_id, command_id, act_as]`. Reassignments
+have no command id and no deduplication today, so for them `user_id` serves only the match. Under
+`--auth none` the participant ignores a client's `user_id` and uses the empty string, so every
+existing client keeps one change space. The change ids the store already holds stop matching,
+which matters only for a request resent across the upgrade inside the deduplication window.
+
+**D8. The check is split where the async work starts.** A tower layer in front of the services
+reads the bearer token, verifies it and puts the claims in the request's extensions, or answers
+`UNAUTHENTICATED`. It is a layer rather than a tonic interceptor because a JWKS verifier may have
+to fetch keys: a background task refreshes the key set on Canton's 5-minute cache, and an unknown
+`kid` triggers one refresh, awaited in the layer. Each handler then resolves the user's rights
+through a cache with Canton's 5 s expiry, and runs one pure function,
+`authorize(&rights, &required) -> Result<(), Status>`. The pure function is where the table in D6
+is tested.
 
 **D9. A stream is re-checked every 5 s and at the token's `exp`.** `GetUpdates` and
 `GetActiveContracts` end with `PERMISSION_DENIED` once the user loses a right the stream needs or is
 deactivated, and with `UNAUTHENTICATED` once the token expires, as `UserBasedOngoingAuthorization`
-and `Authorizer.stream` do.
+and `Authorizer.stream` do. We leave out Canton's `tokenExpiryGracePeriodForStreams`: a client
+resumes a read stream from its last offset, so an ended stream loses nothing. The interval is a
+config value, so a test can shorten it.
 
 **D10. The synchronizer's `TopologyAdmin` takes an admin token.** The synchronizer takes the same
 `--auth` verifier, with `--auth-target-audience` defaulting to
 `https://daml.com/jwt/aud/synchronizer/<domain>` (our own string: Canton's Admin API has no
-standard audience), and `--admin-user <id>` (repeatable) lists the
-users who may call `TopologyAdmin`. This is Canton's Admin API `users` list, with
-`allowed-services` fixed to the one admin service the synchronizer has. Like Canton's, these users
-exist only in the flag. `altcanton-topology` gains `--token-file`.
+standard audience), and `--admin-user <id>` (repeatable) lists the users who may call
+`TopologyAdmin`. This is Canton's Admin API `users` list, with `allowed-services` fixed to the one
+admin service the synchronizer has. Like Canton's, these users exist only in the flag.
+`altcanton-topology` gains `--token-file`.
 
 **D11. No internal admin token.** Canton mints one because its own services reach the Ledger API
-over gRPC. Ours reach the service in-process (§3), so they pass no interceptor and need none. A
+over gRPC. Ours reach the service in-process (§3), so they pass no auth layer and need no token. A
 later change that routes an internal caller through gRPC must revisit this.
 
-**D12. The sequencer authenticates members by Canton's challenge** (Q2). A new
-`SequencerAuthentication` service on the synchronizer's listener: `Challenge(member)` returns a
-32-byte nonce, the same one until it is consumed or 60 s pass, as Canton's is; `Authenticate(member, nonce, signature)` checks a
-signature by the member's topology key over `canon(MEMBER_AUTH_DS ‖ nonce ‖ domain)`, consumes the
-nonce, and returns a token with an expiry of one hour. `Submit` and `Subscribe` then require
-`authorization: Bearer <member token>`, and refuse a `sender` or `subscriber` other than the
-token's member. The token is an opaque random 32 bytes the synchronizer keeps in memory, not a JWT,
-as Canton's `AuthenticationToken` is. The new domain separator must pass
-`no_domain_separator_is_a_prefix_of_another`. A participant re-authenticates before the token
-expires and when a call answers `UNAUTHENTICATED`. Canton has a key usage
-`SequencerAuthentication`; we have one member key, so it signs (Canton's separate usage arrives with
-#306's key sets if at all). Under `--ordering solana` the relay serves the same challenge, and
-`Fetch` takes the member token in place of its replayable signature (Q7).
+**D12. The sequencer should authenticate members by Canton's challenge, under its own issue**
+(Q2). The sketch, for that issue to start from:
+
+- A `SequencerAuthentication` service on the synchronizer's listener. `Challenge(member)` returns a
+  32-byte nonce, the same one until it is consumed or 60 s pass, as Canton's is, and only to a name
+  the topology holds a member key for, which bounds what the synchronizer stores.
+  `Authenticate(member, nonce, signature)` checks a signature by the member's topology key over
+  `canon(MEMBER_AUTH_DS ‖ nonce ‖ domain)`, consumes the nonce, and returns an opaque random 32-byte
+  token, kept in memory, valid for one hour. The new separator must pass
+  `no_domain_separator_is_a_prefix_of_another`.
+- `Submit` requires the token and refuses a `sender` other than its member. `Subscribe` checks the
+  token **when the stream opens, and never cuts a running stream at expiry.** This departs from
+  Canton, which closes the subscription and lets the client resubscribe from where it stopped. Our
+  delivery is live-only and a participant stops when a stream ends (`run.rs`), so Canton's
+  behaviour would halt every participant after an hour. The departure ends when delivery becomes
+  resumable.
+- When the fold removes a member or replaces its key, the synchronizer drops that member's tokens
+  and closes its stream, as Canton invalidates them.
+- The mediator's name and `SYNCHRONIZER` can never be claimed over gRPC: today anyone can subscribe
+  as the mediator (`sequencer.rs`, `subscribe`) and read informee trees and responses.
+- It is on by default once built, with `--member-auth off` for tests that drive the sequencer with
+  a bare client. Canton's key usage `SequencerAuthentication` has no counterpart: a member has one
+  key, and it signs.
 
 ## 5. The wire
 
@@ -258,7 +309,7 @@ message Right {
 // ListUsers pages with page_token / page_size, at most 1000 a page.
 // Grant and Revoke answer the rights that actually changed, as Canton's do.
 
-// altcanton-proto/proto/sequencer.proto (D12)
+// altcanton-proto/proto/sequencer.proto: D12's sketch, for its own issue (Q2), not this build
 service SequencerAuthentication {
   rpc Challenge(ChallengeRequest) returns (ChallengeResponse);
   rpc Authenticate(AuthenticateRequest) returns (AuthenticateResponse);
@@ -270,7 +321,8 @@ message AuthenticateResponse { bytes token = 1; int64 expires_at = 2; }  // µs 
 ```
 
 `Right`'s tags keep Canton's numbers, so tag 4 (`IdentityProviderAdmin`) stays unused and is
-reserved. `SubmitCommandsRequest` and `ReassignRequest` gain `string user_id = 6` and `= 5`.
+reserved. `SubmitCommandsRequest` gains `string user_id = 6`, `ReassignRequest` `= 5`,
+`AssignRequest` `= 3` and `ExecuteRequest` `= 4` (D7).
 `IdentityProviderConfigService`, `identity_provider_id`, `metadata` and the traffic rights are left
 out (Q3).
 
@@ -279,50 +331,53 @@ out (Q3).
 | Crate | Change |
 |---|---|
 | `altcanton-auth` (new) | The JWT verifier and its four kinds, the claims, `Right`, the pure `authorize`, and the TLS config loaders for a server and a client. Both binaries need them and neither may depend on the other, which is why `altcanton-chain` exists too. No store, no tonic service. |
-| `altcanton-proto` | `admin.proto`, the `user_id` fields, `SequencerAuthentication`. |
-| `altcanton-store` / `altcanton-view` | `ledger_user` and `user_right`, their `Script` writes and reads, `participant_admin` at startup. |
-| `altcanton-participant` | The interceptor, the per-RPC requirements, the rights cache, stream re-checks, `UserManagementService`, `user_id` in the change id, the TLS and member-token client to the synchronizer, `altcanton-wallet --token-file --ca`. |
-| `altcanton-sync` | TLS on `--listen`, the admin token on `TopologyAdmin`, `SequencerAuthentication`, the member token on `Submit`/`Subscribe` and on the relay's `Fetch`, `altcanton-topology --token-file --ca`. |
+| `altcanton-proto` | `admin.proto` and the `user_id` fields. |
+| `altcanton-store` / `altcanton-view` | `ledger_user` and `user_right`, their `Script` writes and reads, `participant_admin` at startup, and the user id in `dedup`'s record id (D7). |
+| `altcanton-participant` | The auth layer, the per-RPC requirements, the rights cache, stream re-checks, `UserManagementService`, `user_id` in the change id and on the prepared request, the TLS client to the synchronizer and the relay, `altcanton-wallet --token-file --ca`. |
+| `altcanton-sync` | TLS on `--listen`, the admin token on `TopologyAdmin`, `altcanton-topology --token-file --ca`. |
 | `scripts/tasks.nu`, examples | `just token <secret file> <user> [<audience>]` prints an HS256 token for demos; the demo variant of Q6. |
 | docs | A book chapter, "Authentication and authorization", and `CLAUDE.md`'s crate table (fifteen crates). |
 
 ## 7. Build plan
 
-Four PRs, each `Part of #317` except the last, which `Closes #317`.
+Three PRs, each `Part of #317` except the last, which `Closes #317`. They run one after the other:
+each touches `altcanton-auth`, and the first two both change the participant's `config.rs` and
+`main.rs`.
 
-1. **A1, TLS.** `altcanton-auth`'s TLS half, every listener and client. Plaintext default.
-2. **A2, users and rights on the participant.** Verifier, store tables, `UserManagementService`,
-   the D6 table, `user_id` and the change id, stream re-checks, wallet flags.
-3. **A3, the synchronizer's admin token** (D10). Small, and independent of A2 but for the verifier,
-   so it follows A2.
-4. **A4, member authentication** (D12), if Q2 keeps it here; demos and the book chapter close the
-   issue.
+1. **A1, TLS.** It creates `altcanton-auth` with its TLS half, and puts TLS on every listener and
+   client. Plaintext stays the default.
+2. **A2, users and rights on the participant.** The verifier, the store tables,
+   `UserManagementService`, the D6 table, `user_id` and the change id, stream re-checks, the wallet
+   flags.
+3. **A3, the synchronizer's admin token** (D10), the demo of Q6 and the book chapter.
 
-A1 and A2 touch different files and can run in parallel; A3 and A4 both touch `altcanton-sync`'s
-`main.rs` and `on_chain.rs`, so they run one after the other.
+D12 is its own issue (Q2), blocked by A1 for its TLS listener.
 
 ## 8. Tests the build must include
 
 - **`authorize` against the D6 table, one row each**, including the containments of D5 and the
-  negative ones: `ParticipantAdmin` alone cannot submit, `CanReadAs` alone cannot submit,
-  `CanExecuteAs` alone can execute but not submit.
+  negative ones: `ParticipantAdmin` alone cannot submit; `CanReadAs` alone cannot submit;
+  `CanExecuteAs(alice)` alone executes a request whose submitter alice is external, and cannot
+  execute one where alice is local, nor submit.
+- **Execute's guards:** an `Execute` by a user without the right leaves the prepared request in
+  place for its rightful caller; an `Execute` naming another user than the preparer's is refused.
 - **Token edge cases:** wrong signature, wrong audience, expired, `exp` past the max lifetime,
   missing `exp` under `--auth-max-token-lifetime`, an unknown user, a deactivated user, a
-  `user_id` that names another user. Each answers the code in D6.
-- **A boundary row for every comparison:** `exp` exactly now with and without leeway, a nonce at
-  exactly 60 s, a user at exactly 1000 rights.
-- **End to end through a participant with `unsafe-hmac256`:** bob's token cannot act as alice; a
-  revoked right ends a running `GetUpdates` within 10 s; `--auth none` passes the whole existing
-  suite unchanged.
+  `user_id` that names another user, a JWKS `kid` that appears after startup. Each answers the code
+  in D6.
+- **A boundary row for every comparison:** `exp` exactly now with and without leeway, a user at
+  exactly 1000 rights.
+- **The self-protection guards of D4**, one test each, and `participant_admin` left as it is when it
+  exists at startup.
+- **End to end through a participant with `unsafe-hmac256`:** bob's token cannot act as alice; with
+  the re-check interval and the cache expiry shortened to 200 ms, a revoked right ends a running
+  `GetUpdates` within 2 s; `--auth none` passes the whole existing suite unchanged.
 - **TLS:** a plaintext client against a TLS listener fails; a client without a certificate fails
   under `--tls-client-ca`; one with a certificate from another CA fails. Certificates come from
   `rcgen` at test time, so no key is committed.
-- **Member authentication:** a subscriber naming another member is refused; a nonce is single-use;
-  a signature by a key the topology does not hold for that member is refused; a signature over
-  another domain's id is refused.
-- **Sabotage rows** for the two guards most likely to hide behind each other: the interceptor's
-  verification and the handler's user lookup (a token for a deleted user must still fail), and the
-  `user_id` match versus the `CanActAs` check.
+- **Sabotage rows** for the guards most likely to hide behind each other: the layer's verification
+  and the handler's user lookup (a token for a deleted user must still fail), and the `user_id`
+  match versus the `CanActAs` check.
 
 ## 9. Not in this design
 
@@ -333,6 +388,11 @@ A1 and A2 touch different files and can run in parallel; A3 and A4 both touch `a
   submission, which alt-canton's commands do not have.
 - **Key rotation for the verifier.** A new certificate takes a restart; JWKS rotates on its own.
 - **Rate limiting and traffic accounts.**
+- **The sequencer's member authentication** (D12), which Q2 recommends as its own issue.
+- **The relay's `Fetch` signature.** It covers `root ‖ member` with nothing fresh, so a captured
+  request can be replayed, but the replay returns only the leaf the attacker already saw in the
+  captured response. The leak is that plaintext response, which A1's TLS closes. `Store`'s
+  signature stays: the receipt needs it.
 
 ## 10. Questions for György
 
@@ -342,9 +402,11 @@ against Keycloak, so a JWKS verifier lets one identity server serve both. Leavin
 small HTTP fetch and a 5-minute cache.
 
 **Q2. Is the sequencer's member authentication (D12) part of #317, or its own issue?**
-*Recommendation: part of #317, as stage A4.* Without it, the participant's door is shut but anyone
-who reaches the synchronizer can subscribe as a participant and read its views in clear, which is
-the larger leak until #306 encrypts views. It is Canton's design and needs no new key.
+*Recommendation: its own issue, blocked by A1, which you may want to rank high.* #317's acceptance
+criteria do not name it, and scope only grows by your word. It matters: with the participant's door
+shut, anyone who reaches the synchronizer can still subscribe as a participant, or as the mediator,
+and read views in clear until #306 encrypts them. D12 sketches it, Canton's way, with one named
+departure (a running stream is not cut at token expiry, because our delivery cannot resume).
 
 **Q3. Leave out identity providers and their rights?** *Recommendation: yes.* One issuer per node,
 no `identity_provider_id`, no `IdentityProviderAdmin`, no traffic rights. Multi-tenant participants
@@ -365,10 +427,13 @@ as the one demo with TLS, `unsafe-hmac256` and a user per party.* Its narration 
 token refused when it tries to act as the buyer. The other demos and the demo video (#277) are
 unchanged.
 
-**Q7. The relay's `Fetch` signature can be replayed by anyone who saw it. Replace it with the member
-token?** *Recommendation: yes, in A4.* The signature covers `root ‖ member` with nothing fresh, so a
-captured request fetches that member's leaf again. TLS stops the capture; the token closes it
-without TLS. `Store`'s signature stays: the receipt needs it.
+**Q7. Must an `Execute` for a local submitter hold `CanActAs`, not only `CanExecuteAs`?**
+*Recommendation: yes.* In Canton, `CanExecuteAs` exists for external parties: the party's own
+signature is what authorizes, and the user only carries it. Here `Prepare` also accepts local
+(keyless) submitters, and `Execute` then asks no signature for them, so `CanExecuteAs(alice)` for a
+local alice would let a user order a transaction as alice with no `CanActAs`. The alternative is to
+refuse local submitters in `Prepare`, which would break the mixed external-and-local requests the
+reassignment tests use.
 
 **Q8. Keep `exp` optional by default, as Canton does?** *Recommendation: yes.* A token without `exp`
 is valid until its user is deactivated or loses its rights, which D9 enforces within 5 s.
@@ -376,13 +441,14 @@ is valid until its user is deactivated or loses its rights, which D9 enforces wi
 
 ## 11. Acceptance criteria
 
-- Every gRPC listener (participant, synchronizer, relay) takes optional TLS by flag, client
-  certificates optional; every client in the repo can connect to it. Plaintext is the default.
+- Every gRPC listener (participant, synchronizer, relay) takes optional TLS by flag, with client
+  certificates where D1 allows them; every client in the repo can connect to it. Plaintext is the
+  default.
 - `UserManagementService` creates users and grants and revokes Canton's rights (D5), stored in the
   participant's database; `participant_admin` exists at startup.
 - With `--auth` set, every `Submission`, `StateService` and `UpdateService` call checks D6's
   requirement against the token's user, and an unauthenticated call is refused.
 - `TopologyAdmin` requires an admin user's token when `--auth` is set on the synchronizer.
-- Per Q2: `Submit`, `Subscribe` and the relay's `Fetch` require a member token.
+- D12 is filed as its own issue, blocked by A1 (Q2).
 - `--auth none` leaves every existing test and demo passing; one demo runs with auth on (Q6).
 - The book has a chapter on authentication and authorization.
