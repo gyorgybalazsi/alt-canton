@@ -165,7 +165,13 @@ code ref, arguments and parties (`input_contract`). **Check 4 runs again over ev
 together**, because two tops of one transaction could each consume the same contract and each pass
 check 4 alone (§9). The **domain check** of [several synchronizers](../pieces/several-synchronizers.md) rejects a view whose held contract sits on a different
 domain from the one that delivered the request (`wrong_domain`). The **coverage check** of [order-time conflicts](../pieces/order-time-conflicts.md)
-rejects a consume of a held contract that the request did not declare as a nullifier.
+rejects a consume of a held contract that the request did not declare as a nullifier. Last,
+the **inactive-input check** is Canton's `InactiveContracts` rule: an input of any received view,
+created in none of them, that this participant does not hold as active rejects the request
+(`consistency`) when a stakeholder of it is a confirming party of that view hosted here with
+confirming permission. An input's id proves only that its copy is intact, since anyone can pick a
+fresh salt; this check is what proves the contract exists, because a stakeholder's confirming host
+stored it from its creation on.
 
 ### Why these checks are enough
 

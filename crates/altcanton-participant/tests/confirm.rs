@@ -177,7 +177,10 @@ impl LedgerStore for FailingStore {
 /// check 8 once, and the envelope-wide consistency check twice after the
 /// per-top loop. **Piece 2a's domain check adds two reads**, and measured the
 /// same way on 2026-09-26 the seven are `5#0`, `6#0`, `5#0`, `6#0`, `6#0`,
-/// `5#0`, `6#0`. The last two are still the envelope-wide check.
+/// `5#0`, `6#0`. The last two are still the envelope-wide check. **D9's
+/// inactive-input check (#364) adds an eighth**, `5#0`, the outer view's input whose
+/// signatory alice is the confirming party hosted here; the inner view informs bob
+/// alone, so it reads nothing for 6#0.
 ///
 /// **Since issue #78 closed, no arm's assertion names a check.** All three of
 /// those checks now answer with the same `StoreError::Backend`, so `new(2)` and
@@ -830,17 +833,18 @@ async fn two_tops_consuming(targets: &[&str]) -> (ViewEnvelope, FakeStore) {
 /// check 8 reads 6#0 again, so a store that answers two lookups and then breaks
 /// fails inside check 8, which propagates.
 ///
-/// The control is the second half: seven lookups is exactly what the whole
+/// The control is the second half: eight lookups is exactly what the whole
 /// envelope needs, so the same store answers every one of them and no view is
 /// rejected. Without it the `2` is a magic number, and a change in how often a
 /// check reads the store would move this test to a different check in silence.
 ///
 /// **Both numbers were measured, not reasoned.** The count rose from three to
 /// five when the envelope-wide consistency check landed, and from five to seven
-/// when piece 2a's domain check did; this test caught both. Breaking after six
-/// lands inside that same envelope-wide check,
-/// which since issue #78 closed stops the node like every other check — the
-/// third arm below pins it.
+/// when piece 2a's domain check did, and from seven to eight when D9's inactive-input
+/// check did (#364): it reads 5#0 once, for alice, the one confirming party this
+/// participant hosts. This test caught all three. Breaking after seven lands inside
+/// that last check, which stops the node like every other check — the third arm
+/// below pins it.
 #[tokio::test]
 async fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no_view() {
     let (env, interp, _) = a_two_view_envelope().await;
@@ -850,17 +854,16 @@ async fn a_store_failure_after_check_four_leaves_as_a_store_error_and_settles_no
         "got {err:?}");
 
     let out = validate_envelope(&env, &dom(), &interp, &InMemoryContracts::new(), &hosted(&["alice"]), &LockRegistry::new(),
-        &StoreThatBreaksAfter::new(7), None, None).await.expect("seven lookups is the whole envelope");
+        &StoreThatBreaksAfter::new(8), None, None).await.expect("eight lookups is the whole envelope");
     assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
 
-    // Six is one short, and it pins the seven above: without this, deleting a
-    // whole check would leave `new(7)` passing and the control would measure
-    // nothing. It fails on the seventh read, which is the envelope-wide
-    // consistency check's second one, per the read order measured on
-    // `StoreThatBreaksAfter`. Per-view check 4 is pinned by `FailingStore` in
-    // the test below, not here.
+    // Seven is one short, and it pins the eight above: without this, deleting a
+    // whole check would leave `new(8)` passing and the control would measure
+    // nothing. It fails on the eighth read, which is D9's read of 5#0, per the
+    // read order measured on `StoreThatBreaksAfter`. Per-view check 4 is pinned
+    // by `FailingStore` in the test below, not here.
     let err = validate_envelope(&env, &dom(), &interp, &InMemoryContracts::new(), &hosted(&["alice"]), &LockRegistry::new(),
-        &StoreThatBreaksAfter::new(6), None, None).await.expect_err("the envelope-wide check stops the node too");
+        &StoreThatBreaksAfter::new(7), None, None).await.expect_err("the inactive-input check stops the node too");
     assert!(matches!(err, StoreError::Backend(ref m) if m == "the store broke mid-envelope"),
         "got {err:?}");
 }
@@ -992,14 +995,19 @@ async fn an_input_under_an_unvetted_package_reports_unvetted_package() {
     let mut views = two_views().await;
     let mut other = input("alice", 3);
     other.package = altcanton_model::PackageId([8; 32]);
+    let other_copy = other.clone();
     views[0].inputs.push(authentic(other));
     let env = envelope_for(&views, &[p("alice")], LT, &hosted(&["alice"]));
     let t = vetting_topology(&["counter"], &["counter"]);
     let out = validate_envelope(&env, &dom(), &interp(), &held_copies(), &hosted(&["alice"]),
         &LockRegistry::new(), &sound_store(), None, Some(Ordered { topology: &t, sequence: 3, record_time: LT })).await.unwrap();
     assert_eq!(code_of(&out[0]), ReasonCode::UnvettedPackage);
+    // D9 (#364): alice confirms the outer view and signs the extra input, so her host
+    // must hold it, or the control is rejected as an inactive input.
+    let mut store = sound_store();
+    store.insert_active(&authentic(other_copy).contract_id.0, &["alice"], &[]);
     let out = validate_envelope(&env, &dom(), &interp(), &held_copies(), &hosted(&["alice"]),
-        &LockRegistry::new(), &sound_store(), None, None).await.unwrap();
+        &LockRegistry::new(), &store, None, None).await.unwrap();
     assert!(out[0].outcome.is_ok(), "the control, with no vetting check: {out:?}");
 }
 
@@ -1068,4 +1076,110 @@ async fn the_tolerance_is_the_domains_at_the_requests_sequence() {
             Some(Ordered { topology: &t, sequence: seq, record_time: LT + 30_000_000 })).await.unwrap();
         assert_eq!(out.iter().all(|v| v.outcome.is_ok()), approved, "at sequence {seq}: {out:?}");
     }
+}
+
+// ---- D9: an input a confirming host should hold (#364) ----
+
+/// The explicit disclosure design's D9, Canton's `InactiveContracts`. The fixture's 5#0
+/// is authentic, so check 2's input check passes it, but **nobody created it here**: the
+/// store has never heard of it. Its signatory alice is a confirming party of the outer
+/// view, and this participant hosts her, so it rejects every view as `consistency`.
+/// Before D9 every check conceded the unknown contract, and the views approved; the
+/// control with the sound store shows that is the only difference.
+///
+/// Sabotage row: make `check_envelope_inputs_held` pass an unknown input; this test
+/// reddens.
+#[tokio::test]
+async fn a_confirmer_rejects_an_input_it_should_hold_and_never_stored() {
+    let (env, interp, sound) = a_two_view_envelope().await;
+    let mut store = FakeStore::new();
+    store.insert_active(&c6(), &["bob"], &[]);
+    let out = validate_envelope(&env, &dom(), &interp, &InMemoryContracts::new(), &hosted(&["alice"]),
+        &LockRegistry::new(), &store, None, None).await.unwrap();
+    assert_eq!(out.len(), 2);
+    for v in &out {
+        assert_eq!(code_of(v), ReasonCode::Consistency, "{out:?}");
+        assert!(v.blocking, "an inactive input is never overruled: {out:?}");
+        assert!(v.outcome.as_ref().unwrap_err().detail.contains("unknown here"), "{out:?}");
+    }
+    let out = validate_envelope(&env, &dom(), &interp, &InMemoryContracts::new(), &hosted(&["alice"]),
+        &LockRegistry::new(), &sound, None, None).await.unwrap();
+    assert!(out.iter().all(|v| v.outcome.is_ok()), "the control, 5#0 held: {out:?}");
+}
+
+/// D9 across domains. 5#0 and 6#0 are active on domain `a`, and the request is ordered
+/// on the default domain. A host of alice there that holds them on `a` answers
+/// `wrong_domain`, as piece 2a's check always has. **A host of alice that never held
+/// them** rejects as `consistency`. Every such host's store answers the same, so with
+/// alice multi-hosted at threshold 1, where one approve would carry her, no host
+/// approves. Before D9 each conceded the unknown contract.
+#[tokio::test]
+async fn every_host_of_a_signatory_on_another_domain_rejects_an_input_it_never_held() {
+    let (env, interp, _) = a_two_view_envelope().await;
+    let a = altcanton_model::DomainId::new("a").unwrap();
+    let mut on_a = FakeStore::new();
+    on_a.insert_active_on(&c5(SIGNS_5), SIGNS_5, &[], a.clone());
+    on_a.insert_active_on(&c6(), &["bob"], &[], a);
+    let out = validate_envelope(&env, &dom(), &interp, &InMemoryContracts::new(), &hosted(&["alice"]),
+        &LockRegistry::new(), &on_a, None, None).await.unwrap();
+    assert_eq!(code_of(&out[0]), ReasonCode::WrongDomain, "{out:?}");
+
+    // A host of alice on this domain only. Its verdict reads nothing but its own store,
+    // which holds nothing for 5#0, so every such host answers the same.
+    let out = validate_envelope(&env, &dom(), &interp, &InMemoryContracts::new(), &hosted(&["alice"]),
+        &LockRegistry::new(), &FakeStore::new(), None, None).await.unwrap();
+    assert!(out.iter().all(|v| v.outcome.as_ref().err().map(|r| r.code) == Some(ReasonCode::Consistency)),
+        "{out:?}");
+}
+
+/// D9 takes the **confirming** hosted parties, not every hosted one. A host of alice
+/// with observation permission does not answer, and a rejection from it would block
+/// its own write of a transaction her confirming hosts committed. The same envelope
+/// and the same empty store reject once alice is confirming here, so the permission is
+/// what decides.
+#[tokio::test]
+async fn an_observation_host_raises_no_inactive_input_rejection() {
+    use altcanton_participant::apply::Hosted;
+    let (env, interp, _) = a_two_view_envelope().await;
+    let mut store = FakeStore::new();
+    store.insert_active(&c6(), &["bob"], &[]);
+    let observing = Hosted { all: hosted(&["alice"]), confirming: BTreeSet::new(), rules: Default::default() };
+    let out = validate_envelope(&env, &dom(), &interp, &InMemoryContracts::new(), observing,
+        &LockRegistry::new(), &store, None, None).await.unwrap();
+    assert!(out.iter().all(|v| v.outcome.is_ok()), "{out:?}");
+    let out = validate_envelope(&env, &dom(), &interp, &InMemoryContracts::new(), &hosted(&["alice"]),
+        &LockRegistry::new(), &store, None, None).await.unwrap();
+    assert_eq!(code_of(&out[0]), ReasonCode::Consistency, "the control, alice confirming: {out:?}");
+}
+
+/// D9 reads an input's state, not only whether it is known: an archived 5#0 is
+/// inactive. Check 4 sees the same archival first when the subtree consumes or fetches
+/// it, so this test runs D9 alone, on the bare check, to pin the arm that check 4 would
+/// otherwise hide. A participant that hosts none of the stakeholders as confirming
+/// rejects nothing, whatever the state.
+#[tokio::test]
+async fn an_archived_or_reassigned_input_is_inactive() {
+    use altcanton_participant::confirm::views_in_order;
+    use altcanton_validation::check_envelope_inputs_held;
+    use altcanton_validation::store::ContractStatus;
+    let (env, _, _) = a_two_view_envelope().await;
+    let views: Vec<&View> = env.tops.iter().flat_map(|t| views_in_order(&t.view)).collect();
+    let mut archived = sound_store();
+    archived.archive(&c5(SIGNS_5));
+    let r = check_envelope_inputs_held(&views, &archived, &hosted(&["alice"])).unwrap().unwrap_err();
+    assert_eq!(r.code, ReasonCode::Consistency);
+    assert!(r.detail.contains("archived"), "{r:?}");
+    assert!(check_envelope_inputs_held(&views, &archived, &hosted(&["carol"])).unwrap().is_ok());
+
+    struct Moved(FakeStore);
+    impl LedgerStore for Moved {
+        fn contract_info(&self, id: &ContractId) -> Result<ContractInfo, StoreError> {
+            let mut i = self.0.contract_info(id)?;
+            i.status = ContractStatus::ReassignedAway { target: altcanton_model::DomainId::new("b").unwrap(), counter: 1 };
+            Ok(i)
+        }
+    }
+    let r = check_envelope_inputs_held(&views, &Moved(sound_store()), &hosted(&["alice"])).unwrap().unwrap_err();
+    assert!(r.detail.contains("reassigned away"), "{r:?}");
+    assert!(check_envelope_inputs_held(&views, &sound_store(), &hosted(&["alice"])).unwrap().is_ok());
 }
