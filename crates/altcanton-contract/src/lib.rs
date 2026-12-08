@@ -55,6 +55,9 @@ pub use time::Duration;
 
 pub mod numeric;
 
+pub mod schema;
+pub use schema::PayloadType;
+
 pub mod payload;
 pub use payload::{
     ContractId, Date, FromValue, MapKey, Numeric, PartyId, Payload, PayloadRecord, Timestamp,
@@ -64,15 +67,28 @@ pub use payload::{
 #[doc(hidden)]
 pub mod arena;
 
-/// Declares this package's module name, once per crate.
+/// Declares this package's module name and version, once per crate.
 ///
 /// Invoke it at the **crate root**. `#[template]` derives `Template::MODULE` from
 /// `crate::__ALTCANTON_MODULE`, so an invocation inside a module is not found, and rustc then
 /// reports `cannot find value '__ALTCANTON_MODULE' in the crate root`.
+///
+/// The version is Daml's: dot-separated non-negative integers, compared numerically (the smart
+/// contract upgrading design, U1). `module!("token")` declares `0.0.0`. `#[derive(Payload)]`
+/// records both in the schema, so every crate that derives a payload type declares them.
 #[macro_export]
 macro_rules! module {
     ($m:literal) => {
+        $crate::module!($m, "0.0.0");
+    };
+    ($m:literal, $v:literal) => {
+        const _: () = ::core::assert!($crate::schema::valid_module($m),
+            "module!: a module name is an identifier [A-Za-z_][A-Za-z0-9_]*");
+        const _: () = ::core::assert!($crate::schema::valid_version($v),
+            "module!: a version is dot-separated non-negative integers without leading zeros, such as 1.2.0");
         pub(crate) const __ALTCANTON_MODULE: &str = $m;
+        #[doc(hidden)]
+        pub(crate) const __ALTCANTON_VERSION: &str = $v;
     };
 }
 

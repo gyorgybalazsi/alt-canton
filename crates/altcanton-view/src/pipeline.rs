@@ -17,8 +17,9 @@
 
 use crate::store::ParticipantStore;
 use altcanton_store::commit::RESERVED_CREATED;
-use altcanton_store::script::{bytes, creation_values, fieldmap_canon, fieldmap_to_value, int, opt, string, strings,
-    value_canon, value_to_projection, Script};
+use altcanton_store::script::{bytes, creation_values, fieldmap_canon, fieldmap_to_value, int, object, opt, record,
+    string, strings, value_canon, value_to_projection, Bulk, Script};
+use surrealdb::types::{Array, RecordId, Value};
 use altcanton_model::transaction::{Action, Transaction};
 use altcanton_model::{ContractId, DomainId, PartyId};
 use altcanton_validation::projection::projection_for;
@@ -670,75 +671,76 @@ async fn write_projection(
                  record_time: {rt}, submitters: {submitters} }} RETURN NONE"));
         }
     }
-    // 2. the witnessed event records. `vars` names each one for the wiring below.
-    let mut vars = std::collections::HashMap::new();
+    // 2. the witnessed event records, grouped by table into one insert each (#292).
+    //    `ids` names each one for the wiring below.
+    let mut bulk = Bulk::new();
+    let dv = string(domain.as_str());
+    let tid = record("transaction", Array::from(vec![dv.clone(), int(seq as i64)]));
+    let event = |table: &str, i: usize| record(table, Array::from(vec![dv.clone(), int(seq as i64), int(i as i64)]));
+    let mut ids = std::collections::HashMap::new();
     for n in &nodes {
         if !witnessed.contains(&n.index) { continue; }
-        let i = sc.bind(int(n.index as i64));
-        let w = sc.bind(strings(witnesses[n.index].iter().map(|p| p.0.clone())));
-        let v = match n.action {
+        let i = int(n.index as i64);
+        let w = strings(witnesses[n.index].iter().map(|p| p.0.clone()));
+        let id = match n.action {
             Action::Create(c) => {
-                let cid = sc.bind(string(c.contract_id.0.clone()));
-                let package = sc.bind(string(c.package.to_hex()));
-                let module = sc.bind(string(c.code_ref.module.clone()));
-                let name = sc.bind(string(c.code_ref.name.clone()));
-                let canon = sc.bind(fieldmap_canon(&c.arguments)?);
-                let args = sc.bind(payload(&c.arguments)?);
-                let [salt, micros, at] = creation_values(&c.salt, c.created_at)?.map(|v| sc.bind(v));
-                let v = sc.let_var(format!("type::record('created', {cid})"));
-                sc.stmt(format!(
-                    "CREATE {v} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
-                     template_name: {name}, domain: {d}, offset: {off}, create_arguments: {args}, \
-                     create_arguments_canon: {canon}, salt: {salt}, created_at_micros: {micros}, \
-                     created_at: {at}, ledger_offset: {lo}, first_domain: {d}, witnesses: {w}, \
-                     node_id: {i} }} RETURN NONE"));
-                wire_parties(&mut sc, &v, "signatory", &c.signatories);
-                wire_parties(&mut sc, &v, "observer", &c.observers);
-                v
+                let canon = fieldmap_canon(&c.arguments)?;
+                let args = payload(&c.arguments)?;
+                let [salt, micros, at] = creation_values(&c.salt, c.created_at)?;
+                let id = record("created", c.contract_id.0.as_str());
+                bulk.record("created", object([
+                    ("id", Value::RecordId(id.clone())), ("contract_id", string(c.contract_id.0.clone())),
+                    ("package", string(c.package.to_hex())), ("template_module", string(c.code_ref.module.clone())),
+                    ("template_name", string(c.code_ref.name.clone())), ("domain", dv.clone()),
+                    ("offset", int(seq as i64)), ("create_arguments", args), ("create_arguments_canon", canon),
+                    ("salt", salt), ("created_at_micros", micros), ("created_at", at),
+                    ("first_domain", dv.clone()), ("witnesses", w), ("node_id", i),
+                ]));
+                wire_parties(&mut bulk, &id, "signatory", &c.signatories);
+                wire_parties(&mut bulk, &id, "observer", &c.observers);
+                id
             }
             Action::Exercise(e) => {
-                let ch = sc.bind(string(e.choice.clone()));
-                let canon = sc.bind(fieldmap_canon(&e.argument)?);
-                let arg = sc.bind(payload(&e.argument)?);
-                let v = sc.let_var(format!("type::record('exercised', [{d}, {off}, {i}])"));
-                let tcid = sc.bind(string(e.target.0.clone()));
-                let tc = format!("type::record('created', {tcid})");
+                let id = event("exercised", n.index);
+                // A target whose template the write cannot name is read from the stored
+                // contract, in the script: `extend` below fills the three fields from it.
                 let (package, module, name) = match target_template(tx, meta, &e.target) {
-                    Some((p, c)) => (sc.bind(string(p.to_hex())), sc.bind(string(c.module)),
-                        sc.bind(string(c.name))),
-                    None => (format!("{tc}.package"), format!("{tc}.template_module"),
-                        format!("{tc}.template_name")),
+                    Some((p, c)) => (string(p.to_hex()), string(c.module), string(c.name)),
+                    None => (Value::None, Value::None, Value::None),
                 };
-                let consuming = sc.bind(surrealdb::types::Value::Bool(e.consuming));
-                let actors = sc.bind(strings(e.actors.iter().map(|p| p.0.clone())));
                 let (result, result_canon) = match meta.results.get(n.index).cloned().flatten() {
-                    Some(r) => (sc.bind(value_to_projection(&r)?), sc.bind(value_canon(&r)?)),
-                    None => ("NONE".to_string(), "NONE".to_string()),
+                    Some(r) => (value_to_projection(&r)?, value_canon(&r)?),
+                    None => (Value::None, Value::None),
                 };
-                let last = sc.bind(int(last_descendant(&nodes, n.index) as i64));
-                let stakeholders = sc.bind(strings(target_stakeholders[n.index].iter().map(|p| p.0.clone())));
-                sc.stmt(format!(
-                    "CREATE {v} CONTENT {{ choice_name: {ch}, domain: {d}, offset: {off}, \
-                     choice_argument: {arg}, choice_argument_canon: {canon}, ledger_offset: {lo}, \
-                     contract_id: {tcid}, package: {package}, template_module: {module}, \
-                     template_name: {name}, consuming: {consuming}, acting_parties: {actors}, \
-                     witnesses: {w}, node_id: {i}, last_descendant_node_id: {last}, \
-                     target_stakeholders: {stakeholders}, \
-                     exercise_result: {result}, exercise_result_canon: {result_canon} }} RETURN NONE"));
-                wire_parties(&mut sc, &v, "acted", &e.actors);
-                wire_parties(&mut sc, &v, "choice_observer", &e.choice_observers);
-                link_target_if_held(&mut sc, &v, &e.target, e.consuming, snapshot, &created_here)?;
-                v
+                bulk.record("exercised", object([
+                    ("id", Value::RecordId(id.clone())), ("choice_name", string(e.choice.clone())),
+                    ("domain", dv.clone()), ("offset", int(seq as i64)),
+                    ("choice_argument", payload(&e.argument)?), ("choice_argument_canon", fieldmap_canon(&e.argument)?),
+                    ("contract_id", string(e.target.0.clone())), ("package", package),
+                    ("template_module", module), ("template_name", name),
+                    ("consuming", Value::Bool(e.consuming)),
+                    ("acting_parties", strings(e.actors.iter().map(|p| p.0.clone()))),
+                    ("witnesses", w), ("node_id", i),
+                    ("last_descendant_node_id", int(last_descendant(&nodes, n.index) as i64)),
+                    ("target_stakeholders", strings(target_stakeholders[n.index].iter().map(|p| p.0.clone()))),
+                    ("exercise_result", result), ("exercise_result_canon", result_canon),
+                ]));
+                wire_parties(&mut bulk, &id, "acted", &e.actors);
+                wire_parties(&mut bulk, &id, "choice_observer", &e.choice_observers);
+                link_target_if_held(&mut bulk, &id, &e.target, e.consuming, snapshot, &created_here)?;
+                id
             }
             Action::Fetch(f) => {
-                let v = sc.let_var(format!("type::record('fetched', [{d}, {off}, {i}])"));
-                sc.stmt(format!("CREATE {v} CONTENT {{ domain: {d}, offset: {off}, ledger_offset: {lo} }} RETURN NONE"));
-                wire_parties(&mut sc, &v, "acted", &f.actors);
-                link_target_if_held(&mut sc, &v, &f.target, false, snapshot, &created_here)?;
-                v
+                let id = event("fetched", n.index);
+                bulk.record("fetched", object([
+                    ("id", Value::RecordId(id.clone())), ("domain", dv.clone()), ("offset", int(seq as i64)),
+                ]));
+                wire_parties(&mut bulk, &id, "acted", &f.actors);
+                link_target_if_held(&mut bulk, &id, &f.target, false, snapshot, &created_here)?;
+                id
             }
         };
-        vars.insert(n.index, v);
+        ids.insert(n.index, id);
     }
     // 3. wire the tree. A CONSEQUENCE edge joins two witnessed events. A record
     //    whose parent this participant did not witness is a root of the pruned
@@ -749,20 +751,30 @@ async fn write_projection(
         if !witnessed.contains(&n.index) { continue; }
         let parent_witnessed = n.parent.is_some_and(|p| witnessed.contains(&p));
         if !parent_witnessed {
-            sc.relate("action", &t, &vars[&n.index], &[("index", int(n.index as i64))]);
+            bulk.edge("action", &tid, &ids[&n.index], [("index", int(n.index as i64))]);
         }
         if let Some(parent) = n.parent
             && witnessed.contains(&parent) {
-            sc.relate("consequence", &vars[&parent], &vars[&n.index],
-                &[("index", int(n.child_pos as i64))]);
+            bulk.edge("consequence", &ids[&parent], &ids[&n.index], [("index", int(n.child_pos as i64))]);
         }
     }
     // 4. record who asked for the transaction. Root authorization is judged
     //    against the submitters, so the graph should say who they were.
     for p in &tx.submitters {
-        let pv = sc.party(&p.0);
-        sc.relate("requested", &pv, &t, &[]);
+        let pv = bulk.party(&p.0);
+        bulk.edge("requested", &pv, &tid, []);
     }
+    // Every event carries the participant offset the script took; an exercise whose
+    // target's template the write could not name reads it from the stored contract.
+    let tc = "type::record('created', $r.contract_id)";
+    let created_extend = format!("{{ ledger_offset: {lo} }}");
+    let fetched_extend = created_extend.clone();
+    let exercised_extend = format!(
+        "{{ ledger_offset: {lo}, package: $r.package ?? {tc}.package, \
+         template_module: $r.template_module ?? {tc}.template_module, \
+         template_name: $r.template_name ?? {tc}.template_name }}");
+    bulk.write(&mut sc, &[("created", &created_extend), ("exercised", &exercised_extend),
+        ("fetched", &fetched_extend)]);
     // 5. the watermark (next expected sequence), in the same transaction.
     advance_watermark(&mut sc, domain, seq, cursor, record_time);
     let ret = sc.stmt(format!("RETURN {lo}"));
@@ -798,10 +810,10 @@ fn last_descendant(nodes: &[altcanton_model::transaction::PreorderNode<'_>], ind
     last
 }
 
-fn wire_parties(sc: &mut Script, n: &str, rel: &str, parties: &[PartyId]) {
+fn wire_parties(bulk: &mut Bulk, n: &RecordId, rel: &'static str, parties: &[PartyId]) {
     for p in parties {
-        let pv = sc.party(&p.0);
-        sc.relate(rel, n, &pv, &[]);
+        let pv = bulk.party(&p.0);
+        bulk.edge(rel, n, &pv, []);
     }
 }
 
@@ -811,19 +823,20 @@ fn wire_parties(sc: &mut Script, n: &str, rel: &str, parties: &[PartyId]) {
 ///
 /// **CONSUMES is written once.** A second archival of one contract fails on
 /// `consumes`' unique index and stops the node, where Neo4j's `MERGE` would have
-/// let it land; the consistency check rejects one before it gets here.
+/// let it land; the consistency check rejects one before it gets here. The bulk
+/// insert keeps it: `consumes` is written without `IGNORE`, so one refused row
+/// fails the whole write.
 fn link_target_if_held(
-    sc: &mut Script, n: &str, target: &ContractId, consuming: bool,
+    bulk: &mut Bulk, n: &RecordId, target: &ContractId, consuming: bool,
     snapshot: &altcanton_store::SnapshotStore, created_here: &std::collections::HashSet<String>,
 ) -> Result<(), StoreError> {
     let held = created_here.contains(&target.0)
         || matches!(snapshot.contract_info(target)?.status, ContractStatus::Active | ContractStatus::Archived);
     if !held { return Ok(()); } // divulged target — omit edge
-    let cid = sc.bind(string(target.0.clone()));
-    let c = sc.let_var(format!("type::record('created', {cid})"));
-    sc.relate("target", n, &c, &[]);
+    let c = record("created", target.0.as_str());
+    bulk.edge("target", n, &c, []);
     if consuming {
-        sc.relate_once("consumes", n, &c);
+        bulk.edge_once("consumes", n, &c);
     }
     Ok(())
 }

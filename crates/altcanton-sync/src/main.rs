@@ -147,7 +147,9 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
         relay_keypair, batch_dir, lock_ttl: cfg.lock_ttl, confirmation_timeout_ms: cfg.confirmation_timeout_ms,
         deadline_backstop_ms: cfg.deadline_backstop_ms, limits: cfg.limits,
         receipt_ttl: std::time::Duration::from_millis(cfg.receipt_ttl_ms),
-        pruning_interval: std::time::Duration::from_millis(cfg.pruning_interval_ms) };
+        pruning_interval: std::time::Duration::from_millis(cfg.pruning_interval_ms),
+        retention: altcanton_sync::relay::Retention { period: std::time::Duration::from_millis(cfg.retention_ms),
+            min_sequences: cfg.retention_min_sequences } };
     let Running { serving, mut reading, mut mediator } = on_chain::start(&chain, domain, listener).await?;
     tokio::select! {
         served = serving => served??,

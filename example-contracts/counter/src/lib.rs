@@ -38,7 +38,8 @@ impl Choice for Recur {
 }
 
 altcanton_contract::guest! {
-    module: "counter",
+    module:    "counter",
+    version:   "1.0.0",
     templates: [Counter],
     choices:   [Increment, IncrementOther, Recur],
 }

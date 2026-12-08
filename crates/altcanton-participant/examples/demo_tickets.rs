@@ -141,7 +141,8 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, nodes
         let party = PartyId::with_fingerprint(name, &altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes()));
         for m in [
             Mapping::Member { id: node.to_string(), key: Some(altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes())) },
-            Mapping::VettedPackage { participant: node.to_string(), module: Cash::MODULE.to_string(), package, source },
+            Mapping::VettedPackage { participant: node.to_string(), module: Cash::MODULE.to_string(), package,
+                version: altcanton_execution::testing::fixture_version(Cash::MODULE), source },
             Mapping::single_host(party.clone(), node),
         ] {
             let (seq, _) = order_remote(url, Op::Replace, &m, &[key]).await?;

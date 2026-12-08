@@ -70,6 +70,7 @@ fn carol() -> Mapping {
 /// Code identity C5: `participant` vets the package `[b; 32]` as `module`.
 fn vetting(participant: &str, module: &str, b: u8) -> Mapping {
     Mapping::VettedPackage { participant: participant.into(), module: module.into(), package: PackageId([b; 32]),
+        version: altcanton_model::schema::Version::parse(&format!("1.{b}.10")).unwrap(),
         source: SourceId([b ^ 0x80; 32]) }
 }
 

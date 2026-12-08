@@ -21,6 +21,7 @@ use token_lib::{Token, Transfer};
 // package.
 altcanton_contract::guest! {
     module:    "token",
+    version:   "1.0.0",
     templates: [Token],
     choices:   [Transfer],
 }

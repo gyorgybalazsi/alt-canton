@@ -12,7 +12,8 @@ use altcanton_chain::solana::{self, counter_address, SolanaOrderer, Timing};
 use altcanton_chain::{Delivery, Orderer};
 use altcanton_proto::relay_proto::relay_client::RelayClient;
 use altcanton_proto::relay_proto::relay_server::{Relay, RelayServer};
-use altcanton_proto::relay_proto::{FetchRequest, FetchResponse, StoreRequest, StoreResponse};
+use altcanton_proto::relay_proto::{AcknowledgeRequest, AcknowledgeResponse, FetchRequest, FetchResponse,
+    StoreRequest, StoreResponse};
 use altcanton_proto::Envelope;
 use altcanton_sync::RelayService;
 use altcanton_validation::batch::{Batch, Delivered, Members, BROADCAST};
@@ -93,7 +94,7 @@ async fn orderer(net: &Net, id: &str, key: &Keypair) -> SolanaOrderer {
 fn config(net: &Net, id: &str, key: &Keypair, relay_url: &str) -> ReaderConfig {
     ReaderConfig { id: id.into(), keypair: key.insecure_clone(), relay_key: net.relay.pubkey(),
         members: MemberView::fixed(net.keys.clone()), relay_uri: relay_url.into(), rpc_url: String::new(),
-        poll_interval: POLL, fetch_timeout: FETCH_TIMEOUT, domain: "domain-a".into() }
+        poll_interval: POLL, fetch_timeout: FETCH_TIMEOUT, domain: "domain-a".into(), own_leaves_from: 0 }
 }
 
 type Deliveries = tokio_stream::wrappers::ReceiverStream<Result<Delivery, ReadError>>;
@@ -802,7 +803,13 @@ impl Relay for Adversary {
             Attack::FutureTopology => u64::MAX,
             _ => 0,
         };
-        Ok(tonic::Response::new(FetchResponse { own, broadcast, topology_seq }))
+        Ok(tonic::Response::new(FetchResponse { own, broadcast, topology_seq, pruned: false }))
+    }
+
+    async fn acknowledge(&self, request: tonic::Request<AcknowledgeRequest>)
+        -> Result<tonic::Response<AcknowledgeResponse>, tonic::Status>
+    {
+        self.honest.acknowledge(request).await
     }
 }
 
@@ -1029,4 +1036,63 @@ async fn an_envelope_counting_more_broadcasts_than_the_batch_holds_stops_the_rea
     send_raw(&net.p1, &order_with_receipt(&net.relay, &net.p1.pubkey(), &root)).await;
     let err = item(&mut r2).await.unwrap_err();
     lied(&err, "an envelope counts 3 broadcasts before it, and the broadcast leaf holds 1");
+}
+
+/// [`net`], with the relay's tracker and record time in the test's hands, so it can compact.
+async fn net_tracked() -> (Net, Arc<altcanton_sync::relay::Orphans>, altcanton_sync::relay::ObservedRecordTime) {
+    let v = validator().await;
+    let (relay, p1, p2) = (Arc::new(Keypair::new()), Keypair::new(), Keypair::new());
+    let (r, a, b) = (relay.pubkey(), p1.pubkey(), p2.pubkey());
+    tokio::join!(fund(v, &r), fund(v, &a), fund(v, &b));
+    solana::initialize(&rpc(v), &relay, &p2.pubkey(), LOCK_TTL).await.unwrap();
+    let keys = MemberKeys::new([("p1", p1.pubkey()), ("p2", p2.pubkey())]).unwrap();
+    let dir = std::env::temp_dir().join(format!("altcanton-relay-{}", relay.pubkey()));
+    std::fs::create_dir(&dir).unwrap();
+    let observed = altcanton_sync::relay::ObservedRecordTime::default();
+    let service = RelayService::new(relay.clone(), MemberView::fixed(keys.clone()), dir.clone())
+        .with_observed(observed.clone());
+    let orphans = service.orphans();
+    let relay_url = serve(service).await;
+    (Net { relay, p1, p2, keys, relay_url, dir }, orphans, observed)
+}
+
+/// **Issue #128, R4: a compacted batch is read past by every reader that needs only its
+/// broadcasts, and stops a member that needs its own leaf with `Pruned`**, at once rather than at
+/// the fetch timeout. A node admitted later reads from genesis to the head; a synchronizer's
+/// mediator, whose `own_leaves_from` is the live head it read at start, does too; `p1`, which
+/// had a leaf in each batch, stops at the first.
+#[tokio::test]
+#[ignore = "needs solana-test-validator; the validator group runs it"]
+async fn a_compacted_batch_is_read_past_by_a_newcomer_and_stops_a_member() {
+    let (net, orphans, observed) = net_tracked().await;
+    let o1 = orderer(&net, "p1", &net.p1).await;
+    assert_eq!(o1.submit("p1".into(), vec![to(&["p1"], "a to p1"), all("a to all")]).await.unwrap(), 0);
+    assert_eq!(o1.submit("p1".into(), vec![to(&["p1", "p2"], "b to both"), all("b to all")]).await.unwrap(), 1);
+    // The relay learns what was ordered as the synchronizer's own reader would tell it.
+    let mut r2 = reading(&net, "p2", &net.p2, Start::Genesis).await;
+    for _ in 0..2 {
+        let d = delivery(&mut r2).await;
+        orphans.ordered(d.root.unwrap(), d.message.sequence, d.message.record_time);
+    }
+    observed.observe(i64::MAX);
+    assert_eq!(orphans.compact(2, MemberView::fixed(net.keys.clone())).await.len(), 2);
+
+    let newcomer = Keypair::new();
+    let mut fresh = reading(&net, "p3", &newcomer, Start::Genesis).await;
+    assert_eq!(payloads(&delivery(&mut fresh).await), vec!["a to all"]);
+    assert_eq!(payloads(&delivery(&mut fresh).await), vec!["b to all"]);
+
+    let mut config = config(&net, "p2", &net.p2, &net.relay_url);
+    config.rpc_url = validator().await.rpc_url.clone();
+    config.own_leaves_from = 2;
+    let mut mediator = reader::read(config, Start::Genesis).await.unwrap();
+    assert_eq!(payloads(&delivery(&mut mediator).await), vec!["a to all"]);
+    assert_eq!(payloads(&delivery(&mut mediator).await), vec!["b to all"], "its own leaf is gone, below the head");
+
+    let started = std::time::Instant::now();
+    let mut member = reading(&net, "p1", &net.p1, Start::Genesis).await;
+    let err = item(&mut member).await.unwrap_err();
+    assert!(matches!(&err, ReadError::Pruned { sequence: 0, .. }), "{err}");
+    assert!(started.elapsed() < FETCH_TIMEOUT, "a pruned batch stops the reader before its fetch timeout");
+    assert!(member.next().await.is_none(), "a stop ends the stream");
 }

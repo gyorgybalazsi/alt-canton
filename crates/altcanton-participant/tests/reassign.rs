@@ -466,7 +466,8 @@ async fn an_input_that_cannot_move_keeps_every_other_input_in_place() {
         Mapping::Hosting { party: p("bob"), threshold: 1, hosts: [(NODE.to_string(), Permission::Confirmation),
             ("bob-node-b".to_string(), Permission::Observation)].into() }]));
     let b = altcanton_execution::testing::FIXTURE_MODULES.iter().fold(b, |t, m| t.with_vetting(NODE, m,
-        altcanton_execution::testing::fixture_package(m), altcanton_execution::testing::fixture_source(m)));
+        altcanton_execution::testing::fixture_package(m), altcanton_execution::testing::fixture_version(m),
+        altcanton_execution::testing::fixture_source(m)));
     let (store, mut client) = start_node_with(&uri, a, b).await;
     let x = counter_on(&store, &mut client, "a", 1).await;
     let r = submit(&mut client, Some("a"), 2, create("disclosure", "Shared", vec![

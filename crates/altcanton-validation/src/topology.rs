@@ -87,11 +87,16 @@ pub fn signing_hash(domain: &DomainId, tx: &TopologyTransaction) -> Hash {
         // 0x06 since #321: a vetting shared 0x04 with a hosting, and a hosting
         // with a 56-byte host and a vetting of a one-byte module could then
         // write the same bytes.
-        Mapping::VettedPackage { participant, module, package, source } => {
-            out.push(0x06);
+        // 0x0A since the smart contract upgrading design's U1 added the version, so a
+        // vetting signed before it carries 0x06 and never verifies as one at a version.
+        // 0x08 and 0x09 are the crypto agility design's A4 tags.
+        Mapping::VettedPackage { participant, module, package, version, source } => {
+            out.push(0x0A);
             put_str(&mut out, participant);
             put_str(&mut out, module);
             out.extend_from_slice(&package.0);
+            // A version has one spelling (`Version::parse`), so its text is canonical.
+            put_str(&mut out, &version.to_string());
             out.extend_from_slice(&source.0);
         }
         // 0x07 since the crypto agility design's A3 added the signing schemes, so
@@ -288,6 +293,7 @@ mod tests {
     use super::*;
     use altcanton_model::topology::default_signing_schemes;
     use altcanton_model::{PackageId, PartyId, SigningScheme, SourceId};
+    fn v(s: &str) -> altcanton_model::schema::Version { altcanton_model::schema::Version::parse(s).unwrap() }
 
     fn domain(s: &str) -> DomainId { DomainId::new(s).unwrap() }
     fn key() -> SigningKey { SigningKey::from_bytes(&[3; 32]) }
@@ -441,7 +447,7 @@ mod tests {
             TopologyTransaction { mapping: Mapping::single_host(p("p1"), String::new()), ..base.clone() },
             TopologyTransaction { mapping: Mapping::PartyKey { party: p("p1"), key: PublicKey::ed25519([9; 32]) }, ..base.clone() },
             TopologyTransaction { mapping: Mapping::VettedPackage { participant: "p1".into(), module: String::new(),
-                package: PackageId([9; 32]), source: SourceId([9; 32]) }, ..base.clone() },
+                package: PackageId([9; 32]), version: v("1.0.0"), source: SourceId([9; 32]) }, ..base.clone() },
         ];
         assert!(verify(&pubkey(), &d, &s));
         for tx in variants {
@@ -470,11 +476,14 @@ mod tests {
         assert_ne!(signing_hash(&d, &pk(PublicKey::ed25519([1; 32]))), signing_hash(&d, &pk(PublicKey::ed25519([2; 32]))));
         let vet = |participant: &str, module: &str, b, s| TopologyTransaction { mapping: Mapping::VettedPackage {
             participant: participant.into(), module: module.into(), package: PackageId([b; 32]),
-            source: SourceId([s; 32]) }, ..base.clone() };
+            version: v("1.0.0"), source: SourceId([s; 32]) }, ..base.clone() };
+        let at = |version: &str| TopologyTransaction { mapping: Mapping::VettedPackage {
+            participant: "p1".into(), module: "token".into(), package: PackageId([1; 32]),
+            version: v(version), source: SourceId([1; 32]) }, ..base.clone() };
         // O2: the source is signed too, so a vetting of one package from another bundle is
-        // another transaction.
+        // another transaction. U1: so is the version, so a vetting cannot be replayed at another.
         let hashes = [vet("p1", "token", 1, 1), vet("p2", "token", 1, 1), vet("p1", "iou", 1, 1),
-            vet("p1", "token", 2, 1), vet("p1", "token", 1, 2)]
+            vet("p1", "token", 2, 1), vet("p1", "token", 1, 2), at("1.0.1"), at("1.0")]
             .map(|tx| signing_hash(&d, &tx));
         for (i, a) in hashes.iter().enumerate() {
             for b in &hashes[i + 1..] { assert_ne!(a, b, "two vettings share a signing hash"); }
@@ -543,8 +552,8 @@ mod tests {
         tail.extend_from_slice(host.as_bytes());
         tail.push(0x02);
         let vetting = TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::VettedPackage {
-            participant: "p".into(), module: "\0".into(),
-            package: PackageId(tail[..32].try_into().unwrap()), source: SourceId(tail[32..].try_into().unwrap()) } };
+            participant: "p".into(), module: "\0".into(), package: PackageId(tail[..32].try_into().unwrap()),
+            version: v("0"), source: SourceId(tail[32..].try_into().unwrap()) } };
         assert_ne!(signing_hash(&d, &hosting), signing_hash(&d, &vetting));
     }
 

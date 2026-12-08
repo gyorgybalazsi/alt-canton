@@ -19,7 +19,8 @@ impl Choice for FetchAndFlag {
 }
 
 altcanton_contract::guest! {
-    module: "iou",
+    module:    "iou",
+    version:   "1.0.0",
     templates: [Iou],
     choices:   [FetchAndFlag],
 }

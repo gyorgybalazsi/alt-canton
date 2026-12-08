@@ -65,6 +65,9 @@ pub enum CodecError {
     UnknownScheme { field: &'static str, tag: u32 },
     /// A domain's signing schemes name one scheme twice (#306, A3).
     DuplicateScheme { tag: u32 },
+    /// A version that is not dot-separated non-negative integers in their one spelling (the
+    /// smart contract upgrading design, U1). A dropped field reads as empty and lands here.
+    BadVersion { field: &'static str, value: String },
 }
 
 impl std::fmt::Display for CodecError {
@@ -88,6 +91,7 @@ impl std::fmt::Display for CodecError {
             CodecError::DuplicateHost(h) => write!(f, "host {h} is named twice"),
             CodecError::UnknownScheme { field, tag } => write!(f, "{field} names scheme {tag}, which is no signing scheme"),
             CodecError::DuplicateScheme { tag } => write!(f, "the domain's signing schemes name scheme {tag} twice"),
+            CodecError::BadVersion { field, value } => write!(f, "{field} is {value:?}, which is not a version"),
         }
     }
 }

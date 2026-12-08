@@ -39,7 +39,7 @@ async fn p1_on(server: &TestServer, domains: &[DomainId], components: &[(&str, &
 {
     let mut t = keyed(Topology::parse("alice=p1,bob=p2").unwrap());
     for (node, vets) in [("p1", p1_vets), ("p2", p2_vets)] {
-        for (module, build) in vets { t = t.with_vetting(node, module, fixture_package(build), fixture_source(build)); }
+        for (module, build) in vets { t = t.with_vetting(node, module, fixture_package(build), altcanton_execution::testing::fixture_version(build), fixture_source(build)); }
     }
     let store = ParticipantStore::connect("p1", &server.database("p1").await).await.unwrap();
     store.bootstrap().await.unwrap();

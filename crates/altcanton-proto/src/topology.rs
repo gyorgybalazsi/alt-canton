@@ -7,6 +7,7 @@ use crate::topology_proto as topo;
 use altcanton_model::topology::{Mapping, Op, Permission, TopologyTransaction};
 use std::collections::{BTreeMap, BTreeSet};
 use altcanton_model::{PackageId, PartyId, SourceId};
+use altcanton_model::schema::Version;
 use altcanton_validation::topology::{CoSignature, SignedTopologyTransaction};
 use altcanton_model::{PublicKey, SigningScheme};
 use crate::crypto::{decode_key, decode_present_key, decode_present_signature, decode_signature, encode_key, encode_signature};
@@ -84,9 +85,11 @@ pub fn party_key_from_wire(k: topo::PartyKey) -> Result<Mapping, CodecError> {
     Ok(Mapping::PartyKey { party: PartyId(k.party), key })
 }
 
-pub fn vetted_package_to_wire(participant: &str, module: &str, package: &PackageId, source: &SourceId) -> topo::VettedPackage {
+pub fn vetted_package_to_wire(participant: &str, module: &str, package: &PackageId, version: &Version,
+    source: &SourceId) -> topo::VettedPackage
+{
     topo::VettedPackage { participant: participant.into(), module: module.into(), package: package.0.to_vec(),
-        source: source.0.to_vec() }
+        source: source.0.to_vec(), version: version.to_string() }
 }
 
 pub fn domain_parameters_to_wire(ledger_time_tolerance_micros: i64, reconciliation_interval_secs: u64,
@@ -130,8 +133,10 @@ pub fn vetted_package_from_wire(v: topo::VettedPackage) -> Result<Mapping, Codec
         .map_err(|_| CodecError::BadLength { field: "VettedPackage.package", len: v.package.len() })?;
     let source = v.source.as_slice().try_into()
         .map_err(|_| CodecError::BadLength { field: "VettedPackage.source", len: v.source.len() })?;
+    let version = Version::parse(&v.version)
+        .map_err(|_| CodecError::BadVersion { field: "VettedPackage.version", value: v.version.clone() })?;
     Ok(Mapping::VettedPackage { participant: v.participant, module: v.module, package: PackageId(package),
-        source: SourceId(source) })
+        version, source: SourceId(source) })
 }
 
 pub fn co_signatures_to_wire(c: &[CoSignature]) -> Vec<crate::crypto_proto::Signature> {
@@ -152,8 +157,8 @@ pub fn encode_topology_transaction_bytes(s: &SignedTopologyTransaction) -> Vec<u
             topo::topology_transaction::Mapping::Hosting(hosting_to_wire(party, *threshold, hosts)),
         Mapping::PartyKey { party, key } =>
             topo::topology_transaction::Mapping::PartyKey(party_key_to_wire(party, key)),
-        Mapping::VettedPackage { participant, module, package, source } =>
-            topo::topology_transaction::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, source)),
+        Mapping::VettedPackage { participant, module, package, version, source } =>
+            topo::topology_transaction::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, version, source)),
         Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs, signing_schemes } =>
             topo::topology_transaction::Mapping::DomainParameters(
                 domain_parameters_to_wire(*ledger_time_tolerance_micros, *reconciliation_interval_secs, signing_schemes)),

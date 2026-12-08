@@ -60,7 +60,9 @@ fn vetted_package() -> SignedTopologyTransaction {
     SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 6,
             mapping: Mapping::VettedPackage { participant: "p3".into(), module: "token".into(),
-                package: PackageId([29; 32]), source: SourceId([35; 32]) } },
+                package: PackageId([29; 32]),
+                version: altcanton_model::schema::Version::parse("2.10.3").unwrap(),
+                source: SourceId([35; 32]) } },
         signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([30; 32]), [30; 64]),
         co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([31; 32]), [32; 64]), altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([33; 32]), [34; 64])],
     }
@@ -205,6 +207,21 @@ fn a_vetting_whose_source_is_not_32_bytes_is_refused() {
         }
         assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
             Err(CodecError::BadLength { field: "VettedPackage.source", len }));
+    }
+}
+
+/// U1: a version is required on the wire in its one spelling, so a vetting sent without one
+/// fails to decode rather than reading as some default.
+#[test]
+fn a_vetting_s_version_is_required_and_strict() {
+    for bad in ["", "1.0.", "01.0", "v1"] {
+        let mut wire = topo::TopologyTransaction::decode(
+            encode_topology_transaction_bytes(&vetted_package()).as_slice()).unwrap();
+        if let Some(topo::topology_transaction::Mapping::VettedPackage(v)) = wire.mapping.as_mut() {
+            v.version = bad.into();
+        }
+        assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
+            Err(CodecError::BadVersion { field: "VettedPackage.version", value: bad.into() }));
     }
 }
 

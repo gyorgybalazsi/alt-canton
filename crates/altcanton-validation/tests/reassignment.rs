@@ -37,7 +37,7 @@ const IOU: altcanton_model::PackageId = altcanton_model::PackageId([7; 32]);
 /// (issue #256), so only a test that leaves a vetting out meets the target's check.
 fn vetted(t: Topology) -> Topology {
     ["p1", "p2", "p3", "p4", "p9"].into_iter().fold(t, |t, host|
-        t.with_vetting(host, "iou", IOU, altcanton_model::SourceId([1; 32])))
+        t.with_vetting(host, "iou", IOU, altcanton_model::schema::Version::parse("1.0.0").unwrap(), altcanton_model::SourceId([1; 32])))
 }
 
 fn maps(a: &str, b: &str) -> BTreeMap<DomainId, Topology> {
@@ -543,7 +543,7 @@ fn every_host_on_both_domains_judges_a_multi_host_reassignment() {
 fn target_vetting(hosts: &[&str], module: &str) -> BTreeMap<DomainId, Topology> {
     let mut m = both();
     let b = hosts.iter().fold(Topology::parse("alice=p1,bob=p1,carol=p2").unwrap(), |t, host|
-        t.with_vetting(host, module, IOU, altcanton_model::SourceId([1; 32])));
+        t.with_vetting(host, module, IOU, altcanton_model::schema::Version::parse("1.0.0").unwrap(), altcanton_model::SourceId([1; 32])));
     m.insert(dom("b"), b);
     m
 }
@@ -571,7 +571,7 @@ fn an_unassignment_to_a_domain_whose_hosts_never_vetted_the_package_is_rejected(
 #[test]
 fn an_observers_host_on_the_target_must_have_vetted_the_package_too() {
     let state = held(ContractStatus::Active, "a", 0);
-    let bob_on_p9 = |t: Topology| t.with_vetting("p1", "iou", IOU, altcanton_model::SourceId([1; 32]));
+    let bob_on_p9 = |t: Topology| t.with_vetting("p1", "iou", IOU, altcanton_model::schema::Version::parse("1.0.0").unwrap(), altcanton_model::SourceId([1; 32]));
     let mut m = both();
     m.insert(dom("b"), bob_on_p9(Topology::from_hostings([Mapping::single_host(p("alice"), "p1"),
         hosting("bob", 1, &[("p1", C), ("p9", O)])])));
@@ -599,7 +599,7 @@ fn the_target_is_read_at_the_sequence_each_half_names() {
     use altcanton_model::topology::{Op, TopologyTransaction};
     let mut b = Topology::parse("alice=p1,bob=p1,carol=p2").unwrap();
     b.fold(5, TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::VettedPackage {
-        participant: "p1".into(), module: "iou".into(), package: IOU,
+        participant: "p1".into(), module: "iou".into(), package: IOU, version: altcanton_model::schema::Version::parse("1.0.0").unwrap(),
         source: altcanton_model::SourceId([1; 32]) } }).unwrap();
     let mut m = both();
     m.insert(dom("b"), b);
@@ -666,7 +666,7 @@ fn the_source_is_read_at_the_unassignments_own_sequence() {
     let folded_at = |seq: u64| {
         let mut a = Topology::parse("alice=p1,bob=p1,carol=p2").unwrap();
         a.fold(seq, TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::VettedPackage {
-            participant: "p1".into(), module: "iou".into(), package: IOU,
+            participant: "p1".into(), module: "iou".into(), package: IOU, version: altcanton_model::schema::Version::parse("1.0.0").unwrap(),
             source: altcanton_model::SourceId([1; 32]) } }).unwrap();
         let mut m = both();
         m.insert(dom("a"), a);

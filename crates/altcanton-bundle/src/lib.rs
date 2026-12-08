@@ -558,14 +558,22 @@ pub fn verify(bundle: &Path, expected: &PackageId, scratch_root: &Path) -> Resul
     Ok(Verified { source, package, built })
 }
 
-/// What a vetting from a bundle records: the package the bundle rebuilt to, and the bundle.
+/// What a vetting from a bundle records: the package the bundle rebuilt to, and the bundle; and
+/// the rebuilt component's schema, which `vet` checks against the participant's lineage (the
+/// smart contract upgrading design, U3).
 #[derive(Debug, PartialEq, Eq)]
-pub struct Vetting { pub package: PackageId, pub source: SourceId }
+pub struct Vetting {
+    pub package: PackageId,
+    pub version: altcanton_model::schema::Version,
+    pub source: SourceId,
+    pub schema: altcanton_model::schema::Schema,
+}
 
 /// Rebuilds the bundle under `scratch_root` and returns what a vetting of it for `module` records,
 /// or fails. The rebuilt component must pass the host's admission and its own `module()` export
 /// must name `module`, exactly as a participant that loads it will check, so a vetting under the
-/// wrong module fails here rather than at the first create.
+/// wrong module fails here rather than at the first create. The version is the rebuilt
+/// component's own `version()` (the smart contract upgrading design, U1).
 pub fn vetting(bundle: &Path, module: &str, scratch_root: &Path) -> Result<Vetting> {
     let files = read_bundle(bundle)?;
     let source = SourceId::of_files(&files.iter().map(|(r, b)| (r.clone(), b.clone())).collect::<Vec<_>>());
@@ -573,12 +581,15 @@ pub fn vetting(bundle: &Path, module: &str, scratch_root: &Path) -> Result<Vetti
     let checked = build_files(&files, &scratch).and_then(|bytes| {
         let wasm = scratch.join("component.wasm");
         std::fs::write(&wasm, &bytes)?;
-        altcanton_execution::host::ComponentRegistry::new(vec![(module.to_string(), wasm)])
+        let registry = altcanton_execution::host::ComponentRegistry::new(vec![(module.to_string(), wasm)])
             .with_context(|| format!("the bundle {} rebuilt, but not as module {module}", source.to_hex()))?;
-        Ok(PackageId::of_bytes(&bytes))
+        let package = PackageId::of_bytes(&bytes);
+        let identity = altcanton_execution::interp::identity_of(&std::sync::Arc::new(registry), package)?;
+        Ok((package, identity.version, (*identity.schema).clone()))
     });
     let _ = std::fs::remove_dir_all(&scratch);
-    Ok(Vetting { package: checked?, source })
+    let (package, version, schema) = checked?;
+    Ok(Vetting { package, version, source, schema })
 }
 
 /// A directory under `root` that does not exist yet.
@@ -801,7 +812,9 @@ mod tests {
         let bundle = root.join("bundle");
         let source = pack(&repo(), "counter-guest", &bundle).unwrap();
         let fixture = std::fs::read(repo().join("crates/altcanton-execution/tests/fixtures/counter.wasm")).unwrap();
-        assert_eq!(vetting(&bundle, "counter", &root).unwrap(), Vetting { package: PackageId::of_bytes(&fixture), source });
+        let v = vetting(&bundle, "counter", &root).unwrap();
+        assert_eq!((v.package, v.version, v.source, v.schema.module.as_str()), (PackageId::of_bytes(&fixture),
+            altcanton_model::schema::Version::parse("1.0.0").unwrap(), source, "counter"));
         let err = format!("{:#}", vetting(&bundle, "token", &root).unwrap_err());
         assert!(err.contains("not as module token") && err.contains("serves module counter"), "{err}");
         std::fs::remove_dir_all(&root).unwrap();
