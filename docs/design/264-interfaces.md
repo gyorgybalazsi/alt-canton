@@ -4,7 +4,8 @@
 for the Rust/Wasm contract language.
 
 **Status:** design, for György's review. Nothing is built until he merges it. §9 lists the open
-questions, each with a recommendation. An independent review's findings are folded in.
+questions, each with a recommendation. An independent review's findings are folded in. György
+decided Q3 on 2026-12-08: enforce both interface-module rules, option (a).
 
 **Sources.** The repository was read at `7843ba3` (main), with PR #349 (#332 U3, the upgrade
 check) open on top. Canton is read from `digital-asset/canton` at `3694e3f` (2026-11-23), on
@@ -538,7 +539,7 @@ runs in the same shift as a #332 stage.
   authority, as Daml's `Update` methods do; (b) methods are pure only. **Recommended: (a)**; it
   costs one mode check, and without it an interface choice cannot create the template it does not
   know (the `give_to` example).
-- **Q3. How strict the interface-module rules are.** (a) Enforce both documented rules: an
+- **Q3. How strict the interface-module rules are.** **Decided 2026-12-08 by György: (a), enforce.** (a) Enforce both documented rules: an
   interface module declares no template, and its builds never change an interface; (b) follow
   Canton's code at `3694e3f`: warn on both, refuse neither. **Recommended: (a)**, for type
   stability (I1): a changed view or method type would strand every template build compiled
