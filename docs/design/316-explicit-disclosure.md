@@ -5,6 +5,8 @@ Canton has it. It builds on the read API of [#260](https://github.com/gyorgybala
 (design `docs/design/260-read-api.md`, built in PR 340).
 
 **Status:** design. The questions in §9 wait for György. Nothing is built until he merges this.
+The independent review found that today's confirming checks would let a fabricated disclosure
+commit; D9 and Q4 carry the fix, which is Canton's own rule.
 
 **Sources.** The repository was read at `7843ba3` (main). Canton was read on 2026-12-08 at
 `digital-asset/canton` `3694e3f`:
@@ -21,6 +23,10 @@ Canton has it. It builds on the read API of [#260](https://github.com/gyorgybala
 - `community/participant/.../submission/routing/ContractsSynchronizerData.scala` and
   `protocol/TransactionProcessingSteps.scala` (`lookupContractsWithDisclosed`), routing and the
   view builder;
+- `protocol/TransactionProcessingSteps.scala` (the activeness result per view:
+  `inactive = unknown ++ notActive`) and
+  `protocol/validation/TransactionConfirmationResponsesFactory.scala`
+  (`stakeholderOfUsedContractIsHostedConfirmingParty`, `InactiveContracts`), the confirming side;
 - the guide page https://docs.canton.network/appdev/deep-dives/explicit-contract-disclosure.
 
 Every Canton name below is from those files on that date. **The rule is reimplement, never port**:
@@ -38,13 +44,19 @@ contract that many parties need to use, such as a price feed, a token's rules or
 rules, has to list every one of them as an observer. That costs a contract rewrite for every new
 reader and tells every reader about every other.
 
-**The protocol already copes with a participant that does not hold an input.** A view carries the
-full copy of every contract its core reads (`InputContract`, §6.3 item 3), because a recipient that
-is an informee through `actors` alone has never stored the target. Every recipient authenticates
-every copy before it believes any of it (`check_input_contracts`: the id must derive from the copy's
-salt, creation time and fields, and the contract must be no younger than the ledger time). Only the
-**submitter's** side assumes it holds every input. Disclosure removes that assumption and nothing
-else.
+**The protocol already carries inputs a participant does not hold.** A view carries the full copy
+of every contract its core reads (`InputContract`, §6.3 item 3), because a recipient that is an
+informee through `actors` alone has never stored the target. Every recipient checks every copy's
+**integrity** before it believes any of it (`check_input_contracts`: the id must derive from the
+copy's salt, creation time and fields, and the contract must be no younger than the ledger time).
+
+**Integrity is not existence.** The salt is any 32 bytes the author picks, so anyone can compute a
+self-consistent copy of a contract that was never created, naming any party as its signatory. What
+stops it in Canton is a confirming-side rule this repository lacks (D9): a participant hosting a
+confirming stakeholder of an input must hold it, active. Today that gap is open only to a malicious
+participant; disclosure would open it to any client of an honest one. So the design has two
+halves: the submitter stops assuming it holds every input (D1 to D8), and the confirmer stops
+passing an input it should hold but does not (D9).
 
 ## 2. What Canton does
 
@@ -76,14 +88,23 @@ else.
   disclosed contracts when it looks up where inputs live, "because they will not be found in the
   stores".
 - **The view builder** reads inputs through `lookupContractsWithDisclosed`, so the views carry the
-  disclosed copy exactly as they carry any other input. **Nothing changes on the confirming side**:
-  a confirmer that hosts a stakeholder checks activeness against its own store, as for every input.
+  disclosed copy exactly as they carry any other input. **The confirming side has no
+  disclosure-specific code, because its general rule already covers it**: per view, an input the
+  participant's activeness check finds `unknown` or `notActive` is inactive
+  (`TransactionProcessingSteps`, `inactive = unknown ++ notActive`), and the participant rejects with
+  `InactiveContracts` when a stakeholder of that input is one of its hosted confirming parties
+  (`TransactionConfirmationResponsesFactory`, `stakeholderOfUsedContractIsHostedConfirmingParty`).
+  A fabricated contract naming a real signatory is therefore rejected by that signatory's host,
+  which never stored it.
 - **Disclosure grants visibility, never authority.** The guide: "the submitted command still needs
   to be well authorized". A non-stakeholder cannot `fetch` the contract at the root (fetch needs a
   stakeholder among its authorizers). The pattern is a non-consuming choice with a flexible
   controller, such as `controller reader`, whose body runs under the contract's signatories'
   authority.
-- **A switch.** `participants.participant.ledger-api.enable-explicit-disclosure`, on by default.
+- **No switch at this commit.** The guide page names a
+  `participants.participant.ledger-api.enable-explicit-disclosure` setting, but no Scala file at
+  `3694e3f` has it (`LedgerApiServerConfig` holds no such field), so current Canton has disclosure
+  always on. The guide page predates the code.
 
 ## 3. What this repository has today
 
@@ -100,8 +121,20 @@ else.
   takes `&self`, as `guest.rs`'s `to` controller shows), so the pattern Canton's guide uses works.
 - **The submitter assumes it holds every input** in five places: `request::contract_index` and
   `request::input_domains` (both fail `Missing`), the interpreter's `StoreReader`,
-  `request::nullifiers_of` (reads the reassignment counter from the store) and
-  `Submission::inputs_still_on` (refuses an input not on the domain).
+  `request::nullifiers_of` (reads the reassignment counter from the store, at submit and again in
+  `order_prepared` for `Execute`), and `Submission::inputs_still_on` (refuses an input not on the
+  domain).
+- **The submitter must run the contract's package.** The interpreter fails `MissingModule` for a
+  package it has not loaded, and C5 (`runs_everywhere`) refuses a package an informee's host has not
+  vetted. A disclosed contract is no exception: the submitting participant must load and vet its
+  build, as Canton's submitter must have the package (`CommandExecutionErrors` names a disclosure
+  "produced by a package that hasn't been vetted yet").
+- **The confirming side passes an input it does not hold.** Check 4 is the tolerant form
+  (`check_view_consistency`: a contract the store does not hold passes), `check_view_domain`
+  concedes an unheld contract, and coverage and locks read only held contracts
+  (`consumed_and_held`). Each says so in its own comment. A host of a contract's signatory that
+  never stored the contract therefore approves an exercise of it, and the one-level authorization
+  rule gives the body that signatory's authority.
 
 ## 4. Decisions
 
@@ -111,7 +144,8 @@ else.
   `input_contract_of`, so a blob is held to exactly the rules a view's input copy is, and the
   version leaves room for a change of shape (such as #270's upgrade metadata) without guessing.
   The canonical `arguments` bytes inside it are what the id commits to, so the blob needs no
-  signature: it authenticates itself.
+  signature: its integrity checks itself. (Its **existence** is D9's to check.) `ledger.proto`
+  imports only `transaction.proto` today, so it gains an import of `confirmation.proto`.
 
 - **D2. The read API returns the blob on request.** `CreatedEvent` gains `bytes created_event_blob`.
   The read path fills it when the matching filter's `include_created_event_blob` is set, on
@@ -146,9 +180,11 @@ else.
   value at 1 MiB (`value::validate`). When to **authenticate** (recompute the id) is **Q2**.
 
 - **D5. Interpretation reads the disclosed set first, then the store** (Canton's
-  `disclosedOrStoreLookup`). A `DisclosedReader` wraps `StoreReader`: an id in the disclosed set
-  answers from it, with `active: true` (the interpreter does not read the flag; activeness is the
-  confirmers' to judge, as for any input), and anything else goes to the store. Since the id commits
+  `disclosedOrStoreLookup`). The existing `reader::Layered`, with
+  `InMemoryContracts::from_inputs(disclosed)` in front of `StoreReader`, does exactly that; a thin
+  wrapper around the front authenticates each answer (Q2). A disclosed answer is `active: true`
+  (the interpreter does not read the flag; activeness is the confirmers' to judge, as for any
+  input), and anything else goes to the store. Since the id commits
   to every field the copy carries, a disclosed copy of a contract the store also holds is the same
   contract, so the order changes no answer, only which read is spent.
 
@@ -167,15 +203,30 @@ else.
   `considerDisclosedContractsSynchronizerId`, unchanged: the used disclosed contracts that name a
   domain must all name one (`INVALID_ARGUMENT` otherwise); it must equal the request's `domain` when
   that is set (`INVALID_ARGUMENT` otherwise); and it then acts as the named domain, which the router
-  already treats as pulling every other input to it (the router design, G1). A disclosed contract the
-  store does not hold is left out of `input_domains`, `held_domains` and `inputs_still_on`, as
-  `ContractsSynchronizerData` leaves it out: nothing here knows where it is, so the router never
-  tries to move it. A disclosed contract that names no domain and sits elsewhere is refused by its
-  signatories' hosts as `wrong_domain` (`check_view_domain`), which is the protocol's answer and
-  needs nothing new. A disclosed contract the store **does** hold is routed by its stored domain, as
-  today; its `domain` field must then agree with it (`INVALID_ARGUMENT` otherwise), so the two
-  sources cannot quietly disagree. That last check is ours: Canton's routing has no case for it,
-  because its lookup reads the disclosed copy, which names no location.
+  already treats as pulling every other input to it (the router design, G1). It passes
+  `named_domain`'s check first, so a domain this participant does not order on is refused before
+  anything runs.
+
+  **How it fits the guess loop.** Which disclosures are *used* is known only after interpretation,
+  but `prepare` picks the first pass's domain, vettings and provisional ledger time before it
+  (`guess`). So: with no domain named, the first guess is the one domain the attached disclosures
+  name, when they name exactly one; after each pass the used ones' domain is checked by the rule
+  above and handed to `route` as `prescribed`; and if it differs from the domain the pass ran
+  under, the loop's existing second pass re-runs under that domain's vettings and time, as it does
+  today when the router lands elsewhere. A request whose used disclosures still route elsewhere
+  after the second pass is refused, as today, with the advice to name the domain.
+
+  **Unheld and held disclosures.** A disclosed contract the store does not hold is left out of
+  `input_domains`, `held_domains` and `inputs_still_on`, as `ContractsSynchronizerData` leaves it
+  out: nothing here knows where it is, so the router never tries to move it. One that names no
+  domain, or the wrong one, and sits elsewhere is refused by its signatories' hosts on the domain
+  that ordered it, because none of them holds it there. That is D9's rule, not
+  `check_view_domain`, which concedes an unheld contract. A disclosed contract the store **does**
+  hold is routed by its stored domain, as today; its `domain` field must then agree with it, so the
+  two sources cannot quietly disagree. A difference is refused as `FAILED_PRECONDITION`, not
+  `INVALID_ARGUMENT`, because it usually means an honest but stale disclosure (the contract moved
+  since the client read it), and the client's remedy is to read it again. That check is ours:
+  Canton's routing has no case for it.
 
 - **D8. A consumed disclosed contract declares its nullifier from the disclosed counter.** Piece 4's
   nullifier is `H(domain ‖ id ‖ reassignment counter)`, and `nullifiers_of` reads the counter from
@@ -184,17 +235,40 @@ else.
   counter is the `DisclosedContract.reassignment_counter`, 0 when absent. The counter is not
   authenticated and need not be: every holder runs N7's `check_view_coverage` with its own counter,
   so a wrong one is refused as `undeclared_consumption` before anything commits. A client that
-  copies the counter from `ActiveContract` gets it right. **Q1** decides this against the
-  alternatives.
+  copies the counter from `ActiveContract` gets it right. `Prepared` (what `Prepare` keeps for
+  `Execute`) keeps the disclosed counters beside its inputs, because `order_prepared` reads the
+  nullifiers again at order time and would otherwise fall back to the store's default for an unheld
+  id. **Q1** decides this against the alternatives.
 
-- **D9. Nothing changes on the confirming side.** A recipient cannot tell a disclosed input from a
-  stored one, and must not need to: the view carries the same `InputContract` either way, and
-  `check_input_contracts`, check 4, `check_view_domain`, the coverage check and #71's
-  `check_view_inputs` run as today. Activeness of the disclosed contract is checked by every
-  participant that holds it, and its signatories' hosts always do: a signatory is an informee and a
-  confirmer of every exercise and fetch of it (`action_informees`, `action_confirmers`). So an
-  archived or forged disclosure is rejected by the protocol whatever the submitter's participant
-  does; D4 to D8 make an honest submitter refuse early, not make the ledger safe.
+- **D9. A confirmer rejects an input it should hold and does not: Canton's inactive-contract
+  rule.** For each view, an input contract (one the core exercises or fetches and did not create)
+  that this participant's store does not hold, or holds archived, is **inactive**; if any stakeholder
+  of it is a party this participant hosts on the ordering domain with a confirming role in the view,
+  the participant rejects the view as `consistency`, as Canton rejects with `InactiveContracts`.
+  The stakeholders are read from the view's own copy, whose integrity `check_input_contracts` has
+  already established. The archived half is check 4 as today; the unknown half is new, and it is
+  what turns integrity into existence: the signatory a fabricated contract names is a confirmer of
+  every exercise and fetch of it (`action_confirmers`), and its host never stored it.
+
+  **It also closes the cross-domain case the review found.** Hosting is per domain, and a host of a
+  party on domain B need not be one on A. A contract active on A, disclosed without a domain (or
+  with B) and ordered on B, reaches B's hosts of its signatory, which hold nothing for it on B and
+  today concede it in `check_view_domain`; with the party multi-hosted on B, one approving host
+  could carry the threshold. Under D9 each of them rejects, so the contract cannot be used on B
+  while it stays active on A. A held contract on the wrong domain is still `wrong_domain`, as today.
+
+  **Why every honest confirming host holds what it should.** A participant stores every contract
+  whose stakeholder it hosts on that domain from its creation or assignment there on, and the
+  topology fold refuses a new host for a party that already has one on that domain (piece 6's
+  `HostChanged`), so no honest host lacks a contract its party had before it joined. Pruning
+  (#254) will need Canton's answer for a pruned contract when it lands.
+
+  **This is a fix to today's protocol, not only to disclosure**, so it may want its own issue and
+  PR ahead of the disclosure build: **Q4**. It needs no new reason code (Canton's
+  `InactiveContracts` sits under its consistency rejections; ours is `consistency`), and the
+  remaining confirming checks run unchanged: `check_input_contracts`, `check_view_domain`, the
+  coverage check, the locks and #71's `check_view_inputs`. A recipient still cannot tell a
+  disclosed input from any other, and does not need to.
 
 - **D10. Nothing about the disclosed contract is stored by the submitter**, as in Canton. The
   submitter's participant applies its own views as today: an exercise of a contract it does not
@@ -214,9 +288,7 @@ else.
   every input copy. `Execute` needs nothing. `PrepareResponse` already returns the views, which is
   where a wallet sees what it signs over.
 
-- **D13. A switch, on by default.** `--explicit-disclosure=false` on the participant refuses any
-  request with a non-empty `disclosed_contracts` as `FAILED_PRECONDITION`, and keeps the blob out of
-  every read, matching Canton's `enable-explicit-disclosure`. The default is on, as Canton's is.
+- **D13. No switch.** Canton at `3694e3f` has none (§2), so disclosure is always on here too.
 
 - **D14. The client helpers.** `ledger_client` gains `disclose(&ActiveContract) -> DisclosedContract`
   and `disclose_created(&CreatedEvent, domain) -> DisclosedContract`, which copy the blob, id,
@@ -250,8 +322,9 @@ contract keys.
 | `altcanton-proto` | `ContractBlob`, `CreatedEvent.created_event_blob`, `DisclosedContract`, `SubmitCommandsRequest.disclosed_contracts`; the blob's encode and strict decode, on `input_contract_of`. |
 | `altcanton-execution` | Nothing in the interpreter. The `DisclosedReader` (D5) can live beside `StoreReader` in `store_reader.rs`. |
 | `altcanton-view` | The read path fills `created_event_blob` when asked (D2). |
-| `altcanton-participant` | Arrival checks (D4), the reader (D5), `contract_index`, `input_domains`, `held_domains`, `inputs_still_on` and `nullifiers_of` take the disclosed set (D6 to D8), the switch (D13), the `ledger_client` helpers (D14). |
-| `altcanton-validation`, `altcanton-sync`, `altcanton-store` | Nothing (D9, D10). |
+| `altcanton-participant` | Arrival checks (D4), the reader (D5), `contract_index`, `input_domains`, `held_domains`, `inputs_still_on` and `nullifiers_of` take the disclosed set, the guess loop takes the disclosed domain, `Prepared` keeps the counters (D6 to D8), the confirmer calls D9's check with its hosted confirming parties, the `ledger_client` helpers (D14). |
+| `altcanton-validation` | D9's inactive-input check, beside check 4, run where check 4 runs (`confirm.rs`). |
+| `altcanton-sync`, `altcanton-store` | Nothing. |
 | `example-contracts/ticket-lib`, `ticket` | The demo's template and choice (§7), and the fixture it moves. |
 
 ## 7. Tests and demo the build must include
@@ -281,18 +354,34 @@ contract keys.
   the request's ledger time up to its creation, and no recipient refuses it as
   `InputFromTheFuture`. **Sabotage row:** leave disclosed copies out of `latest_creation`; the
   recipients' check reddens the test.
-- **The switch.** With `--explicit-disclosure=false`, a request with a disclosure is refused and a
-  read with the flag returns no blob.
+- **A fabricated contract** (a fresh salt, a real party as signatory, never created; its id
+  derives correctly) is ordered and rejected by that party's host as `consistency`, and nothing
+  commits. **Sabotage row:** make D9's check pass unknown inputs (today's behaviour); the request
+  commits, and the test reddens. This row is the proof that D9 is load-bearing.
+- **A contract on another domain**, disclosed with no domain and ordered on B where its signatory
+  has a different host: rejected by B's host. With the signatory multi-hosted on B at threshold 1,
+  every B host rejects, so it does not commit. **Sabotage row:** as above.
+- **D9 rejects nothing honest.** The whole existing suite passes with D9 on, including the
+  multi-host, reassignment and router tests. A test whose hand-built inputs name a hosted
+  confirming stakeholder the store does not hold has to seed the store, and the PR lists each such
+  test.
+- **A stale disclosure** of a held contract that moved since the client read it is refused as
+  `FAILED_PRECONDITION`.
+- **Prepare then Execute** of a consuming exercise on a disclosed contract with counter 1 declares
+  the counter-1 nullifier at order time.
 - **External party.** `Prepare` with a disclosure returns views whose inputs carry the copy, and
   `Execute` commits it.
-- **The demo** (**Q3**): a step in which a party exercises a choice on a contract it does not see,
+- **The demo** (**Q3**), with `buyer`'s participant loading and vetting the new `ticket` build: a step in which a party exercises a choice on a contract it does not see,
   with a blob another party read from its ACS and gave it.
 
 ## 8. Build plan and size
 
-One build issue and one PR, as #260's Q7 chose, in two commits: (1) the blob on the read side (D1,
-D2, D14's read half); (2) disclosure on the submit side (D3 to D8, D13, D14) with the tests and the
-demo. The confirming side does not change, which keeps it to about one shift. The fixture rebuild
+Under Q4's recommendation, D9 is its own issue and PR first, since it closes a gap that exists
+today. Then one build issue and one PR for disclosure, as #260's Q7 chose, in two commits: (1) the
+blob on the read side (D1, D2, D14's read half); (2) disclosure on the submit side (D3 to D8, D14)
+with the tests and the demo. D9 is small in code but touches every confirmation, so its PR's
+weight is the full suite and the list of tests that needed a seeded store; together the two fit a
+day shift. The fixture rebuild
 for the demo's template needs `just build-contracts` and its CI check, as any guest change does.
 
 ## 9. Questions for György
@@ -317,8 +406,8 @@ for the demo's template needs `just build-contracts` and its CI check, as any gu
   that attaches a standard bundle of disclosures (Canton apps do this for token rules) would see
   failures Canton would not give it.
 
-Either way, recipients authenticate every copy the views carry (D9), so the choice changes only
-where an honest submitter stops, never what can commit.
+Either way, recipients check every copy's integrity and, under D9, its existence, so the choice
+changes only where an honest submitter stops, never what can commit.
 
 **Q3. Where does the demo step go?** (recommended: **(a)**)
 - **(a) In the ticket demo.** `ticket-lib` gains `TicketRules { organizer, event, price }`,
@@ -330,6 +419,16 @@ where an honest submitter stops, never what can commit.
   purchase, so the demo's existing check holds. It moves the `ticket` fixture.
 - (b) A new `quote` guest and a demo of its own, with Canton's guide's `PriceQuotation` example.
   It touches no existing fixture, but it is one more guest and one more demo to keep.
+
+**Q4. How does D9, the confirmer's inactive-input rule, land?** (recommended: **(a)**)
+- **(a) Its own issue and PR, before the disclosure build**, which is then blocked by it. The gap
+  exists today against a malicious submitting participant, so it is a fix worth reviewing on its
+  own, with the full suite as its evidence, and disclosure never exists without it.
+- (b) Inside the disclosure build, as its first commit. One PR fewer, but a protocol fix hides in a
+  feature PR.
+- (c) Not at all, and disclosure ships without it. Not recommended: any client could then have an
+  honest participant use a contract that was never created, under the authority of whichever
+  party it names as signatory.
 
 ## 10. Not in this design
 
@@ -347,7 +446,10 @@ accept today.
   disclosed contract is authenticated, feeds interpretation, the views, the ledger-time floor,
   routing and the nullifiers as D4 to D8 say, and an unused one changes nothing.
 - A participant that holds no copy of a contract submits a request that exercises it, and the
-  request commits, with no change to any confirming check.
-- A forged, an archived and a wrongly counted disclosure each fail, at the layer §7 names.
+  request commits.
+- A confirmer hosting a confirming stakeholder of an input it does not hold rejects the view (D9),
+  and the existing suite still passes with it.
+- A forged, a fabricated, an archived, a wrongly placed and a wrongly counted disclosure each fail,
+  at the layer §7 names.
 - The tests and sabotage rows of §7 are in the PR, each row with what it reddened, and the demo step
   of Q3 runs.
