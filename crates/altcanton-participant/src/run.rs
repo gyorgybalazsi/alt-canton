@@ -40,6 +40,29 @@ use tracing::Instrument;
 /// could lag a waiting request while the apply loop itself is healthy.
 pub const QUEUE: usize = 1024;
 
+/// **A domain's stream ended cleanly, and the node stopped** (issue #61). The
+/// synchronizer reaps a subscriber that falls behind by dropping its sender, and
+/// the gRPC stream then ends with no error, exactly as it does when the
+/// synchronizer shuts down in order. This node cannot tell the two apart, and
+/// either way it has stopped hearing that domain for good: delivery is
+/// live-only, with no catch-up. So the end is an error, and the binary exits
+/// non-zero, which a supervisor sees. Before #61 it was `Ok(())`, and a node
+/// reaped for lag exited 0.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubscriptionEnded {
+    /// The domain whose stream ended.
+    pub domain: DomainId,
+}
+
+impl std::fmt::Display for SubscriptionEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the subscription to domain {} ended; delivery is live-only, so this node has stopped \
+            applying it", self.domain)
+    }
+}
+
+impl std::error::Error for SubscriptionEnded {}
+
 /// What the apply loop reports for one request it settled: the domain that
 /// ordered it, its root hash, the sequence its verdict landed at, and what this
 /// node did. **The domain is part of the key**, because a root hash names no
@@ -182,6 +205,11 @@ where
 /// item stops the loop with that error, whichever source raised it, and so does
 /// the end of any one stream: delivery is live-only, so a node that stopped
 /// hearing one domain would apply the others while silently falling behind it.
+///
+/// **The loop never returns `Ok`.** A stream's clean end returns
+/// [`SubscriptionEnded`], once the worker has applied what was already queued
+/// (issue #61): a reaped subscriber's stream ends exactly so, and a reaped node
+/// must not look like one that stopped in order.
 ///
 /// **`queue_wait` bounds how long a delivery with a cursor waits for room in the
 /// apply queue** (issue #161). A resumed chain reader pages its backlog faster
@@ -859,6 +887,8 @@ where
 
     // Drain the streams promptly. Watch the worker at the same time, so a failed
     // apply stops the node now instead of waiting for the next message to arrive.
+    // `ended` names the domain whose stream ended, which is how the loop stops.
+    let mut ended: Option<DomainId> = None;
     loop {
         tokio::select! {
             // Two ways this subscription ends, and they are different events.
@@ -932,19 +962,22 @@ where
                     }
                 }
                 // Delivery is live-only, so this node now applies nothing more,
-                // whatever the sequencer keeps ordering. WARN rather than ERROR
-                // because an orderly sequencer shutdown ends here too, and this
-                // participant cannot tell the two apart: the sequencer knows which
-                // it was — `reason=full` against `reason=closed` — but that fact is
-                // in the other process.
+                // whatever the sequencer keeps ordering. An orderly sequencer
+                // shutdown ends here too, and this participant cannot tell the two
+                // apart: the sequencer knows which it was — `reason=full` against
+                // `reason=closed` — but that fact is in the other process.
                 //
-                // The consequence is that a participant dropped for lag exits 0, and
-                // a supervisor does not restart it. Issue #61 carries that; changing
-                // the exit code is a behaviour change, not an observability one.
+                // **Either way the node stops with an error** (issue #61), so a node
+                // reaped for lag no longer exits 0 and a supervisor sees it. ERROR,
+                // as every other event that stops the node. The worker still applies
+                // what is already queued, below, and a worker error outranks this one.
                 Some((domain, None)) => {
-                    tracing::warn!(parent: &node, node = %node_id, %domain, "subscription ended");
+                    tracing::error!(parent: &node, node = %node_id, %domain, "subscription ended");
+                    ended = Some(domain);
                     break;
                 }
+                // Unreachable: each stream's end marker arrives first, and its arm
+                // above breaks. Kept an error rather than a clean end all the same.
                 None => break,
             },
             finished = &mut worker => {
@@ -956,5 +989,12 @@ where
 
     drop(tx);
     worker.await?.map_err(|e| -> BoxError { e.into() })?;
-    Ok(())
+    match ended {
+        Some(domain) => Err(Box::new(SubscriptionEnded { domain })),
+        // The other breaks are the queue's `Closed` arms, whose worker has gone,
+        // and a gone worker returned an error, which `?` above already raised: it
+        // ends `Ok` only once `tx` drops. So this arm is unreachable, and still not
+        // a clean end.
+        None => Err("the apply loop stopped with no stream ended and no worker error".into()),
+    }
 }

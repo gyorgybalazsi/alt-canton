@@ -60,9 +60,17 @@ async fn start_sequencer_inner(mediator_running: bool) -> (String, SequencerHand
 async fn start_sequencer_on(domain: altcanton_model::DomainId, mediator: Option<&str>)
     -> (String, SequencerHandle)
 {
+    start_sequencer_holding(domain, mediator, 1024).await
+}
+
+/// [`start_sequencer_on`] with each subscriber's channel `capacity` deep, for a test
+/// that has a subscriber reaped.
+async fn start_sequencer_holding(domain: altcanton_model::DomainId, mediator: Option<&str>, capacity: usize)
+    -> (String, SequencerHandle)
+{
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let handle = SequencerHandle::spawn_on(domain.clone(), mediator.unwrap_or("mediator"), 1024);
+    let handle = SequencerHandle::spawn_on(domain.clone(), mediator.unwrap_or("mediator"), capacity);
     let parties = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse("alice=p1").unwrap()));
     if let Some(name) = mediator {
         // Subscribe, then spawn. Delivery is live-only, so a mediator that
@@ -1154,6 +1162,14 @@ fn delivered(sequence: u64, envelopes: Vec<Envelope>, cursor: &str) -> Delivery 
     delivered_on("default", sequence, envelopes, cursor)
 }
 
+/// Assert that the loop stopped because the default domain's stream ended, and
+/// for nothing else: since issue #61 that end is an error, never `Ok`.
+fn ended_cleanly(returned: Result<(), Box<dyn std::error::Error + Send + Sync>>) {
+    let err = returned.expect_err("the loop never returns Ok");
+    assert_eq!(err.downcast_ref::<run::SubscriptionEnded>(), Some(&run::SubscriptionEnded { domain: dom() }),
+        "the stream's end, not another error: {err}");
+}
+
 /// [`delivered`] stamped with a named domain, as that domain's sequencer stamps it.
 fn delivered_on(domain: &str, sequence: u64, envelopes: Vec<Envelope>, cursor: &str) -> Delivery {
     Delivery { message: SequencedMessage { sequence, sender: "p2".into(), envelopes,
@@ -1170,8 +1186,8 @@ fn delivered_on(domain: &str, sequence: u64, envelopes: Vec<Envelope>, cursor: &
 async fn a_delivery_with_nothing_addressed_here_writes_its_cursor() {
     let (_container, store) = start_store().await;
     let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
-    apply_items::<tonic::Status>(store, vec![Ok(delivered(0, vec![], "sig-0")), Ok(delivered(1, vec![], "sig-1"))])
-        .await.unwrap();
+    ended_cleanly(apply_items::<tonic::Status>(store, vec![Ok(delivered(0, vec![], "sig-0")), Ok(delivered(1, vec![], "sig-1"))])
+        .await);
     assert_eq!(reader.applied_seq(&dom()).await.unwrap(), 1);
     assert_eq!(reader.last_signature(&dom()).await.unwrap().as_deref(), Some("sig-1"));
 }
@@ -1181,8 +1197,8 @@ async fn a_delivery_with_nothing_addressed_here_writes_its_cursor() {
 async fn a_delivery_that_decodes_as_nothing_writes_its_cursor() {
     let (_container, store) = start_store().await;
     let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
-    apply_items::<tonic::Status>(store, vec![Ok(delivered(0, vec![Envelope::to(vec!["p1".into()], vec![0xff])], "sig-0"))])
-        .await.unwrap();
+    ended_cleanly(apply_items::<tonic::Status>(store, vec![Ok(delivered(0, vec![Envelope::to(vec!["p1".into()], vec![0xff])], "sig-0"))])
+        .await);
     assert_eq!(reader.applied_seq(&dom()).await.unwrap(), 0);
     assert_eq!(reader.last_signature(&dom()).await.unwrap().as_deref(), Some("sig-0"));
 }
@@ -1287,7 +1303,7 @@ async fn a_backlog_with_cursors_waits_for_the_queue_and_applies_every_sequence()
     let (returned, took) = apply_backlog(store, backlog(true), std::time::Duration::from_secs(60),
         std::time::Duration::from_secs(600)).await;
     release.await.unwrap();
-    returned.unwrap();
+    ended_cleanly(returned);
     eprintln!("4096 deliveries applied in {took:?}");
     let last = 4 * run::QUEUE as i64 - 1;
     assert_eq!(reader.applied_seq(&dom()).await.unwrap(), last);
@@ -1398,7 +1414,9 @@ async fn two_domains_apply_through_one_worker() {
     assert_eq!(reader.last_signature(&named("domain-b")).await.unwrap().as_deref(), Some("sig-b2"));
     assert!(!apply.is_finished(), "the node is still reading both domains");
     drop((a_tx, b_tx));
-    tokio::time::timeout(std::time::Duration::from_secs(60), apply).await.unwrap().unwrap().unwrap();
+    let err = tokio::time::timeout(std::time::Duration::from_secs(60), apply).await.unwrap().unwrap().unwrap_err();
+    let ended = err.downcast_ref::<run::SubscriptionEnded>().unwrap_or_else(|| panic!("not a clean end: {err}"));
+    assert!(["domain-a", "domain-b"].contains(&ended.domain.as_str()), "{err}");
 }
 
 /// **One domain's stream ending stops the node, though the other is still
@@ -1421,8 +1439,49 @@ async fn one_domain_ending_stops_the_node() {
         vec![("counter".to_string(), COUNTER_WASM.into())], outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
         topologies.clone())).await;
-    assert!(matches!(returned, Ok(Ok(()))), "domain A ended, so the loop returns: {returned:?}");
+    let err = returned.expect("domain A ended, so the loop returns").unwrap_err();
+    assert_eq!(err.downcast_ref::<run::SubscriptionEnded>(), Some(&run::SubscriptionEnded { domain: named("domain-a") }),
+        "the node stops with an error naming the domain it stopped hearing (issue #61): {err}");
     drop(b_tx);
+}
+
+/// **A participant the synchronizer reaps for lag stops with an error** (issue #61).
+/// Nothing reads p1's subscription at first, so HTTP/2 flow control stalls the
+/// server's send, p1's channel at the sequencer fills, and the sequencer drops it
+/// on a later submit: a real reap, through the real gRPC service. The stream then
+/// ends cleanly once p1 reads what was already in flight. Before #61 the loop
+/// returned `Ok(())` there, and the binary exited 0 like an orderly shutdown.
+///
+/// The watermark below the last sequence is the proof that p1 lost the ledger's
+/// tail, so the stream's end was a reap and not the end of what was ordered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_participant_reaped_for_lag_stops_with_an_error() {
+    let (_container, store) = start_store().await;
+    let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    // No mediator, the one exception the harness's rule allows: p1 submits nothing,
+    // and a mediator subscribed at a depth of 4 could be reaped by the same junk.
+    let (addr, handle) = start_sequencer_holding(dom(), None, 4).await;
+    let mut c = client::connect(addr.clone()).await.unwrap();
+    let stream = run::subscribe(&mut c, "p1").await.unwrap();
+    // 64 broadcasts of 64 KiB: past the stream's 64 KiB flow-control window and the
+    // channel's 4 many times over. Each is junk to p1, which skips it.
+    const SUBMITS: u64 = 64;
+    for _ in 0..SUBMITS {
+        handle.submit("p2".into(), vec![Envelope::broadcast(vec![0xff; 64 * 1024])]).await.unwrap();
+    }
+    let (outcomes, _) = tokio::sync::broadcast::channel(16);
+    let responder = client::connect(addr).await.unwrap();
+    let returned = tokio::time::timeout(std::time::Duration::from_secs(60), run::apply_stream(
+        vec![(dom(), stream)], store, "p1".to_string(),
+        run::default_route("mediator".to_string(), responder, altcanton_validation::testing::topology_public(),
+            altcanton_validation::testing::signer("p1")),
+        vec![("counter".to_string(), COUNTER_WASM.into())], outcomes,
+        altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
+        alice_on_p1(&["default"]))).await.expect("a reaped subscription's stream ends, so the loop returns");
+    ended_cleanly(returned);
+    let applied = reader.applied_seq(&dom()).await.unwrap();
+    assert!((0..SUBMITS as i64 - 1).contains(&applied),
+        "p1 applied what reached it before the reap, and lost the rest: watermark {applied}");
 }
 
 /// A stream on a domain the routes do not name is refused before anything is
