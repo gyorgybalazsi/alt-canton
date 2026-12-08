@@ -4,7 +4,7 @@
 for the Rust/Wasm contract language.
 
 **Status:** design, for György's review. Nothing is built until he merges it. §9 lists the open
-questions, each with a recommendation.
+questions, each with a recommendation. An independent review's findings are folded in.
 
 **Sources.** The repository was read at `7843ba3` (main), with PR #349 (#332 U3, the upgrade
 check) open on top. Canton is read from `digital-asset/canton` at `3694e3f` (2026-11-23), on
@@ -142,17 +142,27 @@ those out and points here (`docs/design/260-read-api.md`).
 ### I1. An interface lives in a module of its own
 
 An interface is declared in a crate whose component serves an **interface module**: a module that
-declares interfaces and their choices, and no template. Every build of an interface module
-declares the same interfaces, byte for byte in its schema; in practice an interface module has one
-version. This is the documentation's rule ("interfaces always be defined in their own packages",
-"Interface and exception definitions are not upgradable"), and we enforce it where Canton only
-warns or, at `3694e3f`, does not refuse (§2). §9 Q3 asks whether to be that strict.
+declares interfaces and their choices, and no template. A later build of an interface module
+declares the same interfaces as the earlier one: the same view type, methods, `requires` and
+choice signatures, compared in the schema without the version. This is the documentation's rule
+("interfaces always be defined in their own packages", "Interface and exception definitions are
+not upgradable"), and we enforce it where Canton only warns or, at `3694e3f`, does not refuse
+(§2). §9 Q3 asks whether to be that strict.
 
-The reason it matters more here than in Daml: a guest names a module, never a package id, so the
-build that runs an interface's choices is picked by module name (today the newest vetted build,
-after #332 U6 the request's preference map). If two builds of an interface module could differ,
-two confirmers could run different interface code; one frozen definition per module removes the
-question.
+**The reason is type stability.** A template build implements an interface it was compiled
+against: its instance returns that view type and those methods' types. If a later interface build
+changed them, every template build compiled against the earlier one would stop matching, and
+contracts already on the ledger would stop being reachable through the interface.
+
+**Determinism comes from the record, not from the freeze.** Two builds with equal schemas can
+still run different choice bodies, so I6 records which interface build ran, by package, and every
+confirmer runs that build.
+
+**Which interface build runs.** Before #332 U6: the build of the interface module that the
+submitting participant vetted most recently, resolved by a recipient through the sender's
+vettings at the request's sequence, exactly as a create's build is today
+(`Interpreter::with_vetted`). After U6: the request's preference map, which then holds the
+interface module like any other module the command reaches.
 
 ### I2. The authoring surface
 
@@ -226,111 +236,152 @@ The spellings are illustrative and the build settles them; the shape is the deci
   `instances:` (only in a template's component, for templates it lists). It refuses an instance
   for a template it does not list, and, for `requires` (I10), an instance whose required
   instances are missing.
-- Conversions, as Daml's: `ContractId<T>::to_interface::<I>()` (checked at compile time against
-  the instance), `ContractId<dyn I>::coerce::<J>()`, `Iface::of(&tpl)` (Daml's `toInterface` on a
-  value not from the ledger), and `l.fetch_from_interface::<T>(&cid) -> Update<Option<T>>`.
-  There is no unchecked `from_interface_cid`: a caller that wants the template's type fetches it.
+- Conversions: `ContractId<T>::to_interface::<I>()` (Daml's `toInterfaceContractId`, checked at
+  compile time against the instance), `ContractId<dyn I>::coerce::<J>()`
+  (`coerceInterfaceContractId`), and `l.fetch_from_interface::<T>(&cid) -> Update<Option<T>>`
+  (`fetchFromInterface`).
+- **Two departures from Daml, both deliberate.** There is no unchecked `from_interface_cid`
+  (Daml's `fromInterfaceContractId`, which the reference warns does not verify the type): a caller
+  that wants the template's type uses `fetch_from_interface`. And there is no `toInterface` on a
+  template value the guest built itself: a guest that holds a `T` has compiled `T`'s instance, so
+  it calls `tpl.describe()` natively, in its own build, as Daml's statically linked code does.
+  An interface value comes only from the host (I3).
 
 ### I3. The interface value in a guest
 
-The interface's own crate cannot decode a template it has never seen, so **`Iface<dyn I>` is
-opaque**: it holds the contract's code ref (the template's module and name) and its argument as a
-generic payload, and nothing else. `this.view()` and every method call go to the host, which runs
-the implementing template's build:
+The interface's own crate cannot decode a template it has never seen, so **`Iface<dyn I>` is a
+host handle**: a number naming an entry in a table the host keeps for the transaction. The entry
+holds the contract's id, its template's code ref, the template build that runs it, and its
+argument. The host makes an entry only for `this` in an interface choice body and for the answer
+to `fetch_interface`; both come with a node (the `Exercise` or the `Fetch`) that names the
+contract, and the template build in the entry is the one that node runs (the recorded package
+today; U6's chosen build later). A guest never holds the payload, so it cannot alter it, and a
+view or method call can reach only a template build that an action of the transaction already
+runs. A handle from another transaction, or a number the host never issued, traps.
+
+`this.view()` and every method call go to the host, which runs the entry's template build:
 
 - `view()` and pure methods run in `Mode::Pure`, so they may be called from controllers and
   choice observers, as Daml's `view this` is.
 - Update methods run in `Mode::Update` with **the calling body's authorizers**: a Daml method is a
   function call inside the body, not a new exercise, so it gets no authority of its own and adds
   no node to the tree. What it creates, fetches or exercises lands in the calling body's frame.
+  This needs a new host path: run an export in `Mode::Update` with the caller's authorizers,
+  appending to the caller's open frame, without pushing a frame or recording an exercise.
+  `run_exercise` has no such path today.
+- **The host refuses an update method in `Mode::Pure`** before it dispatches, reading the method's
+  update flag from the interface's schema (I9). A guest's claim about the flag counts for nothing.
+  Without that refusal, a controller function could create contracts.
 
-A guest could alter the payload inside an `Iface` before calling a method. That changes nothing
-Daml does not allow: `toInterface` on a hand-built template value is ordinary Daml, and the method
-runs with no authority but the caller's. `this` in an interface choice body is always the host's
-own fetch of the target, never a guest's value.
+A method runs another package's code with the caller's authority. That is no new power: a body
+can already `create` or `exercise` into any template it names, under the same authority, and the
+template's own signatory checks still apply to everything the method does.
 
 ### I4. The boundary
 
-New **imports**, available in `Mode::Update` (a body) and, where marked, in `Mode::Pure`:
+`iface` below is a host handle (I3), a `u32`. New **imports**, available in `Mode::Update` (a body)
+and, where marked, in `Mode::Pure`:
 
 | Import | Does |
 |---|---|
-| `fetch-interface(cid, iface: code-ref) -> result<iface-value, string>` | Fetch by interface: records a `Fetch` with `interface` set (I6) and answers the contract's code ref and argument |
-| `exercise-interface(cid, iface: code-ref, choice, arg: payload) -> result<value, string>` | Exercise by interface |
-| `interface-view(iface: code-ref, this: iface-value) -> result<value, string>` | `view`, also in `Mode::Pure` |
-| `call-method(iface: code-ref, this: iface-value, method, arg: value) -> result<value, string>` | A method, pure ones also in `Mode::Pure` |
+| `fetch-interface(cid, iface-ref: code-ref) -> result<iface, string>` | Fetch by interface: records a `Fetch` with its interface (I6) and answers a handle |
+| `exercise-interface(cid, iface-ref: code-ref, choice, arg: value) -> result<value, string>` | Exercise by interface |
+| `interface-view(this: iface) -> result<value, string>` | `view`, also in `Mode::Pure` |
+| `call-method(this: iface, method, arg: value) -> result<value, string>` | A method; a pure one also in `Mode::Pure`, an update one refused there (I3) |
+
+`exercise-interface` names the interface once. Its argument is a bare `value`, not a `payload`
+with a code ref of its own, so the guest cannot state the interface twice and the host has
+nothing to compare that the guest alone supplied (the reason `create` takes no separate code ref,
+in the WIT's own comment). **The host's real check is that the contract's template build
+implements the named interface** (I5 step 2), which compares the guest's claim with the build the
+host resolved: two independent sources. The handle carries its interface, so `interface-view` and
+`call-method` name none.
 
 New **exports**. A template's component answers for its instances; an interface module's
 component answers for its interfaces' choices:
 
 | Export | Component | Answers |
 |---|---|---|
-| `view(code, iface, contract-arg) -> result<value, string>` | template's | the instance's view |
-| `method(code, iface, method, contract-arg, arg: value) -> result<value, string>` | template's | a method's result |
-| `interface-consuming(iface, choice) -> result<bool, string>` | interface's | the choice's flag |
-| `interface-controllers(iface, this: iface-value, choice, choice-arg) -> result<list<string>, string>` | interface's | its controllers |
-| `interface-choice-observers(...)` | interface's | its choice observers |
-| `interface-exercise(iface, cid, this: iface-value, choice, choice-arg) -> result<value, string>` | interface's | runs the body |
+| `view(code, iface-ref, contract-arg) -> result<value, string>` | template's | the instance's view |
+| `method(code, iface-ref, method, contract-arg, arg: value) -> result<value, string>` | template's | a method's result |
+| `interface-consuming(iface-ref, choice) -> result<bool, string>` | interface's | the choice's flag |
+| `interface-controllers(iface-ref, this: iface, choice-arg: value) -> result<list<string>, string>` | interface's | its controllers |
+| `interface-choice-observers(iface-ref, this: iface, choice-arg: value) -> ...` | interface's | its choice observers |
+| `interface-exercise(iface-ref, cid, this: iface, choice, choice-arg: value) -> result<value, string>` | interface's | runs the body |
 
-`iface-value` is a record of the template's `code-ref` and its argument `payload`. The `payload`
-record's `code` names the **interface** for an interface choice argument, so the host's claim
-check (`check_agreement`, #40) compares the interface the caller named with the one the host
-resolved, as it compares templates today. An interface module's component implements the
-template exports by refusing every code ref, since it lists no template; a template's component
-refuses the interface exports likewise. Admission (`altcanton-execution::admission`) is
-unchanged: the new imports are part of `alt:contract/ledger`.
+**How `this` reaches the interface's component**: the host makes a handle entry for the target
+before it calls `interface-controllers`, and passes the number. The interface's code reads the
+contract only through that handle, so the template's payload never crosses into a component that
+cannot decode it. An interface module's component refuses every template export, since it lists
+no template; a template's component refuses the interface exports likewise. Admission
+(`altcanton-execution::admission`) is unchanged: the new imports are part of
+`alt:contract/ledger`.
 
 ### I5. How the host runs an exercise by interface
 
 For `exercise-interface(cid, I, choice, arg)` and for a client command that names an interface:
 
 1. Resolve `cid` as today, and pick the template build that runs it: today the recorded package;
-   after #332 U6, the preferred build of the template's module, upgraded as U4 and U5 say (this is
-   `fetchInterface`'s behaviour).
-2. Read that build's schema and **refuse unless it declares an instance of `I`**, with the reason
-   `ContractDoesNotImplementInterface` names. A new reason code, `interface_not_implemented`,
-   joins `ReasonCode::ALL`; whether it gets its own code or folds into an existing rejection is
-   left to the build, as long as conformance sees the same outcome everywhere.
-3. Pick the interface module's build (I1: there is one definition).
+   after #332 U6, the preferred build of the template's module, upgraded as U4 says and checked as
+   U5 says (`fetchInterface`'s behaviour). **Every rule 270 sets for running a contract under a
+   build other than its creation build applies unchanged** to an interface exercise, a
+   `fetch_interface`, and the views and methods called through their handles: U4's translation,
+   U5's metadata check, §5's option D (`upgrades = "none"` keeps the contract on its creation
+   build) and option C (an external signatory's `UpgradeConsent`). The interface is a way to
+   reach a contract, not a way around its upgrade policy.
+2. Read that build's schema and **refuse unless it declares an instance of `I`**, as
+   `ContractDoesNotImplementInterface` does. At the submitter this is a command error. At a
+   confirmer it is a re-interpretation that fails, so the view is rejected as `conformance`, with
+   no new reason code: a confirmer only meets it when a submitter recorded an interface exercise
+   its own run could not repeat.
+3. Pick the interface module's build (I1).
 4. In the interface's build: `interface-consuming`, then `interface-controllers` and
    `interface-choice-observers` in `Mode::Pure`, then the authorization check against the
    context, exactly as `run_exercise` checks a template choice today, before any body runs.
 5. Push a frame and run `interface-exercise` in `Mode::Update`, with the body authority
    `exercise_authority(target signatories, actors)`: one-level authorization (#214) does not
-   change. `interface-view` and `call-method` calls from the body route to the template's build
-   (I3).
-6. Record `Exercise { interface: Some(I), .. }` (I6) with the controllers as actors.
+   change. View and method calls through a handle run the handle's template build (I3).
+6. Record the `Exercise` with its interface and the interface build (I6), and the controllers as
+   actors.
 
-A nested `exercise-interface` from a body, and the claim check, follow the same path. The depth
-limit, fuel and node budget count an interface exercise as one exercise, and a method call as a
-call into a guest (it is charged as a store, like any export).
+A nested `exercise-interface` from a body follows the same path. The depth limit counts an
+interface exercise as one exercise. Fuel, nodes, memory and the deadline are the transaction's
+shared budget (`altcanton-execution::limits`), and every call into a component, a view or a
+method included, is charged as a store, like any export.
 
-### I6. The ledger model records the interface
+### I6. The ledger model records the interface and its build
 
-- `Exercise` gains `interface: Option<CodeRef>`, and `Fetch` gains `interface: Option<CodeRef>`,
-  as `Node.Exercise` and `Node.Fetch` carry `interfaceId`. `None` is a template action, as today.
+- `Exercise` and `Fetch` gain `interface: Option<InterfaceRef>`, where `InterfaceRef { code_ref,
+  package }` names the interface and **the build of the interface module that ran**. Canton's
+  `interfaceId` is a `TypeConId`, which carries a package id, so its node records the same pair.
+  `None` is a template action, as today. A `Fetch` by interface runs no interface code, but it
+  records the package all the same, as Canton's does, so the vetting check (I8) covers it.
 - **The choice name is qualified by the interface**, as `QualifiedChoiceId` qualifies it: an
   `Exercise` of `Give` through `asset:Asset` and a template choice `Give` on the same contract are
-  different choices. Reinterpretation rebuilds `Command::Exercise` with the recorded interface, so
-  a confirmer dispatches the same way the submitter did.
-- **The core hash covers the field**, so the view hash binds it; a missing or altered interface
-  fails conformance. The core's encoding changes, so `CORE_DS` moves to `altcanton-view-core-v2`.
-  #332 U6 adds `package` to the same two actions, and whichever lands first takes `v2`; the other
-  takes `v3`. A new separator passes `no_domain_separator_is_a_prefix_of_another`.
-- **The wire** (`transaction.proto`, the view core) carries it as an optional code ref, and the
-  codec's round-trip fixtures set it, since a `None` fixture hides a dropped field (the measurement
-  discipline).
-- **The store** writes `interface_module` and `interface_name` on `exercised` and `fetched`, in
-  the projection only, beside alt-canton's `template_name` shape. canton-event-graph-syncer writes
-  `interface` as a template value; the explorer reads alt-canton's flat shapes already, so the
-  explorer change is one query branch (§6).
+  different choices. Reinterpretation rebuilds `Command::Exercise` with the recorded interface and
+  runs the recorded interface build, so a confirmer dispatches and runs the same way the
+  submitter did. A confirmer refuses a recorded interface build that is not a build of the
+  interface's module.
+- **The core hash covers the field**, so the view hash binds both the interface and its build; a
+  missing or altered one fails conformance. The core's encoding changes, so `CORE_DS` moves to
+  `altcanton-view-core-v2`. #332 U6 adds `package` to the same two actions, and whichever lands
+  first takes `v2`; the other takes `v3`. A new separator passes
+  `no_domain_separator_is_a_prefix_of_another`.
+- **The wire** carries it as an optional message of a code ref and a 32-byte package, in
+  `transaction.proto`'s `Exercise` and `Fetch` and `confirmation.proto`'s `CoreExercise` and its
+  fetch. The codec's round-trip fixtures set it, since a `None` fixture hides a dropped field (the
+  measurement discipline).
+- **The store** writes `interface_module`, `interface_name` and `interface_package` on `exercised`
+  and `fetched`, in the projection only, beside alt-canton's `template_name` shape.
+  canton-event-graph-syncer writes `interface` as a template value; the explorer reads
+  alt-canton's flat shapes already, so the explorer change is one query branch (§6).
 - **Authorization, informees, projection and the view tree do not change.** An interface exercise
   has actors, choice observers, a consuming flag and a target, and every rule reads those.
 
 ### I7. Fetch by interface
 
-`l.fetch_interface::<I>(&cid) -> Update<Iface<dyn I>>` records a `Fetch` with `interface: Some(I)`
-and returns the interface value, as Daml's `fetch` on a `ContractId I` returns `I`. The fetch's
+`l.fetch_interface::<I>(&cid) -> Update<Iface<dyn I>>` records a `Fetch` with its interface and the
+interface build (I6), and returns a handle to the interface value, as Daml's `fetch` on a `ContractId I` returns `I`. The fetch's
 actors and authorization follow `do_fetch` unchanged (Canton's `authorizeFetch`). A convenience,
 `l.fetch_view::<I>(&cid) -> Update<I::View>`, fetches and applies `view`. The issue asked whether
 fetch should return the view or the whole payload; Daml returns neither on its own, but the
@@ -338,10 +389,22 @@ interface value, and §9 Q4 recommends the same.
 
 ### I8. Vetting covers the interface's build
 
-`check_view_vetting` (`altcanton-validation/src/checks.rs`) counts an action's interface build
-beside its template build, as Canton's `packageIds` returns `interfaceId.packageId`: every host of
-every informee of an interface exercise must vet the interface module's build, or the view is
+Today `check_view_vetting` (`altcanton-validation/src/checks.rs`) collects the packages a
+subtree runs from two sources: every `Create`'s package and every input contract's recorded
+package. It reads no `Exercise` or `Fetch`, because until now each one ran its target's creation
+package, which is an input's or a create's.
+
+**It gains a third source: the interface build recorded on each `Exercise` and `Fetch`** (I6), as
+Canton's `packageIds` returns `interfaceId.packageId` beside `templateId.packageId`. Every host of
+every informee of an interface action must vet the interface module's build, or the view is
 rejected as `unvetted_package`. The submitter checks the same before ordering.
+
+**The template builds that views and methods run need no new source.** A handle names only the
+template build of the `Exercise` or `Fetch` that made it (I3): today that is the target's
+creation package, an input's; after #332 U7, the node's own `package`, which U7 adds to the same
+check. No view or method call can reach a build that no node records, which is why I2 drops
+`toInterface` on a guest-built value: that is the path by which code reached through an interface
+would have appeared in no node at all.
 
 ### I9. The schema and the upgrade check
 
@@ -354,7 +417,11 @@ rejected as `unvetted_package`. The submitter checks the same before ordering.
   covers it.
 - **The registry checks an instance at load against the interface it names**: the view type and
   every method's types equal the interface module's schema. A template compiled against another
-  interface definition is refused, as a component with a wrong `module()` is.
+  interface definition is refused, as a component with a wrong `module()` is. The registry loads
+  every component first and checks instances after, so the order of `--component` flags does not
+  matter. A template build whose interface module is not loaded at all loads, and any action that
+  reaches the instance then fails as a missing module would (`MissingModule`); whether a
+  participant may vet such a build is the vetting check's question, not the registry's.
 - **`check_upgrade` gains `MissingImplementation`**: a later build keeps every instance of the
   earlier one. The implementation may change, as Canton allows.
 - **An interface module's lineage keeps one definition** (I1): `check_lineage` refuses a later
@@ -369,22 +436,26 @@ rejected as `unvetted_package`. The submitter checks the same before ordering.
 `J` and `K`. The macro requires the list to be transitively closed, as Daml does, by checking that
 each listed interface's own `requires` is a subset. `guest!` refuses an `instances:` entry
 `T: I` unless `T: J` and `T: K` are listed too, and the registry checks the same from the schema at
-load. `Iface<dyn I>::to_required::<J>()` converts without a host call, and
-`Iface<dyn J>::from_requiring::<I>()` asks the host whether the template implements `I` (Daml's
-`SBFromRequiredInterface`).
+load. `Iface<dyn I>::to_required::<J>()` asks the host for a handle to the same entry viewed as
+`J`, which always succeeds, and `Iface<dyn J>::from_requiring::<I>()` answers `None` unless the
+entry's template build implements `I` (Daml's `SBFromRequiredInterface`).
 
 ### I11. Clients and the read API
 
-- `Command::Exercise` gains `interface: Option<CodeRef>`; `interface_exercise_args::<C>` builds it
-  from an interface choice, as `exercise_args` builds a template one. Canton's exercise command
-  names an interface by putting its id in `template_id`; ours keeps the two fields apart, since the
-  host must check the interface anyway.
+- `Command::Exercise` and `Command::Fetch` gain `interface: Option<CodeRef>`;
+  `interface_exercise_args::<C>` builds an exercise from an interface choice, as `exercise_args`
+  builds a template one. On the wire, `participant.proto`'s `ExerciseCommand` (which already has
+  an optional `code_ref`, the template claim) and `FetchCommand` each gain an optional
+  `interface`. Canton's exercise command names an interface by putting its id in `template_id`;
+  ours keeps the two fields apart, so a command cannot be read two ways.
 - `ledger.proto`'s `CumulativeFilter` gains `InterfaceFilter { interface_id,
   include_interface_view }`, and `CreatedEvent` gains `interface_views`, as in Canton. A filter
   matches a contract whose creation build declares an instance of the interface. The participant
   computes a view when it serves the event, by calling the creation build's `view` export in
-  `Mode::Pure`, as `agreement` is recomputed today rather than stored. We have not read where
-  Canton computes views; this matches its outcome.
+  `Mode::Pure`, as `agreement` is recomputed today rather than stored. **We have not read where
+  or under which build Canton computes a served view**, so the choice of the creation build is
+  ours, not derived from Canton; it may differ from Canton's, which may use an upgraded build. §9
+  Q8 asks, and the build of stage I-4 reads Canton's view computation first.
 
 ### I12. Testing support
 
@@ -416,9 +487,9 @@ Each stage is one PR, `Part of #264` except the last.
 4. **I-4, clients and reads.** `Command::Exercise`'s interface, `InterfaceFilter` and
    `interface_views`, and the docs book's chapter on interfaces. `Closes #264`.
 
-I-1 can start once this design is merged. I-2 touches `schema.rs`, `guest.rs` and the WIT that
-#332's later stages touch, so it starts after #332's U4 and U5 land, or runs in the same shift as
-none of them.
+I-1 can start once this design is merged. I-2 touches `schema.rs`, `guest.rs` and the WIT, which
+#332's later stages touch too. So I-2 starts only after #332's U4 and U5 have landed, and never
+runs in the same shift as a #332 stage.
 
 ## 7. Tests the build must have
 
@@ -431,13 +502,20 @@ none of them.
   authority and nothing else.
 - A template choice and an interface choice of one name on one contract stay distinct through
   submission, reinterpretation and the store.
-- A dropped or altered `interface` field fails conformance (a sabotage row).
-- A view or method called from controllers cannot reach the ledger (`Mode::Pure` traps).
+- A dropped or altered `interface` field, or interface build, fails conformance (a sabotage row
+  for each), and a recorded interface build of another module is refused.
+- A view or pure method called from controllers cannot reach the ledger (`Mode::Pure` traps), and
+  an update method called from `interface-controllers` is refused before it runs, even when the
+  guest's own code claims it is pure.
+- A handle number the host never issued, or one from an earlier transaction, traps.
 - `fetch_interface` records a `Fetch` with the interface; `fetch_from_interface::<T>` answers
   `None` for another template.
 - The upgrade rules of I9, each with a sabotage row, as #349's.
 - A view whose informee's host has not vetted the interface build is rejected as
-  `unvetted_package`.
+  `unvetted_package`, including for a `Fetch` by interface.
+- Once #332's consent stages exist: an interface exercise on a contract with an external
+  signatory and no `UpgradeConsent`, and on a template with `upgrades = "none"`, stays on the
+  creation build exactly as a template exercise does.
 
 ## 8. Alternatives considered
 
@@ -462,10 +540,10 @@ none of them.
   know (the `give_to` example).
 - **Q3. How strict the interface-module rules are.** (a) Enforce both documented rules: an
   interface module declares no template, and its builds never change an interface; (b) follow
-  Canton's code at `3694e3f`: warn on both, refuse neither. **Recommended: (a)**, because our
-  builds are picked by module name (I1), so a changed interface would let two confirmers run
-  different code; this is a deliberate departure from Canton's code, in line with its
-  documentation.
+  Canton's code at `3694e3f`: warn on both, refuse neither. **Recommended: (a)**, for type
+  stability (I1): a changed view or method type would strand every template build compiled
+  against the earlier one. Determinism does not depend on it, since I6 records the build that ran.
+  This is a deliberate departure from Canton's code, in line with its documentation.
 - **Q4. What fetch by interface returns.** (a) The interface value, with `fetch_view` as sugar,
   as Daml; (b) the view only; (c) the whole payload. **Recommended: (a).** (c) cannot work: the
   caller has no type for it.
@@ -475,9 +553,18 @@ none of them.
   it is a compile-time check plus one load check.
 - **Q7. The read API's interface filters and views.** (a) Stage I-4 of this issue; (b) a separate
   issue after it. **Recommended: (a)**, since #260's design already defers them here.
-- **Q8. A rejection's reason code.** (a) A new `interface_not_implemented`; (b) fold it into an
-  existing code. **Recommended: (a)**, so the explorer and a client can tell it apart, as Canton's
-  `ContractDoesNotImplementInterface` is its own error.
+- **Q8. Which build computes a served interface view.** (a) The contract's creation build; (b)
+  the newest build its participant vets, once #332 U4 can translate. **Recommended: (a) for now**,
+  because the stored payload is in the creation build's shape and (a) needs no translation, and
+  read Canton's view computation before I-4 is built; if Canton uses an upgraded build, revisit.
+- **Q9. What an interface value is in a guest.** (a) A host handle, as I3; (b) the template's code
+  ref and payload, carried by the guest. **Recommended: (a).** With (b), a guest could alter the
+  payload, and, if it could build one itself, call into template builds that no node records,
+  which the vetting check would then miss (I8). (a) costs a per-transaction table in the host.
+- **Q10. Daml's two conversions we leave out.** `toInterface` on a guest-built template value and
+  the unchecked `fromInterfaceContractId` (I2). **Recommended: leave both out.** The first follows
+  from Q9 and has a native replacement; the second is the unchecked cast the reference warns
+  about.
 
 ## 10. Acceptance criteria for #264
 
@@ -485,7 +572,8 @@ none of them.
   exercise and fetch a contract through the interface without naming its template.
 - The interface choice's controllers, observers and body are the interface's; the template
   supplies the view and the methods.
-- `Exercise` and `Fetch` record the interface, the view hash binds it, and a confirmer re-runs an
+- `Exercise` and `Fetch` record the interface and the interface build that ran, the view hash
+  binds them, and a confirmer re-runs an
   interface exercise to the same tree.
 - A contract whose template lacks the instance is refused; an informee's host that has not vetted
   the interface build rejects the view.
