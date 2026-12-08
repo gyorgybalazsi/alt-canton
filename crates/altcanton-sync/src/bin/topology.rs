@@ -7,7 +7,13 @@
 //! altcanton-topology <synchronizer-url> add|remove party-key <party> <key> [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--lineage <dir>] [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> <version> [--sign <keypair>]...
+//! altcanton-topology <synchronizer-url> add domain-key <key> [--sign <keypair>]
 //! ```
+//!
+//! **#306 A4a: `domain-key` rotates the domain's topology key** to `<key>`. The synchronizer
+//! signs with the key in force and co-signs with the new one, so it must already hold the new
+//! key's keypair file (`--next-topology-keypair`); a `--sign` with that file co-signs from here
+//! instead. A topology key is never removed.
 //!
 //! **Code identity C5: `vet` names the package a participant runs as a module.** The participant's
 //! own key co-signs it.
@@ -69,7 +75,8 @@ const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove mem
     altcanton-topology <synchronizer-url> add|remove party-key <party> <key> [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--lineage <dir>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> <version> [--sign <keypair>]...\n       \
-    altcanton-topology <synchronizer-url> add|remove domain-parameters <tolerance-seconds> <reconciliation-interval-seconds> [<scheme>[,<scheme>]...]\n\n\
+    altcanton-topology <synchronizer-url> add|remove domain-parameters <tolerance-seconds> <reconciliation-interval-seconds> [<scheme>[,<scheme>]...]\n       \
+    altcanton-topology <synchronizer-url> add domain-key <key> [--sign <keypair>]\n\n\
     The schemes are the signing schemes the domain accepts, ed25519 or ml-dsa-65, ed25519 alone\n\
     when left out. A scheme taken out of the set is retired, and the domain never accepts it again.\n\
     A ledger time tolerance must cover how far a domain's record time trails the time its\n\
@@ -205,6 +212,9 @@ fn parse(args: &[String]) -> Result<(String, Op, Target, Vec<PathBuf>), String> 
                     set
                 }
             } },
+        ["domain-key", _] if op == Op::Remove =>
+            return Err(format!("domain-key: a topology key rotates and is never removed\n{USAGE}")),
+        ["domain-key", k] => Mapping::DomainKey { key: key(k, "topology key")? },
         _ => return Err(USAGE.into()),
     };
     Ok((url, op, Target::Ready(mapping), signers))
@@ -608,5 +618,18 @@ mod tests {
     #[test]
     fn a_party_key_needs_its_key() {
         assert!(parse(&args("http://x add party-key bob")).is_err());
+    }
+
+    /// #306 A4a: `domain-key` names the next topology key, and a topology key is never removed.
+    #[test]
+    fn a_domain_key_rotates_and_is_never_removed() {
+        let k = "ed25519:".to_string() + &"07".repeat(32);
+        match parse(&args(&format!("http://x add domain-key {k}"))) {
+            Ok((_, Op::Replace, Target::Ready(Mapping::DomainKey { key }), _)) =>
+                assert_eq!(key, PublicKey::ed25519([7; 32])),
+            other => panic!("not a rotation: {other:?}"),
+        }
+        assert!(parse(&args(&format!("http://x remove domain-key {k}"))).unwrap_err().contains("never removed"));
+        assert!(parse(&args("http://x add domain-key")).is_err());
     }
 }

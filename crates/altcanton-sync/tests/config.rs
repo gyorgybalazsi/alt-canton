@@ -62,7 +62,7 @@ fn the_mediator_config_carries_the_settings_and_not_the_listen_address() {
     let key = m.topology_key.expect("the mediator checks topology against the key");
     assert_eq!((key.domain.as_str(), key.key), ("default", public.clone()));
     // K11: the key that signs the domain's topology signs its verdicts too.
-    assert_eq!((m.domain.as_str(), altcanton_validation::signature::public_key(&m.signer)), ("default", public));
+    assert_eq!((m.domain.as_str(), m.signers.genesis()), ("default", public));
 }
 
 /// Issue #86: a zero timeout would time out every request at the next later record time,
@@ -297,6 +297,25 @@ fn a_domain_name_with_whitespace_is_refused() {
         ["--listen", "127.0.0.1:1", "--topology-keypair", "t.json", "--domain", "a b"].map(String::from))
         .unwrap_err();
     assert!(e.starts_with("--domain: "), "{e}");
+}
+
+/// #306 A4a: each `--next-topology-keypair` adds a key the topology key may rotate to, and
+/// none is the default.
+#[test]
+fn next_topology_keypairs_accumulate() {
+    let parse = |extra: &[&str]| SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json"]
+        .iter().chain(extra).map(|s| s.to_string())).unwrap();
+    assert!(parse(&[]).next_topology_keypairs.is_empty());
+    assert_eq!(parse(&["--next-topology-keypair", "a.json", "--next-topology-keypair", "b.json"]).next_topology_keypairs,
+        vec![std::path::PathBuf::from("a.json"), std::path::PathBuf::from("b.json")]);
+}
+
+/// A4a: a chain domain's topology key is its Solana keypair until stage B2, so it does not rotate.
+#[test]
+fn a_next_topology_keypair_is_refused_under_solana() {
+    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--next-topology-keypair", "n.json",
+        "--ordering", "solana"].map(String::from)).unwrap_err();
+    assert!(err.contains("--next-topology-keypair"), "{err}");
 }
 
 /// Issue #95: the three limits default as `MediatorLimits::default` says, each flag

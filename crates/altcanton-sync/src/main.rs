@@ -4,6 +4,7 @@ use altcanton_model::Topology;
 use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
 use altcanton_sync::on_chain::{self, ChainDomainConfig, Running};
 use altcanton_sync::{SequencerHandle, SequencerService, SharedTopology, SyncConfig, TopologyAdminService,
+    TopologySigners,
     INBOX, SYNCHRONIZER};
 use altcanton_validation::topology::SigningKey;
 use std::sync::Arc;
@@ -47,15 +48,22 @@ async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
     // rule `altcanton_participant::run::subscribe` states, applied here. The event
     // sits between the two, so a line saying the mediator subscribed is written
     // only once it has.
-    let mediator_cfg = cfg.mediator_config(topology.clone(),
-        SigningKey::from_bytes(topology_keypair.secret_bytes()));
+    // #306 A4a: every key the topology key may rotate to, beside the genesis key.
+    let mut next = Vec::new();
+    for path in &cfg.next_topology_keypairs {
+        let k = solana_keypair::read_keypair_file(path)
+            .map_err(|e| format!("--next-topology-keypair {}: {e}", path.display()))?;
+        next.push(SigningKey::from_bytes(k.secret_bytes()));
+    }
+    let signers = TopologySigners::new(SigningKey::from_bytes(topology_keypair.secret_bytes()), next);
+    let mediator_cfg = cfg.mediator_config(topology.clone(), signers.clone());
     let inbox = handle.subscribe(mediator_cfg.mediator.clone()).await;
     tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, "mediator subscribed");
     let mut mediator =
         tokio::spawn(altcanton_sync::mediator::run(handle.clone(), mediator_cfg, inbox));
     let svc = SequencerService::new(handle.clone());
     let admin = TopologyAdminService { orderer: handle, sender: SYNCHRONIZER.to_string(),
-        signer: topology_keypair, domain: cfg.domain.clone(), state: topology };
+        signers, domain: cfg.domain.clone(), state: topology };
     // `node` here too. This event is outside the actor, so it has no span, and it
     // is the one event a reader of this binary's stream sees first.
     tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, domain = %cfg.domain,

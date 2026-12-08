@@ -23,7 +23,8 @@ import "crypto.proto";
 message TopologyTransaction { string kind = 1; uint32 op = 2; uint32 serial = 3;
                               oneof mapping { Member member = 4; Hosting hosting = 5;
                                               PartyKey party_key = 8; VettedPackage vetted_package = 9;
-                                              DomainParameters domain_parameters = 10; }
+                                              DomainParameters domain_parameters = 10;
+                                              DomainKey domain_key = 11; }
                               altcanton.crypto.Signature signature = 6;
                               repeated altcanton.crypto.Signature co_signatures = 7; }
 // key is a scheme-tagged key (#285 A1). It may be absent, so that a member
@@ -55,6 +56,9 @@ message VettedPackage { string participant = 1; string module = 2; bytes package
 // refuses an empty set, which is what a dropped field reads as.
 message DomainParameters { int64 ledger_time_tolerance_micros = 1; uint64 reconciliation_interval_secs = 2;
                            repeated uint32 signing_schemes = 3; }
+// #306 A4a: the domain's next topology key. The key in force signs the transaction and
+// this key co-signs it. A dropped key fails to decode.
+message DomainKey { altcanton.crypto.PublicKey key = 1; }
 
 // Piece 3's admin call (T6). The synchronizer holds its domain's topology key,
 // so it fills the serial, signs, and orders the transaction as a broadcast on
@@ -84,9 +88,11 @@ message LineageResponse { repeated VettedPackage vettings = 1; }
 // op as in TopologyTransaction: 1 replace, 2 remove.
 message OrderTopologyRequest  { uint32 op = 1;
                                 oneof mapping { Member member = 2; Hosting hosting = 3; PartyKey party_key = 4;
-                                                VettedPackage vetted_package = 7; DomainParameters domain_parameters = 8; }
+                                                VettedPackage vetted_package = 7; DomainParameters domain_parameters = 8;
+                                                DomainKey domain_key = 9; }
                                 repeated altcanton.crypto.Signature co_signatures = 5; uint32 serial = 6; }
 message OrderTopologyResponse { uint64 sequence = 1; uint32 serial = 2; }
 message PrepareTopologyRequest  { oneof mapping { Member member = 1; Hosting hosting = 2; PartyKey party_key = 3;
-                                                  VettedPackage vetted_package = 4; DomainParameters domain_parameters = 5; } }
+                                                  VettedPackage vetted_package = 4; DomainParameters domain_parameters = 5;
+                                                  DomainKey domain_key = 6; } }
 message PrepareTopologyResponse { uint32 serial = 1; string domain = 2; }

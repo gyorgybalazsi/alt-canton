@@ -59,7 +59,7 @@ async fn start_domain(map: &Topology) -> String {
         deadline_backstop_ms: 30_000,
         topology_key: None,
         domain: dom(),
-        signer: altcanton_validation::testing::topology_key(),
+        signers: altcanton_validation::testing::topology_key().into(),
         limits: altcanton_sync::MediatorLimits::default(),
     };
     let inbox = handle.subscribe(MEDIATOR.to_string()).await;

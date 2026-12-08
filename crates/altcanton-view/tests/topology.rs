@@ -96,7 +96,10 @@ fn history() -> Vec<(u64, Vec<SignedTopologyTransaction>)> {
                      // Two schemes, not the default Ed25519 alone, so a dropped column cannot pass.
                      signing_schemes: [altcanton_model::SigningScheme::Ed25519, altcanton_model::SigningScheme::MlDsa65].into() },
                      20, &[])]), // not the default 60, which a dropped column reads as
-        (3, vec![signed(Op::Remove, 2, hosting("bob", "p2"), 15, &[9])]),
+        // #306 A4a: a rotated topology key, co-signed by the new key.
+        (3, vec![signed(Op::Remove, 2, hosting("bob", "p2"), 15, &[9]),
+                 signed(Op::Replace, 1, Mapping::DomainKey { key: altcanton_validation::signature::public_key(&own(21)) },
+                     22, &[21])]),
     ]
 }
 
@@ -139,6 +142,8 @@ async fn a_restarted_participant_rebuilds_the_same_topology_from_its_store() {
         }
         assert_eq!(rebuilt.members(seq), live.members(seq), "members at {seq}");
         assert_eq!(rebuilt.ledger_time_tolerance(seq), live.ledger_time_tolerance(seq), "tolerance at {seq}");
+        let genesis = altcanton_validation::signature::public_key(&own(1));
+        assert_eq!(rebuilt.topology_key(&genesis, seq), live.topology_key(&genesis, seq), "topology key at {seq}");
         for node in ["p1", "p2"] {
             assert_eq!(rebuilt.vetted_modules(node, seq), live.vetted_modules(node, seq), "{node}'s vettings at {seq}");
         }
@@ -149,6 +154,8 @@ async fn a_restarted_participant_rebuilds_the_same_topology_from_its_store() {
     assert_eq!(rebuilt.threshold_of(&party("carol"), 3), Some(2));
     assert_eq!(rebuilt.party_key(&party("bob"), 2), Some(altcanton_validation::signature::public_key(&own(9))));
     assert_eq!(rebuilt.ledger_time_tolerance(3), 45_000_000);
+    assert_eq!(rebuilt.topology_key(&altcanton_validation::signature::public_key(&own(1)), 4),
+        altcanton_validation::signature::public_key(&own(21)));
     assert_eq!(rebuilt.head(), Some(3));
 }
 

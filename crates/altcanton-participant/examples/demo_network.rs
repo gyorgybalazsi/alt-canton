@@ -470,14 +470,14 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
         topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: key.clone() }),
         domain: DomainId::default_domain(),
         // K11: the topology key signs the mediator's verdicts.
-        signer: SigningKey::from_bytes(signer.secret_bytes()),
+        signers: SigningKey::from_bytes(signer.secret_bytes()).into(),
         limits: altcanton_sync::MediatorLimits::default(),
     };
     let inbox = handle.subscribe(MEDIATOR.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
     let svc = SequencerService::new(handle.clone());
     let admin = TopologyAdminService { orderer: handle, sender: "synchronizer".to_string(),
-        signer, domain: DomainId::default_domain(), state };
+        signers: signer.into(), domain: DomainId::default_domain(), state };
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
