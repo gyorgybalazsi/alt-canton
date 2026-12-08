@@ -661,7 +661,7 @@ async fn an_ordered_batch_is_never_swept_even_when_stored_again() {
     let (mut client, _serving) = serve_at(service).await;
     let root = store_fixture(&net, &mut client).await;
     let not_after = deadline_on_disk(&net, &root).unwrap();
-    orphans.ordered(root, not_after - 1);
+    orphans.ordered(root, 0, not_after - 1);
     store_fixture(&net, &mut client).await;
     observed.observe(i64::MAX);
     assert!(orphans.sweep().await.is_empty());
@@ -755,4 +755,176 @@ fn a_second_relay_cannot_claim_a_held_directory() {
     assert!(err.to_string().contains("another relay holds"), "{err}");
     drop(first);
     altcanton_sync::relay::claim_dir(&net.dir).expect("free again once the first is dropped");
+}
+
+
+// Issue #128, R4: compaction behind the prune point, and the `pruned` answer.
+
+/// A reader's view of `fetched`, as `id` with `key`, for an order of `root` at `sequence`.
+fn read_as(net: &Net, id: &str, key: &Keypair, root: Hash, sequence: u64, own_leaves_from: u64,
+    fetched: altcanton_proto::relay_proto::FetchResponse)
+    -> Result<Vec<Envelope>, altcanton_chain::reader::Refused>
+{
+    let config = altcanton_chain::reader::ReaderConfig { id: id.into(), keypair: key.insecure_clone(),
+        relay_key: net.relay.pubkey(), members: MemberView::fixed(net.keys.clone()), relay_uri: String::new(),
+        rpc_url: String::new(), poll_interval: std::time::Duration::from_millis(5),
+        fetch_timeout: std::time::Duration::from_millis(5), domain: "default".into(), own_leaves_from };
+    let order = altcanton_chain::reader::Ordered { sequence, root, submitter: net.bob.pubkey(), nullifiers: vec![],
+        release: None, record_time: 0 };
+    altcanton_chain::reader::verify_fetched(&config, &order, fetched)
+}
+
+fn broadcasts() -> Vec<Envelope> {
+    envelopes().into_iter().filter(|e| e.recipients.is_empty()).collect()
+}
+
+/// **Behind the prune point and past its deadline, an ordered batch keeps its broadcast leaf
+/// alone.** A non-member reads the broadcasts as before; a member is told its own leaf is pruned,
+/// and its reader stops with `Pruned` unless the sequence is below `own_leaves_from`.
+#[tokio::test]
+async fn a_compacted_batch_serves_its_broadcasts_and_tells_a_member_it_is_pruned() {
+    let net = Net::new();
+    let observed = altcanton_sync::relay::ObservedRecordTime::default();
+    let (service, orphans) = sweeper(&net, &observed);
+    let (mut client, _serving) = serve_at(service).await;
+    let root = store_fixture(&net, &mut client).await;
+    let not_after = deadline_on_disk(&net, &root).unwrap();
+    orphans.ordered(root, 0, not_after + 1);
+    let members = MemberView::fixed(net.keys.clone());
+    assert_eq!(orphans.compact(1, members).await, vec![root]);
+    assert!(!net.dir.join(format!("{root}.batch")).exists());
+    assert!(net.dir.join(format!("{root}.compact")).exists());
+    assert_eq!(orphans.whole(), 0);
+
+    let stranger = Keypair::new();
+    let fetched = client.fetch(fetch_request(&stranger, &root, "p9")).await.unwrap().into_inner();
+    assert!(!fetched.pruned && fetched.own.is_none());
+    assert_eq!(read_as(&net, "p9", &stranger, root, 0, 0, fetched).unwrap(), broadcasts());
+
+    let fetched = client.fetch(fetch_request(&net.alice, &root, "p1")).await.unwrap().into_inner();
+    assert!(fetched.pruned && fetched.own.is_none());
+    assert_eq!(read_as(&net, "p1", &net.alice, root, 0, 0, fetched.clone()),
+        Err(altcanton_chain::reader::Refused::Pruned));
+    assert_eq!(read_as(&net, "p1", &net.alice, root, 0, 1, fetched).unwrap(), broadcasts(),
+        "below own_leaves_from the broadcasts are enough");
+
+    // A member's key is still checked: a wrong signature is refused, not told it is pruned.
+    let err = client.fetch(fetch_request(&net.bob, &root, "p1")).await.unwrap_err();
+    assert_eq!(err.code(), Code::Unauthenticated);
+}
+
+/// **A batch is compacted only once every sequence naming it is behind the point, and the chain
+/// is past its deadline.** At the point itself it stays whole.
+#[tokio::test]
+async fn a_batch_at_the_prune_point_or_before_its_deadline_stays_whole() {
+    let net = Net::new();
+    let observed = altcanton_sync::relay::ObservedRecordTime::default();
+    let (service, orphans) = sweeper(&net, &observed);
+    let (mut client, _serving) = serve_at(service).await;
+    let root = store_fixture(&net, &mut client).await;
+    let not_after = deadline_on_disk(&net, &root).unwrap();
+    let members = MemberView::fixed(net.keys.clone());
+    // Named at 2 and again at 5, at a record time not yet past the deadline.
+    orphans.ordered(root, 2, not_after - 10);
+    orphans.ordered(root, 5, not_after);
+    assert!(orphans.compact(6, members.clone()).await.is_empty(), "the deadline is not passed");
+    observed.observe(not_after + 1);
+    assert!(orphans.compact(5, members.clone()).await.is_empty(), "sequence 5 names it");
+    assert!(net.dir.join(format!("{root}.batch")).exists());
+    assert_eq!(orphans.compact(6, members).await, vec![root]);
+}
+
+/// **A root stored again after it was compacted is whole again** (§4.4 item 4): the store
+/// rewrites the batch and a member reads its own leaf. The tracker forgot the root at compaction,
+/// so the whole copy is an orphan candidate, and the sweep past its new deadline deletes it and
+/// its deadline while the compacted form stays.
+#[tokio::test]
+async fn a_batch_stored_again_after_compaction_is_whole_again() {
+    let net = Net::new();
+    let observed = altcanton_sync::relay::ObservedRecordTime::default();
+    let (service, orphans) = sweeper(&net, &observed);
+    let (mut client, _serving) = serve_at(service).await;
+    let root = store_fixture(&net, &mut client).await;
+    let not_after = deadline_on_disk(&net, &root).unwrap();
+    let members = MemberView::fixed(net.keys.clone());
+    orphans.ordered(root, 0, not_after + 1);
+    assert_eq!(orphans.compact(1, members.clone()).await, vec![root]);
+    assert_eq!(deadline_on_disk(&net, &root), None, "a compacted root's deadline goes with its batch");
+
+    store_fixture(&net, &mut client).await;
+    assert!(net.dir.join(format!("{root}.batch")).exists());
+    assert_eq!((orphans.whole(), orphans.candidates()), (0, 1));
+    let fetched = client.fetch(fetch_request(&net.alice, &root, "p1")).await.unwrap().into_inner();
+    assert!(!fetched.pruned && fetched.own.is_some());
+
+    let raised = deadline_on_disk(&net, &root).unwrap();
+    assert!(orphans.sweep().await.is_empty(), "the new receipt's deadline is ahead");
+    observed.observe(raised + 1);
+    assert_eq!(orphans.sweep().await, vec![root]);
+    assert!(!net.dir.join(format!("{root}.batch")).exists());
+    assert!(net.dir.join(format!("{root}.compact")).exists());
+    let fetched = client.fetch(fetch_request(&net.alice, &root, "p1")).await.unwrap().into_inner();
+    assert!(fetched.pruned);
+}
+
+/// **A root whose whole and compacted files are both gone is not taken as compacted**: the
+/// relay keeps it whole in its tracker and says so, rather than answer `NotFound` for ever.
+#[tokio::test]
+async fn a_batch_missing_from_disk_is_not_taken_as_compacted() {
+    let net = Net::new();
+    let observed = altcanton_sync::relay::ObservedRecordTime::default();
+    let (service, orphans) = sweeper(&net, &observed);
+    let (mut client, _serving) = serve_at(service).await;
+    let root = store_fixture(&net, &mut client).await;
+    let not_after = deadline_on_disk(&net, &root).unwrap();
+    orphans.ordered(root, 0, not_after + 1);
+    std::fs::remove_file(net.dir.join(format!("{root}.batch"))).unwrap();
+    assert!(orphans.compact(1, MemberView::fixed(net.keys.clone())).await.is_empty());
+    assert_eq!(orphans.whole(), 1);
+}
+
+/// **A restarted relay serves a compacted batch, and does not take it for an orphan.** Its scan
+/// reads `.batch` files only.
+#[tokio::test]
+async fn a_restarted_relay_serves_a_compacted_batch_and_never_sweeps_it() {
+    let net = Net::new();
+    let observed = altcanton_sync::relay::ObservedRecordTime::default();
+    let (service, orphans) = sweeper(&net, &observed);
+    let (mut client, serving) = serve_at(service).await;
+    let root = store_fixture(&net, &mut client).await;
+    let not_after = deadline_on_disk(&net, &root).unwrap();
+    orphans.ordered(root, 0, not_after + 1);
+    orphans.compact(1, MemberView::fixed(net.keys.clone())).await;
+    serving.abort();
+
+    let observed = altcanton_sync::relay::ObservedRecordTime::default();
+    let (service, orphans) = sweeper(&net, &observed);
+    assert_eq!(orphans.scan().await.unwrap(), 0);
+    let (mut client, _serving) = serve_at(service).await;
+    observed.observe(i64::MAX);
+    assert!(orphans.sweep().await.is_empty());
+    let fetched = client.fetch(fetch_request(&net.alice, &root, "p1")).await.unwrap().into_inner();
+    assert!(fetched.pruned);
+}
+
+/// **A compacted file that no longer proves its broadcast leaf is the relay's own fault**, not a
+/// pruned batch.
+#[tokio::test]
+async fn a_damaged_compacted_batch_is_not_served() {
+    use altcanton_proto::relay_proto::CompactedBatch;
+    use prost::Message;
+    let net = Net::new();
+    let observed = altcanton_sync::relay::ObservedRecordTime::default();
+    let (service, orphans) = sweeper(&net, &observed);
+    let (mut client, _serving) = serve_at(service).await;
+    let root = store_fixture(&net, &mut client).await;
+    let not_after = deadline_on_disk(&net, &root).unwrap();
+    orphans.ordered(root, 0, not_after + 1);
+    orphans.compact(1, MemberView::fixed(net.keys.clone())).await;
+    let path = net.dir.join(format!("{root}.compact"));
+    let mut compact = CompactedBatch::decode(std::fs::read(&path).unwrap().as_slice()).unwrap();
+    compact.broadcast.as_mut().unwrap().envelopes[0].payload.push(b'!');
+    std::fs::write(&path, compact.encode_to_vec()).unwrap();
+    let err = client.fetch(fetch_request(&net.alice, &root, "p1")).await.unwrap_err();
+    assert_eq!(err.code(), Code::Internal, "{err}");
 }

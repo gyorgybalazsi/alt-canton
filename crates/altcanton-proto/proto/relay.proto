@@ -34,7 +34,9 @@ message StoreResponse { bytes root = 1; bytes receipt = 2; int64 not_after = 3; 
 message FetchRequest { bytes root = 1; string member = 2; bytes signature = 3; }
 // `own` is absent for a node that is not a member at `topology_seq`, which receives the
 // broadcast leaf alone. `topology_seq` is the relay's claim; the root it is checked against binds it.
-message FetchResponse { Leaf own = 1; Leaf broadcast = 2; uint64 topology_seq = 3; }
+// `pruned` (issue #128's design, D7): the relay compacted this batch to its broadcast leaf, and so
+// serves a member's own leaf no more. Only a caller that proved a member's key sees it set.
+message FetchResponse { Leaf own = 1; Leaf broadcast = 2; uint64 topology_seq = 3; bool pruned = 4; }
 message Leaf { bytes salt = 1; repeated Delivered envelopes = 2; repeated bytes siblings = 3; }
 message Delivered { uint32 broadcasts_before = 1; repeated string recipients = 2; bytes payload = 3; }
 
@@ -45,3 +47,6 @@ message AcknowledgeRequest { string member = 1; uint64 next = 2; bytes signature
 message AcknowledgeResponse { uint64 next = 1; }
 // The relay's `<batch-dir>/acks` file: the largest acknowledged `next` per member.
 message StoredAcknowledgements { map<string, uint64> next = 1; }
+// The relay's `<root>.compact` file: a batch behind the prune point, cut to what any caller may
+// read (issue #128's design, D5). The proof was computed from the full batch, so the root proves it.
+message CompactedBatch { uint64 topology_seq = 1; Leaf broadcast = 2; }
