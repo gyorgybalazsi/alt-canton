@@ -321,6 +321,8 @@ async fn whole_subtree_checks(
     *results = match check_view_conformance_with_results(interp, v).await {
         Ok(results) => results,
         Err(ConformanceError::Store(e)) => return Err(e),
+        // U4, U5: a contract that cannot run under the build the view runs it with.
+        Err(ConformanceError::Upgrade(m)) => return Ok(Err(ViewRejection::new(ReasonCode::UpgradeValidation, m))),
         Err(e) => return Ok(Err(ViewRejection::new(ReasonCode::Conformance, format!("{e:?}")))),
     };
     // 4. Consistency, against this participant's own store.

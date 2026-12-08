@@ -73,6 +73,9 @@ impl ledger::Host for HostState {
             // A trap, so the guest cannot carry on past it. The flag on the context
             // is already set, so the top level reports the store failure.
             Err(interp::ExErr::Store(m)) => Err(wasmtime::Error::msg(format!("contract store failed: {m}"))),
+            // A trap, like an authorization failure: no body recovers from a contract that
+            // cannot run under its build. The flag is set, so the top level reports it.
+            Err(interp::ExErr::Upgrade(m)) => Err(wasmtime::Error::msg(m)),
         }
     }
     async fn fetch(&mut self, cid: String) -> wasmtime::Result<Result<ledger::Payload, String>> {
@@ -93,6 +96,9 @@ impl ledger::Host for HostState {
             // A trap, so the guest cannot carry on past it. The flag on the context
             // is already set, so the top level reports the store failure.
             Err(interp::ExErr::Store(m)) => Err(wasmtime::Error::msg(format!("contract store failed: {m}"))),
+            // A trap, like an authorization failure: no body recovers from a contract that
+            // cannot run under its build. The flag is set, so the top level reports it.
+            Err(interp::ExErr::Upgrade(m)) => Err(wasmtime::Error::msg(m)),
         }
     }
     async fn exercise(&mut self, cid: String, choice: String, arg: ledger::Payload)
@@ -119,6 +125,9 @@ impl ledger::Host for HostState {
             // A trap, so the guest cannot carry on past it. The flag on the context
             // is already set, so the top level reports the store failure.
             Err(interp::ExErr::Store(m)) => Err(wasmtime::Error::msg(format!("contract store failed: {m}"))),
+            // A trap, like an authorization failure: no body recovers from a contract that
+            // cannot run under its build. The flag is set, so the top level reports it.
+            Err(interp::ExErr::Upgrade(m)) => Err(wasmtime::Error::msg(m)),
         }
     }
     /// A `tracing` event, so it joins the JSON stream and the caller's `node` span.

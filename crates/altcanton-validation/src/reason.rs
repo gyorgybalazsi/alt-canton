@@ -81,6 +81,12 @@ pub enum ReasonCode {
     /// is ordered; here the tree is already ordered, so a verdict is what releases
     /// its recipients' pending requests and locks.
     MediatorOverloaded,
+    /// The smart contract upgrading design, U4 and U5. A view runs a contract under a build
+    /// other than its creation build, and the contract cannot run there: its argument does
+    /// not translate to the build's types, or the build gives it other signatories, other
+    /// non-signatory observers, or a failing precondition. Canton's
+    /// `checkContractUpgradable`, which Speedy reports as an interpretation error.
+    UpgradeValidation,
 }
 
 impl ReasonCode {
@@ -114,12 +120,13 @@ impl ReasonCode {
             ReasonCode::LedgerTime => "ledger_time",
             ReasonCode::InputFromTheFuture => "input_from_the_future",
             ReasonCode::MediatorOverloaded => "mediator_overloaded",
+            ReasonCode::UpgradeValidation => "upgrade_validation",
         }
     }
 
     /// Every variant, so a test can quantify over the set without a second list
     /// that drifts from the enum.
-    pub const ALL: [ReasonCode; 27] = [
+    pub const ALL: [ReasonCode; 28] = [
         ReasonCode::ViewHash, ReasonCode::ContractId, ReasonCode::Conformance,
         ReasonCode::Consistency, ReasonCode::RootAuthorization, ReasonCode::Grounding,
         ReasonCode::Informees, ReasonCode::Conflict, ReasonCode::Payload,
@@ -130,6 +137,7 @@ impl ReasonCode {
         ReasonCode::UndeclaredConsumption, ReasonCode::SubmitterAuthentication,
         ReasonCode::InputContract, ReasonCode::UnvettedPackage, ReasonCode::LedgerTime,
         ReasonCode::InputFromTheFuture, ReasonCode::MediatorOverloaded,
+        ReasonCode::UpgradeValidation,
     ];
 
     /// Whether this code is an abstain: the participant did not judge the view,
@@ -183,7 +191,7 @@ mod tests {
         assert_eq!(spellings.len(), ReasonCode::ALL.len());
     }
 
-    /// The twenty-seven rows of §7.2's table, written out. If somebody renames a
+    /// The twenty-eight rows of §7.2's table, written out. If somebody renames a
     /// variant's string without editing the design, this is what says so.
     #[test]
     fn the_spellings_are_the_ones_the_design_table_gives() {
@@ -195,7 +203,7 @@ mod tests {
             "duplicate_request", "reassembly", "wrong_domain", "reassignment",
             "not_reassigning", "unassignment_unknown", "undeclared_consumption",
             "submitter_authentication", "input_contract", "unvetted_package", "ledger_time",
-            "input_from_the_future", "mediator_overloaded",
+            "input_from_the_future", "mediator_overloaded", "upgrade_validation",
         ]);
     }
 
@@ -203,9 +211,9 @@ mod tests {
     /// skips one. The compiler cannot check an array against an enum, so the
     /// count is the guard.
     #[test]
-    fn the_all_array_holds_twenty_seven_distinct_variants() {
+    fn the_all_array_holds_twenty_eight_distinct_variants() {
         let distinct: BTreeSet<ReasonCode> = ReasonCode::ALL.into_iter().collect();
-        assert_eq!(distinct.len(), 27);
+        assert_eq!(distinct.len(), 28);
     }
 
     /// Exactly two codes abstain. A third would let a participant that judged a

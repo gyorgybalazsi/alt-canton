@@ -722,6 +722,7 @@ exist today at `pipeline.rs:159-182`, and 3d adds twelve: eleven that PRs #67 an
 | `ledger_time` | the ledger time design's tolerance check (L5), with check 1 | yes |
 | `input_from_the_future` | the ledger time design's input check (L5), after §9's check 2 | yes |
 | `mediator_overloaded` | the mediator's live limits (issue #95), after §10's shape check | yes |
+| `upgrade_validation` | the smart contract upgrading design's U4 and U5, inside §9's check 3 | yes |
 
 **`wrong_domain` is piece 2a's row, added 2026-09-26**, and it makes seventeen. A recipient raises
 it when a view targets a contract its store holds on a domain other than the one that delivered
@@ -766,6 +767,15 @@ the mediator's load rather than the transaction, so a client may resubmit. The t
 ordered, so the mediator rejects rather than drops it: a verdict is what releases its recipients'
 pending requests and locks at once. Canton's nearest is the sequencer's `Overloaded` refusal,
 which comes before ordering.
+
+**`upgrade_validation` is the smart contract upgrading design's row, added 2026-12-08**
+(`docs/design/270-smart-contract-upgrading.md`, U4 and U5). A recipient raises it when
+re-interpretation runs a contract under a build other than its creation build and the contract
+cannot run there: its argument does not translate to the build's types (a field holding a value
+the build lacks, a constructor it lacks), or the build gives it other signatories, other
+non-signatory observers, or a failing precondition. It follows Canton's
+`checkContractUpgradable`, without keys. It is raised inside check 3, in place of `conformance`,
+so a client can tell an upgrade it cannot make from a nonconformant view.
 
 **`reassembly` is the row the pilot added on 2026-09-04**, and §19's twelfth point carries the
 decision. Two places raise it and they disagreed before: `grounding.rs`'s `check_view` reported `conformance`
