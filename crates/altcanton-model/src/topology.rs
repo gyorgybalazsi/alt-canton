@@ -638,6 +638,23 @@ impl Topology {
             .collect()
     }
 
+    /// Every build `participant` vets for `module` as of `seq`, with its version: the
+    /// participant's lineage of the module, which `vet` checks a new build against (the smart
+    /// contract upgrading design, U3).
+    pub fn lineage(&self, participant: &str, module: &str, seq: u64) -> Vec<(PackageId, Version)> {
+        self.history.keys()
+            .filter_map(|k| match k {
+                MappingKey::VettedPackage(p, _) if p == participant => self.active_at(k, seq),
+                _ => None,
+            })
+            .filter_map(|tx| match &tx.mapping {
+                Mapping::VettedPackage { module: m, package, version, .. } if m == module =>
+                    Some((*package, version.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Whether `participant` vets `package` as `module` as of `seq` (C5). A package vetted
     /// under another module's name does not count for this one.
     pub fn vets(&self, participant: &str, module: &str, package: &PackageId, seq: u64) -> bool {

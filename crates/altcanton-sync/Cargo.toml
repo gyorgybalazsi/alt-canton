@@ -11,6 +11,8 @@ testing = ["dep:solana-client", "dep:solana-commitment-config"]
 
 [dependencies]
 altcanton-bundle = { path = "../altcanton-bundle" }
+# U3: `vet --lineage` loads the participant's vetted builds to read their schemas.
+altcanton-execution = { path = "../altcanton-execution" }
 altcanton-chain = { path = "../altcanton-chain" }
 altcanton-model = { path = "../altcanton-model" }
 altcanton-proto = { path = "../altcanton-proto" }
