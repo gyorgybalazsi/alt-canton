@@ -21,69 +21,98 @@ impl LedgerStore for SnapshotStore {
     }
 }
 
-/// What both reads ask of one contract: whether it exists, whether a CONSUMES edge points
-/// at it, its parties, and the fields piece 2a and 2c keep on it.
-fn contract_query(s: &mut Script, id: &ContractId) -> usize {
-    let cid = s.bind(string(id.0.clone()));
-    let c = s.let_var(format!("type::record('created', {cid})"));
-    s.stmt(format!(
-        "RETURN {{ exists: record::exists({c}), archived: array::len({c}<-consumes) > 0, \
+/// What every read asks of one contract, the record `c` names: whether it exists, whether a
+/// CONSUMES edge points at it, its parties, and the fields piece 2a and 2c keep on it.
+fn contract_fields(c: &str) -> String {
+    format!(
+        "{{ exists: record::exists({c}), archived: array::len({c}<-consumes) > 0, \
          domain: {c}.domain, reassigned_to: {c}.reassigned_to, \
          counter: {c}.reassignment_counter ?? 0, \
          package: {c}.package, module: {c}.template_module, name: {c}.template_name, create_arguments_canon: {c}.create_arguments_canon, \
          salt: {c}.salt, created_at_micros: {c}.created_at_micros, \
          sigs: array::distinct({c}->signatory->party.party_id), \
-         obs: array::distinct({c}->observer->party.party_id) }}"))
+         obs: array::distinct({c}->observer->party.party_id) }}")
+}
+
+/// [`contract_fields`] of one contract, as one statement.
+fn contract_query(s: &mut Script, id: &ContractId) -> usize {
+    let cid = s.bind(string(id.0.clone()));
+    let c = s.let_var(format!("type::record('created', {cid})"));
+    s.stmt(format!("RETURN {}", contract_fields(&c)))
+}
+
+/// Reads one [`contract_query`] row as the validator's [`ContractInfo`].
+fn info_from(v: &surrealdb::types::Value) -> Result<ContractInfo, StoreError> {
+    let row = Row::of(v)?;
+    // status: active unless a CONSUMES edge points at it; Unknown if the record is absent.
+    if !row.bool("exists")? {
+        return Ok(ContractInfo { status: ContractStatus::Unknown, signatories: vec![],
+            observers: vec![], domain: None, counter: 0 });
+    }
+    let archived = row.bool("archived")?;
+    // **Absent is `None`, and a malformed name is an error.** A record without a
+    // `domain` makes `check_view_domain` refuse it closed. A name `DomainId::new`
+    // refuses was never written by this code, so it is reported rather than read as
+    // absent.
+    let domain = match row.opt_str("domain")? {
+        None => None,
+        Some(d) => Some(DomainId::new(d).map_err(backend)?),
+    };
+    // Piece 2c. A contract with `reassigned_to` set is in transit, which is
+    // neither active nor archived. Archived wins: a consumed contract is never
+    // reassigned, and one that somehow carried both is not usable either way.
+    let reassigned_to = row.opt_str("reassigned_to")?;
+    let counter = row.i64("counter").map_err(|e| backend(format!("reassignment_counter: {e}")))?;
+    let status = match (archived, reassigned_to) {
+        (true, _) => ContractStatus::Archived,
+        (false, Some(t)) => ContractStatus::ReassignedAway {
+            target: DomainId::new(t).map_err(backend)?,
+            counter: counter as u64,
+        },
+        (false, None) => ContractStatus::Active,
+    };
+    Ok(ContractInfo {
+        status,
+        signatories: row.strs("sigs")?.into_iter().map(PartyId).collect(),
+        observers: row.strs("obs")?.into_iter().map(PartyId).collect(),
+        domain,
+        counter: counter as u64,
+    })
 }
 
 impl SurrealStore {
     pub async fn contract_info_async(&self, id: &ContractId) -> Result<ContractInfo, StoreError> {
-        let unknown = ContractInfo { status: ContractStatus::Unknown, signatories: vec![],
-            observers: vec![], domain: None, counter: 0 };
         let mut s = Script::new();
         let i = contract_query(&mut s, id);
         let mut response = self.run(s).await?;
-        let v = script::take(&mut response, i)?;
-        let row = Row::of(&v)?;
-        // status: active unless a CONSUMES edge points at it; Unknown if the record is absent.
-        if !row.bool("exists")? {
-            return Ok(unknown);
-        }
-        let archived = row.bool("archived")?;
-        // **Absent is `None`, and a malformed name is an error.** A record without a
-        // `domain` makes `check_view_domain` refuse it closed. A name `DomainId::new`
-        // refuses was never written by this code, so it is reported rather than read as
-        // absent.
-        let domain = match row.opt_str("domain")? {
-            None => None,
-            Some(d) => Some(DomainId::new(d).map_err(backend)?),
-        };
-        // Piece 2c. A contract with `reassigned_to` set is in transit, which is
-        // neither active nor archived. Archived wins: a consumed contract is never
-        // reassigned, and one that somehow carried both is not usable either way.
-        let reassigned_to = row.opt_str("reassigned_to")?;
-        let counter = row.i64("counter").map_err(|e| backend(format!("reassignment_counter: {e}")))?;
-        let status = match (archived, reassigned_to) {
-            (true, _) => ContractStatus::Archived,
-            (false, Some(t)) => ContractStatus::ReassignedAway {
-                target: DomainId::new(t).map_err(backend)?,
-                counter: counter as u64,
-            },
-            (false, None) => ContractStatus::Active,
-        };
-        Ok(ContractInfo {
-            status,
-            signatories: row.strs("sigs")?.into_iter().map(PartyId).collect(),
-            observers: row.strs("obs")?.into_iter().map(PartyId).collect(),
-            domain,
-            counter: counter as u64,
-        })
+        info_from(&script::take(&mut response, i)?)
     }
 
+    /// Every id's [`ContractInfo`] in one statement, so one round trip however many ids
+    /// (issue #291). The statement maps [`contract_fields`], the fields
+    /// [`contract_info_async`](Self::contract_info_async) reads, over the bound ids, and
+    /// answers one row per id in the ids' order, so the two reads cannot disagree.
     pub async fn snapshot_for(&self, ids: &[ContractId]) -> Result<SnapshotStore, StoreError> {
         let mut map = HashMap::new();
-        for id in ids {
-            map.insert(id.0.clone(), self.contract_info_async(id).await?);
+        if ids.is_empty() {
+            return Ok(SnapshotStore { map });
+        }
+        let mut s = Script::new();
+        let bound = s.bind(script::strings(ids.iter().map(|id| id.0.clone())));
+        let i = s.stmt(format!("RETURN array::map({bound}, |$id| {{ LET $c = type::record('created', $id); \
+            RETURN {} }})", contract_fields("$c")));
+        let mut response = self.run(s).await?;
+        let rows = match script::take(&mut response, i)? {
+            surrealdb::types::Value::Array(a) => a,
+            other => return Err(backend(format!("snapshot: expected one row per id, got {other:?}"))),
+        };
+        // `array::map` keeps the input's length and order. A count that differs is a read
+        // this code cannot pair with its ids, so it is reported rather than guessed at.
+        if rows.len() != ids.len() {
+            return Err(backend(format!("snapshot: {} rows for {} ids", rows.len(), ids.len())));
+        }
+        for (id, row) in ids.iter().zip(rows.iter()) {
+            map.insert(id.0.clone(), info_from(row)?);
         }
         Ok(SnapshotStore { map })
     }

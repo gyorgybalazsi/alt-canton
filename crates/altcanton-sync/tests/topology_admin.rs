@@ -210,3 +210,36 @@ async fn the_admin_client_orders_through_the_synchronizer_binary() {
     assert_eq!(String::from_utf8_lossy(&hosted.stdout),
         format!("replace {} on p1: sequence 1, serial 1\n", party("alice", "p1").0));
 }
+
+/// U3: the admin call answers the builds a participant vets for a module, which `vet` checks a
+/// new build against: active vettings of that participant and module only.
+#[tokio::test]
+async fn the_admin_call_answers_a_participants_lineage_of_a_module() {
+    use altcanton_model::schema::Version;
+    use altcanton_model::{PackageId, SourceId};
+    let d = start().await;
+    for p in ["p1", "p2"] {
+        order_remote(&d.url, Op::Replace, &member(p), &[&own(p)]).await.unwrap();
+    }
+    let vet = |participant: &str, module: &str, n: u8, version: &str| Mapping::VettedPackage {
+        participant: participant.into(), module: module.into(), package: PackageId([n; 32]),
+        version: Version::parse(version).unwrap(), source: SourceId([9; 32]) };
+    for (p, m, n, v) in [("p1", "counter", 1, "1.0.0"), ("p1", "counter", 2, "1.1.0"), ("p1", "token", 3, "1.0.0"),
+        ("p2", "counter", 4, "2.0.0")] {
+        order_remote(&d.url, Op::Replace, &vet(p, m, n, v), &[&own(p)]).await.unwrap();
+    }
+    let lineage = |participant: &'static str| {
+        let url = d.url.clone();
+        async move {
+            let mut l = altcanton_sync::topology::lineage_remote(&url, participant, "counter").await.unwrap();
+            l.sort();
+            l
+        }
+    };
+    let v = |s| Version::parse(s).unwrap();
+    assert_eq!(lineage("p1").await, vec![(PackageId([1; 32]), v("1.0.0")), (PackageId([2; 32]), v("1.1.0"))]);
+    assert_eq!(lineage("p2").await, vec![(PackageId([4; 32]), v("2.0.0"))]);
+    order_remote(&d.url, Op::Remove, &vet("p1", "counter", 1, "1.0.0"), &[&own("p1")]).await.unwrap();
+    assert_eq!(lineage("p1").await, vec![(PackageId([2; 32]), v("1.1.0"))]);
+    assert_eq!(lineage("p3").await, vec![]);
+}

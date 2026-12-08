@@ -389,6 +389,223 @@ fn check(s: &Schema) -> Result<(), SchemaError> {
     Ok(())
 }
 
+/// Which upgrade rule a later build breaks (the smart contract upgrading design, U3). A case
+/// Canton's `UpgradeError` has (`TypecheckUpgrades`, Canton `3694e3f`, read 2026-12-07) carries
+/// its name; the rest are ours, and each says why it exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpgradeRule {
+    /// Not Canton's: the two builds serve different modules. Canton's lineage groups packages by
+    /// name, so it never compares two names.
+    ModuleChanged,
+    /// The later build's version is not above the earlier's (`UpgradeVersion`), or two builds of
+    /// one version describe different types. Canton refuses two packages of one name at one
+    /// version outright; here two builds with equal schemas pass, which [`check_lineage`] says why.
+    UpgradeVersion,
+    MissingTemplate,
+    MissingChoice,
+    ChoiceChangedReturnType,
+    /// Not in `TypecheckUpgrades` at `3694e3f`; the documentation's rule that a choice may not
+    /// switch between consuming and nonconsuming.
+    ChoiceChangedConsuming,
+    /// Not Canton's: a template's argument names another type. Canton's template argument is the
+    /// template's own type and cannot be renamed; ours names the struct, which can.
+    TemplateChangedArgType,
+    /// Not Canton's, for the same reason: a choice's argument names another type.
+    ChoiceChangedArgType,
+    RecordFieldsMissing,
+    RecordFieldsExistingChanged,
+    RecordFieldsNewNonOptional,
+    RecordFieldsOrderChanged,
+    VariantRemovedVariant,
+    VariantChangedVariantType,
+    VariantVariantsOrderChanged,
+    EnumRemovedVariant,
+    EnumVariantsOrderChanged,
+    MismatchDataConsVariety,
+    /// A named type either schema does not define. A decoded schema defines every type it names,
+    /// so only a schema built by hand reaches it.
+    MissingDataCon,
+    /// Not a case of its own in Canton, where `checkIdentifiers` refuses it: a named type from
+    /// another module at a lower version than the earlier build was compiled against.
+    DependencyDowngraded,
+}
+
+/// A later build that is no upgrade of an earlier one: the rule, the two versions, and where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpgradeError {
+    pub rule: UpgradeRule,
+    pub module: String,
+    pub earlier: Version,
+    pub later: Version,
+    /// The template, choice, type, field or constructor the rule failed at.
+    pub at: String,
+}
+
+impl fmt::Display for UpgradeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} is no upgrade of {}: {:?} at {}", self.module, self.later, self.earlier, self.rule, self.at)
+    }
+}
+
+impl std::error::Error for UpgradeError {}
+
+/// Checks that `later` upgrades `earlier` (U3): Canton's rules, minus keys and interfaces, which
+/// alt-canton does not have, plus the consuming flag. No template or choice goes away; a record
+/// keeps its fields, in order, with compatible types, and adds only optional fields at its end; a
+/// variant or an enum only appends constructors; a record stays a record and a variant a
+/// variant. Canton compares named types by name; our schemas carry every named type's
+/// definition, so a named type keeps its key and is compared once, by definition, which is the
+/// check Canton runs on the type's own package.
+pub fn check_upgrade(earlier: &Schema, later: &Schema) -> Result<(), UpgradeError> {
+    let fail = |rule, at: String| UpgradeError {
+        rule, module: earlier.module.clone(), earlier: earlier.version.clone(), later: later.version.clone(), at };
+    if earlier.module != later.module {
+        return Err(fail(UpgradeRule::ModuleChanged, later.module.clone()));
+    }
+    if later.version <= earlier.version {
+        return Err(fail(UpgradeRule::UpgradeVersion, format!("version {}", later.version)));
+    }
+    let mut cmp = Compare { earlier, later, done: BTreeSet::new(), pending: Vec::new() };
+    for (name, arg) in &earlier.templates {
+        let Some(new) = later.templates.get(name) else {
+            return Err(fail(UpgradeRule::MissingTemplate, format!("template {name}")));
+        };
+        cmp.ty(arg, new, UpgradeRule::TemplateChangedArgType, &format!("template {name}"))
+            .map_err(|(r, at)| fail(r, at))?;
+    }
+    for ((tpl, ch), sig) in &earlier.choices {
+        let at = format!("choice {tpl}.{ch}");
+        let Some(new) = later.choices.get(&(tpl.clone(), ch.clone())) else {
+            return Err(fail(UpgradeRule::MissingChoice, at));
+        };
+        if new.consuming != sig.consuming {
+            return Err(fail(UpgradeRule::ChoiceChangedConsuming, at));
+        }
+        cmp.ty(&sig.arg, &new.arg, UpgradeRule::ChoiceChangedArgType, &at).map_err(|(r, at)| fail(r, at))?;
+        cmp.ty(&sig.result, &new.result, UpgradeRule::ChoiceChangedReturnType, &format!("{at}'s result"))
+            .map_err(|(r, at)| fail(r, at))?;
+    }
+    // Named types are compared from a worklist, not by recursion, so a chain of thousands of
+    // types, each holding the next, cannot overflow the stack, as the decoder's own check avoids.
+    while let Some(key) = cmp.pending.pop() {
+        cmp.def(&key).map_err(|(r, at)| fail(r, at))?;
+    }
+    Ok(())
+}
+
+/// Checks a lineage, one module's builds (U3): sorted by version, every adjacent pair must pass
+/// [`check_upgrade`], as Canton's `validatePackageLineage` checks `sliding(2)`. Two builds at one
+/// version pass only when their schemas are equal: the same source built twice, such as with and
+/// without overflow checks. The rules compose, so every later build upgrades every earlier one.
+pub fn check_lineage<'a>(builds: impl IntoIterator<Item = &'a Schema>) -> Result<(), UpgradeError> {
+    let mut builds: Vec<&Schema> = builds.into_iter().collect();
+    builds.sort_by(|a, b| a.version.cmp(&b.version));
+    for pair in builds.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if a.module == b.module && a.version == b.version {
+            if a != b {
+                return Err(UpgradeError { rule: UpgradeRule::UpgradeVersion, module: a.module.clone(),
+                    earlier: a.version.clone(), later: b.version.clone(),
+                    at: "a second build of the same version, whose schema differs".into() });
+            }
+            continue;
+        }
+        check_upgrade(a, b)?;
+    }
+    Ok(())
+}
+
+/// One comparison of two schemas' types. A named type is compared once: `done` holds the keys
+/// already queued, which also ends a recursive type's descent, and `pending` those not yet
+/// compared.
+struct Compare<'a> {
+    earlier: &'a Schema,
+    later: &'a Schema,
+    done: BTreeSet<String>,
+    pending: Vec<String>,
+}
+
+impl Compare<'_> {
+    /// `later` is compatible with `earlier` where `at` names it; a replaced type fails `rule`.
+    fn ty(&mut self, earlier: &Ty, later: &Ty, rule: UpgradeRule, at: &str) -> Result<(), (UpgradeRule, String)> {
+        match (earlier, later) {
+            (Ty::ContractId(a), Ty::ContractId(b)) | (Ty::List(a), Ty::List(b))
+            | (Ty::Optional(a), Ty::Optional(b)) | (Ty::TextMap(a), Ty::TextMap(b)) => self.ty(a, b, rule, at),
+            (Ty::GenMap(ka, va), Ty::GenMap(kb, vb)) => {
+                self.ty(ka, kb, rule, at)?;
+                self.ty(va, vb, rule, at)
+            }
+            // A tuple has no name to grow under, so its fields stay exactly as they were.
+            (Ty::Record(a), Ty::Record(b)) => {
+                if a.len() != b.len() || a.iter().zip(b).any(|((x, _), (y, _))| x != y) {
+                    return Err((rule, at.to_string()));
+                }
+                a.iter().zip(b).try_for_each(|((_, x), (_, y))| self.ty(x, y, rule, at))
+            }
+            (Ty::Named(a), Ty::Named(b)) if a == b => {
+                if self.done.insert(a.clone()) {
+                    self.pending.push(a.clone());
+                }
+                Ok(())
+            }
+            (a, b) if a == b && !matches!(a, Ty::Named(_)) => Ok(()),
+            _ => Err((rule, at.to_string())),
+        }
+    }
+
+    /// A named type's two definitions, which `ty` queued.
+    fn def(&mut self, key: &str) -> Result<(), (UpgradeRule, String)> {
+        // Both schemas decoded, so each defines every key it names.
+        let (Some(e), Some(l)) = (self.earlier.types.get(key), self.later.types.get(key)) else {
+            return Err((UpgradeRule::MissingDataCon, format!("type {key}")));
+        };
+        if l.version < e.version {
+            return Err((UpgradeRule::DependencyDowngraded, format!("type {key}, {} below {}", l.version, e.version)));
+        }
+        let at = |what: &str, name: &str| format!("type {key}, {what} {name}");
+        match (&e.def, &l.def) {
+            (TyDef::Record(a), TyDef::Record(b)) => {
+                for (i, (name, t)) in a.iter().enumerate() {
+                    match b.get(i) {
+                        Some((n, u)) if n == name =>
+                            self.ty(t, u, UpgradeRule::RecordFieldsExistingChanged, &at("field", name))?,
+                        _ if b.iter().any(|(n, _)| n == name) =>
+                            return Err((UpgradeRule::RecordFieldsOrderChanged, at("field", name))),
+                        _ => return Err((UpgradeRule::RecordFieldsMissing, at("field", name))),
+                    }
+                }
+                if let Some((name, _)) = b[a.len().min(b.len())..].iter().find(|(_, t)| !matches!(t, Ty::Optional(_))) {
+                    return Err((UpgradeRule::RecordFieldsNewNonOptional, at("field", name)));
+                }
+                Ok(())
+            }
+            (TyDef::Variant(a), TyDef::Variant(b)) => {
+                for (i, (name, t)) in a.iter().enumerate() {
+                    match b.get(i) {
+                        Some((n, u)) if n == name =>
+                            self.ty(t, u, UpgradeRule::VariantChangedVariantType, &at("constructor", name))?,
+                        _ if b.iter().any(|(n, _)| n == name) =>
+                            return Err((UpgradeRule::VariantVariantsOrderChanged, at("constructor", name))),
+                        _ => return Err((UpgradeRule::VariantRemovedVariant, at("constructor", name))),
+                    }
+                }
+                Ok(())
+            }
+            (TyDef::Enum(a), TyDef::Enum(b)) => {
+                for (i, name) in a.iter().enumerate() {
+                    match b.get(i) {
+                        Some(n) if n == name => {}
+                        _ if b.contains(name) => return Err((UpgradeRule::EnumVariantsOrderChanged, at("constructor", name))),
+                        _ => return Err((UpgradeRule::EnumRemovedVariant, at("constructor", name))),
+                    }
+                }
+                Ok(())
+            }
+            _ => Err((UpgradeRule::MismatchDataConsVariety, format!("type {key}"))),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
