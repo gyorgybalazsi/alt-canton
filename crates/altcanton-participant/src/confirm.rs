@@ -264,13 +264,14 @@ pub async fn validate_envelope_with_results(
         for verdict in &mut out { fail(verdict, &r); }
     }
 
-    // The explicit disclosure design's D9 (#364): an input this participant should
-    // hold, because a confirming party it hosts is a stakeholder, and does not hold
-    // as active rejects, as Canton's `InactiveContracts` does. Over every received
-    // view, so a contract one top creates and another consumes is exempt.
+    // The explicit disclosure design's D9 (#364): a contract a view uses that this
+    // participant should hold, because a confirming party it hosts is a stakeholder,
+    // and does not hold as active rejects that view, as Canton's `InactiveContracts`
+    // does. Every received view's creates are exempt, so a contract one top creates
+    // and another consumes passes. `received` is in `out`'s order, view for view.
     let received: Vec<&View> = env.tops.iter().flat_map(|t| views_in_order(&t.view)).collect();
-    if let Err(r) = check_envelope_inputs_held(&received, store, &hosted.confirming)? {
-        for verdict in &mut out { fail(verdict, &r); }
+    for (i, r) in check_envelope_inputs_held(&received, store, &hosted.confirming)? {
+        fail(&mut out[i], &r);
     }
     Ok((out, results))
 }

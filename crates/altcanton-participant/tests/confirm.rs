@@ -995,19 +995,14 @@ async fn an_input_under_an_unvetted_package_reports_unvetted_package() {
     let mut views = two_views().await;
     let mut other = input("alice", 3);
     other.package = altcanton_model::PackageId([8; 32]);
-    let other_copy = other.clone();
     views[0].inputs.push(authentic(other));
     let env = envelope_for(&views, &[p("alice")], LT, &hosted(&["alice"]));
     let t = vetting_topology(&["counter"], &["counter"]);
     let out = validate_envelope(&env, &dom(), &interp(), &held_copies(), &hosted(&["alice"]),
         &LockRegistry::new(), &sound_store(), None, Some(Ordered { topology: &t, sequence: 3, record_time: LT })).await.unwrap();
     assert_eq!(code_of(&out[0]), ReasonCode::UnvettedPackage);
-    // D9 (#364): alice confirms the outer view and signs the extra input, so her host
-    // must hold it, or the control is rejected as an inactive input.
-    let mut store = sound_store();
-    store.insert_active(&authentic(other_copy).contract_id.0, &["alice"], &[]);
     let out = validate_envelope(&env, &dom(), &interp(), &held_copies(), &hosted(&["alice"]),
-        &LockRegistry::new(), &store, None, None).await.unwrap();
+        &LockRegistry::new(), &sound_store(), None, None).await.unwrap();
     assert!(out[0].outcome.is_ok(), "the control, with no vetting check: {out:?}");
 }
 
@@ -1083,7 +1078,9 @@ async fn the_tolerance_is_the_domains_at_the_requests_sequence() {
 /// The explicit disclosure design's D9, Canton's `InactiveContracts`. The fixture's 5#0
 /// is authentic, so check 2's input check passes it, but **nobody created it here**: the
 /// store has never heard of it. Its signatory alice is a confirming party of the outer
-/// view, and this participant hosts her, so it rejects every view as `consistency`.
+/// view, and this participant hosts her, so it rejects that view as `consistency`. The
+/// inner view informs bob alone and uses 6#0, which is held, so it keeps its answer:
+/// the rejection is per view, as Canton's is.
 /// Before D9 every check conceded the unknown contract, and the views approved; the
 /// control with the sound store shows that is the only difference.
 ///
@@ -1097,11 +1094,10 @@ async fn a_confirmer_rejects_an_input_it_should_hold_and_never_stored() {
     let out = validate_envelope(&env, &dom(), &interp, &InMemoryContracts::new(), &hosted(&["alice"]),
         &LockRegistry::new(), &store, None, None).await.unwrap();
     assert_eq!(out.len(), 2);
-    for v in &out {
-        assert_eq!(code_of(v), ReasonCode::Consistency, "{out:?}");
-        assert!(v.blocking, "an inactive input is never overruled: {out:?}");
-        assert!(v.outcome.as_ref().unwrap_err().detail.contains("unknown here"), "{out:?}");
-    }
+    assert_eq!(code_of(&out[0]), ReasonCode::Consistency, "{out:?}");
+    assert!(out[0].blocking, "an inactive input is never overruled: {out:?}");
+    assert!(out[0].outcome.as_ref().unwrap_err().detail.contains("unknown here"), "{out:?}");
+    assert!(out[1].outcome.is_ok(), "the inner view uses only 6#0, which is held: {out:?}");
     let out = validate_envelope(&env, &dom(), &interp, &InMemoryContracts::new(), &hosted(&["alice"]),
         &LockRegistry::new(), &sound, None, None).await.unwrap();
     assert!(out.iter().all(|v| v.outcome.is_ok()), "the control, 5#0 held: {out:?}");
@@ -1110,9 +1106,11 @@ async fn a_confirmer_rejects_an_input_it_should_hold_and_never_stored() {
 /// D9 across domains. 5#0 and 6#0 are active on domain `a`, and the request is ordered
 /// on the default domain. A host of alice there that holds them on `a` answers
 /// `wrong_domain`, as piece 2a's check always has. **A host of alice that never held
-/// them** rejects as `consistency`. Every such host's store answers the same, so with
-/// alice multi-hosted at threshold 1, where one approve would carry her, no host
-/// approves. Before D9 each conceded the unknown contract.
+/// them** rejects the outer view, which alice confirms, as `consistency`; before D9 it
+/// conceded the unknown contract. This pins one host's answer. That alice multi-hosted
+/// at threshold 1 cannot be carried by any host follows because every such host's
+/// verdict reads only its own store, which holds nothing for 5#0 on this domain; no
+/// test here runs the mediator's aggregation over several hosts.
 #[tokio::test]
 async fn every_host_of_a_signatory_on_another_domain_rejects_an_input_it_never_held() {
     let (env, interp, _) = a_two_view_envelope().await;
@@ -1128,8 +1126,7 @@ async fn every_host_of_a_signatory_on_another_domain_rejects_an_input_it_never_h
     // which holds nothing for 5#0, so every such host answers the same.
     let out = validate_envelope(&env, &dom(), &interp, &InMemoryContracts::new(), &hosted(&["alice"]),
         &LockRegistry::new(), &FakeStore::new(), None, None).await.unwrap();
-    assert!(out.iter().all(|v| v.outcome.as_ref().err().map(|r| r.code) == Some(ReasonCode::Consistency)),
-        "{out:?}");
+    assert_eq!(code_of(&out[0]), ReasonCode::Consistency, "{out:?}");
 }
 
 /// D9 takes the **confirming** hosted parties, not every hosted one. A host of alice
@@ -1166,10 +1163,11 @@ async fn an_archived_or_reassigned_input_is_inactive() {
     let views: Vec<&View> = env.tops.iter().flat_map(|t| views_in_order(&t.view)).collect();
     let mut archived = sound_store();
     archived.archive(&c5(SIGNS_5));
-    let r = check_envelope_inputs_held(&views, &archived, &hosted(&["alice"])).unwrap().unwrap_err();
-    assert_eq!(r.code, ReasonCode::Consistency);
-    assert!(r.detail.contains("archived"), "{r:?}");
-    assert!(check_envelope_inputs_held(&views, &archived, &hosted(&["carol"])).unwrap().is_ok());
+    let r = check_envelope_inputs_held(&views, &archived, &hosted(&["alice"])).unwrap();
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert_eq!((r[0].0, r[0].1.code), (0, ReasonCode::Consistency));
+    assert!(r[0].1.detail.contains("archived"), "{r:?}");
+    assert!(check_envelope_inputs_held(&views, &archived, &hosted(&["carol"])).unwrap().is_empty());
 
     struct Moved(FakeStore);
     impl LedgerStore for Moved {
@@ -1179,7 +1177,35 @@ async fn an_archived_or_reassigned_input_is_inactive() {
             Ok(i)
         }
     }
-    let r = check_envelope_inputs_held(&views, &Moved(sound_store()), &hosted(&["alice"])).unwrap().unwrap_err();
-    assert!(r.detail.contains("reassigned away"), "{r:?}");
-    assert!(check_envelope_inputs_held(&views, &sound_store(), &hosted(&["alice"])).unwrap().is_ok());
+    let r = check_envelope_inputs_held(&views, &Moved(sound_store()), &hosted(&["alice"])).unwrap();
+    assert!(r[0].1.detail.contains("reassigned away"), "{r:?}");
+    assert!(check_envelope_inputs_held(&views, &sound_store(), &hosted(&["alice"])).unwrap().is_empty());
+}
+
+/// D9 reads the **declared role** in the view, not stakeholdership alone. alice signs
+/// 5#0, but a view in which she is a plain informee does not make her host judge it:
+/// Canton's rule names a hosted *confirming* party. The same view with her role back
+/// to `Confirming` is rejected, so the role is what decides. On the bare check, since a
+/// view whose declared role disagrees with the recomputed one fails check 7 first.
+///
+/// D9 also judges only the contracts a view's core **uses**: an extra declared input no
+/// action targets is never read, because the store a participant validates against is
+/// prefetched from those targets alone.
+#[tokio::test]
+async fn only_a_confirming_role_and_a_used_contract_are_judged() {
+    use altcanton_participant::confirm::views_in_order;
+    use altcanton_validation::check_envelope_inputs_held;
+    let (env, _, _) = a_two_view_envelope().await;
+    let mut outer = env.tops[0].view.clone();
+    for i in &mut outer.informees { if i.party == p("alice") { i.role = Role::Plain; } }
+    let views: Vec<&View> = views_in_order(&outer);
+    assert!(check_envelope_inputs_held(&views, &FakeStore::new(), &hosted(&["alice"])).unwrap().is_empty());
+    let views: Vec<&View> = views_in_order(&env.tops[0].view);
+    assert_eq!(check_envelope_inputs_held(&views, &FakeStore::new(), &hosted(&["alice"])).unwrap().len(), 1);
+
+    let mut unused = env.tops[0].view.clone();
+    unused.inputs.push(input("alice", 3));
+    let views: Vec<&View> = views_in_order(&unused);
+    assert!(check_envelope_inputs_held(&views, &sound_store(), &hosted(&["alice"])).unwrap().is_empty(),
+        "an input no action uses is not judged");
 }

@@ -193,14 +193,15 @@ pub fn check_envelope_consistency(subtrees: &[Action], store: &dyn LedgerStore)
 
 /// The explicit disclosure design's D9 (issue #364): **a confirmer rejects an input it
 /// should hold and does not**, Canton's `InactiveContracts` rule. Once per envelope,
-/// beside [`check_envelope_consistency`].
+/// beside [`check_envelope_consistency`], with one answer per view.
 ///
-/// `views` is every view this participant received, every top with its subviews.
-/// An input of any of them is **inactive** when it is created in none of them and
-/// `store` does not hold it as active: unknown, archived or reassigned away. An
-/// inactive input with a stakeholder that is `Role::Confirming` in the view that
-/// carries it, and that this participant hosts with a confirming permission
-/// (`confirming`, never every hosted party), rejects as `consistency`.
+/// `views` is every view this participant received, every top with its subviews, in
+/// the order its verdicts are built. A contract a view's core exercises or fetches is
+/// **inactive** when no received view creates it and `store` does not hold it as
+/// active: unknown, archived or reassigned away. An inactive contract with a stakeholder
+/// that is `Role::Confirming` in that view, and that this participant hosts with a
+/// confirming permission (`confirming`, never every hosted party), rejects **that view**
+/// as `consistency`. The answer is `(index into views, rejection)` for each rejected view.
 ///
 /// **An input's id proves integrity, not existence.** The salt is free, so a
 /// submitter can compute a self-consistent copy of a contract nobody created, naming
@@ -218,53 +219,78 @@ pub fn check_envelope_consistency(subtrees: &[Action], store: &dyn LedgerStore)
 /// (`ExtractUsedAndCreated`). A hosted confirming stakeholder of such a contract is an
 /// informee of its create, so its host always receives the creating view.
 ///
+/// **Why used contracts, not declared inputs.** Canton judges the contracts a view's
+/// actions use, and the store a participant validates against is prefetched from the
+/// same targets, so a declared input the core never uses would read as unknown even
+/// where it is held. Such an input runs no code, and this check ignores it.
+///
 /// **Why confirming permission.** An observation-permission host does not answer,
 /// and a rejection from it would block its own write of a transaction its co-hosts
 /// committed.
 ///
-/// The stakeholders are read from the view's own copy, whose integrity
-/// [`check_input_contracts`] establishes first. A held contract is judged by the
-/// store's own record elsewhere, so this check reads the copy only for an unheld one.
+/// The stakeholders are read from the view's own copy of the contract, whose integrity
+/// [`check_input_contracts`] establishes for a top that reaches conformance; a used
+/// contract with no copy fails conformance, and is skipped here. A view that failed
+/// that check may be judged on a copy nobody verified, which can only add a rejection
+/// to a view that already has one.
 ///
-/// **A store failure is not a rejection**: it leaves through `?`, as in check 4.
+/// **A store failure is not a rejection**: it leaves through `?`, as in check 4. Each
+/// contract is read at most once per envelope.
 ///
 /// Derived from Canton's `TransactionProcessingSteps` (the activeness result,
 /// `inactive = unknown ++ notActive`) and `TransactionConfirmationResponsesFactory`
 /// (`stakeholderOfUsedContractIsHostedConfirmingParty`, `InactiveContracts`),
 /// `digital-asset/canton` at `3694e3f`, read 2026-12-08.
 pub fn check_envelope_inputs_held(views: &[&View], store: &dyn LedgerStore,
-    confirming: &BTreeSet<PartyId>) -> Result<Result<(), ViewRejection>, StoreError>
+    confirming: &BTreeSet<PartyId>) -> Result<Vec<(usize, ViewRejection)>, StoreError>
 {
+    use crate::view::CoreKind;
     let created: BTreeSet<&ContractId> = views.iter()
         .flat_map(|v| v.core.iter())
         .filter_map(|a| match &a.kind {
-            crate::view::CoreKind::Create(c) => Some(&c.contract_id),
+            CoreKind::Create(c) => Some(&c.contract_id),
             _ => None,
         })
         .collect();
-    for v in views {
+    let mut status: BTreeMap<ContractId, ContractStatus> = BTreeMap::new();
+    let mut out = Vec::new();
+    'views: for (i, v) in views.iter().enumerate() {
         let judges: BTreeSet<&PartyId> = v.informees.iter()
-            .filter(|i| i.role == Role::Confirming && confirming.contains(&i.party))
-            .map(|i| &i.party)
+            .filter(|inf| inf.role == Role::Confirming && confirming.contains(&inf.party))
+            .map(|inf| &inf.party)
             .collect();
         if judges.is_empty() { continue; }
-        for c in &v.inputs {
-            if created.contains(&c.contract_id) { continue; }
-            let Some(judge) = c.signatories.iter().chain(c.observers.iter())
+        for a in &v.core {
+            let target = match &a.kind {
+                CoreKind::Exercise(e) => &e.target,
+                CoreKind::Fetch(f) => &f.target,
+                CoreKind::Create(_) => continue,
+            };
+            if created.contains(target) { continue; }
+            let Some(copy) = v.inputs.iter().find(|c| &c.contract_id == target) else { continue };
+            let Some(judge) = copy.signatories.iter().chain(copy.observers.iter())
                 .find(|p| judges.contains(p)) else { continue };
-            let info = store.contract_info(&c.contract_id)?;
-            let state = match info.status {
+            let state = match status.get(target) {
+                Some(s) => s.clone(),
+                None => {
+                    let s = store.contract_info(target)?.status;
+                    status.insert(target.clone(), s.clone());
+                    s
+                }
+            };
+            let state = match state {
                 ContractStatus::Active => continue,
                 ContractStatus::Unknown => "unknown",
                 ContractStatus::Archived => "archived",
                 ContractStatus::ReassignedAway { .. } => "reassigned away",
             };
-            return Ok(Err(ViewRejection::new(ReasonCode::Consistency, format!(
+            out.push((i, ViewRejection::new(ReasonCode::Consistency, format!(
                 "input contract {} is {state} here, and its stakeholder {} is a confirming party \
-                 this participant hosts", c.contract_id.0, judge.0))));
+                 this participant hosts", target.0, judge.0))));
+            continue 'views;
         }
     }
-    Ok(Ok(()))
+    Ok(out)
 }
 
 /// §9's check 5, for a root view. A caller runs it only where the view's spine
