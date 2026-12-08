@@ -330,7 +330,7 @@ fn carol() -> PartyId { PartyId::with_fingerprint("carol", &altcanton_validation
 fn with_carol() -> Topology {
     use altcanton_model::topology::{Op, TopologyTransaction};
     let mut t = alice_alone();
-    for mapping in [Mapping::PartyKey { party: carol(), key: altcanton_validation::signature::public_key(&carol_key()) },
+    for mapping in [Mapping::PartyKey { party: carol(), keys: altcanton_model::topology::PartyKeys::single(altcanton_validation::signature::public_key(&carol_key())) },
         Mapping::single_host(carol(), NODE)]
     {
         t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
@@ -357,7 +357,7 @@ async fn an_external_stakeholders_contract_is_assigned_with_no_wallet() {
     let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
         commands: vec![counter_of(&carol().0)] };
-    let (reviewed, r) = wallet::submit(&mut node.client, request, &carol(), &carol_key()).await.unwrap();
+    let (reviewed, r) = wallet::submit(&mut node.client, request, &carol(), &[&carol_key()]).await.unwrap();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let altcanton_validation::CoreKind::Create(created) = &reviewed.views[0].core[0].kind else {
         panic!("carol's request creates");
@@ -367,7 +367,7 @@ async fn an_external_stakeholders_contract_is_assigned_with_no_wallet() {
         contract_id: cid.0.clone(), target: "b".into(), seed: vec![3; 32] }).await.unwrap().into_inner();
     let reviewed = wallet::review_reassign(&prepared).unwrap();
     let half = node.svc.execute_unassign_only(
-        wallet::execute_reassign_request(&reviewed, &carol(), &carol_key()).unwrap()).await.unwrap();
+        wallet::execute_reassign_request(&reviewed, &carol(), &[&carol_key()]).unwrap()).await.unwrap();
     assert_eq!(Outcome::try_from(half.outcome).unwrap(), Outcome::Applied, "{}", half.reason);
     assert_eq!(state(&node.store, &cid).await, in_transit());
 

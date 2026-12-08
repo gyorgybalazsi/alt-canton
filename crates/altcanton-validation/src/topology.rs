@@ -79,10 +79,17 @@ pub fn signing_hash(domain: &DomainId, tx: &TopologyTransaction) -> Hash {
                 });
             }
         }
-        Mapping::PartyKey { party, key } => {
-            out.push(0x03);
+        // 0x09 since the crypto agility design's A4b made a party's key a set with a
+        // threshold, so a single key signed under 0x03 never verifies as a set. The
+        // keys go in order of their canonical bytes, whatever order a set keeps.
+        Mapping::PartyKey { party, keys } => {
+            out.push(0x09);
             put_str(&mut out, &party.0);
-            key.put(&mut out);
+            put_u32(&mut out, keys.threshold);
+            put_u32(&mut out, keys.keys.len() as u32);
+            let mut each: Vec<Vec<u8>> = keys.keys.iter().map(|k| { let mut b = Vec::new(); k.put(&mut b); b }).collect();
+            each.sort_unstable();
+            for k in each { out.extend_from_slice(&k); }
         }
         // 0x06 since #321: a vetting shared 0x04 with a hosting, and a hosting
         // with a 56-byte host and a vetting of a one-byte module could then
@@ -224,10 +231,11 @@ pub fn consent_and_fold(
     if let Some(key) = consent.all.iter().find(|k| !present.contains(&k.fingerprint())) {
         return Err(TopologyCheckError::MissingConsent { key: key.fingerprint() });
     }
-    // Each either-or clause (piece 6, H7) needs one of its keys.
-    for set in &consent.any {
-        if let Some(key) = set.first()
-            && !set.iter().any(|k| present.contains(&k.fingerprint()))
+    // Each either-or clause (piece 6, H7) needs one of its quorums met: one key, or
+    // the threshold of an external party's key set (A4b).
+    for clause in &consent.any {
+        if let Some(key) = clause.first().and_then(|q| q.keys.first())
+            && !clause.iter().any(|q| q.met_by(|k| present.contains(&k.fingerprint())))
         {
             return Err(TopologyCheckError::MissingConsent { key: key.fingerprint() });
         }
@@ -321,7 +329,7 @@ mod tests {
     }
 
     fn party_key(op: Op, serial: u32, party: &str, k: &SigningKey) -> TopologyTransaction {
-        TopologyTransaction { op, serial, mapping: Mapping::PartyKey { party: p(party), key: crate::signature::public_key(k) } }
+        TopologyTransaction { op, serial, mapping: Mapping::PartyKey { party: p(party), keys: altcanton_model::topology::PartyKeys::single(crate::signature::public_key(k)) } }
     }
 
     /// `tx` signed by the topology key and co-signed by `co`.
@@ -445,7 +453,7 @@ mod tests {
             TopologyTransaction { mapping: Mapping::Member { id: "p1".into(), key: Some(PublicKey::ed25519([8; 32])) }, ..base.clone() },
             TopologyTransaction { mapping: Mapping::Member { id: "p1".into(), key: None }, ..base.clone() },
             TopologyTransaction { mapping: Mapping::single_host(p("p1"), String::new()), ..base.clone() },
-            TopologyTransaction { mapping: Mapping::PartyKey { party: p("p1"), key: PublicKey::ed25519([9; 32]) }, ..base.clone() },
+            TopologyTransaction { mapping: Mapping::PartyKey { party: p("p1"), keys: altcanton_model::topology::PartyKeys::single(PublicKey::ed25519([9; 32])) }, ..base.clone() },
             TopologyTransaction { mapping: Mapping::VettedPackage { participant: "p1".into(), module: String::new(),
                 package: PackageId([9; 32]), version: v("1.0.0"), source: SourceId([9; 32]) }, ..base.clone() },
         ];
@@ -472,8 +480,14 @@ mod tests {
         for (i, a) in hashes.iter().enumerate() {
             for b in &hashes[i + 1..] { assert_ne!(a, b, "two sets of schemes share a signing hash"); }
         }
-        let pk = |key| TopologyTransaction { mapping: Mapping::PartyKey { party: p("bob"), key }, ..base.clone() };
-        assert_ne!(signing_hash(&d, &pk(PublicKey::ed25519([1; 32]))), signing_hash(&d, &pk(PublicKey::ed25519([2; 32]))));
+        // A4b: the threshold and every key of the set are signed.
+        let pk = |threshold, keys: &[u8]| TopologyTransaction { mapping: Mapping::PartyKey { party: p("bob"),
+            keys: altcanton_model::topology::PartyKeys { threshold,
+                keys: keys.iter().map(|b| PublicKey::ed25519([*b; 32])).collect() } }, ..base.clone() };
+        let hashes = [pk(1, &[1]), pk(1, &[2]), pk(1, &[1, 2]), pk(2, &[1, 2])].map(|tx| signing_hash(&d, &tx));
+        for (i, a) in hashes.iter().enumerate() {
+            for b in &hashes[i + 1..] { assert_ne!(a, b, "two party key sets share a signing hash"); }
+        }
         let vet = |participant: &str, module: &str, b, s| TopologyTransaction { mapping: Mapping::VettedPackage {
             participant: participant.into(), module: module.into(), package: PackageId([b; 32]),
             version: v("1.0.0"), source: SourceId([s; 32]) }, ..base.clone() };
@@ -641,7 +655,8 @@ mod tests {
         assert_eq!(fold(&mut t, &d, 4, &signed(&d, party_key(Op::Replace, 2, "bob", &own(22)), &[&own(22)])),
             Err(TopologyCheckError::MissingConsent { key: crate::signature::public_key(&own(21)).fingerprint() }));
         fold(&mut t, &d, 4, &signed(&d, party_key(Op::Replace, 2, "bob", &own(22)), &[&own(21), &own(22)])).unwrap();
-        assert_eq!(t.party_key(&p("bob"), 5), Some(crate::signature::public_key(&own(22))));
+        assert_eq!(t.party_keys(&p("bob"), 5),
+            Some(altcanton_model::topology::PartyKeys::single(crate::signature::public_key(&own(22)))));
     }
 
     /// K7: either side unhosts alone, and the topology key alone does not.
@@ -691,10 +706,10 @@ mod tests {
         let mut bad = [0u8; 32];
         bad[31] = 0x80; bad[0] = 2;
         let bad = PublicKey::ed25519(bad);
-        let tx = TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::PartyKey { party: p("bob"), key: bad.clone() } };
+        let tx = TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::PartyKey { party: p("bob"), keys: altcanton_model::topology::PartyKeys::single(bad.clone()) } };
         let co = Signature::ed25519(bad.fingerprint(), [0; 64]);
         let s = SignedTopologyTransaction { co_signatures: vec![co], ..sign(&key(), &d, tx) };
         assert_eq!(fold(&mut t, &d, 2, &s), Err(TopologyCheckError::BadCoSignature { key: bad.fingerprint() }));
-        assert_eq!(t.party_key(&p("bob"), 3), None);
+        assert_eq!(t.party_keys(&p("bob"), 3), None);
     }
 }

@@ -3,7 +3,7 @@
 //! The participant's `Prepare` interprets and decomposes, keeps the request, and answers with
 //! the root hash, the domain, the submitters, the ledger time and the root views. The wallet
 //! decodes the views, **recomputes the root hash from them** and the ledger time, signs `party_hash(domain, root_hash)` with the party's
-//! own key, and sends `Execute`. A participant that answered with a root hash its views do not
+//! own keys, as many as its key set's threshold (#306 A4b), and sends `Execute`. A participant that answered with a root hash its views do not
 //! produce gets no signature.
 //!
 //! **The wallet trusts the views to the extent that it recomputes the root hash from them** (the
@@ -81,19 +81,27 @@ pub fn review(response: &PrepareResponse) -> Result<Reviewed, WalletError> {
     Ok(Reviewed { domain, root_hash: recomputed, submitters, ledger_time, views })
 }
 
-/// The `Execute` call for a reviewed request, signed by `party`'s own key.
-pub fn execute_request(reviewed: &Reviewed, party: &PartyId, key: &SigningKey)
+/// The `Execute` call for a reviewed request, signed by each of `party`'s own `keys`:
+/// as many as its key set's threshold (#306 A4b), one for a single key.
+pub fn execute_request(reviewed: &Reviewed, party: &PartyId, keys: &[&SigningKey])
     -> Result<ExecuteRequest, WalletError>
 {
     if !reviewed.submitters.contains(party) {
         return Err(WalletError::NotSubmitter(party.clone()));
     }
-    let signature = sign(key, &party_hash(&reviewed.domain, &reviewed.root_hash));
     Ok(ExecuteRequest {
         root_hash: reviewed.root_hash.0.to_vec(),
         domain: reviewed.domain.as_str().to_string(),
-        party_signatures: vec![encode_party_signature(party, &signature)],
+        party_signatures: signatures(&reviewed.domain, &reviewed.root_hash, party, keys),
     })
+}
+
+/// Each key's signature over the party hash, under `party`.
+fn signatures(domain: &DomainId, root_hash: &Hash, party: &PartyId, keys: &[&SigningKey])
+    -> Vec<altcanton_proto::confirmation_proto::PartySignature>
+{
+    let hash = party_hash(domain, root_hash);
+    keys.iter().map(|k| encode_party_signature(party, &sign(k, &hash))).collect()
 }
 
 /// One line per root action, for a person deciding whether to sign.
@@ -123,11 +131,11 @@ pub fn summary(reviewed: &Reviewed) -> Vec<String> {
 /// `Prepare`, review, sign and `Execute`: one external party's submission. The reviewed request
 /// comes back beside the outcome, so a caller can show what was signed.
 pub async fn submit(client: &mut SubmissionClient<Channel>, request: SubmitCommandsRequest,
-    party: &PartyId, key: &SigningKey) -> Result<(Reviewed, SubmitCommandsResponse), WalletError>
+    party: &PartyId, keys: &[&SigningKey]) -> Result<(Reviewed, SubmitCommandsResponse), WalletError>
 {
     let prepared = client.prepare(request).await.map_err(WalletError::Refused)?.into_inner();
     let reviewed = review(&prepared)?;
-    let execute = execute_request(&reviewed, party, key)?;
+    let execute = execute_request(&reviewed, party, keys)?;
     let response = client.execute(execute).await.map_err(WalletError::Refused)?.into_inner();
     Ok((reviewed, response))
 }
@@ -161,28 +169,28 @@ pub fn review_reassign(response: &PrepareReassignResponse) -> Result<ReviewedRea
     Ok(ReviewedReassign { domain, root_hash: recomputed, envelope })
 }
 
-/// The `ExecuteReassign` call for a reviewed unassignment, signed by `party`'s own key.
-pub fn execute_reassign_request(reviewed: &ReviewedReassign, party: &PartyId, key: &SigningKey)
+/// The `ExecuteReassign` call for a reviewed unassignment, signed by each of `party`'s own
+/// `keys` (#306 A4b).
+pub fn execute_reassign_request(reviewed: &ReviewedReassign, party: &PartyId, keys: &[&SigningKey])
     -> Result<ExecuteRequest, WalletError>
 {
     if reviewed.envelope.submitter != *party {
         return Err(WalletError::NotSubmitter(party.clone()));
     }
-    let signature = sign(key, &party_hash(&reviewed.domain, &reviewed.root_hash));
     Ok(ExecuteRequest {
         root_hash: reviewed.root_hash.0.to_vec(),
         domain: reviewed.domain.as_str().to_string(),
-        party_signatures: vec![encode_party_signature(party, &signature)],
+        party_signatures: signatures(&reviewed.domain, &reviewed.root_hash, party, keys),
     })
 }
 
 /// `PrepareReassign`, review, sign and `ExecuteReassign`: one external party's reassignment.
 pub async fn reassign(client: &mut SubmissionClient<Channel>, request: ReassignRequest,
-    party: &PartyId, key: &SigningKey) -> Result<(ReviewedReassign, ReassignResponse), WalletError>
+    party: &PartyId, keys: &[&SigningKey]) -> Result<(ReviewedReassign, ReassignResponse), WalletError>
 {
     let prepared = client.prepare_reassign(request).await.map_err(WalletError::Refused)?.into_inner();
     let reviewed = review_reassign(&prepared)?;
-    let execute = execute_reassign_request(&reviewed, party, key)?;
+    let execute = execute_reassign_request(&reviewed, party, keys)?;
     let response = client.execute_reassign(execute).await.map_err(WalletError::Refused)?.into_inner();
     Ok((reviewed, response))
 }

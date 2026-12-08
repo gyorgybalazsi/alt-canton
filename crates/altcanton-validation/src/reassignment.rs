@@ -68,10 +68,10 @@ pub struct ReassignmentEnvelope {
     /// Piece 5-3, K13: the submitting participant's signature over the request
     /// hash, on both halves, as a `ViewEnvelope` carries one.
     pub request_signature: crate::signature::Signature,
-    /// K13: an external submitter's own signature over the party hash, on the
-    /// unassignment only. The assignment is bound to it by `reassignment_id`,
-    /// so a second party signature would add nothing.
-    pub party_signature: Option<crate::signature::Signature>,
+    /// K13: an external submitter's own signatures over the party hash, as many
+    /// as its key set's threshold (A4b), on the unassignment only. The assignment
+    /// is bound to it by `reassignment_id`, so a second set would add nothing.
+    pub party_signatures: Vec<crate::signature::Signature>,
 }
 
 impl ReassignmentView {
@@ -272,18 +272,18 @@ pub fn check_reassignment_signatures(env: &ReassignmentEnvelope, root: Hash, sen
         return reject(format!("the request signature does not verify against {sender}'s key \
             at sequence {seq}"));
     }
-    let party_key = if env.view.is_unassign() { topo.party_key(&env.submitter, seq) } else { None };
-    match (party_key, &env.party_signature) {
-        (None, None) => Ok(()),
-        (Some(k), _) if !topo.accepts(k.scheme(), seq) => reject(format!("external submitter {}'s \
-            key is {}, which the domain does not accept at sequence {seq}", env.submitter.0, k.scheme())),
-        (Some(_), None) => reject(format!("external submitter {} did not sign the unassignment",
-            env.submitter.0)),
-        (None, Some(_)) => reject(format!("party {} signed, and only an external submitter's \
+    let party_keys = if env.view.is_unassign() { topo.party_keys(&env.submitter, seq) } else { None };
+    match party_keys {
+        None if env.party_signatures.is_empty() => Ok(()),
+        None => reject(format!("party {} signed, and only an external submitter's \
             unassignment carries a party signature", env.submitter.0)),
-        (Some(k), Some(signature)) if verify(&k, &party_hash(domain, &root), signature) => Ok(()),
-        (Some(_), Some(_)) => reject(format!("external submitter {}'s signature does not verify \
-            against its key at sequence {seq}", env.submitter.0)),
+        Some(_) if env.party_signatures.is_empty() => reject(format!("external submitter {} did not sign \
+            the unassignment", env.submitter.0)),
+        Some(keys) => {
+            let signatures: Vec<_> = env.party_signatures.iter().collect();
+            crate::checks::check_party_quorum(&env.submitter, &keys, &signatures, &party_hash(domain, &root), topo, seq)
+                .or_else(reject)
+        }
     }
 }
 

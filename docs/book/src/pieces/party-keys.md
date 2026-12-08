@@ -14,9 +14,18 @@ Every key is ed25519 today, and every key and signature names its scheme. A key 
 |---|---|---|
 | Member key | each participant, registered on each domain it joins | its requests and responses |
 | Topology key | the synchronizer, one per domain | topology transactions, verdicts, settlement notices |
-| Party key (optional) | an external party's wallet | requests in that party's name |
+| Party keys (optional) | an external party's wallet | requests in that party's name, as many keys as its threshold |
 
 A party id is `name::fingerprint`, naming the key that created the party: its own for an external party, its first host's member key for a local one. This follows Canton's `name::namespace` shape. The fingerprint hashes the key's scheme tag with its bytes, so two keys of different schemes never share one.
+
+## Key sets and hybrids
+
+An external party holds a **set of keys with a threshold**, as Canton's `PartyToKeyMapping` does. A request, or an unassignment, in its name needs signatures by `threshold` distinct keys of the set, each of a scheme the domain accepts. Check 0 counts them, and the participant counts them the same way before it orders anything. The wallet signs with every key it is given (`altcanton-wallet` takes its keypair files comma-separated). A signature by a key whose scheme the domain has retired is refused, even when the other keys meet the threshold, so a wallet drops a key once its scheme is retired.
+
+- **A hybrid is a set whose threshold is its size**, with keys of different schemes. A party holding an Ed25519 key and an ML-DSA-65 key at threshold 2 stays safe while either scheme holds.
+- **At threshold 1 the same set is only as strong as its weakest scheme.** A forged signature under that scheme both signs requests and passes the rotation rule, so it can drop the other key. That is the natural state halfway through a migration.
+- **A rotation needs every new key and the current set's threshold**, so a leaked topology key alone cannot re-key a party. The party's id stays the same across a rotation: it names the key that created the party, which a later set may drop.
+- `altcanton-topology ... add party-key <party> <key>,<key> [--threshold <n>]` sets one; every key must sign when `--threshold` is left out.
 
 ## Signed messages
 
@@ -31,7 +40,7 @@ Every signature covers a hash that binds the **domain**, so a signature made for
 
 The root hash commits to every view, the submitter list and the transaction's [ledger time](../theory/ledger-time.md), so one signature covers the whole transaction.
 
-- **Every recipient** runs **check 0** before its view checks: the request signature verifies against the sender's member key, the sender hosts every submitter (a local one with `submit` permission, an external one with any), and every external submitter signed. A failure rejects every view under `submitter_authentication`.
+- **Every recipient** runs **check 0** before its view checks: the request signature verifies against the sender's member key, the sender hosts every submitter (a local one with `submit` permission, an external one with any), and every external submitter signed with its threshold of keys. A failure rejects every view under `submitter_authentication`.
 - **The mediator** verifies the request, and each response against its sender's key; a bad response is ignored, so a forged answer cannot count.
 - **Every participant** verifies a verdict against the topology key before applying it.
 
@@ -61,7 +70,7 @@ The network demo's carol is an external party.
 
 ## Compared with Canton
 
-Read against Canton's source on 2026-10-02. As in Canton, a participant signs the root hash of a local submission, a confirming participant signs its responses, the mediator signs its result, hosting needs consent from both sides, external parties submit through prepare and execute, and revoking a key does not undo what it validated. **Differences:** Canton's external party signs a transaction hash with metadata, here the root hash; Canton's mediator is a group with a threshold, here one topology key signs; with no namespaces, re-keying a party needs both the topology key and the party's current key; and a party here has one key.
+Read against Canton's source on 2026-10-02. As in Canton, a participant signs the root hash of a local submission, a confirming participant signs its responses, the mediator signs its result, hosting needs consent from both sides, external parties submit through prepare and execute, and revoking a key does not undo what it validated. **Differences:** Canton's external party signs a transaction hash with metadata, here the root hash; Canton's mediator is a group with a threshold, here one topology key signs; with no namespaces, re-keying a party needs both the topology key and the party's current keys at their threshold; and a party keeps its id across a rotation, where a Canton party's root namespace key cannot rotate.
 
 ## Limits
 

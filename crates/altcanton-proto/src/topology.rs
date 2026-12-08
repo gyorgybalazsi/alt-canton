@@ -4,7 +4,7 @@
 
 use crate::codec::CodecError;
 use crate::topology_proto as topo;
-use altcanton_model::topology::{Mapping, Op, Permission, TopologyTransaction};
+use altcanton_model::topology::{Mapping, Op, PartyKeys, Permission, TopologyTransaction};
 use std::collections::{BTreeMap, BTreeSet};
 use altcanton_model::{PackageId, PartyId, SourceId};
 use altcanton_model::schema::Version;
@@ -76,13 +76,21 @@ pub fn hosting_from_wire(h: topo::Hosting) -> Result<Mapping, CodecError> {
     Ok(Mapping::Hosting { party: PartyId(h.party), threshold: h.threshold, hosts })
 }
 
-pub fn party_key_to_wire(party: &PartyId, key: &PublicKey) -> topo::PartyKey {
-    topo::PartyKey { party: party.0.clone(), key: Some(encode_key(key)) }
+pub fn party_key_to_wire(party: &PartyId, keys: &PartyKeys) -> topo::PartyKey {
+    topo::PartyKey { party: party.0.clone(), keys: keys.keys.iter().map(encode_key).collect(), threshold: keys.threshold }
 }
 
+/// A4b: the set off the wire, refusing one key named twice. The keys may come in any
+/// order: the signing hash sorts them, so every order signs the same set. The fold
+/// checks the threshold against the set's size.
 pub fn party_key_from_wire(k: topo::PartyKey) -> Result<Mapping, CodecError> {
-    let key = decode_key(k.key.as_ref(), "PartyKey.key")?;
-    Ok(Mapping::PartyKey { party: PartyId(k.party), key })
+    let mut keys = BTreeSet::new();
+    for key in &k.keys {
+        if !keys.insert(decode_present_key(key, "PartyKey.keys")?) {
+            return Err(CodecError::DuplicatePartyKey(k.party));
+        }
+    }
+    Ok(Mapping::PartyKey { party: PartyId(k.party), keys: PartyKeys { threshold: k.threshold, keys } })
 }
 
 pub fn vetted_package_to_wire(participant: &str, module: &str, package: &PackageId, version: &Version,
@@ -155,8 +163,8 @@ pub fn encode_topology_transaction_bytes(s: &SignedTopologyTransaction) -> Vec<u
             topo::topology_transaction::Mapping::Member(member_to_wire(id, key)),
         Mapping::Hosting { party, threshold, hosts } =>
             topo::topology_transaction::Mapping::Hosting(hosting_to_wire(party, *threshold, hosts)),
-        Mapping::PartyKey { party, key } =>
-            topo::topology_transaction::Mapping::PartyKey(party_key_to_wire(party, key)),
+        Mapping::PartyKey { party, keys } =>
+            topo::topology_transaction::Mapping::PartyKey(party_key_to_wire(party, keys)),
         Mapping::VettedPackage { participant, module, package, version, source } =>
             topo::topology_transaction::Mapping::VettedPackage(vetted_package_to_wire(participant, module, package, version, source)),
         Mapping::DomainParameters { ledger_time_tolerance_micros, reconciliation_interval_secs, signing_schemes } =>

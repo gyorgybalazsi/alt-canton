@@ -24,7 +24,7 @@
 
 use crate::pipeline::{advance_watermark, check_watermark, ApplyOutcome, Position};
 use crate::store::ParticipantStore;
-use altcanton_model::topology::{Mapping, Op, Permission, Topology, TopologyTransaction};
+use altcanton_model::topology::{Mapping, Op, PartyKeys, Permission, Topology, TopologyTransaction};
 use altcanton_model::{DomainId, PackageId, PartyId, PublicKey, Signature, SourceId};
 use altcanton_validation::topology::{consent_and_fold, CoSignature, SignedTopologyTransaction};
 use altcanton_validation::StoreError;
@@ -83,8 +83,10 @@ pub async fn apply_topology(
                 ("member", Some(id.clone()), key.as_ref().map(PublicKey::canonical), None, None, None),
             Mapping::Hosting { party, threshold, hosts } =>
                 ("hosting", None, None, Some(party.0.clone()), Some((*threshold, hosts)), None),
-            Mapping::PartyKey { party, key } =>
-                ("party_key", None, None, Some(party.0.clone()), None, Some(key.canonical())),
+            // #306 A4b: the set's keys back to back, each canonical, and its threshold beside.
+            Mapping::PartyKey { party, keys } =>
+                ("party_key", None, None, Some(party.0.clone()), None,
+                 Some((keys.keys.iter().flat_map(PublicKey::canonical).collect::<Vec<u8>>(), keys.threshold))),
             Mapping::VettedPackage { .. } =>
                 ("vetted_package", None, None, None, None, None),
             Mapping::DomainParameters { .. } => ("domain_parameters", None, None, None, None, None),
@@ -119,7 +121,8 @@ pub async fn apply_topology(
         let thr = sc.bind(opt(hosting.map(|(t, _)| int(t as i64))));
         let hps = sc.bind(opt(hosting.map(|(_, h)| strings(h.keys().cloned()))));
         let hpm = sc.bind(opt(hosting.map(|(_, h)| strings(h.values().map(|p| p.as_str().to_string())))));
-        let pkey = sc.bind(opt(party_key.map(bytes)));
+        let pkey = sc.bind(opt(party_key.as_ref().map(|(k, _)| bytes(k.clone()))));
+        let pthr = sc.bind(opt(party_key.map(|(_, t)| int(t as i64))));
         let ptc = sc.bind(opt(participant.map(string)));
         let md = sc.bind(opt(module.map(string)));
         let pkg = sc.bind(opt(package.map(bytes)));
@@ -137,7 +140,8 @@ pub async fn apply_topology(
         sc.stmt(format!(
             "CREATE {t} CONTENT {{ domain: {d}, offset: {off}, position: {pos}, op: {op}, \
              serial: {serial}, mapping: {k}, member_id: {mid}, member_key: {mkey}, party: {pty}, \
-             threshold: {thr}, hosts: {hps}, permissions: {hpm}, participant: {ptc}, party_key: {pkey}, \
+             threshold: {thr}, hosts: {hps}, permissions: {hpm}, participant: {ptc}, party_keys: {pkey}, \
+             party_key_threshold: {pthr}, \
              module: {md}, package: {pkg}, version: {ver}, source: {src}, ledger_time_tolerance_micros: {tol}, \
              reconciliation_interval_secs: {ivl}, signing_schemes: {sch}, domain_key: {dkey}, signature: {sig}, \
              co_signatures: {co} }} RETURN NONE"));
@@ -196,12 +200,22 @@ pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
                     .map_err(|_| backend("a stored hosting threshold is not a u32"))?;
                 Mapping::Hosting { party: PartyId(r.str("party")?), threshold, hosts }
             }
+            // #306 A4b is a clean break: a record written before it holds `party_key`, whose
+            // co-signatures cover the retired 0x03 hash, so a rebuild could not fold it anyway.
             "party_key" => {
-                let key = r.bytes("party_key")?;
-                Mapping::PartyKey {
-                    party: PartyId(r.str("party")?),
-                    key: key_of(&key, "party key")?,
+                let threshold = u32::try_from(r.i64("party_key_threshold")?)
+                    .map_err(|_| backend("a stored party key threshold is not a u32"))?;
+                let b = r.bytes("party_keys")?;
+                let mut rest = b.as_slice();
+                let mut keys = std::collections::BTreeSet::new();
+                while !rest.is_empty() {
+                    let (k, tail) = PublicKey::read(rest)
+                        .map_err(|e| backend(format!("a stored party key does not read back: {e}")))?;
+                    keys.insert(k);
+                    rest = tail;
                 }
+                let keys = PartyKeys { threshold, keys };
+                Mapping::PartyKey { party: PartyId(r.str("party")?), keys }
             }
             "vetted_package" => {
                 let package = r.bytes("package")?;
