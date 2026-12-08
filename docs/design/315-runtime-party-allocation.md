@@ -282,8 +282,11 @@ Each assumes Q1 is (A). Under (B), R1 and R3's ordering path change and the rest
   admission, compiles through the cache and instantiates each component for `identity_of`, from
   two copies of the list (the apply loop's and the submission service's) plus a startup check in
   `main.rs`. Packages are never removed, so that per-request cost would grow with every upload.
-  P3 builds one registry at start from `--component` and the `package` table (a package named by
-  both loads once), shares it between the apply loop and the submission service, and has an
+  **`--component` goes through the same path as an upload** (György, 2026-12-08): at start each
+  `--component` file is checked as R9 checks an upload and written to the `package` table, a
+  package already there being a no-op, so the database is the one place a participant's packages
+  live and the files are only a way to import them. P3 then builds one registry at start from the
+  `package` table alone, shares it between the apply loop and the submission service, and has an
   upload build the next registry from the current one plus the new component and swap it in
   atomically, so a request in flight keeps the one it started with. The registry then loads from
   bytes, not paths. **A package is registered before it is vetted**, so this participant never
