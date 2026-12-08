@@ -133,13 +133,15 @@ fn command_of(rest: &[String]) -> Result<Command, String> {
     Ok(Command { kind: Some(kind) })
 }
 
-/// Write a fresh key of `scheme` to `path`, and print its public half.
+/// Write a fresh key of `scheme` to a new file at `path`, readable by its owner alone, and
+/// print its public half. An existing file is never overwritten, as `solana-keygen` refuses
+/// to without `--force`.
 fn keygen(scheme: &str, path: &str) -> Result<(), BoxError> {
     let (text, public) = match scheme {
         "ed25519" => {
             let keypair = Keypair::new();
             let bytes: Vec<String> = keypair.to_bytes().iter().map(u8::to_string).collect();
-            (format!("[{}]", bytes.join(",")), keypair.pubkey().to_string())
+            (zeroize::Zeroizing::new(format!("[{}]", bytes.join(","))), keypair.pubkey().to_string())
         }
         "ml-dsa-65" => {
             let key = SigningKey::generate_ml_dsa_65()?;
@@ -147,7 +149,12 @@ fn keygen(scheme: &str, path: &str) -> Result<(), BoxError> {
         }
         other => return Err(format!("{other} is not a scheme: ed25519 or ml-dsa-65").into()),
     };
-    std::fs::write(path, text)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path).map_err(|e| format!("{path}: {e}"))?;
+    std::io::Write::write_all(&mut file, text.as_bytes())?;
     println!("{public}");
     Ok(())
 }

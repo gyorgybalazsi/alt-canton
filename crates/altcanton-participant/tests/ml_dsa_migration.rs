@@ -162,12 +162,17 @@ fn parameters(schemes: impl IntoIterator<Item = SigningScheme>) -> Mapping {
         signing_schemes: schemes.into_iter().collect() }
 }
 
-/// **Acceptance criterion 2.** In order: p1, a member on Ed25519, creates the local party
-/// alice; carol is an external party on Ed25519; both commit. The domain accepts ML-DSA-65 and
-/// p1 rotates to it, restarting with its new key; carol rotates; the topology key rotates; p1,
-/// under its new key, still changes alice's hosting, which needs alice's owner. Ed25519 is
-/// retired, and alice's and carol's requests still commit, each request, confirmation and
-/// verdict now signed with ML-DSA-65. Carol's old key no longer signs for her.
+/// **Acceptance criteria 2 and 3's last clause.** In order: p1, a member on Ed25519, creates
+/// the local party alice; carol and dave are external parties on Ed25519; all three commit. The
+/// domain accepts ML-DSA-65 and p1 rotates to it, restarting with its new key; carol rotates;
+/// dave does not; the topology key rotates; p1, under its new key, still replaces alice's
+/// hosting, which needs alice's owner when it changes nothing. Ed25519 is retired, and alice's
+/// and carol's requests still commit, each request, confirmation and verdict now signed with
+/// ML-DSA-65, also after p1 restarts again. Carol's old key no longer signs for her, and dave,
+/// left on the retired scheme, can no longer submit.
+///
+/// The ML-DSA-65 keys here sign deterministically (`ml_dsa_member_key`), so a failure
+/// reproduces; a node's hedged signing verifies the same way, which `signature.rs` tests.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_domain_moves_from_ed25519_to_ml_dsa_65_and_keeps_committing() {
     let server = TestServer::start().await;
@@ -177,6 +182,7 @@ async fn a_domain_moves_from_ed25519_to_ml_dsa_65_and_keeps_committing() {
     let (topology_old, topology_new) = (member_key("topology"), ml_dsa_member_key("topology"));
     let (p1_old, p1_new) = (member_key(NODE), ml_dsa_member_key(NODE));
     let (carol_old, carol_new) = (member_key("carol's wallet"), ml_dsa_member_key("carol's wallet"));
+    let dave_key = member_key("dave's wallet");
     assert_eq!((topology_new.scheme(), p1_new.scheme(), carol_new.scheme()),
         (SigningScheme::MlDsa65, SigningScheme::MlDsa65, SigningScheme::MlDsa65));
     let genesis_key = topology_old.public_key().clone();
@@ -186,6 +192,7 @@ async fn a_domain_moves_from_ed25519_to_ml_dsa_65_and_keeps_committing() {
     // On Ed25519: p1, its vetting, alice created by p1, and carol, external.
     let alice = PartyId::with_fingerprint("alice", p1_old.public_key());
     let carol = PartyId::with_fingerprint("carol", carol_old.public_key());
+    let dave = PartyId::with_fingerprint("dave", dave_key.public_key());
     order(&url, &node, Mapping::Member { id: NODE.into(), key: Some(p1_old.public_key().clone()) }, &[&p1_old]).await;
     order(&url, &node, Mapping::VettedPackage { participant: NODE.into(), module: "counter".into(),
         package: altcanton_execution::testing::fixture_package("counter"),
@@ -195,8 +202,12 @@ async fn a_domain_moves_from_ed25519_to_ml_dsa_65_and_keeps_committing() {
     order(&url, &node, Mapping::PartyKey { party: carol.clone(),
         keys: PartyKeys::single(carol_old.public_key().clone()) }, &[&carol_old]).await;
     order(&url, &node, Mapping::single_host(carol.clone(), NODE), &[&carol_old, &p1_old]).await;
+    order(&url, &node, Mapping::PartyKey { party: dave.clone(),
+        keys: PartyKeys::single(dave_key.public_key().clone()) }, &[&dave_key]).await;
+    order(&url, &node, Mapping::single_host(dave.clone(), NODE), &[&dave_key, &p1_old]).await;
     local_applies(&mut node, &alice, 1).await;
     external_applies(&mut node, &carol, &[&carol_old], 2).await;
+    external_applies(&mut node, &dave, &[&dave_key], 6).await;
 
     // The domain accepts ML-DSA-65 beside Ed25519.
     let mut both = default_signing_schemes();
@@ -218,10 +229,12 @@ async fn a_domain_moves_from_ed25519_to_ml_dsa_65_and_keeps_committing() {
     // The topology key rotates to the ML-DSA-65 key the synchronizer holds.
     order(&url, &node, Mapping::DomainKey { key: topology_new.public_key().clone() }, &[]).await;
 
-    // p1 still owns alice under its new key: a replace that changes nothing needs her owner.
+    // p1 still owns alice under its new key: a replace that changes nothing needs her owner,
+    // which is p1's current key, so the old one is refused and the new one accepted.
     let refused = order_remote(&url, Op::Replace, &Mapping::single_host(alice.clone(), NODE), &[&p1_old]).await
         .expect_err("p1's old key no longer consents for alice's owner");
-    assert!(refused.to_string().contains("consent") || refused.to_string().contains("sign"), "{refused}");
+    assert!(refused.to_string().contains(&format!("key {} co-signed, and this transaction does not ask it to",
+        p1_old.public_key().fingerprint().to_hex())), "{refused}");
     order(&url, &node, Mapping::single_host(alice.clone(), NODE), &[&p1_new]).await;
 
     // Ed25519 is retired: no member key and no topology key uses it any more.
@@ -235,10 +248,28 @@ async fn a_domain_moves_from_ed25519_to_ml_dsa_65_and_keeps_committing() {
     // And the ledger goes on: alice's request is p1's ML-DSA-65 signature, and its verdict the
     // new topology key's, or it does not apply.
     let at = local_applies(&mut node, &alice, 3).await;
+    // A transaction's offset on this domain is the sequence its verdict settled at.
     let stored = query(&ParticipantStore::connect(NODE, &store).await.unwrap().inner, &format!(
         "SELECT offset FROM transaction WHERE offset = {at}")).await;
     assert_eq!(altcanton_store::script::rows(&stored).unwrap().len(), 1, "alice's transaction is stored");
     external_applies(&mut node, &carol, &[&carol_new], 4).await;
+
+    // Dave, left on the retired scheme, can no longer submit: his key is refused for its scheme.
+    let prepared = node.client.prepare(create_counter(&dave, 7)).await.unwrap().into_inner();
+    let reviewed = wallet::review(&prepared).unwrap();
+    let refused = node.client.execute(wallet::execute_request(&reviewed, &dave, &[&dave_key]).unwrap())
+        .await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{}", refused.message());
+    assert!(refused.message().contains(&format!("external submitter {}'s key is ed25519, which the domain does not accept", dave.0)),
+        "{}", refused.message());
+
+    // A restart after the retirement rebuilds the whole history, Ed25519 signatures from
+    // before it included, and the node goes on committing.
+    drop(node);
+    let mut node = start_node(&url, &store, &genesis_key, p1_new.clone()).await;
+    wait_until("the restarted p1 rebuilds the retirement", || node.topologies.read()[&dom()]
+        .signing_schemes_latest() == BTreeSet::from([SigningScheme::MlDsa65])).await;
+    local_applies(&mut node, &alice, 8).await;
 
     // Carol's retired key signs for her no more.
     let prepared = node.client.prepare(create_counter(&carol, 5)).await.unwrap().into_inner();
@@ -246,4 +277,6 @@ async fn a_domain_moves_from_ed25519_to_ml_dsa_65_and_keeps_committing() {
     let refused = node.client.execute(wallet::execute_request(&reviewed, &carol, &[&carol_old]).unwrap())
         .await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{}", refused.message());
+    assert!(refused.message().contains(&format!("external submitter {} signed with a key that is not its own", carol.0)),
+        "{}", refused.message());
 }

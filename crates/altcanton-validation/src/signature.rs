@@ -44,7 +44,9 @@ use crate::reason::ViewRejection;
 use altcanton_model::canon::{put_bool, put_bytes, put_parties, put_str, put_u32, put_u64};
 use altcanton_model::{DomainId, PublicKey, SigningScheme};
 use ed25519_dalek::{Signer, VerifyingKey};
-use ml_dsa::{EncodedVerifyingKey, Keypair, MlDsa65};
+use altcanton_model::Fingerprint;
+use ml_dsa::{EncodedVerifyingKey, MlDsa65};
+use zeroize::Zeroizing;
 
 /// A scheme-tagged signature, from the model (#285 A1).
 pub use altcanton_model::Signature;
@@ -146,24 +148,28 @@ pub fn commitment_hash(c: &AcsCommitment) -> Hash {
 
 /// A node's private signing key, of any scheme the project knows (#285, stage B).
 ///
-/// It holds its public half, so signing does not re-encode a 1952-byte ML-DSA key
-/// and re-hash it for the fingerprint every time. Its `Debug` prints the public
-/// key only.
+/// It holds its public half and that key's fingerprint, so signing does not
+/// re-encode a 1952-byte ML-DSA key and re-hash it for every signature. Its `Debug`
+/// prints the public key only. **Its secret is wiped on drop**: `ed25519-dalek`
+/// zeroizes by default, and `ml-dsa` is built with its `zeroize` feature.
 #[derive(Clone)]
 pub struct SigningKey {
     secret: Secret,
     public: PublicKey,
+    fingerprint: Fingerprint,
 }
 
 #[derive(Clone)]
 enum Secret {
     Ed25519(Box<ed25519_dalek::SigningKey>),
-    /// `hedged` is false only for a key a test built, so its signatures are stable.
-    MlDsa65 { key: Box<ml_dsa::SigningKey<MlDsa65>>, hedged: bool },
+    /// The expanded key signs; the seed is kept only to write the key file. `hedged`
+    /// is false only for a key a test built, so its signatures are stable.
+    MlDsa65 { key: Box<ml_dsa::ExpandedSigningKey<MlDsa65>>, seed: Zeroizing<[u8; 32]>, hedged: bool },
 }
 
 impl SigningKey {
-    /// An Ed25519 key from its 32-byte secret, as `ed25519_dalek` builds one.
+    /// An **Ed25519** key from its 32-byte secret, as `ed25519_dalek` builds one. An
+    /// ML-DSA-65 seed is 32 bytes too, and goes to [`SigningKey::ml_dsa_65`] instead.
     pub fn from_bytes(secret: &[u8; 32]) -> SigningKey {
         SigningKey::ed25519(ed25519_dalek::SigningKey::from_bytes(secret))
     }
@@ -171,7 +177,8 @@ impl SigningKey {
     /// An Ed25519 key.
     pub fn ed25519(key: ed25519_dalek::SigningKey) -> SigningKey {
         let public = PublicKey::ed25519(key.verifying_key().to_bytes());
-        SigningKey { secret: Secret::Ed25519(Box::new(key)), public }
+        let fingerprint = public.fingerprint();
+        SigningKey { secret: Secret::Ed25519(Box::new(key)), public, fingerprint }
     }
 
     /// An ML-DSA-65 key from its 32-byte FIPS 204 seed (ξ of `ML-DSA.KeyGen_internal`).
@@ -181,8 +188,8 @@ impl SigningKey {
     /// A fresh ML-DSA-65 key, from a seed the operating system's random number
     /// generator draws.
     pub fn generate_ml_dsa_65() -> Result<SigningKey, String> {
-        let mut seed = [0u8; 32];
-        ml_dsa::common::getrandom::fill(&mut seed).map_err(|e| format!("no randomness for a key: {e}"))?;
+        let mut seed = Zeroizing::new([0u8; 32]);
+        ml_dsa::common::getrandom::fill(seed.as_mut()).map_err(|e| format!("no randomness for a key: {e}"))?;
         Ok(SigningKey::ml_dsa_65(&seed))
     }
 
@@ -192,10 +199,11 @@ impl SigningKey {
     pub fn ml_dsa_65_deterministic(seed: &[u8; 32]) -> SigningKey { SigningKey::ml_dsa_65_with(seed, false) }
 
     fn ml_dsa_65_with(seed: &[u8; 32], hedged: bool) -> SigningKey {
-        let key = Box::new(ml_dsa::SigningKey::<MlDsa65>::from_seed(&(*seed).into()));
+        let key = Box::new(ml_dsa::ExpandedSigningKey::<MlDsa65>::from_seed(&(*seed).into()));
         let public = PublicKey::new(SigningScheme::MlDsa65, key.verifying_key().encode().to_vec())
             .expect("ml-dsa encodes an ML-DSA-65 key at its FIPS 204 length");
-        SigningKey { secret: Secret::MlDsa65 { key, hedged }, public }
+        let fingerprint = public.fingerprint();
+        SigningKey { secret: Secret::MlDsa65 { key, seed: Zeroizing::new(*seed), hedged }, public, fingerprint }
     }
 
     /// The scheme this key signs under.
@@ -213,26 +221,26 @@ impl SigningKey {
     pub fn sign(&self, hash: &Hash) -> Signature {
         let bytes = match &self.secret {
             Secret::Ed25519(k) => k.sign(&hash.0).to_bytes().to_vec(),
-            Secret::MlDsa65 { key, hedged: true } => key.expanded_key()
+            Secret::MlDsa65 { key, hedged: true, .. } => key
                 .sign_randomized(&hash.0, &[], &mut ml_dsa::common::getrandom::SysRng)
                 .expect("the operating system's random number generator failed")
                 .encode().to_vec(),
-            Secret::MlDsa65 { key, hedged: false } => key.expanded_key()
+            Secret::MlDsa65 { key, hedged: false, .. } => key
                 .sign_deterministic(&hash.0, &[])
                 .expect("the empty context string is within FIPS 204's 255 bytes")
                 .encode().to_vec(),
         };
-        Signature::new(self.scheme(), self.public.fingerprint(), bytes)
+        Signature::new(self.scheme(), self.fingerprint, bytes)
             .expect("each scheme's signature has its own fixed length")
     }
 
     /// The text of a key file for this key, if its scheme has one: ML-DSA-65 keys
     /// are written as `ml-dsa-65:<seed hex>`. An Ed25519 key is a Solana keypair file,
     /// which `solana-keygen` writes.
-    pub fn to_key_file(&self) -> Option<String> {
+    pub fn to_key_file(&self) -> Option<Zeroizing<String>> {
         match &self.secret {
             Secret::Ed25519(_) => None,
-            Secret::MlDsa65 { key, .. } => Some(format!("{ML_DSA_65_FILE_PREFIX}{}\n", hex(key.to_seed().as_slice()))),
+            Secret::MlDsa65 { seed, .. } => Some(Zeroizing::new(format!("{ML_DSA_65_FILE_PREFIX}{}\n", hex(&seed[..])))),
         }
     }
 
@@ -243,17 +251,18 @@ impl SigningKey {
     pub fn parse_key_file(text: &str) -> Result<SigningKey, String> {
         let text = text.trim();
         if let Some(seed) = text.strip_prefix(ML_DSA_65_FILE_PREFIX) {
-            let seed = unhex(seed).and_then(|b| <[u8; 32]>::try_from(b).ok())
+            let seed = unhex(seed).and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok()).map(Zeroizing::new)
                 .ok_or("an ml-dsa-65 key file holds 64 hex digits after its prefix")?;
             return Ok(SigningKey::ml_dsa_65(&seed));
         }
         let inner = text.strip_prefix('[').and_then(|t| t.strip_suffix(']'))
             .ok_or("neither a Solana keypair file nor an ml-dsa-65 key file")?;
-        let bytes = inner.split(',').map(|b| b.trim().parse::<u8>())
-            .collect::<Result<Vec<u8>, _>>().map_err(|e| format!("a Solana keypair file: {e}"))?;
-        let bytes = <[u8; 64]>::try_from(bytes)
-            .map_err(|b| format!("a Solana keypair file holds 64 bytes, not {}", b.len()))?;
-        let secret: [u8; 32] = bytes[..32].try_into().expect("32 of 64");
+        let bytes = Zeroizing::new(inner.split(',').map(|b| decimal_byte(b.trim()))
+            .collect::<Option<Vec<u8>>>().ok_or("a Solana keypair file holds decimal bytes")?);
+        if bytes.len() != 64 {
+            return Err(format!("a Solana keypair file holds 64 bytes, not {}", bytes.len()));
+        }
+        let secret: Zeroizing<[u8; 32]> = Zeroizing::new(bytes[..32].try_into().expect("32 of 64"));
         let key = SigningKey::from_bytes(&secret);
         if key.public.as_ed25519().map(|k| k.to_vec()) != Some(bytes[32..].to_vec()) {
             return Err("a Solana keypair file whose public key is not its secret's".into());
@@ -272,9 +281,17 @@ const ML_DSA_65_FILE_PREFIX: &str = "ml-dsa-65:";
 
 fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
 
-fn unhex(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(2) || !s.is_ascii() { return None; }
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
+/// Hex digits only: `from_str_radix` would also take a sign.
+fn unhex(s: &str) -> Option<Zeroizing<Vec<u8>>> {
+    if !s.len().is_multiple_of(2) || !s.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect::<Option<Vec<u8>>>()
+        .map(Zeroizing::new)
+}
+
+/// Decimal digits only, as a Solana keypair file writes a byte.
+fn decimal_byte(s: &str) -> Option<u8> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    s.parse().ok()
 }
 
 impl std::fmt::Debug for SigningKey {
@@ -580,6 +597,9 @@ mod ml_dsa_65 {
         assert!(SigningKey::parse_key_file("ml-dsa-65:0011").is_err());
         assert!(SigningKey::parse_key_file(&format!("ml-dsa-65:{}", "zz".repeat(32))).is_err());
         assert!(SigningKey::parse_key_file("[1,2,3]").is_err());
+        assert!(SigningKey::parse_key_file(&format!("ml-dsa-65:+{}", "0".repeat(63))).is_err(), "a sign is no hex digit");
+        let plus = json.replacen('[', "[+", 1);
+        assert!(SigningKey::parse_key_file(&plus).unwrap_err().contains("decimal"), "a sign is no decimal digit");
         assert!(SigningKey::parse_key_file("hello").is_err());
     }
 
@@ -588,6 +608,9 @@ mod ml_dsa_65 {
     fn a_keys_debug_prints_no_secret() {
         let k = SigningKey::ml_dsa_65(&[0xab; 32]);
         let printed = format!("{k:?}");
+        assert!(printed.starts_with("SigningKey { public: PublicKey(ml-dsa-65:"), "{printed}");
         assert!(!printed.contains(&"ab".repeat(32)), "{printed}");
+        assert!(!printed.contains("171, 171"), "the seed in decimal: {printed}");
+        assert!(!printed.contains("seed") && !printed.contains("secret"), "{printed}");
     }
 }

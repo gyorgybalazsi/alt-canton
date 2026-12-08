@@ -966,10 +966,10 @@ impl Topology {
     }
 
     /// Record `tx` from `seq + 1` **without the fold's checks**, behind the `testing`
-    /// feature. A test reaches a state no fold reaches yet with it: before stage A4a
-    /// rotates the topology key and stage B verifies ML-DSA-65, no domain whose keys
-    /// can sign can retire Ed25519, so check 0's refusal of a retired party key needs
-    /// a hand-made history. Never enabled by a binary.
+    /// feature, for a test that wants a state in one step which the fold reaches only
+    /// through several, such as a domain that retired Ed25519 (since stage B, the
+    /// participant's `ml_dsa_migration.rs` reaches it through the real fold). Never
+    /// enabled by a binary.
     #[cfg(feature = "testing")]
     pub fn fold_unchecked(&mut self, seq: u64, tx: TopologyTransaction) {
         self.note_owner(&tx);

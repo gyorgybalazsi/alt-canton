@@ -210,3 +210,10 @@ ranks 1 to 4 above these are small: a 1,000-node transaction's envelopes already
 and its apply takes seconds. The mediator signs one verdict and one notice per request, about
 1.5 ms of signing with ML-DSA-65, and a participant verifies one request signature per envelope,
 0.27 ms. Neither enters the ranking at the sizes above.
+
+**One limit to watch is gRPC's.** tonic decodes at most 4 MiB per message by default, and no
+server here raises it. A participant's `SubmitRequest` carries every recipient's envelope, each
+with its own copy of the request signature, so with ML-DSA-65 that signature alone fills 4 MiB at
+about 1,250 recipient envelopes, and at about 630 when an external submitter's signature rides
+along. Rank 3's spines reach the limit far sooner for wide transactions, so this adds no new
+ceiling today, but it lowers the one there is.
