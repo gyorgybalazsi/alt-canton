@@ -1047,3 +1047,84 @@ async fn a_create_records_the_domain_that_ordered_it() {
         .contract_info(&ContractId("nope".into())).unwrap();
     assert_eq!(absent.domain, None, "an unknown contract has no domain");
 }
+
+fn ev() -> altcanton_view::Evidence {
+    altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64]))
+}
+
+fn exercise(cid: &str, choice: &str, consuming: bool) -> Action {
+    Action::Exercise(Exercise { target: ContractId(cid.into()), choice: choice.into(),
+        actors: NonEmpty::one(p("alice")), choice_observers: vec![p("bob")], argument: fm!{},
+        consuming, consequences: vec![] })
+}
+
+/// Issue #292: the bulk write keeps the store's own guard on `consumes`. `apply_views`
+/// runs no consistency check, so only the store stands between a second archival and a
+/// contract archived twice: across two transactions and inside one, the write fails, and
+/// fails whole, leaving the watermark and every table as they were.
+#[tokio::test]
+async fn a_second_archival_still_fails_at_the_store() {
+    let (_c, store) = start().await;
+    let alice = [p("alice")];
+    apply_views(&store, &dom(), 0, Hash([1; 32]), ev(), &alice, vec![a_create_action("c0"), a_create_action("c1")],
+        0, None, None).await.unwrap();
+    apply_views(&store, &dom(), 1, Hash([2; 32]), ev(), &alice, vec![exercise("c0", "Archive", true)],
+        0, None, None).await.unwrap();
+    assert_eq!(count_rel(&store, "consumes").await, 1);
+
+    // Across transactions.
+    let again = apply_views(&store, &dom(), 2, Hash([3; 32]), ev(), &alice,
+        vec![exercise("c0", "Archive", true)], 0, None, None).await;
+    assert!(again.is_err(), "a second archival across transactions landed: {again:?}");
+    // Inside one transaction, of a contract held and active.
+    let twice = apply_views(&store, &dom(), 2, Hash([4; 32]), ev(), &alice,
+        vec![exercise("c1", "Archive", true), exercise("c1", "Spend", true)], 0, None, None).await;
+    assert!(twice.is_err(), "a double archival in one transaction landed: {twice:?}");
+
+    assert_eq!(count_rel(&store, "consumes").await, 1);
+    assert_eq!(count(&store.inner, "SELECT VALUE id FROM exercised").await, 1);
+    assert_eq!(count(&store.inner, "SELECT VALUE id FROM transaction").await, 2);
+    assert_eq!(store.applied_seq(&dom()).await.unwrap(), 1);
+}
+
+/// Issue #292: every row the bulk write builds carries what the per-row write did. An
+/// exercise and a fetch of a contract stored by an earlier transaction, with no template
+/// known to the write, read the target's package and template from the store; each event
+/// carries its participant offset; and every edge table is written.
+#[tokio::test]
+async fn the_bulk_write_stores_every_field_and_edge() {
+    let (_c, store) = start().await;
+    let alice = [p("alice")];
+    let mut create = a_create_action("c0");
+    if let Action::Create(c) = &mut create { c.observers = vec![p("carol")]; }
+    apply_views(&store, &dom(), 0, Hash([1; 32]), ev(), &alice, vec![create], 0, None, None).await.unwrap();
+    let mut ex = exercise("c0", "Bump", false);
+    if let Action::Exercise(e) = &mut ex {
+        e.consequences = vec![Action::Fetch(Fetch { target: ContractId("c0".into()), actors: NonEmpty::one(p("alice")) })];
+    }
+    apply_views(&store, &dom(), 1, Hash([2; 32]), ev(), &alice, vec![ex], 0, None, None).await.unwrap();
+
+    let row = query(&store.inner, "SELECT * FROM ONLY exercised:['default', 1, 0]").await;
+    let row = altcanton_store::script::Row::of(&row).unwrap();
+    assert_eq!(row.str("template_module").unwrap(), "m");
+    assert_eq!(row.str("template_name").unwrap(), "T");
+    assert_eq!(row.str("package").unwrap(), altcanton_model::PackageId([7; 32]).to_hex());
+    assert_eq!(row.str("contract_id").unwrap(), "c0");
+    assert_eq!(row.i64("ledger_offset").unwrap(), 2);
+    assert_eq!(row.i64("last_descendant_node_id").unwrap(), 1);
+    assert!(!row.bool("consuming").unwrap());
+    let created = query(&store.inner, "SELECT * FROM ONLY created:c0").await;
+    let created = altcanton_store::script::Row::of(&created).unwrap();
+    assert_eq!(created.i64("ledger_offset").unwrap(), 1);
+    assert_eq!(created.i64("amount").ok(), None, "the payload stays in create_arguments");
+    let fetched = query(&store.inner, "SELECT VALUE ledger_offset FROM ONLY fetched:['default', 1, 1]").await;
+    assert_eq!(fetched, surrealdb::types::Value::Number(surrealdb::types::Number::Int(2)));
+
+    for (rel, n) in [("signatory", 1), ("observer", 1), ("acted", 2), ("choice_observer", 1), ("target", 2),
+        ("consumes", 0), ("action", 2), ("consequence", 1), ("requested", 2)] {
+        assert_eq!(count_rel(&store, rel).await, n, "{rel}");
+    }
+    let edge = query(&store.inner, "SELECT VALUE index FROM ONLY consequence:[exercised:['default', 1, 0], fetched:['default', 1, 1]]").await;
+    assert_eq!(edge, surrealdb::types::Value::Number(surrealdb::types::Number::Int(0)));
+    assert_eq!(count(&store.inner, "SELECT VALUE id FROM party").await, 3);
+}
