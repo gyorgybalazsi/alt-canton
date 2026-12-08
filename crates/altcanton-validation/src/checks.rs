@@ -470,7 +470,7 @@ mod tests {
     use crate::signature::{request_hash, sign};
     use crate::ViewEnvelope;
     use altcanton_model::{DomainId, PartyId, Topology};
-    use ed25519_dalek::SigningKey;
+    use crate::signature::SigningKey;
 
     fn key(id: &str) -> SigningKey { SigningKey::from_bytes(&[id.as_bytes()[1]; 32]) }
     fn dom() -> DomainId { DomainId::new("domain-a").unwrap() }
@@ -658,6 +658,43 @@ mod tests {
         // One key signing twice is one key, not two.
         let twice = vec![both[0].clone(), both[0].clone()];
         assert!(check_submitters(&external(twice), "p1", &dom(), &with(2), 1).unwrap_err().detail.contains("signed twice"));
+    }
+
+    /// #285 stage B, AC4 with real keys of both schemes: carol as an Ed25519 + ML-DSA-65
+    /// hybrid at threshold 2, folded through the fold, which checks each key's scheme, once the domain accepts both,
+    /// is refused with either key's signature alone and passes with both. A sender whose
+    /// member key is ML-DSA-65 signs its request as an Ed25519 sender does.
+    #[test]
+    fn check_0_holds_an_ed25519_and_ml_dsa_65_hybrid_to_both_keys() {
+        use altcanton_model::topology::{Mapping, Op, PartyKeys, TopologyTransaction,
+            DEFAULT_LEDGER_TIME_TOLERANCE_MICROS, DEFAULT_RECONCILIATION_INTERVAL_SECS};
+        use altcanton_model::SigningScheme;
+        let lattice = SigningKey::ml_dsa_65_deterministic(&[34; 32]);
+        let p1 = SigningKey::ml_dsa_65_deterministic(&[35; 32]);
+        let mut t = with_carol();
+        for (seq, serial, mapping) in [
+            (1, 1, Mapping::DomainParameters { ledger_time_tolerance_micros: DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
+                reconciliation_interval_secs: DEFAULT_RECONCILIATION_INTERVAL_SECS,
+                signing_schemes: [SigningScheme::Ed25519, SigningScheme::MlDsa65].into() }),
+            (2, 2, Mapping::PartyKey { party: carol(), keys: PartyKeys { threshold: 2,
+                keys: [carol_key().public_key().clone(), lattice.public_key().clone()].into() } }),
+            (2, 2, Mapping::Member { id: "p1".into(), key: Some(p1.public_key().clone()) }),
+        ] {
+            t.fold(seq, TopologyTransaction { op: Op::Replace, serial, mapping }).unwrap();
+        }
+        let mut e = external(vec![carol_signs(&carol_key(), &dom()), carol_signs(&lattice, &dom())]);
+        e.request_signature = sign(&p1, &crate::signature::request_hash(&dom(), &e.root_hash));
+        check_submitters(&e, "p1", &dom(), &t, 3).unwrap();
+        for one in [carol_signs(&carol_key(), &dom()), carol_signs(&lattice, &dom())] {
+            let mut single = e.clone();
+            single.party_signatures = vec![one];
+            let r = check_submitters(&single, "p1", &dom(), &t, 3).unwrap_err();
+            assert!(r.detail.contains("signed with 1 of its keys, and its threshold is 2"), "{r}");
+        }
+        // p1's old Ed25519 request signature no longer stands for it.
+        let mut stale = e.clone();
+        stale.request_signature = sign(&key("p1"), &crate::signature::request_hash(&dom(), &e.root_hash));
+        assert_eq!(check_submitters(&stale, "p1", &dom(), &t, 3).unwrap_err().code, ReasonCode::SubmitterAuthentication);
     }
 
     /// A party signature nobody asked for is refused, so nothing unchecked is

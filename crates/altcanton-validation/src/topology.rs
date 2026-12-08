@@ -25,9 +25,9 @@ use crate::hash::{hash_with, Hash, TOPOLOGY_DS};
 use altcanton_model::canon::{put_bool, put_str, put_u32};
 use altcanton_model::topology::{Mapping, Op, Permission, Topology, TopologyRejection, TopologyTransaction};
 use altcanton_model::{DomainId, Fingerprint, PublicKey, Signature};
-/// Re-exported so that a caller co-signing with [`co_sign`] needs no
-/// dependency of its own on `ed25519-dalek`.
-pub use ed25519_dalek::SigningKey;
+/// Re-exported so that a caller co-signing with [`co_sign`] finds the key type
+/// beside it. It is the scheme-agnostic key of [`crate::signature`] (#285, stage B).
+pub use crate::signature::SigningKey;
 use std::fmt;
 
 /// One consenting key's signature over [`signing_hash`] (K8). Its

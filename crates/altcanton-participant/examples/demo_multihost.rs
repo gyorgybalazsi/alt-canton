@@ -136,8 +136,8 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, dave:
     // H7: a party's first hosting needs its owner and every host it names.
     let hosting = Mapping::Hosting { party: party.clone(), threshold: 2,
         hosts: HOSTS.iter().map(|h| (h.to_string(), Permission::Confirmation)).collect() };
-    let mut consent: Vec<&Keypair> = vec![dave];
-    consent.extend(members.values().map(|k| k.as_ref()));
+    let mut consent: Vec<&dyn altcanton_sync::topology::CoSigner> = vec![dave];
+    consent.extend(members.values().map(|k| k.as_ref() as &dyn altcanton_sync::topology::CoSigner));
     let (seq, _) = order_remote(url, Op::Replace, &hosting, &consent).await?;
     println!("  {} at sequence {seq}\n", topology_line(&hosting));
     for node in nodes {

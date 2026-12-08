@@ -180,3 +180,33 @@ proportion. The SurrealDB, Wasm and spine-size measurements are new.
   counted, not sent.
 - `check_view_coverage` (piece 4) and the vetting check, which read the topology.
 - ACS commitments, which run after an apply, in a script of their own.
+
+## Signature sizes and costs with ML-DSA-65 (#306, stage B)
+
+Measured on 2026-12-08 on the same 4-core cloud container, with
+`cargo test --release -p altcanton-proto --test signature_sizes -- --nocapture`. Each message is
+encoded twice, signed by an Ed25519 key and by an ML-DSA-65 key, with every other field equal and
+no views, so the growth is the signatures' and keys' alone and adds to a message of any size. The
+test asserts the sizes; the times are one run's medians.
+
+| Message | Ed25519 | ML-DSA-65 | Growth |
+|---|---:|---:|---:|
+| view envelope (request + party signature) | 294 B | 6789 B | +6495 B |
+| informee tree | 208 B | 3455 B | +3247 B |
+| confirmation response | 183 B | 3430 B | +3247 B |
+| verdict | 140 B | 3387 B | +3247 B |
+| settlement notice | 149 B | 3396 B | +3247 B |
+| member key rotation (topology ledger) | 370 B | 12034 B | +11664 B |
+
+| Operation | Ed25519 | ML-DSA-65 |
+|---|---:|---:|
+| sign (median of 200) | 21.4 µs | 773.8 µs |
+| verify (median of 200) | 53.1 µs | 274.6 µs |
+
+Each signature copy grows by 3,247 bytes, so the crypto agility design's estimate stands: a
+two-participant transaction's nine copies grow from about 0.6 KB to about 30 KB, and each member key
+rotation adds about 12 KB to the topology ledger every participant folds from sequence 0. Against
+ranks 1 to 4 above these are small: a 1,000-node transaction's envelopes already run to megabytes,
+and its apply takes seconds. The mediator signs one verdict and one notice per request, about
+1.5 ms of signing with ML-DSA-65, and a participant verifies one request signature per envelope,
+0.27 ms. Neither enters the ranking at the sizes above.

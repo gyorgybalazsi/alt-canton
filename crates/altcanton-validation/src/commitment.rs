@@ -641,7 +641,7 @@ pub fn check_received(c: &AcsCommitment, domain: &DomainId, me: &str, received_a
 mod tests {
     use super::*;
     use crate::signature::sign_commitment;
-    use ed25519_dalek::SigningKey;
+    use crate::signature::SigningKey;
     use proptest::prelude::*;
 
     fn p(s: &str) -> PartyId { PartyId(s.to_string()) }

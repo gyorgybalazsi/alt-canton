@@ -114,6 +114,19 @@ impl PartyKeys {
     pub fn quorum(&self) -> Quorum { Quorum { threshold: self.threshold, keys: self.keys.clone() } }
 }
 
+/// Whether `key` may be a domain's genesis topology key (#285, stage B): its scheme is one
+/// the domain accepts before any `DomainParameters` names a set. The genesis key is
+/// configured, not folded, so no fold check reaches it; a domain moves its topology key to
+/// ML-DSA-65 by accepting that scheme and then rotating the key (A4a).
+pub fn check_genesis_key(key: &PublicKey) -> Result<(), String> {
+    let schemes = default_signing_schemes();
+    if schemes.contains(&key.scheme()) { return Ok(()); }
+    let accepted: Vec<&str> = schemes.iter().map(|s| s.as_str()).collect();
+    Err(format!("a {} topology key, but a domain accepts only {} at genesis: start on one of \
+        those and rotate the topology key once the domain accepts {}",
+        key.scheme(), accepted.join(", "), key.scheme()))
+}
+
 /// The signing schemes a domain accepts before any `DomainParameters` names them, and
 /// again after one is removed (the crypto agility design, A3): Ed25519 alone, the only
 /// scheme that verified before the set existed.
@@ -2402,6 +2415,16 @@ mod tests {
 
     /// The crypto agility design, A3: Ed25519 alone until a `DomainParameters` names the
     /// set, and each check reads the set as of its own sequence.
+    /// #285 stage B: a genesis topology key must be of a scheme the domain accepts before
+    /// any `DomainParameters`, which is Ed25519.
+    #[test]
+    fn a_genesis_topology_key_is_one_the_domain_accepts_at_genesis() {
+        check_genesis_key(&PublicKey::ed25519([7; 32])).unwrap();
+        let ml = PublicKey::new(SigningScheme::MlDsa65, vec![7; SigningScheme::MlDsa65.key_len()]).unwrap();
+        let e = check_genesis_key(&ml).unwrap_err();
+        assert!(e.contains("ml-dsa-65") && e.contains("ed25519"), "{e}");
+    }
+
     #[test]
     fn the_signing_schemes_are_ed25519_until_a_domain_parameters_names_them() {
         use SigningScheme::*;

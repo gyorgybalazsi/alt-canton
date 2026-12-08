@@ -367,6 +367,25 @@ where
     }
 }
 
+/// A key that can co-sign a topology transaction for [`order_remote`]: a node's
+/// [`SigningKey`] of any scheme (#285, stage B), or a Solana keypair, which is Ed25519.
+pub trait CoSigner {
+    /// Sign `hash`, the transaction's [`signing_hash`].
+    fn co_sign(&self, hash: &altcanton_validation::hash::Hash) -> altcanton_validation::topology::CoSignature;
+}
+
+impl CoSigner for SigningKey {
+    fn co_sign(&self, hash: &altcanton_validation::hash::Hash) -> altcanton_validation::topology::CoSignature {
+        self.sign(hash)
+    }
+}
+
+impl CoSigner for Keypair {
+    fn co_sign(&self, hash: &altcanton_validation::hash::Hash) -> altcanton_validation::topology::CoSignature {
+        SigningKey::from_bytes(self.secret_bytes()).sign(hash)
+    }
+}
+
 /// The admin call's client half: order `mapping` under `op` through the
 /// synchronizer at `url`, co-signed by each of `co_signers`, and return the
 /// sequence and serial it took. The demos and the `altcanton-topology` binary
@@ -375,7 +394,7 @@ where
 /// **The client builds the hash it signs itself.** It asks the synchronizer
 /// only for the serial and the domain, so a synchronizer cannot have a member
 /// sign a transaction other than the one this call names.
-pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&Keypair])
+pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&dyn CoSigner])
     -> Result<(u64, u32), Box<dyn std::error::Error + Send + Sync>>
 {
     use altcanton_proto::topology::{co_signatures_to_wire, hosting_to_wire, member_to_wire,
@@ -406,7 +425,7 @@ pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&K
     let tx = TopologyTransaction { op, serial: prepared.serial, mapping: mapping.clone() };
     let hash = signing_hash(&domain, &tx);
     let co_signatures: Vec<altcanton_validation::topology::CoSignature> = co_signers.iter()
-        .map(|k| altcanton_validation::signature::sign(&SigningKey::from_bytes(k.secret_bytes()), &hash)).collect();
+        .map(|k| k.co_sign(&hash)).collect();
     let r = client.order(OrderTopologyRequest { op: op_to_wire(op), mapping: Some(order_wire),
         co_signatures: co_signatures_to_wire(&co_signatures), serial: prepared.serial }).await?
         .into_inner();

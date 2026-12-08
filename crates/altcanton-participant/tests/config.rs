@@ -607,3 +607,14 @@ fn a_topology_key_names_its_scheme() {
         "--topology-key", &format!("ml-dsa-65:{}", "07".repeat(32))])).unwrap_err();
     assert!(err.contains("--topology-key"), "{err}");
 }
+
+/// #285 stage B: `--topology-key` is the domain's genesis key, which no fold checks, so a key
+/// of a scheme a domain does not accept at genesis is refused here. A domain reaches an
+/// ML-DSA-65 topology key by rotating to it once it accepts that scheme.
+#[test]
+fn an_ml_dsa_65_topology_key_is_refused_at_genesis() {
+    let key = altcanton_model::PublicKey::new(altcanton_model::SigningScheme::MlDsa65, vec![7; 1952]).unwrap();
+    let err = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x",
+        "--topology-key", &key.to_string()])).unwrap_err();
+    assert!(err.contains("--topology-key") && err.contains("at genesis") && err.contains("ml-dsa-65"), "{err}");
+}
