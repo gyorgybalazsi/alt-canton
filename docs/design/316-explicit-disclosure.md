@@ -4,7 +4,8 @@
 Canton has it. It builds on the read API of [#260](https://github.com/gyorgybalazsi/alt-canton/issues/260)
 (design `docs/design/260-read-api.md`, built in PR 340).
 
-**Status:** design. The questions in §9 wait for György. Nothing is built until he merges this.
+**Status:** design. György decided Q1 to Q4 on 2026-12-08, each as recommended (§9). D9 is issue
+[#364](https://github.com/gyorgybalazsi/alt-canton/issues/364), which blocks the disclosure build.
 The independent review found that today's confirming checks would let a fabricated disclosure
 commit; D9 and Q4 carry the fix, which is Canton's own rule.
 
@@ -416,7 +417,9 @@ weight is the full suite and the list of tests that needed a seeded store; toget
 day shift. The fixture rebuild
 for the demo's template needs `just build-contracts` and its CI check, as any guest change does.
 
-## 9. Questions for György
+## 9. Questions for György, decided 2026-12-08
+
+György chose the recommended option for each question below.
 
 **Q1. How does a consumed disclosed contract get its nullifier?** (recommended: **(a)**)
 - **(a) A `reassignment_counter` field beside `domain` on `DisclosedContract`** (D8), copied from
@@ -428,6 +431,8 @@ for the demo's template needs `just build-contracts` and its CI check, as any gu
   one number.
 - (c) Refuse a consuming exercise of a disclosed contract. Simple, but it rules out a common use,
   such as a disclosed offer that a non-stakeholder accepts, and Canton allows it.
+
+**Decided: (a).**
 
 **Q2. When does the submitter authenticate a disclosed contract?** (recommended: **(a)**)
 - **(a) As it is used, Canton's way.** The reader (D5) recomputes the id on every answer from the
@@ -441,6 +446,8 @@ for the demo's template needs `just build-contracts` and its CI check, as any gu
 Either way, recipients check every copy's integrity and, under D9, its existence, so the choice
 changes only where an honest submitter stops, never what can commit.
 
+**Decided: (a).**
+
 **Q3. Where does the demo step go?** (recommended: **(a)**)
 - **(a) In the ticket demo.** `ticket-lib` gains `TicketRules { organizer, event, price }`,
   signatory `organizer` and no observers, with a non-consuming `Purchase { buyer }` choice,
@@ -452,6 +459,8 @@ changes only where an honest submitter stops, never what can commit.
 - (b) A new `quote` guest and a demo of its own, with Canton's guide's `PriceQuotation` example.
   It touches no existing fixture, but it is one more guest and one more demo to keep.
 
+**Decided: (a).**
+
 **Q4. How does D9, the confirmer's inactive-input rule, land?** (recommended: **(a)**)
 - **(a) Its own issue and PR, before the disclosure build**, which is then blocked by it. The gap
   exists today against a malicious submitting participant that declares informees correctly, so it is a fix worth reviewing on its
@@ -461,6 +470,8 @@ changes only where an honest submitter stops, never what can commit.
 - (c) Not at all, and disclosure ships without it. Not recommended: any client could then have an
   honest participant use a contract that was never created, under the authority of whichever
   party it names as signatory.
+
+**Decided: (a).**
 
 ## 10. Not in this design
 
