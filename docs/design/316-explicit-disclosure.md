@@ -121,8 +121,8 @@ passing an input it should hold but does not (D9).
   takes `&self`, as `guest.rs`'s `to` controller shows), so the pattern Canton's guide uses works.
 - **The submitter assumes it holds every input** in five places: `request::contract_index` and
   `request::input_domains` (both fail `Missing`), the interpreter's `StoreReader`,
-  `request::nullifiers_of` (reads the reassignment counter from the store, at submit and again in
-  `order_prepared` for `Execute`), and `Submission::inputs_still_on` (refuses an input not on the
+  `request::nullifiers_of` (reads the reassignment counter from the store, once, in
+  `order_prepared`, which both `SubmitCommands` and `Execute` reach), and `Submission::inputs_still_on` (refuses an input not on the
   domain).
 - **The submitter must run the contract's package.** The interpreter fails `MissingModule` for a
   package it has not loaded, and C5 (`runs_everywhere`) refuses a package an informee's host has not
@@ -203,18 +203,23 @@ passing an input it should hold but does not (D9).
   `considerDisclosedContractsSynchronizerId`, unchanged: the used disclosed contracts that name a
   domain must all name one (`INVALID_ARGUMENT` otherwise); it must equal the request's `domain` when
   that is set (`INVALID_ARGUMENT` otherwise); and it then acts as the named domain, which the router
-  already treats as pulling every other input to it (the router design, G1). It passes
-  `named_domain`'s check first, so a domain this participant does not order on is refused before
-  anything runs.
+  already treats as pulling every other input to it (the router design, G1). It must pass
+  `named_domain`'s check too, so a domain this participant does not order on is refused.
 
-  **How it fits the guess loop.** Which disclosures are *used* is known only after interpretation,
-  but `prepare` picks the first pass's domain, vettings and provisional ledger time before it
-  (`guess`). So: with no domain named, the first guess is the one domain the attached disclosures
-  name, when they name exactly one; after each pass the used ones' domain is checked by the rule
-  above and handed to `route` as `prescribed`; and if it differs from the domain the pass ran
-  under, the loop's existing second pass re-runs under that domain's vettings and time, as it does
-  today when the router lands elsewhere. A request whose used disclosures still route elsewhere
-  after the second pass is refused, as today, with the advice to name the domain.
+  **How it fits the domain choice in `prepare`.** Which disclosures are *used* is known only after
+  interpretation, so the used ones' domain is checked by the rule above after each pass and handed
+  to `route` as `prescribed`. The two branches of `prepare` then work as follows:
+  - **A domain is guessed** (named, or the only route). The guess is read before interpretation,
+    with its vettings and time. If the used disclosures prescribe another domain, the request is
+    refused as `INVALID_ARGUMENT`, naming both, as Canton refuses a prescribed synchronizer that
+    differs from the disclosed one. The guess loop gains an explicit check that the router answered
+    the guess, which today's code only asserts in a comment.
+  - **No guess** (several routes, none named). Each candidate domain's pass routes with the used
+    disclosures' domain prescribed, so only that domain's pass can be kept, under its own vettings
+    and time. Nothing else changes.
+
+  The disclosures attached to a request do **not** set the guess. A disclosure the commands never
+  read must not steer the request, as Canton's `processedDisclosedContracts` ignores it.
 
   **Unheld and held disclosures.** A disclosed contract the store does not hold is left out of
   `input_domains`, `held_domains` and `inputs_still_on`, as `ContractsSynchronizerData` leaves it
@@ -235,40 +240,63 @@ passing an input it should hold but does not (D9).
   counter is the `DisclosedContract.reassignment_counter`, 0 when absent. The counter is not
   authenticated and need not be: every holder runs N7's `check_view_coverage` with its own counter,
   so a wrong one is refused as `undeclared_consumption` before anything commits. A client that
-  copies the counter from `ActiveContract` gets it right. `Prepared` (what `Prepare` keeps for
-  `Execute`) keeps the disclosed counters beside its inputs, because `order_prepared` reads the
-  nullifiers again at order time and would otherwise fall back to the store's default for an unheld
+  copies the counter from `ActiveContract` gets it right. `Prepared`, which both `SubmitCommands`
+  and `Prepare` build, keeps the disclosed counters beside its inputs, because `order_prepared`
+  reads the nullifiers at order time and would otherwise take the store's default, 0, for an unheld
   id. **Q1** decides this against the alternatives.
 
 - **D9. A confirmer rejects an input it should hold and does not: Canton's inactive-contract
-  rule.** For each view, an input contract (one the core exercises or fetches and did not create)
-  that this participant's store does not hold, or holds archived, is **inactive**; if any stakeholder
-  of it is a party this participant hosts on the ordering domain with a confirming role in the view,
-  the participant rejects the view as `consistency`, as Canton rejects with `InactiveContracts`.
-  The stakeholders are read from the view's own copy, whose integrity `check_input_contracts` has
-  already established. The archived half is check 4 as today; the unknown half is new, and it is
-  what turns integrity into existence: the signatory a fabricated contract names is a confirmer of
-  every exercise and fetch of it (`action_confirmers`), and its host never stored it.
+  rule.** Once per envelope, beside `check_envelope_consistency`: an input contract of any view the
+  participant received (one a core exercises or fetches) that is **not created anywhere in the
+  views this participant received**, and that its store does not hold as active (unknown, archived
+  or reassigned away), is **inactive**. If any stakeholder of it is a party that is
+  `Role::Confirming` in that view (the declared roles, which check 7 has already recomputed) and
+  that this participant hosts on the ordering domain with confirming permission (`hosted.confirming`,
+  not `hosted.all`), the participant rejects as `consistency`, as Canton rejects with
+  `InactiveContracts`. The stakeholders are read from the view's own copy, whose integrity
+  `check_input_contracts` has already established.
 
-  **It also closes the cross-domain case the review found.** Hosting is per domain, and a host of a
-  party on domain B need not be one on A. A contract active on A, disclosed without a domain (or
+  **Why per envelope, not per view.** `decompose` makes a contract that an earlier root, or a
+  sibling subview, created into an input of the view that uses it, and no store holds it before the
+  verdict. `tests/two_phase.rs` has exactly that: `acme` mints a token to `alice` in root 0 and
+  `alice` transfers it in root 1. Canton removes every contract created in the views the
+  participant sees before its activeness check (`ExtractUsedAndCreated`,
+  `checkActivenessTxInputs = ... -- maybeCreated.keySet`), and so does D9. A hosted confirming
+  stakeholder of such a contract is an informee of its create (a create informs its stakeholders),
+  so its host always receives the creating view, and the exemption never hides a contract from the
+  host that should judge it.
+
+  **Why confirming permission.** An observation-permission host does not confirm, and today it
+  receives `hosted.all` in `validate_envelope`; a rejection from it would block its own write of a
+  transaction that committed. D9 takes the confirming subset.
+
+  **What it closes.** The archived and in-transit halves are check 4 as today; the unknown half is
+  new, and it is what turns integrity into existence. The signatory a fabricated contract names is a
+  confirmer of every exercise and fetch of it (`action_confirmers`), a signatory with no confirming
+  host on the domain makes the view unanswerable at the mediator, and every confirming host of it
+  never stored the contract, so every honest one rejects and no threshold is met. The same holds
+  across domains: hosting is per domain, so a contract active on A, disclosed without a domain (or
   with B) and ordered on B, reaches B's hosts of its signatory, which hold nothing for it on B and
-  today concede it in `check_view_domain`; with the party multi-hosted on B, one approving host
-  could carry the threshold. Under D9 each of them rejects, so the contract cannot be used on B
-  while it stays active on A. A held contract on the wrong domain is still `wrong_domain`, as today.
+  today concede it in `check_view_domain`. Under D9 each rejects. A held contract on the wrong
+  domain is still `wrong_domain`, as today.
+
+  **What it does not close.** Which parties confirm is declared by the submitter, and the mediator
+  checks only that each declared confirmer is hosted. A malicious participant can leave a
+  fabricated signatory out of every view's informees, so its hosts never see the view; the damage
+  then stays in the attacker's own store, as in Canton, where the same is true. D9 is a guarantee
+  for correctly declared informees, which an honest participant always produces, disclosure or not.
 
   **Why every honest confirming host holds what it should.** A participant stores every contract
-  whose stakeholder it hosts on that domain from its creation or assignment there on, and the
-  topology fold refuses a new host for a party that already has one on that domain (piece 6's
-  `HostChanged`), so no honest host lacks a contract its party had before it joined. Pruning
-  (#254) will need Canton's answer for a pruned contract when it lands.
+  whose stakeholder it hosts on that domain from its creation or assignment there on. `HostChanged`
+  refuses a new host for a party that already has hosts on that domain (piece 6), a reassignment
+  needs every stakeholder hosted on both domains, and the router waits for each reassignment's
+  outcome before ordering, so the assignment is applied first everywhere. Pruning (#254) will need
+  Canton's answer for a pruned contract when it lands.
 
   **This is a fix to today's protocol, not only to disclosure**, so it may want its own issue and
   PR ahead of the disclosure build: **Q4**. It needs no new reason code (Canton's
-  `InactiveContracts` sits under its consistency rejections; ours is `consistency`), and the
-  remaining confirming checks run unchanged: `check_input_contracts`, `check_view_domain`, the
-  coverage check, the locks and #71's `check_view_inputs`. A recipient still cannot tell a
-  disclosed input from any other, and does not need to.
+  `InactiveContracts` sits under its consistency rejections; ours is `consistency`), and the other
+  confirming checks run unchanged. A recipient still cannot tell a disclosed input from any other.
 
 - **D10. Nothing about the disclosed contract is stored by the submitter**, as in Canton. The
   submitter's participant applies its own views as today: an exercise of a contract it does not
@@ -322,8 +350,8 @@ contract keys.
 | `altcanton-proto` | `ContractBlob`, `CreatedEvent.created_event_blob`, `DisclosedContract`, `SubmitCommandsRequest.disclosed_contracts`; the blob's encode and strict decode, on `input_contract_of`. |
 | `altcanton-execution` | Nothing in the interpreter. The `DisclosedReader` (D5) can live beside `StoreReader` in `store_reader.rs`. |
 | `altcanton-view` | The read path fills `created_event_blob` when asked (D2). |
-| `altcanton-participant` | Arrival checks (D4), the reader (D5), `contract_index`, `input_domains`, `held_domains`, `inputs_still_on` and `nullifiers_of` take the disclosed set, the guess loop takes the disclosed domain, `Prepared` keeps the counters (D6 to D8), the confirmer calls D9's check with its hosted confirming parties, the `ledger_client` helpers (D14). |
-| `altcanton-validation` | D9's inactive-input check, beside check 4, run where check 4 runs (`confirm.rs`). |
+| `altcanton-participant` | Arrival checks (D4), the reader (D5), `contract_index`, `input_domains`, `held_domains`, `inputs_still_on` and `nullifiers_of` take the disclosed set, `route` takes the used disclosures' domain as prescribed and the guess branch checks it, `Prepared` keeps the counters (D6 to D8), the confirmer calls D9's check with its hosted confirming parties, the `ledger_client` helpers (D14). |
+| `altcanton-validation` | D9's inactive-input check, once per envelope beside `check_envelope_consistency`, given the envelope's created set and the hosted confirming parties. |
 | `altcanton-sync`, `altcanton-store` | Nothing. |
 | `example-contracts/ticket-lib`, `ticket` | The demo's template and choice (§7), and the fixture it moves. |
 
@@ -364,7 +392,11 @@ contract keys.
 - **D9 rejects nothing honest.** The whole existing suite passes with D9 on, including the
   multi-host, reassignment and router tests. A test whose hand-built inputs name a hosted
   confirming stakeholder the store does not hold has to seed the store, and the PR lists each such
-  test.
+  test. `two_phase.rs`'s mint-then-transfer (a token created in root 0 and consumed in root 1) is
+  the named case D9 must pass. **Sabotage row:** drop the envelope-wide created set from D9's
+  exemption; that test reddens.
+- **An observation-permission host** of a stakeholder that does not hold an input raises no
+  rejection.
 - **A stale disclosure** of a held contract that moved since the client read it is refused as
   `FAILED_PRECONDITION`.
 - **Prepare then Execute** of a consuming exercise on a disclosed contract with counter 1 declares
@@ -422,7 +454,7 @@ changes only where an honest submitter stops, never what can commit.
 
 **Q4. How does D9, the confirmer's inactive-input rule, land?** (recommended: **(a)**)
 - **(a) Its own issue and PR, before the disclosure build**, which is then blocked by it. The gap
-  exists today against a malicious submitting participant, so it is a fix worth reviewing on its
+  exists today against a malicious submitting participant that declares informees correctly, so it is a fix worth reviewing on its
   own, with the full suite as its evidence, and disclosure never exists without it.
 - (b) Inside the disclosure build, as its first commit. One PR fewer, but a protocol fix hides in a
   feature PR.
