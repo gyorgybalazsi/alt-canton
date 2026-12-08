@@ -3,7 +3,8 @@
 **Issue:** [#315](https://github.com/gyorgybalazsi/alt-canton/issues/315), a participant admin API
 to allocate parties and upload packages while the node runs, as Canton's participant does.
 
-**Status:** design, for György's review. Nothing is built until he merges it. §9 lists the open
+**Status:** design. György merged it on 2026-12-08 after asking how packages are stored; the
+recommended answers to Q1 to Q9 stand unless he changes one. §9 lists the open
 questions, each with a recommendation. **Q1 is the decision the issue asks to settle first: who
 signs a party allocation.** An independent review on 2026-12-08 found one blocker and six major
 gaps in the first draft; this version carries the fixes, and §3 now names what (A) costs.
