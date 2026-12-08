@@ -1025,10 +1025,18 @@ a root that is *not* yet live draws a reject verdict for that root. A valid tree
 root could then aggregate and produce a second, contradictory verdict. So the mediator keeps
 every root it has sent a verdict for. A later tree naming a rejected root draws the same reject
 batch again, at a new sequence. A later tree naming an approved root draws that root's settlement
-notice again. The pilot chose this on 2026-09-19. **The rule holds within one mediator process,
-and within a bound.** The record keeps the most recent 10,000 roots and evicts the oldest, because
-any sender can add one with a malformed tree. A root evicted, or settled before a restart,
-aggregates afresh and can draw a second verdict. Issue #165 carries the durable rule.
+notice again. The pilot chose this on 2026-09-19. **The rule holds for a window, and across a
+restart on the chain** (issue #165, 2026-12-08). A root is kept for twice the ledger time tolerance
+in record time, from the later of the record time it settled at and the ledger time its tree
+binds, as Canton's mediator keeps a request's UUID for its `mediatorDeduplicationTimeout`. Past
+that, an honest confirmer rejects any tree for the root on its ledger time. A tree that binds no
+ledger time, a reassignment's or a misstated one, is kept from its record time alone. A raised
+tolerance stretches every kept root's window, but a root forgotten before the raise can be
+approved under it. `--max-settled-roots` (100,000) and `--max-settled-bytes` (256 MiB) cap the
+record, because any sender can add a root with a malformed tree; past either, the root settled
+first is forgotten early. A chain mediator reads its own verdicts back from the chain's history at
+start, and from the live path for one its predecessor ordered after the live head, so a restart
+forgets nothing still in its window, within the same caps.
 
 **A reject is sent again, and an approve is not.** The later tree's view envelopes still reach
 their recipients. Each recipient records a request and locks the contracts it consumes, and only a

@@ -352,6 +352,9 @@ pub struct Aggregator {
     domain: DomainId,
     root_hash: Hash,
     seq: u64,
+    /// The ledger time the tree's root binds, which `check_tree` verified, or `None` for a
+    /// reassignment. It anchors the settled root's window (issue #165).
+    ledger_time: Option<i64>,
     /// §13's deadline in record time, microseconds since the epoch: the request's
     /// own record time plus the confirmation timeout (issue #86).
     deadline_rt: i64,
@@ -466,6 +469,7 @@ impl Aggregator {
             domain: domain.clone(),
             root_hash: tree.root_hash,
             seq,
+            ledger_time: tree.ledger_time,
             deadline_rt: record_deadline(record_time, timeout_ms),
             deadline_at: now.saturating_add(backstop),
             confirming,
@@ -700,8 +704,29 @@ fn record_deadline(record_time: i64, timeout_ms: u64) -> i64 {
 /// does not prove the verdict went undelivered, but a verdict that never reaches
 /// the order strands every recipient's locks, and a mediator that carried on would
 /// hide that behind ordinary traffic.
+///
+/// The gRPC sequencer delivers live and runs in this process, so this mediator has no
+/// history to read: [`run_from`] is the one that does.
 pub async fn run<O>(orderer: O, cfg: MediatorConfig,
-    mut inbox: mpsc::Receiver<SequencedMessage>) -> Result<(), VerdictNotOrdered>
+    inbox: mpsc::Receiver<SequencedMessage>) -> Result<(), VerdictNotOrdered>
+where
+    O: Orderer + Clone + Send + Sync + 'static,
+{
+    run_from(orderer, cfg, inbox, 0).await
+}
+
+/// [`run`], for an inbox that starts with the order's history (issue #165). Every
+/// message below sequence `live_from` was ordered before this process started. The
+/// mediator folds its topology and reads back the verdicts it ordered itself, so a
+/// root settled before a restart is remembered for the rest of its window, and it acts
+/// on none of that history: those requests were settled, or timed out, before this
+/// process ran, and a verdict ordered for one now would reach nobody waiting on it
+/// (piece 3, T9).
+///
+/// A chain domain reads its order from genesis, and the chain keeps the mediator's
+/// verdicts for it, so nothing here is written to disk of its own.
+pub async fn run_from<O>(orderer: O, cfg: MediatorConfig,
+    mut inbox: mpsc::Receiver<SequencedMessage>, live_from: u64) -> Result<(), VerdictNotOrdered>
 where
     O: Orderer + Clone + Send + Sync + 'static,
 {
@@ -712,12 +737,16 @@ where
     // serviced, the deadlines fire late, and the sequencer drops a subscriber whose
     // channel fills (§7). The Solana ordering design, decision 9.
     let mut in_flight: InFlight = JoinSet::new();
-    // **Every root this mediator has sent a verdict for** (issue #84). A later tree
-    // naming a rejected root orders the same reject again, and one naming an
-    // approved root orders that root's settlement notice again. So within this
-    // process one root never draws two different verdicts. `SETTLED_ROOTS` bounds
-    // the record and a restart forgets it: issue #165 carries the durable rule.
-    let mut settled = Settled::default();
+    // **Every root this mediator has sent a verdict for, for its window** (issues
+    // #84 and #165). A later tree naming a rejected root orders the same reject
+    // again, and one naming an approved root orders that root's settlement notice
+    // again. So one root never draws two different verdicts while a tree for it can
+    // still be approved, and `window` says why that is long enough.
+    let mut settled = Settled::new(&cfg.mediator, cfg.limits.max_settled_roots,
+        cfg.limits.max_settled_bytes, window(&cfg.parties.read().topology, u64::MAX));
+    // While the history is read, the ledger time each tree addressed to this mediator
+    // binds, by root, until its verdict is read back.
+    let mut history: Notes = BTreeMap::new();
     // Piece 4's bookkeeping: which request each verdict releases (N8), and the
     // items that took locks no verdict will release (N15).
     let mut releases = Releases::default();
@@ -730,6 +759,13 @@ where
         tokio::select! {
             msg = inbox.recv() => {
                 let Some(msg) = msg else { break };
+                settled.on_record_time(msg.record_time);
+                if msg.sequence < live_from {
+                    cfg.parties.fold_message(&cfg.mediator, cfg.topology_key.as_ref(), &msg);
+                    settled.widen(window(&cfg.parties.read().topology, u64::MAX));
+                    recall(&cfg, &mut settled, &mut history, &msg);
+                    continue;
+                }
                 // Every live aggregation sees every message's record time, which
                 // is what makes §10's deadline fire on a network that is still
                 // moving. Any message carries the authority's clock, its own
@@ -741,6 +777,14 @@ where
                 // transaction is judged with it, and before the sender filter
                 // below: on the chain the mediator orders topology itself.
                 cfg.parties.fold_message(&cfg.mediator, cfg.topology_key.as_ref(), &msg);
+                settled.widen(window(&cfg.parties.read().topology, u64::MAX));
+                // **A verdict the previous process ordered can land after the live head**,
+                // for a tree the history held, so no aggregation here will settle it.
+                // Read back as the history is, it is remembered all the same. A verdict
+                // this process sent is already remembered, and this changes nothing.
+                if msg.sender == cfg.mediator && !history.is_empty() {
+                    recall(&cfg, &mut settled, &mut history, &msg);
+                }
                 // The mediator never acts on its own message. The envelope
                 // filter below already drops a settled verdict, because that
                 // one names a participant rather than this mediator; the
@@ -781,13 +825,22 @@ where
                 let now = now_ms();
                 for agg in live.values_mut() { agg.on_clock(now); }
                 releases.on_clock(now);
+                // A noted tree whose verdict never came, its aggregation lost with the
+                // process before, is dropped once no verdict for it can still land.
+                if !history.is_empty() {
+                    let past = record_deadline(settled.record_time, cfg.confirmation_timeout_ms)
+                        .saturating_sub(settled.window);
+                    history.retain(|_, (_, at)| *at >= past);
+                }
             }
             // A verdict that finished ordering. On an empty set `join_next` answers
             // `None` at once, which fails the pattern, and `select!` then disables this
             // arm for the call and waits on the other two.
             Some(joined) = in_flight.join_next() => {
                 if let Some((root_hash, envelopes)) = ordered(joined)? {
-                    settled.insert(root_hash, Remembered::Rejected(envelopes));
+                    // The root's entry keeps its anchor. One a cap evicted while its
+                    // verdict was ordering starts a window of its own.
+                    settled.insert(root_hash, Remembered::Rejected(envelopes), None);
                 }
             }
         }
@@ -803,6 +856,41 @@ where
         ordered(joined)?;
     }
     Ok(())
+}
+
+/// The trees the history addressed to this mediator, by root, while each waits for its
+/// verdict to be read back: the ledger time its root binds, and the tree's record time.
+type Notes = BTreeMap<Hash, (Option<i64>, i64)>;
+
+/// One message of the order's history, read for the settled record (issue #165). A tree
+/// addressed to this mediator notes the ledger time its root binds. One of the mediator's
+/// own batches remembers the root it settled, from that ledger time, as the live path
+/// would have.
+fn recall(cfg: &MediatorConfig, settled: &mut Settled, history: &mut Notes, msg: &SequencedMessage)
+{
+    if msg.sender != cfg.mediator {
+        for env in msg.envelopes.iter().filter(|e| e.recipients.iter().any(|r| r == &cfg.mediator)) {
+            if let Ok(tree) = decode_informee_tree_bytes(&env.payload) {
+                // A forged tree for the same root binds no time, and does not erase one an
+                // earlier tree for it bound.
+                let bound = bound_ledger_time(&tree);
+                // Bounded like the record. A dropped note leaves its root's window to
+                // start at its verdict's record time, so it is reported.
+                if history.len() >= cfg.limits.max_settled_roots && !history.contains_key(&tree.root_hash) {
+                    tracing::warn!(node = %cfg.mediator, seq = msg.sequence, root_hash = %tree.root_hash,
+                        "too many trees in the history await a verdict; its ledger time is not noted");
+                    continue;
+                }
+                let noted = history.entry(tree.root_hash).or_insert((bound, msg.record_time));
+                if noted.0.is_none() { noted.0 = bound; }
+            }
+        }
+        return;
+    }
+    if let Some((root_hash, remembered)) = Remembered::of_batch(&msg.envelopes) {
+        let ledger_time = history.remove(&root_hash).and_then(|(t, _)| t);
+        settled.insert(root_hash, remembered, ledger_time);
+    }
 }
 
 /// The verdicts still ordering. Each task answers for one root.
@@ -863,16 +951,46 @@ fn release_of(msg: &SequencedMessage) -> Release {
     Release { holder: msg.sequence, nullifiers }
 }
 
-/// How many settled roots the mediator remembers. **Any sender can add one**, by
-/// addressing it a tree with a root of its choosing, so the record needs a bound:
-/// without one, a loop of malformed trees exhausts the synchronizer's memory. At
-/// this size the record holds a few megabytes. A root evicted here is one the
-/// mediator settled `SETTLED_ROOTS` roots ago, and a tree naming it aggregates
-/// afresh, exactly as it did before issue #84's fix. Issue #165 carries the
-/// durable rule.
-const SETTLED_ROOTS: usize = 10_000;
+/// How long the mediator keeps a settled root (issue #165): **twice the ledger time
+/// tolerance, in record time**, from the later of the record time it settled at and the
+/// ledger time its tree binds. Canton's `mediatorDeduplicationTimeout`, which must be at
+/// least twice the time tolerance its requests are checked against
+/// (`DynamicSynchronizerParameters`, read 2026-12-08 at `3694e3f`), and which its
+/// `MediatorEventDeduplicator` keeps every request UUID for.
+///
+/// **Why twice is enough.** A confirmer approves a request only while its record time is
+/// within the tolerance of its ledger time (L5), and the root hash binds the ledger time,
+/// so every tree for one root carries the same one. A root settled at record time `r` with
+/// ledger time `l` can draw an approve again only at a record time no later than
+/// `l + tolerance`, and the window runs to `max(r, l) + 2 × tolerance`. Past it, an honest
+/// confirmer rejects any tree for the root on its own, so forgetting the root lets no
+/// verdict through that contradicts the first one's outcome.
+///
+/// **A tree whose root does not bind its own ledger time has none to read**, and its root
+/// is kept from its record time alone. That covers a reassignment, which carries no ledger
+/// time and is held to its contract's activeness instead, and a tree that misstates its
+/// ledger time. A sender who learns a root more than the tolerance before its ledger time
+/// can still have it rejected early and approved after the window: issue #165's pull
+/// request names that accept.
+///
+/// **A raised tolerance reaches every root still kept** ([`Settled::widen`]), but not one
+/// already forgotten: raise 60 s to 600 s, and a root forgotten at 120 s can be approved
+/// at 300 s. Canton refuses a raise past its deduplication timeout without a `force` flag;
+/// here it is the second named accept, and the topology fold does not refuse it.
+fn window(topology: &Topology, seq: u64) -> i64 {
+    topology.ledger_time_tolerance(seq).max(0).saturating_mul(2)
+}
+
+/// The ledger time `tree`'s root hash binds, or `None` when the root does not recompute
+/// from the tree's own fields with it. Read apart from `check_tree`, so a rejected tree
+/// that still binds its time keeps its root for that time's window.
+fn bound_ledger_time(tree: &InformeeTree) -> Option<i64> {
+    tree.ledger_time.filter(|t|
+        root_hash_from_parts(&tree.root_view_hashes, tree.submitters_hash, *t) == tree.root_hash)
+}
 
 /// What the mediator keeps of one root's verdict.
+#[derive(Clone, Debug, PartialEq)]
 enum Remembered {
     /// The batch a reject went out in, ordered again for a later tree.
     Rejected(Vec<Envelope>),
@@ -884,29 +1002,140 @@ enum Remembered {
     Approved(Vec<Envelope>),
 }
 
-/// Every root the mediator has sent a verdict for, newest last, bounded by
-/// [`SETTLED_ROOTS`].
+impl Remembered {
+    /// What one of the mediator's own ordered batches settled, read back from the order
+    /// (issue #165): the root and what a later tree for it draws. An aggregation's batch
+    /// carries a settlement notice, which names the outcome; `check_tree`'s reject is one
+    /// broadcast verdict. Anything else the mediator orders — a topology transaction, a
+    /// release — settles no root.
+    fn of_batch(envelopes: &[Envelope]) -> Option<(Hash, Remembered)> {
+        let broadcasts = || envelopes.iter().filter(|e| e.recipients.is_empty());
+        if let Some(notice) = broadcasts().find_map(|e| decode_settlement_notice_bytes(&e.payload).ok()) {
+            return Some((notice.root_hash, match notice.rejected {
+                None => Remembered::Approved(broadcasts().cloned().collect()),
+                Some(_) => Remembered::Rejected(envelopes.to_vec()),
+            }));
+        }
+        let verdict = broadcasts().find_map(|e| decode_verdict_bytes(&e.payload).ok())?;
+        (!verdict.approve).then(|| (verdict.root_hash, Remembered::Rejected(envelopes.to_vec())))
+    }
+}
+
+/// Every root the mediator has sent a verdict for, until its window passes (issue #165),
+/// and at most `cap` of them, holding at most `cap_bytes` of envelopes.
+///
+/// **The window is the domain's, and only grows.** Each root keeps its anchor, the later
+/// of the record time it settled at and the ledger time its tree binds, and is forgotten
+/// once the record time passes the anchor by the widest [`window`] this mediator has read.
+/// A tolerance raised while a root is kept stretches that root's window with it, since a
+/// confirmer judges a replay by the tolerance at the replay's own sequence. A lowered one
+/// shortens nothing, which only keeps a root longer.
+///
+/// **The caps are a memory bound, not the retention rule.** Any sender can add a root by
+/// addressing the mediator a tree, and a rejected root keeps its whole verdict batch, whose
+/// details a confirmer wrote, so a flood fills the record faster than the window empties
+/// it. Past either cap the root settled first goes, with a warning, because it can then
+/// draw a second verdict while its window is still open. The caps evict in the order roots
+/// settled rather than the order they expire, so a sender cannot pin its own roots with a
+/// far ledger time and push everyone else's out.
 #[derive(Default)]
 struct Settled {
-    by_root: BTreeMap<Hash, Remembered>,
-    /// Insertion order, so the oldest root is the one evicted.
-    order: std::collections::VecDeque<Hash>,
+    by_root: BTreeMap<Hash, Entry>,
+    /// Each root by its anchor.
+    by_anchor: BTreeSet<(i64, Hash)>,
+    /// Each root by the order it settled in, for the caps.
+    by_arrival: BTreeMap<u64, Hash>,
+    arrivals: u64,
+    /// The envelope bytes every entry keeps, summed.
+    bytes: usize,
+    /// The latest record time the mediator has read.
+    record_time: i64,
+    /// The widest window this mediator has read.
+    window: i64,
+    cap: usize,
+    cap_bytes: usize,
+    node: String,
+}
+
+struct Entry {
+    remembered: Remembered,
+    anchor: i64,
+    arrival: u64,
+    bytes: usize,
+}
+
+/// What a remembered batch holds, roughly: its payloads and the names it addresses.
+fn batch_bytes(remembered: &Remembered) -> usize {
+    let (Remembered::Rejected(envelopes) | Remembered::Approved(envelopes)) = remembered;
+    envelopes.iter().map(|e| e.payload.len() + e.recipients.iter().map(String::len).sum::<usize>()).sum()
 }
 
 impl Settled {
-    fn get(&self, root_hash: &Hash) -> Option<&Remembered> { self.by_root.get(root_hash) }
+    fn new(node: &str, cap: usize, cap_bytes: usize, window: i64) -> Settled {
+        Settled { cap, cap_bytes, window, node: node.to_string(), record_time: i64::MIN,
+            ..Settled::default() }
+    }
 
-    /// Remember one root's verdict, evicting the oldest while the record is full.
-    /// A root already remembered keeps its place in the order: it is the same
-    /// transaction, and a sender must not refresh its own entry by replaying it.
-    fn insert(&mut self, root_hash: Hash, remembered: Remembered) {
-        if self.by_root.insert(root_hash, remembered).is_none() {
-            self.order.push_back(root_hash);
-        }
-        while self.order.len() > SETTLED_ROOTS {
-            if let Some(oldest) = self.order.pop_front() { self.by_root.remove(&oldest); }
+    fn get(&self, root_hash: &Hash) -> Option<&Remembered> {
+        self.by_root.get(root_hash).map(|e| &e.remembered)
+    }
+
+    /// Take the window the topology sets now, if it is wider than every one before.
+    fn widen(&mut self, window: i64) { self.window = self.window.max(window); }
+
+    /// Forget every root whose window `record_time` has passed. **Strictly past**, the
+    /// rule `Aggregator::on_record_time` and N15's orphans follow: at the closing record
+    /// time itself a root is still remembered.
+    fn on_record_time(&mut self, record_time: i64) {
+        self.record_time = self.record_time.max(record_time);
+        while let Some(&(anchor, root)) = self.by_anchor.first() {
+            if record_time <= anchor.saturating_add(self.window) { break; }
+            self.by_anchor.pop_first();
+            if let Some(entry) = self.by_root.remove(&root) {
+                self.by_arrival.remove(&entry.arrival);
+                self.bytes -= entry.bytes;
+            }
         }
     }
+
+    /// Remember one root's verdict from the later of the latest record time and the ledger
+    /// time its tree binds. **A root already remembered keeps its anchor**, and only what a
+    /// later tree draws changes: it is the same transaction, and a sender must not stretch
+    /// its own entry by replaying it.
+    fn insert(&mut self, root_hash: Hash, remembered: Remembered, ledger_time: Option<i64>) {
+        let bytes = batch_bytes(&remembered);
+        if let Some(entry) = self.by_root.get_mut(&root_hash) {
+            self.bytes = self.bytes - entry.bytes + bytes;
+            entry.bytes = bytes;
+            entry.remembered = remembered;
+        } else {
+            let anchor = self.record_time.max(ledger_time.unwrap_or(i64::MIN));
+            let arrival = self.arrivals;
+            self.arrivals += 1;
+            self.by_root.insert(root_hash, Entry { remembered, anchor, arrival, bytes });
+            self.by_anchor.insert((anchor, root_hash));
+            self.by_arrival.insert(arrival, root_hash);
+            self.bytes += bytes;
+        }
+        while self.by_root.len() > self.cap || (self.bytes > self.cap_bytes && self.by_root.len() > 1) {
+            let Some((_, oldest)) = self.by_arrival.pop_first() else { break };
+            if let Some(entry) = self.by_root.remove(&oldest) {
+                self.by_anchor.remove(&(entry.anchor, oldest));
+                self.bytes -= entry.bytes;
+                tracing::warn!(node = %self.node, root_hash = %oldest, cap = self.cap,
+                    cap_bytes = self.cap_bytes, closes = entry.anchor.saturating_add(self.window),
+                    record_time = self.record_time,
+                    "the record of settled roots is full; forgetting a root before its window closes");
+            }
+        }
+    }
+}
+
+/// Where a verdict's root's window starts: the ledger time its tree binds, when it binds
+/// one, if that is later than the record time.
+#[derive(Clone, Copy)]
+struct Keep {
+    ledger_time: Option<i64>,
 }
 
 /// Hand one verdict batch to the orderer, and remember it under its root. The one
@@ -925,7 +1154,7 @@ impl Settled {
 /// fallback; it goes out again without the release.
 #[allow(clippy::too_many_arguments)]
 fn send_verdict<O>(orderer: &O, cfg: &MediatorConfig, in_flight: &mut InFlight,
-    settled: &mut Settled, root_hash: Hash, approve: bool, envelopes: Vec<Envelope>,
+    settled: &mut Settled, keep: Keep, root_hash: Hash, approve: bool, envelopes: Vec<Envelope>,
     release: Option<Release>, fallback: Option<Vec<Envelope>>)
 where
     O: Orderer + Clone + Send + Sync + 'static,
@@ -935,7 +1164,7 @@ where
             envelopes.iter().filter(|e| e.recipients.is_empty()).cloned().collect())
     } else {
         Remembered::Rejected(envelopes.clone())
-    });
+    }, keep.ledger_time);
     let fallback = fallback.unwrap_or_else(|| envelopes.clone());
     in_flight.spawn(order(orderer.clone(), cfg.mediator.clone(), root_hash, envelopes, release,
         if approve { Some(fallback) } else { None }));
@@ -1089,13 +1318,14 @@ where
         // the replay's pending request and its locks: `on_settlement_notice` is the
         // other caller of `LockRegistry::release`. Without it every replay would
         // strand both for the recipient's life.
+        let keep = Keep { ledger_time: bound_ledger_time(&tree) };
         match settled.get(&tree.root_hash) {
             Some(Remembered::Rejected(envelopes)) => {
                 tracing::warn!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
                     root_hash = %tree.root_hash, "tree repeats a rejected root; ordering its reject again");
                 let envelopes = resign(envelopes, cfg, &signer_for(cfg, msg.sequence));
                 *claimed |= release.is_some();
-                send_verdict(orderer, cfg, in_flight, settled, tree.root_hash, false, envelopes,
+                send_verdict(orderer, cfg, in_flight, settled, keep, tree.root_hash, false, envelopes,
                     release, None);
                 return;
             }
@@ -1105,7 +1335,7 @@ where
                     "tree repeats an approved root; ordering its settlement notice again");
                 let envelopes = resign(envelopes, cfg, &signer_for(cfg, msg.sequence));
                 *claimed |= release.is_some();
-                send_verdict(orderer, cfg, in_flight, settled, tree.root_hash, true, envelopes,
+                send_verdict(orderer, cfg, in_flight, settled, keep, tree.root_hash, true, envelopes,
                     release, None);
                 return;
             }
@@ -1137,7 +1367,7 @@ where
             // No aggregation starts, and no response is waited for: §10 rejects a
             // malformed tree before any participant spends interpretation work.
             *claimed |= release.is_some();
-            submit_verdict(orderer, cfg, in_flight, settled, msg.sequence, &Verdict { root_hash: tree.root_hash,
+            submit_verdict(orderer, cfg, in_flight, settled, keep, msg.sequence, &Verdict { root_hash: tree.root_hash,
                 approve: false, reason: Some(rejection), counted: Vec::new(),
                 reject_view_hash: None, signature: altcanton_model::Signature::unsigned() }, release);
             return;
@@ -1266,7 +1496,8 @@ fn signer_for(cfg: &MediatorConfig, seq: u64) -> SigningKey {
 /// sequences would break what §11's watermark means.
 #[allow(clippy::too_many_arguments)]
 fn submit_addressed_verdict<O>(orderer: &O, cfg: &MediatorConfig, in_flight: &mut InFlight,
-    settled: &mut Settled, seq: u64, verdict: &Verdict, recipients: &BTreeMap<String, BTreeSet<Hash>>,
+    settled: &mut Settled, keep: Keep, seq: u64, verdict: &Verdict,
+    recipients: &BTreeMap<String, BTreeSet<Hash>>,
     release: Option<Release>)
 where
     O: Orderer + Clone + Send + Sync + 'static,
@@ -1293,7 +1524,7 @@ where
             "the request's locks expired before its verdict")),
         counted: Vec::new(), reject_view_hash: None, signature: altcanton_model::Signature::unsigned() }, cfg, &signer,
         recipients));
-    send_verdict(orderer, cfg, in_flight, settled, verdict.root_hash, verdict.approve, envelopes,
+    send_verdict(orderer, cfg, in_flight, settled, keep, verdict.root_hash, verdict.approve, envelopes,
         release, fallback);
 }
 
@@ -1342,14 +1573,15 @@ fn addressed_batch(verdict: &Verdict, cfg: &MediatorConfig, signer: &SigningKey,
 /// keeps a recipient of a rejected tree from waiting for a verdict addressed by
 /// an informee list the submitter authored and `check_tree` refused. Every
 /// settled aggregation goes out through `submit_addressed_verdict` instead.
+#[allow(clippy::too_many_arguments)]
 fn submit_verdict<O>(orderer: &O, cfg: &MediatorConfig, in_flight: &mut InFlight,
-    settled: &mut Settled, seq: u64, verdict: &Verdict, release: Option<Release>)
+    settled: &mut Settled, keep: Keep, seq: u64, verdict: &Verdict, release: Option<Release>)
 where
     O: Orderer + Clone + Send + Sync + 'static,
 {
     tracing::info!(node = %cfg.mediator, root_hash = %verdict.root_hash,
         approve = verdict.approve, counted = verdict.counted.len(), "verdict");
-    send_verdict(orderer, cfg, in_flight, settled, verdict.root_hash, verdict.approve,
+    send_verdict(orderer, cfg, in_flight, settled, keep, verdict.root_hash, verdict.approve,
         vec![Envelope::broadcast(verdict_bytes(cfg, &signer_for(cfg, seq), verdict))], release, None);
 }
 
@@ -1368,7 +1600,8 @@ where
         let agg = live.remove(&root_hash).expect("just listed from this map");
         let verdict = agg.verdict().expect("only settled aggregations are listed").clone();
         let release = releases.by_root.remove(&root_hash);
-        submit_addressed_verdict(orderer, cfg, in_flight, settled, agg.request_sequence(), &verdict,
+        let keep = Keep { ledger_time: agg.ledger_time };
+        submit_addressed_verdict(orderer, cfg, in_flight, settled, keep, agg.request_sequence(), &verdict,
             agg.recipients(), release);
     }
 }
@@ -1466,28 +1699,138 @@ mod tests {
         Hash(bytes)
     }
 
-    /// **The record of settled roots is bounded, and the oldest root goes first.**
-    /// Any sender can add one by addressing the mediator a tree, so an unbounded
-    /// record is a way to exhaust the synchronizer's memory.
+    fn rejected(n: u8) -> Remembered {
+        Remembered::Rejected(vec![Envelope::broadcast(vec![n])])
+    }
+
+    /// **The record is capped, and the cap takes the root settled first**, whatever its
+    /// window. Root 0 is kept far longer than the rest, with a ledger time well ahead, and
+    /// still goes first, so a sender cannot pin its own roots past everyone else's.
     ///
-    /// **A repeat does not refresh its own entry.** Root 0 is settled again after
-    /// the record fills, and the eviction below still takes it, so a sender cannot
-    /// keep a root alive by replaying it.
+    /// **A repeat neither refreshes its place nor moves its anchor.** Root 0 is settled
+    /// again before the cap is reached, and the eviction below still takes it.
     #[test]
-    fn the_record_of_settled_roots_evicts_its_oldest() {
-        let mut settled = Settled::default();
-        for n in 0..SETTLED_ROOTS {
-            settled.insert(root(n), Remembered::Rejected(Vec::new()));
-        }
-        settled.insert(root(0), Remembered::Rejected(Vec::new()));
-        assert_eq!(settled.by_root.len(), SETTLED_ROOTS);
+    fn the_cap_forgets_the_root_settled_first() {
+        let mut settled = Settled::new("mediator", 3, usize::MAX, 10);
+        settled.on_record_time(0);
+        settled.insert(root(0), rejected(0), Some(1_000_000));
+        settled.insert(root(1), rejected(1), None);
+        settled.insert(root(0), rejected(9), None);
+        settled.insert(root(2), rejected(2), None);
+        assert_eq!(settled.get(&root(0)), Some(&rejected(9)), "a repeat changes what the root draws");
+        assert_eq!(settled.by_root[&root(0)].anchor, 1_000_000, "a repeat moved the anchor");
 
-        settled.insert(root(SETTLED_ROOTS), Remembered::Rejected(Vec::new()));
+        settled.insert(root(3), rejected(3), None);
 
-        assert_eq!(settled.by_root.len(), SETTLED_ROOTS);
-        assert!(settled.get(&root(0)).is_none(), "the oldest root survived");
-        assert!(settled.get(&root(1)).is_some(), "the second-oldest was evicted too");
-        assert!(settled.get(&root(SETTLED_ROOTS)).is_some(), "the newest root is missing");
+        assert_eq!(settled.by_root.len(), 3);
+        assert!(settled.get(&root(0)).is_none(), "the root settled first survived the cap");
+        assert!(settled.get(&root(1)).is_some(), "the cap took a second root");
+        assert_eq!(settled.by_anchor.len(), 3, "the evicted root's anchor is still indexed");
+        assert_eq!(settled.by_arrival.len(), 3);
+        assert_eq!(settled.bytes, 3, "the evicted root's bytes are still counted");
+    }
+
+    /// **The byte cap takes the root settled first too**, and counts a repeat's new batch
+    /// in place of its old one. Each batch here is one byte, root 1's repeat three, and
+    /// the cap five.
+    #[test]
+    fn the_byte_cap_forgets_the_root_settled_first() {
+        let big = Remembered::Rejected(vec![Envelope::broadcast(vec![0; 3])]);
+        let mut settled = Settled::new("mediator", usize::MAX, 5, 10);
+        settled.on_record_time(0);
+        settled.insert(root(0), rejected(0), None);
+        settled.insert(root(1), rejected(1), None);
+        settled.insert(root(2), rejected(2), None);
+        assert_eq!(settled.bytes, 3);
+        settled.insert(root(1), big.clone(), None);
+        assert_eq!(settled.bytes, 5, "the cap counted a repeat's old batch");
+        assert!(settled.get(&root(0)).is_some(), "at the cap nothing goes");
+        settled.insert(root(3), rejected(3), None);
+        assert!(settled.get(&root(0)).is_none(), "the root settled first survived the byte cap");
+        assert_eq!(settled.get(&root(1)), Some(&big));
+        assert_eq!(settled.bytes, 5);
+    }
+
+    /// **A root is forgotten strictly past its window**, from the later of the record time
+    /// it settled at and the ledger time its tree binds, and a repeat does not stretch it.
+    #[test]
+    fn a_root_is_forgotten_strictly_past_its_window() {
+        let mut settled = Settled::new("mediator", 10, usize::MAX, 10);
+        settled.on_record_time(100);
+        settled.insert(root(0), rejected(0), None);
+        settled.insert(root(1), rejected(1), Some(50));
+        settled.insert(root(2), rejected(2), Some(200));
+
+        // A repeat later on draws again, and does not stretch the window it is drawn in.
+        settled.on_record_time(105);
+        settled.insert(root(0), rejected(9), None);
+        settled.on_record_time(110);
+        assert!(settled.get(&root(0)).is_some(), "at its closing record time the root is still kept");
+        assert!(settled.get(&root(1)).is_some(), "an earlier ledger time shortened the window");
+        settled.on_record_time(111);
+        assert!(settled.get(&root(0)).is_none() && settled.get(&root(1)).is_none());
+        assert!(settled.get(&root(2)).is_some(), "a later ledger time did not lengthen the window");
+        settled.on_record_time(211);
+        assert!(settled.by_root.is_empty() && settled.by_anchor.is_empty() && settled.by_arrival.is_empty());
+        assert_eq!(settled.bytes, 0);
+    }
+
+    /// **A wider window stretches every kept root's, and a narrower one shortens none.**
+    /// A confirmer judges a replay by the tolerance at the replay's sequence, so a raise
+    /// must reach roots settled before it.
+    #[test]
+    fn a_raised_tolerance_stretches_every_kept_window() {
+        let mut settled = Settled::new("mediator", 10, usize::MAX, 10);
+        settled.on_record_time(100);
+        settled.insert(root(0), rejected(0), None);
+        settled.widen(30);
+        settled.widen(5);
+        settled.on_record_time(130);
+        assert!(settled.get(&root(0)).is_some(), "the raise did not reach a root kept before it");
+        settled.on_record_time(131);
+        assert!(settled.get(&root(0)).is_none());
+    }
+
+    /// **A record time that runs backwards does not reopen a window.** The latest record
+    /// time anchors a new root, so a message stamped earlier cannot start one shorter.
+    #[test]
+    fn a_root_settled_after_an_earlier_record_time_keeps_the_latest_anchor() {
+        let mut settled = Settled::new("mediator", 10, usize::MAX, 10);
+        settled.on_record_time(100);
+        settled.on_record_time(50);
+        settled.insert(root(0), rejected(0), None);
+        assert_eq!(settled.by_root[&root(0)].anchor, 100);
+    }
+
+    /// One of the mediator's own batches names the root it settled and what a later tree
+    /// for it draws: an approved root its broadcasts alone, a rejected one the whole batch.
+    /// A batch that settles nothing, such as a topology transaction, names no root.
+    #[test]
+    fn a_batch_of_the_mediators_names_the_root_it_settled() {
+        let key = altcanton_validation::testing::topology_key();
+        let domain = DomainId::default_domain();
+        let notice = |rejected| {
+            let mut n = SettlementNotice { root_hash: root(7), rejected,
+                signature: altcanton_model::Signature::unsigned() };
+            sign_notice(&key, &domain, &mut n);
+            Envelope::broadcast(encode_settlement_notice_bytes(&n))
+        };
+        let addressed = Envelope::to(vec!["p1".into()], vec![1, 2, 3]);
+        let approved = vec![addressed.clone(), notice(None)];
+        assert_eq!(Remembered::of_batch(&approved),
+            Some((root(7), Remembered::Approved(vec![notice(None)]))));
+        let rejected_batch = vec![addressed, notice(Some(ReasonCode::Conflict))];
+        assert_eq!(Remembered::of_batch(&rejected_batch),
+            Some((root(7), Remembered::Rejected(rejected_batch.clone()))));
+
+        let mut verdict = Verdict { root_hash: root(8), approve: false,
+            reason: Some(ViewRejection::new(ReasonCode::MalformedTree, "x")), counted: Vec::new(),
+            reject_view_hash: None, signature: altcanton_model::Signature::unsigned() };
+        sign_verdict(&key, &domain, &mut verdict);
+        let broadcast = vec![Envelope::broadcast(encode_verdict_bytes(&verdict))];
+        assert_eq!(Remembered::of_batch(&broadcast), Some((root(8), Remembered::Rejected(broadcast.clone()))));
+        assert_eq!(Remembered::of_batch(&[Envelope::broadcast(vec![0xff])]), None);
+        assert_eq!(Remembered::of_batch(&[]), None);
     }
 
     /// **A cancelled ordering task is not a panic.** A multi-thread runtime
