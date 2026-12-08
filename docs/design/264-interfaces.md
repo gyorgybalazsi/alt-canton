@@ -5,7 +5,9 @@ for the Rust/Wasm contract language.
 
 **Status:** design, for György's review. Nothing is built until he merges it. §9 lists the open
 questions, each with a recommendation. An independent review's findings are folded in. György
-decided Q3 on 2026-12-08: enforce both interface-module rules, option (a).
+decided on 2026-12-08: Q3 (a), enforce both interface-module rules; Q1, Q2 and Q9 as
+recommended; Q8 left to us, settled in I11 after reading Canton. The remaining questions stand as
+recommended, at his word.
 
 **Sources.** The repository was read at `7843ba3` (main), with PR #349 (#332 U3, the upgrade
 check) open on top. Canton is read from `digital-asset/canton` at `3694e3f` (2026-11-23), on
@@ -453,10 +455,22 @@ entry's template build implements `I` (Daml's `SBFromRequiredInterface`).
   include_interface_view }`, and `CreatedEvent` gains `interface_views`, as in Canton. A filter
   matches a contract whose creation build declares an instance of the interface. The participant
   computes a view when it serves the event, by calling the creation build's `view` export in
-  `Mode::Pure`, as `agreement` is recomputed today rather than stored. **We have not read where
-  or under which build Canton computes a served view**, so the choice of the creation build is
-  ours, not derived from Canton; it may differ from Canton's, which may use an upgraded build. §9
-  Q8 asks, and the build of stage I-4 reads Canton's view computation first.
+  `Mode::Pure`, as `agreement` is recomputed today rather than stored.
+- **Which build computes a served view (Q8)**, after Canton's `LfValueTranslation`
+  (`asyncInterfaceViews`, `toInterfaceView`) and `IndexServiceImpl.InterfaceViewPackageUpgrade`,
+  read 2026-12-08 at `3694e3f`. Canton does not use the creation package as such: for each
+  interface it asks `InterfaceViewPackageUpgrade.upgrade` for "an optimal package-id" of the
+  template's instance, computes the view with the engine under that build from the stored
+  argument, and returns the build it used in `InterfaceView.implementation_package_id`. A failure
+  is not an error of the whole read: that one view carries a `view_status` and no value. We did
+  not find the implementation of `upgrade`, so "optimal" is not defined here from its code.
+  **We match that outcome**: the participant computes the view under the newest build of the
+  template's module that it has loaded and vetted and that still declares the instance, translating
+  the stored argument as #332 U4 does, and falls back to the creation build when none is newer.
+  Until U4 is built, that is always the creation build. Each served view carries
+  `implementation_package` and a `view_status`, so a client can see which build answered and a
+  failing view does not fail the read. The participant caches a view per contract, interface and
+  build, since it is a pure function of the three.
 
 ### I12. Testing support
 
@@ -534,9 +548,10 @@ runs in the same shift as a #332 stage.
 ## 9. Open questions
 
 - **Q1. Where an interface choice's body lives.** (a) In the interface, written once, as Daml
-  does; (b) in each template. **Recommended: (a).**
+  does; (b) in each template. **Decided 2026-12-08 by György: (a).**
 - **Q2. Update methods.** (a) Methods may take the ledger and run with the calling body's
-  authority, as Daml's `Update` methods do; (b) methods are pure only. **Recommended: (a)**; it
+  authority, as Daml's `Update` methods do; (b) methods are pure only. **Decided 2026-12-08 by
+  György: (a)**; it
   costs one mode check, and without it an interface choice cannot create the template it does not
   know (the `give_to` example).
 - **Q3. How strict the interface-module rules are.** **Decided 2026-12-08 by György: (a), enforce.** (a) Enforce both documented rules: an
@@ -554,12 +569,12 @@ runs in the same shift as a #332 stage.
   it is a compile-time check plus one load check.
 - **Q7. The read API's interface filters and views.** (a) Stage I-4 of this issue; (b) a separate
   issue after it. **Recommended: (a)**, since #260's design already defers them here.
-- **Q8. Which build computes a served interface view.** (a) The contract's creation build; (b)
-  the newest build its participant vets, once #332 U4 can translate. **Recommended: (a) for now**,
-  because the stored payload is in the creation build's shape and (a) needs no translation, and
-  read Canton's view computation before I-4 is built; if Canton uses an upgraded build, revisit.
+- **Q8. Which build computes a served interface view.** György left it to us on 2026-12-08.
+  **Settled in I11, after Canton**: the newest loaded and vetted build that still implements the
+  interface, upgraded from the stored argument, falling back to the creation build; the served
+  view names the build and carries its own status.
 - **Q9. What an interface value is in a guest.** (a) A host handle, as I3; (b) the template's code
-  ref and payload, carried by the guest. **Recommended: (a).** With (b), a guest could alter the
+  ref and payload, carried by the guest. **Decided 2026-12-08 by György: (a).** With (b), a guest could alter the
   payload, and, if it could build one itself, call into template builds that no node records,
   which the vetting check would then miss (I8). (a) costs a per-transaction table in the host.
 - **Q10. Daml's two conversions we leave out.** `toInterface` on a guest-built template value and
