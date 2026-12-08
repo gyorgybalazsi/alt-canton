@@ -54,8 +54,6 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
-use tracing_subscriber::filter::LevelFilter;
-use tracing_subscriber::EnvFilter;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -85,7 +83,7 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
         deadline_backstop_ms: 30_000,
         topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: key.clone() }),
         domain: DomainId::default_domain(),
-        signer: SigningKey::from_bytes(signer.secret_bytes()),
+        signers: SigningKey::from_bytes(signer.secret_bytes()).into(),
         limits: altcanton_sync::MediatorLimits::default(),
     };
     // Subscribe, then spawn: delivery is live-only.
@@ -93,7 +91,7 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
     let svc = SequencerService::new(handle.clone());
     let admin = TopologyAdminService { orderer: handle, sender: "synchronizer".to_string(),
-        signer, domain: DomainId::default_domain(), state };
+        signers: signer.into(), domain: DomainId::default_domain(), state };
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -165,13 +163,8 @@ async fn wait_for(store: &ParticipantStore, name: &str, target: i64) -> Result<(
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
     // The same subscriber as the binaries: JSON events on stderr, the story on stdout.
-    let filter = EnvFilter::builder().with_default_directive(LevelFilter::INFO.into()).from_env_lossy();
-    let filter = match std::env::var("RUST_LOG") {
-        Ok(directives) if !directives.trim().is_empty() => filter,
-        _ => filter.add_directive("surrealdb=warn".parse().expect("a literal directive")),
-    };
-    tracing_subscriber::fmt().json().with_current_span(true).with_span_list(true)
-        .with_writer(std::io::stderr).with_env_filter(filter).init();
+    let logging = altcanton_participant::logging::init();
+    logging.report_drops("demo-multihost");
 
     let url = std::env::var("SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into());
     let namespace = std::env::var("SURREAL_NAMESPACE").unwrap_or_else(|_| "altcanton".into());

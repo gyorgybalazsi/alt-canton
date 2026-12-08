@@ -137,6 +137,11 @@ impl altcanton_proto::relay_proto::relay_server::Relay for Behind {
     {
         Err(tonic::Status::unimplemented("not in this test"))
     }
+    async fn acknowledge(&self, _: tonic::Request<altcanton_proto::relay_proto::AcknowledgeRequest>)
+        -> Result<tonic::Response<altcanton_proto::relay_proto::AcknowledgeResponse>, tonic::Status>
+    {
+        Err(tonic::Status::unimplemented("not in this test"))
+    }
 }
 
 /// **A relay behind this node's topology is waited for, not reported** (piece 3, T8): it

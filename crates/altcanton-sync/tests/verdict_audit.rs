@@ -95,7 +95,7 @@ fn config() -> MediatorConfig {
         deadline_backstop_ms: 30_000,
         topology_key: None,
         domain: DomainId::default_domain(),
-        signer: topology_key(),
+        signers: topology_key().into(),
         limits: altcanton_sync::MediatorLimits::default(),
     }
 }
@@ -148,6 +148,7 @@ fn pending_for(views: &[View], submitters: &[PartyId], parties: &BTreeSet<PartyI
         confirming_by_view,
         dropped: Vec::new(),
         reassignment: None,
+        request_seq: None,
     }
 }
 

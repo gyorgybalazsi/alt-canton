@@ -75,7 +75,7 @@ async fn start_sequencer_on(domain: altcanton_model::DomainId, mediator: Option<
             deadline_backstop_ms: 30_000,
             topology_key: None,
             domain,
-            signer: altcanton_validation::testing::topology_key(),
+            signers: altcanton_validation::testing::topology_key().into(),
             limits: altcanton_sync::MediatorLimits::default(),
         };
         let inbox = handle.subscribe(name.to_string()).await;
@@ -1792,6 +1792,120 @@ async fn a_verdict_or_notice_whose_signature_fails_is_not_applied() {
         .await.expect("the honest verdict settles it").unwrap().unwrap().into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32,
         "only the topology key's verdict settles the request: {}", resp.reason);
+}
+
+/// #306 A4a: once a rotation takes effect, a verdict and a notice for a later request are
+/// the new topology key's. A reject and a notice under the genesis key are not applied, and
+/// the new key's approve settles the request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verdict_for_a_request_after_a_rotation_is_the_new_keys() {
+    use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
+    use altcanton_validation::testing::{member_key, topology_key};
+    let (addr, handle) = start_sequencer_without_mediator().await;
+    let (_container, store) = start_store().await;
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let mut inbox = handle.subscribe("mediator".to_string()).await;
+    let (mut client, _apply) = start_participant(&addr, store, components).await;
+    // The rotation, ordered before the request: the genesis key signs, the new key co-signs.
+    let next = member_key("topology-2");
+    let tx = TopologyTransaction { op: Op::Replace, serial: 1,
+        mapping: Mapping::DomainKey { key: altcanton_validation::signature::public_key(&next) } };
+    let mut rotation = altcanton_validation::topology::sign(&topology_key(), &dom(), tx.clone());
+    rotation.co_signatures.push(altcanton_validation::topology::co_sign(&next, &dom(), &tx));
+    handle.submit("synchronizer".to_string(), vec![Envelope::broadcast(
+        altcanton_proto::topology::encode_topology_transaction_bytes(&rotation))]).await.unwrap();
+
+    let mut submitted = tokio::spawn(async move {
+        client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
+            domain: None, act_as: vec!["alice".into()], seed: vec![14u8; 32],
+            commands: vec![create_counter("alice", 0)],
+        }).await
+    });
+    let response = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        tokio::select! {
+            response = next_confirmation_response(&mut inbox) => response,
+            ended = &mut submitted => panic!("the submission ended before it was answered: {ended:?}"),
+        }
+    }).await.expect("the participant answers its own request");
+
+    let mut stale = Verdict { signature: altcanton_model::Signature::unsigned(), root_hash: response.root_hash,
+        approve: false, reason: Some(altcanton_validation::ViewRejection::new(
+            altcanton_validation::ReasonCode::Timeout, "under the retired key")),
+        counted: vec![], reject_view_hash: None };
+    altcanton_validation::signature::sign_verdict(&topology_key(), &dom(), &mut stale);
+    handle.submit("mediator".to_string(),
+        vec![Envelope::to(vec!["p1".to_string()], encode_verdict_bytes(&stale))]).await.unwrap();
+    let mut notice = SettlementNotice { signature: altcanton_model::Signature::unsigned(),
+        root_hash: response.root_hash, rejected: None };
+    altcanton_validation::signature::sign_notice(&topology_key(), &dom(), &mut notice);
+    handle.submit("mediator".to_string(),
+        vec![Envelope::broadcast(encode_settlement_notice_bytes(&notice))]).await.unwrap();
+
+    let counted: Vec<CountedResponse> = response.views.iter().flat_map(|v| {
+        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(),
+            participant: "p1".into(), approve: true })
+    }).collect();
+    let mut honest = Verdict { signature: altcanton_model::Signature::unsigned(), root_hash: response.root_hash,
+        approve: true, reason: None, counted, reject_view_hash: None };
+    altcanton_validation::signature::sign_verdict(&next, &dom(), &mut honest);
+    handle.submit("mediator".to_string(),
+        vec![Envelope::to(vec!["p1".to_string()], encode_verdict_bytes(&honest))]).await.unwrap();
+
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(60), submitted)
+        .await.expect("the new key's verdict settles it").unwrap().unwrap().into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32,
+        "only the rotated key's verdict settles the request: {}", resp.reason);
+}
+
+/// #306 A4a, the other side: a request ordered before a rotation keeps the old key for its
+/// verdict, even when the verdict is ordered after the rotation took effect. The mediator
+/// signs with the key in force at the request's sequence, so no verdict races a rotation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verdict_for_a_request_before_a_rotation_stays_the_old_keys() {
+    use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
+    use altcanton_validation::testing::{member_key, topology_key};
+    let (addr, handle) = start_sequencer_without_mediator().await;
+    let (_container, store) = start_store().await;
+    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    let mut inbox = handle.subscribe("mediator".to_string()).await;
+    let (mut client, _apply) = start_participant(&addr, store, components).await;
+    let mut submitted = tokio::spawn(async move {
+        client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(),
+            domain: None, act_as: vec!["alice".into()], seed: vec![15u8; 32],
+            commands: vec![create_counter("alice", 0)],
+        }).await
+    });
+    let response = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        tokio::select! {
+            response = next_confirmation_response(&mut inbox) => response,
+            ended = &mut submitted => panic!("the submission ended before it was answered: {ended:?}"),
+        }
+    }).await.expect("the participant answers its own request");
+    // The rotation, ordered after the request and before its verdict.
+    let next = member_key("topology-2");
+    let tx = TopologyTransaction { op: Op::Replace, serial: 1,
+        mapping: Mapping::DomainKey { key: altcanton_validation::signature::public_key(&next) } };
+    let mut rotation = altcanton_validation::topology::sign(&topology_key(), &dom(), tx.clone());
+    rotation.co_signatures.push(altcanton_validation::topology::co_sign(&next, &dom(), &tx));
+    handle.submit("synchronizer".to_string(), vec![Envelope::broadcast(
+        altcanton_proto::topology::encode_topology_transaction_bytes(&rotation))]).await.unwrap();
+
+    let counted: Vec<CountedResponse> = response.views.iter().flat_map(|v| {
+        v.parties.iter().map(move |p| CountedResponse { view_hash: v.view_hash, party: p.clone(),
+            participant: "p1".into(), approve: true })
+    }).collect();
+    let mut honest = Verdict { signature: altcanton_model::Signature::unsigned(), root_hash: response.root_hash,
+        approve: true, reason: None, counted, reject_view_hash: None };
+    altcanton_validation::signature::sign_verdict(&topology_key(), &dom(), &mut honest);
+    handle.submit("mediator".to_string(),
+        vec![Envelope::to(vec!["p1".to_string()], encode_verdict_bytes(&honest))]).await.unwrap();
+
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(60), submitted)
+        .await.expect("the old key's verdict settles a request ordered before the rotation")
+        .unwrap().unwrap().into_inner();
+    assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32, "{}", resp.reason);
 }
 
 /// Code identity through p1's apply loop: p2 sends a request, as bob, creating a counter

@@ -13,7 +13,8 @@ use altcanton_chain::solana::{self, SolanaOrderer, Timing};
 use altcanton_chain::{OrderError, Orderer};
 use altcanton_proto::relay_proto::relay_client::RelayClient;
 use altcanton_proto::relay_proto::relay_server::{Relay, RelayServer};
-use altcanton_proto::relay_proto::{FetchRequest, FetchResponse, StoreRequest, StoreResponse};
+use altcanton_proto::relay_proto::{AcknowledgeRequest, AcknowledgeResponse, FetchRequest, FetchResponse,
+    StoreRequest, StoreResponse};
 use altcanton_proto::Envelope;
 use altcanton_sync::RelayService;
 use altcanton_validation::Hash;
@@ -175,6 +176,11 @@ impl Relay for LyingRelay {
     }
     async fn fetch(&self, request: tonic::Request<FetchRequest>) -> Result<tonic::Response<FetchResponse>, tonic::Status> {
         self.honest.fetch(request).await
+    }
+    async fn acknowledge(&self, request: tonic::Request<AcknowledgeRequest>)
+        -> Result<tonic::Response<AcknowledgeResponse>, tonic::Status>
+    {
+        self.honest.acknowledge(request).await
     }
 }
 

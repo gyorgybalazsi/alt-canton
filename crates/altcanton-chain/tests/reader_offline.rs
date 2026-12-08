@@ -174,7 +174,7 @@ const NOWHERE: &str = "http://127.0.0.1:9";
 fn config(id: &str, keypair: Keypair, keys: MemberKeys, relay_uri: &str) -> ReaderConfig {
     ReaderConfig { id: id.into(), keypair, relay_key: Address::new_unique(), members: MemberView::fixed(keys),
         relay_uri: relay_uri.into(), rpc_url: NOWHERE.into(), poll_interval: Duration::from_millis(50),
-        fetch_timeout: Duration::from_millis(300), domain: "default".into() }
+        fetch_timeout: Duration::from_millis(300), domain: "default".into(), own_leaves_from: 0 }
 }
 
 #[tokio::test]

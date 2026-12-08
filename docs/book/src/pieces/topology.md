@@ -31,6 +31,7 @@ A transaction is `{op, serial, mapping}`, with `op` replace or remove. The domai
 | set or remove a party key | the new key, and the current one on rotation or removal |
 | vet or unvet a package | the participant |
 | set the domain parameters | nobody beyond the topology key |
+| rotate the topology key | the new topology key |
 
 A party's **owner** is its own key for an external party, and for a local one the member key its fingerprint names. So a leaked topology key cannot admit a member under someone else's key, place a party on a participant that did not agree, re-key a party, or change what a participant runs.
 
@@ -52,7 +53,7 @@ just topology <synchronizer-url> add hosting alice p1 --sign p1.json
 just topology <synchronizer-url> add vet p1 counter <bundle-dir> --sign p1.json
 ```
 
-A key on the command line is `ed25519:<hex>`, or a base58 Solana address, which reads as an ed25519 key. Each `--sign` is a keypair file for one consenting key. A co-signature names its key by fingerprint and carries no key of its own: the key a transaction introduces is in its mapping. A plain name like `alice` is completed to `name::fingerprint` from the key that creates the party. A hosting may list several hosts, `p1:confirm,p2:confirm,p3:observe --threshold 2`. `vet` rebuilds a source bundle (`altcanton-bundle pack` writes one) and orders the vetting only if the rebuild succeeds; it also takes a package's hex id or `.wasm` file, a source id and the build's version, which the bundle form reads from the rebuilt component. `add domain-parameters <tolerance-seconds> <interval-seconds>` sets the domain parameters, both at once, since a replace sets every one of them; an interval of 0 is refused. A third argument names the signing schemes, such as `ed25519,ml-dsa-65`, and leaving it out means Ed25519 alone. Every demo starts each domain with no participants and prints each topology transaction as it assembles the network.
+A key on the command line is `ed25519:<hex>`, or a base58 Solana address, which reads as an ed25519 key. Each `--sign` is a keypair file for one consenting key. A co-signature names its key by fingerprint and carries no key of its own: the key a transaction introduces is in its mapping. A plain name like `alice` is completed to `name::fingerprint` from the key that creates the party. A hosting may list several hosts, `p1:confirm,p2:confirm,p3:observe --threshold 2`. `vet` rebuilds a source bundle (`altcanton-bundle pack` writes one) and orders the vetting only if the rebuild succeeds; it also takes a package's hex id or `.wasm` file, a source id and the build's version, which the bundle form reads from the rebuilt component. An `add vet` from a bundle also asks the synchronizer which builds of the module the participant already vets, loads each from the directory `--lineage <dir>` names, and orders nothing unless the new build upgrades them, as Canton's participant checks a package's lineage at vetting: no template, choice, field or constructor goes away or changes type, a choice keeps its consuming flag, and a record grows only by optional fields at its end. The participant checks the same over the builds it loads, and refuses to start on builds of one module that are no lineage. The bypass form checks nothing, and the participant's own check still applies. `add domain-parameters <tolerance-seconds> <interval-seconds>` sets the domain parameters, both at once, since a replace sets every one of them; an interval of 0 is refused. A third argument names the signing schemes, such as `ed25519,ml-dsa-65`, and leaving it out means Ed25519 alone. Every demo starts each domain with no participants and prints each topology transaction as it assembles the network.
 
 ## Compared with Canton
 
@@ -62,7 +63,7 @@ Read against Canton at `c548c9b` on 2026-09-27. **Adopted:** topology per synchr
 
 - A gRPC participant cannot join a running network: delivery is live-only, so it never learns what was ordered before it subscribed. The chain path has no such gap.
 - The admin call is unauthenticated; consent limits what a caller can do, but the topology key alone can still remove a member that hosts and vets nothing, or change the domain parameters.
-- One topology key per domain; losing it freezes the domain's topology.
+- One topology key per domain at a time; losing it freezes the domain's topology, because only it signs its own rotation.
 - No party replication, so no host joins a party after its first hosting; no party migration and no pruning.
 
 ## Further reading
@@ -72,4 +73,17 @@ Read against Canton at `c548c9b` on 2026-09-27. **Adopted:** topology per synchr
 
 ## Signing schemes
 
-A domain names the signing schemes its keys may use in `DomainParameters.signing_schemes` (#306, stage A3 of the [crypto agility design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/285-crypto-agility.md)). The set is never empty, and every check reads it as of its own sequence. The fold refuses a member key or a party key of a scheme the domain does not accept. It refuses taking a scheme out while an active member's key uses it, and the topology check refuses it while the topology key does. A scheme taken out is retired for good: no later `DomainParameters`, and no removal of them that would bring back the Ed25519 default, puts it back. An external party's key does not hold a retirement back. Once its scheme is retired, its key co-signs nothing, and check 0 refuses its requests and unassignments: it can no longer submit, unassign or change its key. Its hosts still confirm for it, as they always do, so other parties' choices on its contracts still go through. ML-DSA-65 is a scheme a set may name and a key may carry, but no ML-DSA-65 signature verifies before stage B, and the topology key cannot rotate before stage A4a, so no domain can retire Ed25519 yet.
+A domain names the signing schemes its keys may use in `DomainParameters.signing_schemes` (#306, stage A3 of the [crypto agility design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/285-crypto-agility.md)). The set is never empty, and every check reads it as of its own sequence. The fold refuses a member key or a party key of a scheme the domain does not accept. It refuses taking a scheme out while an active member's key uses it, and the topology check refuses it while the topology key does. A scheme taken out is retired for good: no later `DomainParameters`, and no removal of them that would bring back the Ed25519 default, puts it back. An external party's key does not hold a retirement back. Once its scheme is retired, its key co-signs nothing, and check 0 refuses its requests and unassignments: it can no longer submit, unassign or change its key. Its hosts still confirm for it, as they always do, so other parties' choices on its contracts still go through. ML-DSA-65 is a scheme a set may name and a key may carry, but no ML-DSA-65 signature verifies before stage B, so no domain can retire Ed25519 yet.
+
+## Rotating the topology key
+
+The topology key rotates with a `DomainKey` transaction (#306, stage A4a of the [crypto agility design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/285-crypto-agility.md)). The key in force signs it and the new key co-signs it, so the new key's holder agreed. It takes effect from the next sequence, like every topology transaction. A node's `--topology-key` names only the genesis key: every topology transaction is checked against the key in force at its own sequence, and every verdict and settlement notice against the key in force at its **request's** sequence. The mediator signs with that same key, so a verdict for a request ordered before a rotation stays the old key's even when it is ordered after it, and no verdict races a rotation. The fold refuses removing a `DomainKey`, which would hand the domain back to the genesis key, a new key an active member holds, and a key of a scheme the domain does not accept.
+
+The synchronizer must hold the new key before it rotates, and keeps the old one for requests still in flight:
+
+```sh
+altcanton-sync ... --topology-keypair topology-a.json --next-topology-keypair topology-a2.json
+just topology <synchronizer-url> add domain-key <topology-a2-key>
+```
+
+The admin call refuses a rotation to a key the synchronizer does not hold, and co-signs with the new key itself; a `--sign` with the new key's file co-signs from the client instead. A chain domain's topology key is its Solana keypair, so it does not rotate until stage B2 separates the two, and `--next-topology-keypair` is refused there. A root replayed after a rotation is a new request at a new sequence, so the mediator signs its remembered outcome again under the key in force there.

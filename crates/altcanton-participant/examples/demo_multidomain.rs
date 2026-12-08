@@ -120,14 +120,14 @@ async fn start_domain(domain: &str, mediator: &str) -> Result<(String, altcanton
         topology_key: Some(TopologyKey { domain: domain.clone(), key: key.clone() }),
         domain: domain.clone(),
         // K11: the topology key signs the mediator's verdicts.
-        signer: SigningKey::from_bytes(signer.secret_bytes()),
+        signers: SigningKey::from_bytes(signer.secret_bytes()).into(),
         limits: altcanton_sync::MediatorLimits::default(),
     };
     let inbox = handle.subscribe(mediator.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
     let svc = SequencerService::new(handle.clone());
     let admin = TopologyAdminService { orderer: handle, sender: "synchronizer".to_string(),
-        signer, domain, state };
+        signers: signer.into(), domain, state };
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -212,21 +212,9 @@ async fn counter_on(store: &ParticipantStore, domain: &str) -> Result<String, Bo
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // The same block as the participant binary; see its comment in src/main.rs.
-    let filter = tracing_subscriber::EnvFilter::builder()
-        .with_default_directive(tracing_subscriber::filter::LevelFilter::INFO.into())
-        .from_env_lossy();
-    let filter = match std::env::var("RUST_LOG") {
-        Ok(directives) if !directives.trim().is_empty() => filter,
-        _ => filter.add_directive("surrealdb=warn".parse().expect("a literal directive")),
-    };
-    tracing_subscriber::fmt()
-        .json()
-        .with_current_span(true)
-        .with_span_list(true)
-        .with_writer(std::io::stderr)
-        .with_env_filter(filter)
-        .init();
+    // The same subscriber as the binaries, through the background writer (issue #62).
+    let logging = altcanton_participant::logging::init();
+    logging.report_drops("demo-multidomain");
 
     let (ordering, rpc_url) = args()?;
     let store_cfg = altcanton_store::StoreConfig {

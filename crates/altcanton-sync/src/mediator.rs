@@ -19,6 +19,7 @@ use altcanton_validation::reason::{ReasonCode, ViewRejection};
 use altcanton_validation::signature::{request_hash, response_hash, sign_notice, sign_verdict,
     verify};
 use altcanton_validation::view::Role;
+use altcanton_validation::topology::SigningKey;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
@@ -216,8 +217,9 @@ fn recipient_views(tree: &InformeeTree, topo: &Topology, seq: u64, node: &str)
     // view count nor the informee count, and its check 4 refuses only an
     // unhosted *confirming* party — so a plain informee list is attacker-chosen
     // and a warning per informee lets a sender choose how many lines this
-    // mediator writes. The subscriber writes stderr synchronously, so that is a
-    // stall of the process hosting the sequencer, not just noise. `on_response`
+    // mediator writes. The subscriber's queue is lossy (issue #62), so a flood of
+    // them would push out other nodes' events, `sequenced` and verdicts among
+    // them, and issue #63 carries that volume. `on_response`
     // draws the same line for `entry.parties` and for the same reason.
     let mut unplaced = 0usize;
     let mut unplaced_views: BTreeSet<Hash> = BTreeSet::new();
@@ -1321,7 +1323,7 @@ where
             Some(Remembered::Rejected(envelopes)) => {
                 tracing::warn!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
                     root_hash = %tree.root_hash, "tree repeats a rejected root; ordering its reject again");
-                let envelopes = envelopes.clone();
+                let envelopes = resign(envelopes, cfg, &signer_for(cfg, msg.sequence));
                 *claimed |= release.is_some();
                 send_verdict(orderer, cfg, in_flight, settled, keep, tree.root_hash, false, envelopes,
                     release, None);
@@ -1331,7 +1333,7 @@ where
                 tracing::warn!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
                     root_hash = %tree.root_hash,
                     "tree repeats an approved root; ordering its settlement notice again");
-                let envelopes = envelopes.clone();
+                let envelopes = resign(envelopes, cfg, &signer_for(cfg, msg.sequence));
                 *claimed |= release.is_some();
                 send_verdict(orderer, cfg, in_flight, settled, keep, tree.root_hash, true, envelopes,
                     release, None);
@@ -1365,7 +1367,7 @@ where
             // No aggregation starts, and no response is waited for: §10 rejects a
             // malformed tree before any participant spends interpretation work.
             *claimed |= release.is_some();
-            submit_verdict(orderer, cfg, in_flight, settled, keep, &Verdict { root_hash: tree.root_hash,
+            submit_verdict(orderer, cfg, in_flight, settled, keep, msg.sequence, &Verdict { root_hash: tree.root_hash,
                 approve: false, reason: Some(rejection), counted: Vec::new(),
                 reject_view_hash: None, signature: altcanton_model::Signature::unsigned() }, release);
             return;
@@ -1438,10 +1440,52 @@ fn narrow(v: &Verdict, views: &BTreeSet<Hash>) -> Verdict {
 
 /// A verdict's bytes, signed with the domain's topology key (K11). Every verdict
 /// leaves through here, so none goes out unsigned.
-fn verdict_bytes(cfg: &MediatorConfig, verdict: &Verdict) -> Vec<u8> {
+fn verdict_bytes(cfg: &MediatorConfig, signer: &SigningKey, verdict: &Verdict) -> Vec<u8> {
     let mut verdict = verdict.clone();
-    sign_verdict(&cfg.signer, &cfg.domain, &mut verdict);
+    sign_verdict(signer, &cfg.domain, &mut verdict);
     encode_verdict_bytes(&verdict)
+}
+
+/// A remembered outcome's envelopes, each verdict and notice signed again with `signer`
+/// (#306, A4a). A replayed root is a new request at a new sequence, and its recipients check
+/// the outcome against the topology key in force there, which a rotation since the first
+/// copy may have changed. Same fields, same recipients; only the signature moves. A replay
+/// that arrives while the first verdict is still ordering is re-signed too; a participant
+/// still holding the first request then refuses that copy with a WARN, and the first verdict
+/// settles it.
+fn resign(envelopes: &[Envelope], cfg: &MediatorConfig, signer: &SigningKey) -> Vec<Envelope> {
+    envelopes.iter().map(|e| {
+        let payload = if let Ok(mut n) = decode_settlement_notice_bytes(&e.payload) {
+            sign_notice(signer, &cfg.domain, &mut n);
+            encode_settlement_notice_bytes(&n)
+        } else if let Ok(mut v) = decode_verdict_bytes(&e.payload) {
+            sign_verdict(signer, &cfg.domain, &mut v);
+            encode_verdict_bytes(&v)
+        } else {
+            e.payload.clone()
+        };
+        Envelope { recipients: e.recipients.clone(), payload }
+    }).collect()
+}
+
+/// The topology key that signs the verdict and the notice for a request ordered at
+/// `seq`: the one in force there (#306, A4a), which is what a participant checks them
+/// against. A rotation ordered after the request leaves its verdict the old key's, so no
+/// verdict races a rotation. **Not reached today**: the admin call refuses a rotation to
+/// a key this process lacks, and a restarted gRPC synchronizer starts from genesis, so it
+/// forgets the rotation along with the key. Should it be reached, the verdict goes out
+/// under the genesis key, which every participant refuses, and the ERROR says why.
+fn signer_for(cfg: &MediatorConfig, seq: u64) -> SigningKey {
+    match cfg.signers.at(&cfg.parties.read().topology, seq) {
+        Ok(k) => k.clone(),
+        Err(key) => {
+            tracing::error!(node = %cfg.mediator, seq, key = %key.fingerprint(),
+                "this synchronizer does not hold the topology key in force at the request's sequence; \
+                 its verdict will not verify");
+            let genesis = cfg.signers.genesis();
+            cfg.signers.holding(&genesis).expect("the genesis key is always held").clone()
+        }
+    }
 }
 
 /// **Addressed, one body per recipient.** Issue #105: a broadcast verdict told
@@ -1452,7 +1496,8 @@ fn verdict_bytes(cfg: &MediatorConfig, verdict: &Verdict) -> Vec<u8> {
 /// sequences would break what §11's watermark means.
 #[allow(clippy::too_many_arguments)]
 fn submit_addressed_verdict<O>(orderer: &O, cfg: &MediatorConfig, in_flight: &mut InFlight,
-    settled: &mut Settled, keep: Keep, verdict: &Verdict, recipients: &BTreeMap<String, BTreeSet<Hash>>,
+    settled: &mut Settled, keep: Keep, seq: u64, verdict: &Verdict,
+    recipients: &BTreeMap<String, BTreeSet<Hash>>,
     release: Option<Release>)
 where
     O: Orderer + Clone + Send + Sync + 'static,
@@ -1470,23 +1515,25 @@ where
         tracing::warn!(node = %cfg.mediator, root_hash = %verdict.root_hash,
             "a settled verdict addresses nobody");
     }
-    let envelopes = addressed_batch(verdict, cfg, recipients);
+    let signer = signer_for(cfg, seq);
+    let envelopes = addressed_batch(verdict, cfg, &signer, recipients);
     // N8's fallback for a stale release: the same recipients, a `timeout` reject.
     let fallback = (verdict.approve && release.is_some()).then(|| addressed_batch(&Verdict {
         root_hash: verdict.root_hash, approve: false,
         reason: Some(ViewRejection::new(ReasonCode::Timeout,
             "the request's locks expired before its verdict")),
-        counted: Vec::new(), reject_view_hash: None, signature: altcanton_model::Signature::unsigned() }, cfg, recipients));
+        counted: Vec::new(), reject_view_hash: None, signature: altcanton_model::Signature::unsigned() }, cfg, &signer,
+        recipients));
     send_verdict(orderer, cfg, in_flight, settled, keep, verdict.root_hash, verdict.approve, envelopes,
         release, fallback);
 }
 
 /// One verdict's batch: a body per recipient, then the settlement notice.
-fn addressed_batch(verdict: &Verdict, cfg: &MediatorConfig,
+fn addressed_batch(verdict: &Verdict, cfg: &MediatorConfig, signer: &SigningKey,
     recipients: &BTreeMap<String, BTreeSet<Hash>>) -> Vec<Envelope>
 {
     let mut envelopes: Vec<Envelope> = recipients.iter().map(|(participant, views)| {
-        Envelope::to(vec![participant.clone()], verdict_bytes(cfg, &narrow(verdict, views)))
+        Envelope::to(vec![participant.clone()], verdict_bytes(cfg, signer, &narrow(verdict, views)))
     }).collect();
     // **The settlement notice, broadcast in this same batch.** Issue #117,
     // measured: a participant can receive a view envelope this mediator's map
@@ -1514,7 +1561,7 @@ fn addressed_batch(verdict: &Verdict, cfg: &MediatorConfig,
         rejected: if verdict.approve { None } else { verdict.reason.as_ref().map(|r| r.code) },
         signature: altcanton_model::Signature::unsigned(),
     };
-    sign_notice(&cfg.signer, &cfg.domain, &mut notice);
+    sign_notice(signer, &cfg.domain, &mut notice);
     envelopes.push(Envelope::broadcast(encode_settlement_notice_bytes(&notice)));
     envelopes
 }
@@ -1526,15 +1573,16 @@ fn addressed_batch(verdict: &Verdict, cfg: &MediatorConfig,
 /// keeps a recipient of a rejected tree from waiting for a verdict addressed by
 /// an informee list the submitter authored and `check_tree` refused. Every
 /// settled aggregation goes out through `submit_addressed_verdict` instead.
+#[allow(clippy::too_many_arguments)]
 fn submit_verdict<O>(orderer: &O, cfg: &MediatorConfig, in_flight: &mut InFlight,
-    settled: &mut Settled, keep: Keep, verdict: &Verdict, release: Option<Release>)
+    settled: &mut Settled, keep: Keep, seq: u64, verdict: &Verdict, release: Option<Release>)
 where
     O: Orderer + Clone + Send + Sync + 'static,
 {
     tracing::info!(node = %cfg.mediator, root_hash = %verdict.root_hash,
         approve = verdict.approve, counted = verdict.counted.len(), "verdict");
     send_verdict(orderer, cfg, in_flight, settled, keep, verdict.root_hash, verdict.approve,
-        vec![Envelope::broadcast(verdict_bytes(cfg, verdict))], release, None);
+        vec![Envelope::broadcast(verdict_bytes(cfg, &signer_for(cfg, seq), verdict))], release, None);
 }
 
 /// Every aggregation that has settled: its verdict goes out and it stops being
@@ -1553,8 +1601,8 @@ where
         let verdict = agg.verdict().expect("only settled aggregations are listed").clone();
         let release = releases.by_root.remove(&root_hash);
         let keep = Keep { ledger_time: agg.ledger_time };
-        submit_addressed_verdict(orderer, cfg, in_flight, settled, keep, &verdict, agg.recipients(),
-            release);
+        submit_addressed_verdict(orderer, cfg, in_flight, settled, keep, agg.request_sequence(), &verdict,
+            agg.recipients(), release);
     }
 }
 

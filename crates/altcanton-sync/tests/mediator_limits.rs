@@ -57,7 +57,7 @@ fn config(limits: MediatorLimits) -> MediatorConfig {
         deadline_backstop_ms: 30_000,
         topology_key: None,
         domain: dom(),
-        signer: topology_key(),
+        signers: topology_key().into(),
         limits,
     }
 }

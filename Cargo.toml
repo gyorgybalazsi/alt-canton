@@ -41,3 +41,6 @@ protoc-bin-vendored = "3"
 trybuild = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+# Issue #62: the event stream's background writer, so a stalled stderr reader drops
+# events instead of stalling a node.
+tracing-appender = "0.2"
