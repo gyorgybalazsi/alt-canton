@@ -57,6 +57,62 @@ async fn reads_active_and_archived_and_unknown() {
                vec![altcanton_model::PartyId("alice".into())]);
 }
 
+/// Issue #291: `snapshot_for` reads every id in one call. Each contract's every field holds
+/// a value a dropped field could not produce (a domain, a counter above 0, a signatory, an
+/// observer, each status), and the ids are interleaved with an unknown one, so a batched read
+/// that dropped a field, or paired a result with the wrong id, fails.
+#[tokio::test]
+async fn one_snapshot_reads_every_field_of_every_id() {
+    use altcanton_model::DomainId;
+    use altcanton_validation::ContractInfo;
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    q(&store,
+        "CREATE party:alice SET party_id = 'alice'; \
+         CREATE party:bob SET party_id = 'bob'; \
+         CREATE party:carol SET party_id = 'carol'; \
+         CREATE created:b1 SET contract_id = 'b1', template_name = 'm#T', offset = 1, \
+             domain = 'da', reassignment_counter = 3; \
+         RELATE created:b1->signatory->party:alice; RELATE created:b1->observer->party:bob; \
+         CREATE created:b2 SET contract_id = 'b2', template_name = 'm#T', offset = 1, domain = 'db'; \
+         RELATE created:b2->signatory->party:bob; RELATE created:b2->observer->party:carol; \
+         CREATE exercised:['db', 2, 0] SET choice_name = 'Archive', offset = 2; \
+         RELATE exercised:['db', 2, 0]->consumes->created:b2; \
+         CREATE created:b3 SET contract_id = 'b3', template_name = 'm#T', offset = 1, \
+             domain = 'da', reassigned_to = 'dc', reassignment_counter = 2; \
+         RELATE created:b3->signatory->party:carol; RELATE created:b3->signatory->party:alice;"
+    ).await;
+
+    let ids: Vec<ContractId> = ["b3", "zzz", "b1", "b2"].iter().map(|i| ContractId(i.to_string())).collect();
+    let snap = store.snapshot_for(&ids).await.unwrap();
+    let info = |i: &str| snap.contract_info(&ContractId(i.into())).unwrap();
+    let p = |i: &str| PartyId(i.into());
+    let d = |i: &str| Some(DomainId::new(i).unwrap());
+
+    assert_eq!(info("b1"), ContractInfo { status: ContractStatus::Active,
+        signatories: vec![p("alice")], observers: vec![p("bob")], domain: d("da"), counter: 3 });
+    assert_eq!(info("b2"), ContractInfo { status: ContractStatus::Archived,
+        signatories: vec![p("bob")], observers: vec![p("carol")], domain: d("db"), counter: 0 });
+    let mut b3 = info("b3");
+    b3.signatories.sort();
+    assert_eq!(b3, ContractInfo {
+        status: ContractStatus::ReassignedAway { target: DomainId::new("dc").unwrap(), counter: 2 },
+        signatories: vec![p("alice"), p("carol")], observers: vec![], domain: d("da"), counter: 2 });
+    assert_eq!(info("zzz"), ContractInfo { status: ContractStatus::Unknown,
+        signatories: vec![], observers: vec![], domain: None, counter: 0 });
+    // The batched read and the single read agree, id by id.
+    for id in &ids {
+        let mut one = store.contract_info_async(id).await.unwrap();
+        let mut many = snap.contract_info(id).unwrap();
+        one.signatories.sort();
+        many.signatories.sort();
+        assert_eq!(one, many, "{}", id.0);
+    }
+    // No ids, no query.
+    let empty = store.snapshot_for(&[]).await.unwrap();
+    assert_eq!(empty.contract_info(&ContractId("b1".into())).unwrap().status, ContractStatus::Unknown);
+}
+
 use altcanton_model::{CodeRef, NonEmpty, PartyId};
 use altcanton_model::fm;
 use altcanton_model::transaction::{Action, Create, Transaction};

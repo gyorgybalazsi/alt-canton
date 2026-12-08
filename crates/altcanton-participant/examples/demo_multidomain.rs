@@ -370,6 +370,7 @@ where
         // `altcanton-topology ... vet <participant> counter <bundle>` vets from a real one.
         let vetting = Mapping::VettedPackage { participant: NODE.to_string(), module: "counter".into(),
             package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM)?),
+            version: altcanton_execution::testing::fixture_version("counter"),
             source: altcanton_execution::testing::fixture_source("counter") };
         for mapping in [member, vetting, hosting] {
             let (seq, serial) = order_remote(&d.admin, Op::Replace, &mapping, &[&node_key]).await?;

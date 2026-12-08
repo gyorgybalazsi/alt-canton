@@ -10,14 +10,42 @@
 //!
 //! `Counter`'s `Template` impl is hand-written on purpose. `#[template]` reads the same constant, so
 //! deriving it here would report the same error twice and this case would stop being about `guest!`.
+//! Its payload impls are hand-written for the same reason, since `#[derive(Payload)]` reads the
+//! constant too, for the schema (the smart contract upgrading design, U2). `guest!` itself names
+//! the module and the version, so the case pins both errors.
 //!
 //! Found by review round 11 of PR #35.
 
-use altcanton_contract::{Party, Template};
+use altcanton_contract::schema::{SchemaBuilder, Ty, TyDef};
+use altcanton_contract::{FromValue, MapKey, Party, PayloadRecord, PayloadType, Template, ToValue, Value};
+use std::collections::BTreeMap;
 
-#[derive(altcanton_contract::Payload)]
 pub struct Counter {
     pub owner: altcanton_contract::PartyId,
+}
+impl ToValue for Counter {
+    fn to_value(&self) -> Value { Value::Record(self.to_fields()) }
+}
+impl FromValue for Counter {
+    fn from_value(v: Value) -> Result<Self, String> {
+        Self::from_fields(altcanton_contract::payload::record_fields(v)?)
+    }
+}
+impl PayloadRecord for Counter {
+    fn to_fields(&self) -> BTreeMap<String, Value> {
+        BTreeMap::from([("owner".to_string(), self.owner.to_value())])
+    }
+    fn from_fields(mut m: BTreeMap<String, Value>) -> Result<Self, String> {
+        let owner = altcanton_contract::payload::take_field(&mut m, "owner")?;
+        altcanton_contract::payload::no_unknown_field(&m)?;
+        Ok(Counter { owner })
+    }
+}
+impl MapKey for Counter {}
+impl PayloadType for Counter {
+    fn describe(b: &mut SchemaBuilder) -> Ty {
+        b.named::<Self>("demo", "0.0.0", "Counter", |_| TyDef::Record(vec![("owner".into(), Ty::Party)]))
+    }
 }
 impl Template for Counter {
     const MODULE: &'static str = "demo";

@@ -23,7 +23,7 @@
 
 use altcanton_contract::prelude::*;
 
-altcanton_contract::module!("disclosure");
+altcanton_contract::module!("disclosure", "1.0.0");
 
 /// The owner signs it; the watcher only observes. A consuming exercise on it
 /// informs both, so both see it archived.

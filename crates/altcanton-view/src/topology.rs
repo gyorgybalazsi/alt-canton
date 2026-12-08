@@ -95,10 +95,11 @@ pub async fn apply_topology(
                  Some(signing_schemes.iter().map(|s| s.as_str().to_string()).collect::<Vec<_>>())),
             _ => (None, None, None),
         };
-        let (participant, module, package, source) = match &signed.tx.mapping {
-            Mapping::VettedPackage { participant, module, package, source } =>
-                (Some(participant.clone()), Some(module.clone()), Some(package.0.to_vec()), Some(source.0.to_vec())),
-            _ => (None, None, None, None),
+        let (participant, module, package, version, source) = match &signed.tx.mapping {
+            Mapping::VettedPackage { participant, module, package, version, source } =>
+                (Some(participant.clone()), Some(module.clone()), Some(package.0.to_vec()),
+                 Some(version.to_string()), Some(source.0.to_vec())),
+            _ => (None, None, None, None, None),
         };
         let pos = sc.bind(int(position as i64));
         let op = sc.bind(string(signed.tx.op.as_str()));
@@ -117,6 +118,8 @@ pub async fn apply_topology(
         let md = sc.bind(opt(module.map(string)));
         let pkg = sc.bind(opt(package.map(bytes)));
         let src = sc.bind(opt(source.map(bytes)));
+        // The smart contract upgrading design, U1: the build's version, in its one spelling.
+        let ver = sc.bind(opt(version.map(string)));
         let tol = sc.bind(opt(tolerance.map(int)));
         let ivl = sc.bind(opt(interval.map(int)));
         // The crypto agility design, A3: the accepted schemes by name, as the CLI spells them.
@@ -128,7 +131,7 @@ pub async fn apply_topology(
             "CREATE {t} CONTENT {{ domain: {d}, offset: {off}, position: {pos}, op: {op}, \
              serial: {serial}, mapping: {k}, member_id: {mid}, member_key: {mkey}, party: {pty}, \
              threshold: {thr}, hosts: {hps}, permissions: {hpm}, participant: {ptc}, party_key: {pkey}, \
-             module: {md}, package: {pkg}, source: {src}, ledger_time_tolerance_micros: {tol}, \
+             module: {md}, package: {pkg}, version: {ver}, source: {src}, ledger_time_tolerance_micros: {tol}, \
              reconciliation_interval_secs: {ivl}, signing_schemes: {sch}, signature: {sig}, \
              co_signatures: {co} }} RETURN NONE"));
         // The edge's table depends on the mapping: a hosting `hosts` its party, a party
@@ -196,11 +199,17 @@ pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
             "vetted_package" => {
                 let package = r.bytes("package")?;
                 let source = r.bytes("source")?;
+                // U1: a vetting stored before the version existed has none, and was signed under
+                // another tag, so it is refused rather than read as some default.
+                let version = r.str("version")?;
+                let version = altcanton_model::schema::Version::parse(&version)
+                    .map_err(|_| backend(format!("a stored vetting's version is {version:?}")))?;
                 Mapping::VettedPackage {
                     participant: r.str("participant")?,
                     module: r.str("module")?,
                     package: PackageId(package.as_slice().try_into()
                         .map_err(|_| backend("a stored vetted package is not 32 bytes"))?),
+                    version,
                     source: SourceId(source.as_slice().try_into()
                         .map_err(|_| backend("a stored vetting's source is not 32 bytes"))?),
                 }
