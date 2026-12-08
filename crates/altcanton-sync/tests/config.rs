@@ -62,7 +62,7 @@ fn the_mediator_config_carries_the_settings_and_not_the_listen_address() {
     let key = m.topology_key.expect("the mediator checks topology against the key");
     assert_eq!((key.domain.as_str(), key.key), ("default", public.clone()));
     // K11: the key that signs the domain's topology signs its verdicts too.
-    assert_eq!((m.domain.as_str(), altcanton_validation::signature::public_key(&m.signer)), ("default", public));
+    assert_eq!((m.domain.as_str(), m.signers.genesis()), ("default", public));
 }
 
 /// Issue #86: a zero timeout would time out every request at the next later record time,
@@ -256,6 +256,17 @@ fn the_receipt_ttl_is_read_defaults_to_two_minutes_and_refuses_zero() {
     assert_eq!(solana(&["--pruning-interval-ms", "0"]).unwrap_err(), "--pruning-interval-ms must be at least 1");
     let e = SyncConfig::parse(sync_args(&["--pruning-interval-ms", "250"])).unwrap_err();
     assert_eq!(e, "--pruning-interval-ms needs --ordering solana; under grpc no relay runs");
+    // R4's retention: Canton's 30 days, and Q8's 100 000 sequences kept.
+    assert_eq!(solana(&[]).unwrap().retention_ms, 2_592_000_000);
+    assert_eq!(solana(&[]).unwrap().retention_min_sequences, 100_000);
+    assert_eq!(solana(&["--retention-ms", "750"]).unwrap().retention_ms, 750);
+    assert_eq!(solana(&["--retention-ms", "0"]).unwrap_err(), "--retention-ms must be at least 1");
+    assert_eq!(solana(&["--retention-min-sequences", "0"]).unwrap().retention_min_sequences, 0);
+    assert_eq!(solana(&["--retention-min-sequences", "x"]).unwrap_err(), "--retention-min-sequences: not a number: x");
+    for flag in ["--retention-ms", "--retention-min-sequences"] {
+        let e = SyncConfig::parse(sync_args(&[flag, "5"])).unwrap_err();
+        assert_eq!(e, format!("{flag} needs --ordering solana; under grpc no relay runs"));
+    }
 }
 
 #[test]
@@ -286,6 +297,25 @@ fn a_domain_name_with_whitespace_is_refused() {
         ["--listen", "127.0.0.1:1", "--topology-keypair", "t.json", "--domain", "a b"].map(String::from))
         .unwrap_err();
     assert!(e.starts_with("--domain: "), "{e}");
+}
+
+/// #306 A4a: each `--next-topology-keypair` adds a key the topology key may rotate to, and
+/// none is the default.
+#[test]
+fn next_topology_keypairs_accumulate() {
+    let parse = |extra: &[&str]| SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json"]
+        .iter().chain(extra).map(|s| s.to_string())).unwrap();
+    assert!(parse(&[]).next_topology_keypairs.is_empty());
+    assert_eq!(parse(&["--next-topology-keypair", "a.json", "--next-topology-keypair", "b.json"]).next_topology_keypairs,
+        vec![std::path::PathBuf::from("a.json"), std::path::PathBuf::from("b.json")]);
+}
+
+/// A4a: a chain domain's topology key is its Solana keypair until stage B2, so it does not rotate.
+#[test]
+fn a_next_topology_keypair_is_refused_under_solana() {
+    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--next-topology-keypair", "n.json",
+        "--ordering", "solana"].map(String::from)).unwrap_err();
+    assert!(err.contains("--next-topology-keypair"), "{err}");
 }
 
 /// Issue #95: the three limits default as `MediatorLimits::default` says, each flag

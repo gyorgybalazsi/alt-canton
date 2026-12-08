@@ -5,9 +5,15 @@
 //! altcanton-topology <synchronizer-url> add|remove member <id> [<key>] [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove hosting <party> <host>[,<host>]... [--threshold <n>] [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove party-key <party> <key> [--sign <keypair>]...
-//! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--sign <keypair>]...
+//! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--lineage <dir>] [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> <version> [--sign <keypair>]...
+//! altcanton-topology <synchronizer-url> add domain-key <key> [--sign <keypair>]
 //! ```
+//!
+//! **#306 A4a: `domain-key` rotates the domain's topology key** to `<key>`. The synchronizer
+//! signs with the key in force and co-signs with the new one, so it must already hold the new
+//! key's keypair file (`--next-topology-keypair`); a `--sign` with that file co-signs from here
+//! instead. A topology key is never removed.
 //!
 //! **Code identity C5: `vet` names the package a participant runs as a module.** The participant's
 //! own key co-signs it.
@@ -24,6 +30,16 @@
 //! form reads it from the rebuilt component's `version()`. The bypass form loads nothing, so the
 //! operator names it, and the participant still refuses to run a build whose own `version()`
 //! differs.
+//!
+//! **U3: `add vet` from a bundle checks the participant's lineage.** It asks the synchronizer
+//! which builds the participant vets for the module, loads each from the `--lineage` directory
+//! (any `.wasm` file there whose hash is the package), and refuses, ordering nothing, unless the
+//! new build sorts into them by version with every adjacent pair an upgrade of the one below
+//! (`altcanton_model::schema::check_lineage`). A participant with no build of the module needs no
+//! directory. The bypass form loads nothing and checks nothing; the participant's own check at
+//! load still applies, as Canton's participant has the final say. The lineage is read by one call
+//! and the vetting ordered by another, so a vetting of the module ordered in between is not
+//! checked here; the participant's check at load still catches it.
 //!
 //! `just topology` runs it with the same arguments. The synchronizer fills the serial and
 //! signs with the domain's topology key, so this client holds no topology key of its own.
@@ -44,7 +60,7 @@
 
 use altcanton_model::topology::{Mapping, Op, Permission};
 use altcanton_model::{PackageId, PartyId, SourceId};
-use altcanton_model::schema::Version;
+use altcanton_model::schema::{Schema, Version};
 use solana_address::Address;
 use solana_keypair::Keypair;
 use altcanton_model::PublicKey;
@@ -57,9 +73,10 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove member <id> [<key>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove hosting <party> <host>[,<host>]... [--threshold <n>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove party-key <party> <key> [--sign <keypair>]...\n       \
-    altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--sign <keypair>]...\n       \
+    altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--lineage <dir>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> <version> [--sign <keypair>]...\n       \
-    altcanton-topology <synchronizer-url> add|remove domain-parameters <tolerance-seconds> <reconciliation-interval-seconds> [<scheme>[,<scheme>]...]\n\n\
+    altcanton-topology <synchronizer-url> add|remove domain-parameters <tolerance-seconds> <reconciliation-interval-seconds> [<scheme>[,<scheme>]...]\n       \
+    altcanton-topology <synchronizer-url> add domain-key <key> [--sign <keypair>]\n\n\
     The schemes are the signing schemes the domain accepts, ed25519 or ml-dsa-65, ed25519 alone\n\
     when left out. A scheme taken out of the set is retired, and the domain never accepts it again.\n\
     A ledger time tolerance must cover how far a domain's record time trails the time its\n\
@@ -111,7 +128,8 @@ fn package(s: &str) -> Result<PackageId, String> {
 #[derive(Debug, PartialEq)]
 enum Target {
     Ready(Mapping),
-    Bundle { participant: String, module: String, dir: PathBuf, expect: Option<PackageId> },
+    /// `lineage` is the directory holding the participant's vetted builds of the module (U3).
+    Bundle { participant: String, module: String, dir: PathBuf, expect: Option<PackageId>, lineage: Option<PathBuf> },
 }
 
 /// The url, the op, the target and every `--sign` path, in the order given.
@@ -119,6 +137,7 @@ fn parse(args: &[String]) -> Result<(String, Op, Target, Vec<PathBuf>), String> 
     let mut positional = Vec::new();
     let mut signers = Vec::new();
     let mut threshold = None;
+    let mut lineage = None;
     let mut args = args.iter();
     while let Some(a) = args.next() {
         if a == "--sign" {
@@ -126,6 +145,8 @@ fn parse(args: &[String]) -> Result<(String, Op, Target, Vec<PathBuf>), String> 
         } else if a == "--threshold" {
             let n = args.next().ok_or_else(|| format!("--threshold needs a number\n{USAGE}"))?;
             threshold = Some(n.parse::<u32>().map_err(|e| format!("--threshold {n}: {e}"))?);
+        } else if a == "--lineage" {
+            lineage = Some(PathBuf::from(args.next().ok_or_else(|| format!("--lineage needs a directory\n{USAGE}"))?));
         } else {
             positional.push(a.as_str());
         }
@@ -142,6 +163,10 @@ fn parse(args: &[String]) -> Result<(String, Op, Target, Vec<PathBuf>), String> 
     if threshold.is_some() && rest.first() != Some(&"hosting") {
         return Err(format!("--threshold applies to a hosting only\n{USAGE}"));
     }
+    let bundle = rest.get(3).is_some_and(|d| std::path::Path::new(d).is_dir());
+    if lineage.is_some() && !(rest.first() == Some(&"vet") && op == Op::Replace && bundle) {
+        return Err(format!("--lineage applies to `add vet` from a bundle only\n{USAGE}"));
+    }
     let mapping = match rest {
         ["member", id] => Mapping::Member { id: id.to_string(), key: None },
         ["member", id, k] => Mapping::Member { id: id.to_string(), key: Some(key(k, "member key")?) },
@@ -152,10 +177,10 @@ fn parse(args: &[String]) -> Result<(String, Op, Target, Vec<PathBuf>), String> 
         ["party-key", party, k] => Mapping::PartyKey { party: PartyId(party.to_string()), key: key(k, "party key")? },
         ["vet", participant, module, dir] if std::path::Path::new(dir).is_dir() =>
             return Ok((url, op, Target::Bundle { participant: participant.to_string(), module: module.to_string(),
-                dir: PathBuf::from(dir), expect: None }, signers)),
+                dir: PathBuf::from(dir), expect: None, lineage }, signers)),
         ["vet", participant, module, dir, p] if std::path::Path::new(dir).is_dir() =>
             return Ok((url, op, Target::Bundle { participant: participant.to_string(), module: module.to_string(),
-                dir: PathBuf::from(dir), expect: Some(package(p)?) }, signers)),
+                dir: PathBuf::from(dir), expect: Some(package(p)?), lineage }, signers)),
         ["vet", _, _, dir] =>
             return Err(format!("vet: {dir} is no bundle directory; a package or component file needs its source id\n{USAGE}")),
         ["vet", _, _, p, _] => return Err(format!(
@@ -187,6 +212,9 @@ fn parse(args: &[String]) -> Result<(String, Op, Target, Vec<PathBuf>), String> 
                     set
                 }
             } },
+        ["domain-key", _] if op == Op::Remove =>
+            return Err(format!("domain-key: a topology key rotates and is never removed\n{USAGE}")),
+        ["domain-key", k] => Mapping::DomainKey { key: key(k, "topology key")? },
         _ => return Err(USAGE.into()),
     };
     Ok((url, op, Target::Ready(mapping), signers))
@@ -199,25 +227,87 @@ fn tolerance(secs: &str) -> Result<i64, String> {
 }
 
 /// O2: rebuild a bundle under the pinned recipe, check it serves `module`, and refuse a package
-/// other than the one expected. Nothing is ordered when this fails.
-fn resolve(target: Target) -> Result<Mapping, String> {
-    resolve_with(target, |dir, module| altcanton_bundle::vetting(dir, module, &std::env::temp_dir())
-        .map_err(|e| format!("vet: {e:#}")))
+/// other than the one expected. U3: an `add` then checks the new build against the participant's
+/// lineage, which it asks the synchronizer at `url` for. Nothing is ordered when either fails.
+async fn resolve(url: &str, op: Op, target: Target) -> Result<Mapping, BoxError> {
+    let lineage = match &target {
+        Target::Bundle { lineage, .. } => lineage.clone(),
+        Target::Ready(_) => None,
+    };
+    let (mapping, schema) = resolve_with(target, |dir, module| altcanton_bundle::vetting(dir, module, &std::env::temp_dir())
+        .map_err(|e| format!("vet: {e:#}")))?;
+    if let (Op::Replace, Some(schema), Mapping::VettedPackage { participant, module, package, .. }) = (op, schema, &mapping) {
+        let vetted = altcanton_sync::topology::lineage_remote(url, participant, module).await?;
+        let n = check_lineage(module, *package, &schema, &vetted, lineage.as_deref(), load)?;
+        eprintln!("{participant}'s lineage of {module}, {n} other build(s), takes it as an upgrade");
+    }
+    Ok(mapping)
+}
+
+/// A component file's package and schema, loaded as `module` the way a participant loads it.
+fn load(path: &std::path::Path, module: &str) -> Result<(PackageId, Schema), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let package = PackageId::of_bytes(&bytes);
+    let registry = altcanton_execution::host::ComponentRegistry::new(vec![(module.to_string(), path.to_path_buf())])
+        .map_err(|e| format!("vet: {}: {e:#}", path.display()))?;
+    let identity = altcanton_execution::interp::identity_of(&std::sync::Arc::new(registry), package)
+        .map_err(|e| format!("vet: {}: {e:#}", path.display()))?;
+    Ok((package, (*identity.schema).clone()))
+}
+
+/// U3: the new build, `package` with `schema`, must sort into the participant's `vetted` builds
+/// of `module` as a lineage. Each vetted build is loaded from a `.wasm` file in `dir` whose hash
+/// is its package, and must report the version its vetting names. The new package itself, if
+/// already vetted, is not loaded twice. Answers how many other builds it was checked against.
+fn check_lineage(module: &str, package: PackageId, schema: &Schema, vetted: &[(PackageId, Version)],
+    dir: Option<&std::path::Path>, load: impl Fn(&std::path::Path, &str) -> Result<(PackageId, Schema), String>)
+    -> Result<usize, String>
+{
+    let vetted: Vec<&(PackageId, Version)> = vetted.iter().filter(|(p, _)| *p != package).collect();
+    if vetted.is_empty() {
+        return Ok(0);
+    }
+    let Some(dir) = dir else {
+        return Err(format!("vet: the participant vets {} build(s) of {module} already, so the new build is \
+            checked against them: name a directory holding their components with --lineage <dir>", vetted.len()));
+    };
+    let mut files = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("--lineage {}: {e}", dir.display()))? {
+        let path = entry.map_err(|e| format!("--lineage {}: {e}", dir.display()))?.path();
+        if path.extension().is_some_and(|x| x == "wasm") {
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            files.insert(PackageId::of_bytes(&bytes), path);
+        }
+    }
+    let mut schemas = vec![schema.clone()];
+    for (p, version) in &vetted {
+        let path = files.get(p).ok_or_else(|| format!(
+            "vet: --lineage {} holds no component of package {} ({module} {version}), which the participant vets",
+            dir.display(), p.to_hex()))?;
+        let (_, s) = load(path, module)?;
+        if s.version != *version {
+            return Err(format!("vet: {} reports version {}, and its vetting names {version}", path.display(), s.version));
+        }
+        schemas.push(s);
+    }
+    altcanton_model::schema::check_lineage(&schemas).map_err(|e| format!("vet: {e}"))?;
+    Ok(vetted.len())
 }
 
 /// `resolve`, with the rebuild passed in, so a test reaches the expected-package check without
 /// a 40 s build.
 fn resolve_with(target: Target, rebuild: impl FnOnce(&std::path::Path, &str) -> Result<altcanton_bundle::Vetting, String>)
-    -> Result<Mapping, String> {
+    -> Result<(Mapping, Option<Schema>), String> {
     let (participant, module, dir, expect) = match target {
-        Target::Ready(mapping) => return Ok(mapping),
-        Target::Bundle { participant, module, dir, expect } => (participant, module, dir, expect),
+        Target::Ready(mapping) => return Ok((mapping, None)),
+        Target::Bundle { participant, module, dir, expect, .. } => (participant, module, dir, expect),
     };
     let v = rebuild(&dir, &module)?;
     expected(&dir, &v, expect)?;
     eprintln!("rebuilt {} (source {}) to package {}, serving module {module} at version {}",
         dir.display(), v.source.to_hex(), v.package.to_hex(), v.version);
-    Ok(Mapping::VettedPackage { participant, module, package: v.package, version: v.version, source: v.source })
+    Ok((Mapping::VettedPackage { participant, module, package: v.package, version: v.version, source: v.source },
+        Some(v.schema)))
 }
 
 /// K12: a plain party name, completed with the fingerprint of the key that creates the party.
@@ -253,7 +343,7 @@ async fn main() -> Result<(), BoxError> {
     let signers = paths.iter()
         .map(|p| solana_keypair::read_keypair_file(p).map_err(|e| format!("--sign {}: {e}", p.display())))
         .collect::<Result<Vec<Keypair>, String>>()?;
-    let mapping = resolve(target)?;
+    let mapping = resolve(&url, op, target).await?;
     let signers: Vec<&Keypair> = signers.iter().collect();
     let mapping = complete(mapping, signers.first().map(|k| PublicKey::ed25519(k.pubkey().to_bytes())));
     let (sequence, serial) = altcanton_sync::topology::order_remote(&url, op, &mapping, &signers).await?;
@@ -267,6 +357,77 @@ mod tests {
     use super::*;
 
     fn args(s: &str) -> Vec<String> { s.split_whitespace().map(String::from).collect() }
+
+    /// A schema with nothing in it but its module and version.
+    fn schema_of(module: &str, version: &str) -> Schema {
+        Schema { module: module.into(), version: Version::parse(version).unwrap(), types: Default::default(),
+            templates: Default::default(), choices: Default::default() }
+    }
+
+    const COUNTER: &str = "../altcanton-execution/tests/fixtures/counter.wasm";
+
+    /// `counter`'s bytes with each `from` replaced by `to`, of the same length, in a directory of
+    /// their own: another build of the module, made without a guest crate.
+    fn patched(dir: &std::path::Path, edits: &[(&[u8], &[u8])]) -> PathBuf {
+        let mut bytes = std::fs::read(COUNTER).unwrap();
+        for (from, to) in edits {
+            let at: Vec<usize> = bytes.windows(from.len()).enumerate().filter(|(_, w)| w == from).map(|(i, _)| i).collect();
+            assert!(!at.is_empty());
+            for i in at { bytes[i..i + to.len()].copy_from_slice(to); }
+        }
+        let path = dir.join(format!("{}.wasm", PackageId::of_bytes(&bytes).to_hex()));
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// U3: `vet` checks the new build against the participant's lineage, loaded from `--lineage`.
+    /// Against counter 1.0.0, a 1.0.1 that only says so upgrades; one that renames `count` drops
+    /// a field and is refused; a lineage file that is missing, or that names another version than
+    /// its vetting, is refused too; and a participant with no build needs no directory.
+    #[test]
+    fn a_new_build_is_checked_against_the_participants_lineage() {
+        struct Removed(PathBuf);
+        impl Drop for Removed { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let dir = std::env::temp_dir().join(format!("altcanton-vet-lineage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _removed = Removed(dir.clone());
+        std::fs::copy(COUNTER, dir.join("counter.wasm")).unwrap();
+        let (counter, base) = load(&dir.join("counter.wasm"), "counter").unwrap();
+        let v = |s| Version::parse(s).unwrap();
+        let vetted = [(counter, v("1.0.0"))];
+        let scratch = dir.join("new");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let version: (&[u8], &[u8]) = (b"counter1.0.0", b"counter1.0.1");
+        let (ok, ok_schema) = load(&patched(&scratch, &[version]), "counter").unwrap();
+        let (bad, bad_schema) = load(&patched(&scratch, &[version, (b"ownercount", b"ownercoint")]), "counter").unwrap();
+
+        assert_eq!(check_lineage("counter", ok, &ok_schema, &vetted, Some(&dir), load), Ok(1));
+        let err = check_lineage("counter", bad, &bad_schema, &vetted, Some(&dir), load).unwrap_err();
+        assert!(err.contains("RecordFieldsMissing"), "{err}");
+        // Nothing vetted, or only the new build itself: no lineage to check, and no directory.
+        check_lineage("counter", bad, &bad_schema, &[], None, load).unwrap();
+        assert_eq!(check_lineage("counter", counter, &base, &vetted, None, load), Ok(0));
+        let err = check_lineage("counter", ok, &ok_schema, &vetted, None, load).unwrap_err();
+        assert!(err.contains("--lineage"), "{err}");
+        let err = check_lineage("counter", ok, &ok_schema, &vetted, Some(&scratch), load).unwrap_err();
+        assert!(err.contains("holds no component") && err.contains(&counter.to_hex()), "{err}");
+        let err = check_lineage("counter", ok, &ok_schema, &[(counter, v("0.9.0"))], Some(&dir), load).unwrap_err();
+        assert!(err.contains("reports version 1.0.0"), "{err}");
+    }
+
+    #[test]
+    fn the_lineage_flag_applies_to_adding_a_vetting_from_a_bundle_only() {
+        let dir = std::env::temp_dir();
+        let (_, _, target, _) = parse(&args(&format!("http://x add vet p1 token {} --lineage /l", dir.display()))).unwrap();
+        assert_eq!(target, Target::Bundle { participant: "p1".into(), module: "token".into(), dir: dir.clone(),
+            expect: None, lineage: Some(PathBuf::from("/l")) });
+        for bad in [format!("http://x remove vet p1 token {} --lineage /l", dir.display()),
+            format!("http://x add vet p1 token {} {} 1.0.0 --lineage /l", "ab".repeat(32), "cd".repeat(32)),
+            "http://x add member p9 --lineage /l".to_string()] {
+            assert!(parse(&args(&bad)).unwrap_err().contains("--lineage applies"), "{bad}");
+        }
+        assert!(parse(&args("http://x add member p9 --lineage")).unwrap_err().contains("--lineage needs"));
+    }
 
     #[test]
     fn every_sign_flag_is_read_wherever_it_stands() {
@@ -360,13 +521,13 @@ mod tests {
 
     /// The bundle form rebuilds and checks the module before anything is ordered: a bundle
     /// directory that is no bundle fails in `resolve`, which `main` runs after reading the keypairs.
-    #[test]
-    fn a_bundle_that_does_not_rebuild_orders_nothing() {
+    #[tokio::test]
+    async fn a_bundle_that_does_not_rebuild_orders_nothing() {
         let dir = std::env::temp_dir().join(format!("altcanton-vet-dir-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let hex = PackageId([0xab; 32]).to_hex();
         let (_, _, target, _) = parse(&args(&format!("http://x add vet p1 token {} {hex}", dir.display()))).unwrap();
-        let err = resolve(target).unwrap_err();
+        let err = resolve("http://x", Op::Replace, target).await.unwrap_err().to_string();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(err.starts_with("vet: ") && err.contains("BUNDLE"), "{err}");
     }
@@ -375,13 +536,13 @@ mod tests {
     #[test]
     fn a_rebuild_to_another_package_than_the_one_named_is_refused() {
         let built = || Ok(altcanton_bundle::Vetting { package: PackageId([0xab; 32]),
-            version: Version::parse("2.0.0").unwrap(), source: SourceId([0xcd; 32]) });
+            version: Version::parse("2.0.0").unwrap(), source: SourceId([0xcd; 32]), schema: schema_of("token", "2.0.0") });
         let target = |expect| Target::Bundle { participant: "p1".into(), module: "token".into(),
-            dir: PathBuf::from("b"), expect };
+            dir: PathBuf::from("b"), expect, lineage: None };
         let vetted = Mapping::VettedPackage { participant: "p1".into(), module: "token".into(),
             package: PackageId([0xab; 32]), version: Version::parse("2.0.0").unwrap(), source: SourceId([0xcd; 32]) };
-        assert_eq!(resolve_with(target(None), |_, _| built()), Ok(vetted.clone()));
-        assert_eq!(resolve_with(target(Some(PackageId([0xab; 32]))), |_, _| built()), Ok(vetted));
+        assert_eq!(resolve_with(target(None), |_, _| built()), Ok((vetted.clone(), Some(schema_of("token", "2.0.0")))));
+        assert_eq!(resolve_with(target(Some(PackageId([0xab; 32]))), |_, _| built()).map(|r| r.0), Ok(vetted));
         let err = resolve_with(target(Some(PackageId([0xac; 32]))), |_, _| built()).unwrap_err();
         assert!(err.contains("not the expected"), "{err}");
     }
@@ -403,12 +564,13 @@ mod tests {
     fn a_bundle_directory_names_the_package_it_is_expected_to_rebuild_to() {
         let dir = std::env::temp_dir();
         let hex = PackageId([0xab; 32]).to_hex();
-        let bundle = |expect| Target::Bundle { participant: "p1".into(), module: "token".into(), dir: dir.clone(), expect };
+        let bundle = |expect| Target::Bundle { participant: "p1".into(), module: "token".into(), dir: dir.clone(), expect,
+            lineage: None };
         assert_eq!(parse(&args(&format!("http://x add vet p1 token {}", dir.display()))).unwrap().2, bundle(None));
         assert_eq!(parse(&args(&format!("http://x add vet p1 token {} {hex}", dir.display()))).unwrap().2,
             bundle(Some(PackageId([0xab; 32]))));
         let built = altcanton_bundle::Vetting { package: PackageId([0xab; 32]), version: Version::parse("1.0.0").unwrap(),
-            source: SourceId([0xcd; 32]) };
+            source: SourceId([0xcd; 32]), schema: schema_of("token", "1.0.0") };
         assert_eq!(expected(&dir, &built, None), Ok(()));
         assert_eq!(expected(&dir, &built, Some(PackageId([0xab; 32]))), Ok(()));
         let err = expected(&dir, &built, Some(PackageId([0xac; 32]))).unwrap_err();
@@ -456,5 +618,18 @@ mod tests {
     #[test]
     fn a_party_key_needs_its_key() {
         assert!(parse(&args("http://x add party-key bob")).is_err());
+    }
+
+    /// #306 A4a: `domain-key` names the next topology key, and a topology key is never removed.
+    #[test]
+    fn a_domain_key_rotates_and_is_never_removed() {
+        let k = "ed25519:".to_string() + &"07".repeat(32);
+        match parse(&args(&format!("http://x add domain-key {k}"))) {
+            Ok((_, Op::Replace, Target::Ready(Mapping::DomainKey { key }), _)) =>
+                assert_eq!(key, PublicKey::ed25519([7; 32])),
+            other => panic!("not a rotation: {other:?}"),
+        }
+        assert!(parse(&args(&format!("http://x remove domain-key {k}"))).unwrap_err().contains("never removed"));
+        assert!(parse(&args("http://x add domain-key")).is_err());
     }
 }

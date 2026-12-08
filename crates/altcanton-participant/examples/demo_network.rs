@@ -84,8 +84,6 @@ use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
 use tokio_stream::Stream;
 use tonic::transport::{Channel, Server};
-use tracing_subscriber::filter::LevelFilter;
-use tracing_subscriber::EnvFilter;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -472,14 +470,14 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
         topology_key: Some(TopologyKey { domain: DomainId::default_domain(), key: key.clone() }),
         domain: DomainId::default_domain(),
         // K11: the topology key signs the mediator's verdicts.
-        signer: SigningKey::from_bytes(signer.secret_bytes()),
+        signers: SigningKey::from_bytes(signer.secret_bytes()).into(),
         limits: altcanton_sync::MediatorLimits::default(),
     };
     let inbox = handle.subscribe(MEDIATOR.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
     let svc = SequencerService::new(handle.clone());
     let admin = TopologyAdminService { orderer: handle, sender: "synchronizer".to_string(),
-        signer, domain: DomainId::default_domain(), state };
+        signers: signer.into(), domain: DomainId::default_domain(), state };
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
@@ -584,6 +582,7 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
         limits: altcanton_sync::MediatorLimits::default(),
         receipt_ttl: altcanton_sync::relay::DEFAULT_RECEIPT_TTL,
         pruning_interval: altcanton_sync::relay::DEFAULT_PRUNING_INTERVAL,
+        retention: altcanton_sync::relay::Retention::default(),
     };
     let Running { serving, reading, mediator: mediating } = on_chain::start(&mediator, domain, listener).await?;
     // Any of the three ending stops the domain, so each says how it ended, an `Ok` included.
@@ -905,32 +904,10 @@ async fn main() -> Result<(), BoxError> {
     // story on its own. Left together in a terminal the two interleave, which is
     // the price of the INFO default.
     //
-    // The same block as both binaries. See crates/altcanton-sync/src/main.rs for
-    // why there is no shared helper.
-    let filter = EnvFilter::builder()
-        .with_default_directive(LevelFilter::INFO.into())
-        .from_env_lossy();
-    // The SurrealDB client's own events are about its connection, not the ledger.
-    // This cuts its target to WARN, which keeps every warning it raises and drops
-    // the rest. Neo4j's client needed the same cut for its pool chatter; `=error`
-    // would lose the client's warnings too, so it stays at WARN.
-    //
-    // Applied only when RUST_LOG carries directives, so the variable stays
-    // authoritative. Tested for a non-empty value rather than for presence:
-    // `RUST_LOG=` is set but supplies nothing, and `from_env_lossy` then yields the
-    // same filter as an unset one. Matching on presence alone would drop this cut
-    // for a shell wrapper or a compose file that exports the name empty.
-    let filter = match std::env::var("RUST_LOG") {
-        Ok(directives) if !directives.trim().is_empty() => filter,
-        _ => filter.add_directive("surrealdb=warn".parse().expect("a literal directive")),
-    };
-    tracing_subscriber::fmt()
-        .json()
-        .with_current_span(true)
-        .with_span_list(true)
-        .with_writer(std::io::stderr)
-        .with_env_filter(filter)
-        .init();
+    // The same subscriber as both binaries, through the same background writer
+    // (issue #62).
+    let logging = altcanton_participant::logging::init();
+    logging.report_drops("demo-network");
 
     let url = std::env::var("SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into());
     let namespace = std::env::var("SURREAL_NAMESPACE").unwrap_or_else(|_| "altcanton".into());

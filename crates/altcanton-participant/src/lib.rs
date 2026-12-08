@@ -2,6 +2,7 @@
 //! owns a per-participant store and applies each sequenced transaction to its
 //! parties' view (`run`).
 
+pub mod acknowledge;
 pub mod apply;
 pub mod auto_assign;
 pub mod client;
@@ -10,6 +11,7 @@ pub mod config;
 pub mod dedup;
 pub mod ledger_api;
 pub mod ledger_client;
+pub mod logging;
 pub mod confirm;
 pub mod request;
 pub mod router;

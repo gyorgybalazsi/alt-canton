@@ -4,54 +4,22 @@ use altcanton_model::Topology;
 use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
 use altcanton_sync::on_chain::{self, ChainDomainConfig, Running};
 use altcanton_sync::{SequencerHandle, SequencerService, SharedTopology, SyncConfig, TopologyAdminService,
+    TopologySigners,
     INBOX, SYNCHRONIZER};
 use altcanton_validation::topology::SigningKey;
 use std::sync::Arc;
 use tonic::transport::Server;
-use tracing_subscriber::filter::LevelFilter;
-use tracing_subscriber::EnvFilter;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // Newline-delimited JSON on stderr, filtered by RUST_LOG. The default is INFO,
-    // so an unconfigured run reports what each node did as well as what went wrong.
-    // A node that says nothing is then a node that did nothing, which is what the
-    // 3a transport path needs: its whole output is one event per delivered message. There is no shared
-    // helper for this block: the three copies are identical, which is what a tokio
-    // or tonic binary does.
-    //
-    // Two lines can still reach stderr without being JSON. A config error, or a
-    // mediator that stopped, leaves `main` with an `Err`, and Rust's `Termination`
-    // writes `Error: <Debug>` itself.
-    // And an unparseable RUST_LOG makes `from_env_lossy` print `ignoring ...` and
-    // then run at the default, so a typo'd level shows neither events nor a
-    // machine-readable reason.
-    let filter = EnvFilter::builder()
-        .with_default_directive(LevelFilter::INFO.into())
-        .from_env_lossy();
-    // The SurrealDB client's own events are about its connection, not the ledger.
-    // This cuts its target to WARN, which keeps every warning it raises and drops
-    // the rest. Neo4j's client needed the same cut for its pool chatter; `=error`
-    // would lose the client's warnings too, so it stays at WARN.
-    //
-    // Applied only when RUST_LOG carries directives, so the variable stays
-    // authoritative. Tested for a non-empty value rather than for presence:
-    // `RUST_LOG=` is set but supplies nothing, and `from_env_lossy` then yields the
-    // same filter as an unset one. Matching on presence alone would drop this cut
-    // for a shell wrapper or a compose file that exports the name empty.
-    let filter = match std::env::var("RUST_LOG") {
-        Ok(directives) if !directives.trim().is_empty() => filter,
-        _ => filter.add_directive("surrealdb=warn".parse().expect("a literal directive")),
-    };
-    tracing_subscriber::fmt()
-        .json()
-        .with_current_span(true)
-        .with_span_list(true)
-        .with_writer(std::io::stderr)
-        .with_env_filter(filter)
-        .init();
+    // Newline-delimited JSON on stderr, through a background writer (issue #62),
+    // so a reader that stops draining a pipe drops events rather than stalling
+    // the ordering actor. `logging` says what that trades, and why the guard
+    // lives as long as `main`.
+    let logging = altcanton_sync::logging::init();
+    logging.report_drops(SYNCHRONIZER);
 
     let mut cfg = SyncConfig::parse(std::env::args().skip(1))?;
     match cfg.ordering {
@@ -80,15 +48,22 @@ async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
     // rule `altcanton_participant::run::subscribe` states, applied here. The event
     // sits between the two, so a line saying the mediator subscribed is written
     // only once it has.
-    let mediator_cfg = cfg.mediator_config(topology.clone(),
-        SigningKey::from_bytes(topology_keypair.secret_bytes()));
+    // #306 A4a: every key the topology key may rotate to, beside the genesis key.
+    let mut next = Vec::new();
+    for path in &cfg.next_topology_keypairs {
+        let k = solana_keypair::read_keypair_file(path)
+            .map_err(|e| format!("--next-topology-keypair {}: {e}", path.display()))?;
+        next.push(SigningKey::from_bytes(k.secret_bytes()));
+    }
+    let signers = TopologySigners::new(SigningKey::from_bytes(topology_keypair.secret_bytes()), next);
+    let mediator_cfg = cfg.mediator_config(topology.clone(), signers.clone());
     let inbox = handle.subscribe(mediator_cfg.mediator.clone()).await;
     tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, "mediator subscribed");
     let mut mediator =
         tokio::spawn(altcanton_sync::mediator::run(handle.clone(), mediator_cfg, inbox));
     let svc = SequencerService::new(handle.clone());
     let admin = TopologyAdminService { orderer: handle, sender: SYNCHRONIZER.to_string(),
-        signer: topology_keypair, domain: cfg.domain.clone(), state: topology };
+        signers, domain: cfg.domain.clone(), state: topology };
     // `node` here too. This event is outside the actor, so it has no span, and it
     // is the one event a reader of this binary's stream sees first.
     tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, domain = %cfg.domain,
@@ -139,7 +114,9 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
         relay_keypair, batch_dir, lock_ttl: cfg.lock_ttl, confirmation_timeout_ms: cfg.confirmation_timeout_ms,
         deadline_backstop_ms: cfg.deadline_backstop_ms, limits: cfg.limits,
         receipt_ttl: std::time::Duration::from_millis(cfg.receipt_ttl_ms),
-        pruning_interval: std::time::Duration::from_millis(cfg.pruning_interval_ms) };
+        pruning_interval: std::time::Duration::from_millis(cfg.pruning_interval_ms),
+        retention: altcanton_sync::relay::Retention { period: std::time::Duration::from_millis(cfg.retention_ms),
+            min_sequences: cfg.retention_min_sequences } };
     let Running { serving, mut reading, mut mediator } = on_chain::start(&chain, domain, listener).await?;
     tokio::select! {
         served = serving => served??,

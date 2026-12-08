@@ -246,3 +246,41 @@ async fn an_exercise_under_a_build_vetted_at_another_version_is_refused() {
         "got {err:?}");
     assert!(!matches!(run("1.0.0").await, Err(ExErr::MissingModule(_))));
 }
+
+/// `counter`'s bytes with each `from` replaced by `to`, of the same length, written to a file of
+/// its own: a second build of the module whose data says something else, made without a guest
+/// crate. Only the data changes, so admission and the exports still load.
+fn patched(name: &str, edits: &[(&[u8], &[u8])]) -> std::path::PathBuf {
+    let mut bytes = std::fs::read(COUNTER).unwrap();
+    for (from, to) in edits {
+        assert_eq!(from.len(), to.len());
+        let at: Vec<usize> = bytes.windows(from.len()).enumerate().filter(|(_, w)| w == from).map(|(i, _)| i).collect();
+        assert!(!at.is_empty(), "{} is not in counter.wasm", String::from_utf8_lossy(from));
+        for i in at { bytes[i..i + to.len()].copy_from_slice(to); }
+    }
+    let path = std::env::temp_dir().join(format!("altcanton-{name}-{}.wasm", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+fn load_with_counter(other: std::path::PathBuf) -> anyhow::Result<ComponentRegistry> {
+    let r = ComponentRegistry::new(vec![("counter".into(), COUNTER.into()), ("counter".into(), other.clone())]);
+    std::fs::remove_file(other).unwrap();
+    r
+}
+
+/// U3: the builds a participant loads for one module must form a lineage. A 1.0.1 that renames
+/// `count` drops a field 1.0.0 has, so the node refuses to start; the same 1.0.1 without the
+/// rename upgrades 1.0.0 and loads.
+#[test]
+fn builds_of_one_module_that_are_no_lineage_are_refused_at_load() {
+    let version: (&[u8], &[u8]) = (b"counter1.0.0", b"counter1.0.1");
+    let rename: (&[u8], &[u8]) = (b"ownercount", b"ownercoint");
+    let registry = load_with_counter(patched("lineage-ok", &[version])).expect("1.0.1 upgrades 1.0.0");
+    assert_eq!(registry.packages_of("counter").len(), 2);
+    let err = load_with_counter(patched("lineage-bad", &[version, rename])).err().expect("a dropped field").to_string();
+    assert!(err.contains("no lineage") && err.contains("RecordFieldsMissing"), "{err}");
+    // Two builds at one version must describe the same types.
+    let err = load_with_counter(patched("lineage-same", &[rename])).err().expect("one version, two schemas").to_string();
+    assert!(err.contains("UpgradeVersion"), "{err}");
+}

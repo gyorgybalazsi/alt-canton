@@ -163,6 +163,10 @@ pub struct Pending {
     /// transaction, and for a half this participant's own checks rejected: a
     /// rejected view is discarded here exactly as a transaction's is.
     pub reassignment: Option<(ReassignmentEnvelope, u64)>,
+    /// The sequence the request was ordered at (#306, A4a). Its verdict and settlement
+    /// notice are checked against the topology key in force there, the key the mediator
+    /// signed them with. `None` for a request validated without one, as a Layer 2 test's.
+    pub request_seq: Option<u64>,
 }
 
 #[derive(Default)]
@@ -216,6 +220,7 @@ impl ApplyState {
         ordered: Option<crate::confirm::Ordered<'_>>,
     ) -> Result<Option<ConfirmationResponse>, StoreError> {
         let hosted: Hosted = hosted.into();
+        let request_seq = ordered.as_ref().map(|o| o.sequence);
         // §11: two in-flight requests can share a root hash, because §6.6
         // makes it content-addressed. **Rejected before validation, and
         // recorded nowhere.** `self.pending` is keyed by root hash, so an
@@ -335,6 +340,7 @@ impl ApplyState {
             confirming_by_view,
             dropped,
             reassignment: None,
+            request_seq,
         });
         Ok(response(node, env.root_hash, sent))
     }
@@ -459,6 +465,7 @@ impl ApplyState {
             confirming_by_view: BTreeMap::from([(vh, reassignment::confirming(&env.view))]),
             dropped: Vec::new(),
             reassignment: writes.then(|| (env.clone(), seq)),
+            request_seq: Some(seq),
         });
         answer(&outcome)
     }

@@ -18,7 +18,6 @@ use altcanton_model::{DomainId, Topology};
 use altcanton_proto::relay_proto::relay_server::RelayServer;
 use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
 use altcanton_proto::SequencedMessage;
-use altcanton_validation::topology::SigningKey;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use std::path::PathBuf;
@@ -48,8 +47,11 @@ pub struct ChainDomainConfig {
     pub limits: crate::config::MediatorLimits,
     /// `--receipt-ttl-ms`: how long a relay receipt stays orderable (issue #128's design, D1).
     pub receipt_ttl: std::time::Duration,
-    /// `--pruning-interval-ms`: how often the relay sweeps batches no order named (D3, Q5).
+    /// `--pruning-interval-ms`: how often the relay sweeps batches no order named and compacts
+    /// ordered ones behind the prune point (D3, D5, Q5).
     pub pruning_interval: std::time::Duration,
+    /// `--retention-ms` and `--retention-min-sequences` (D6, Q5, Q8).
+    pub retention: crate::relay::Retention,
 }
 
 /// The three tasks a running chain domain is. **Each one ending stops the domain**: the relay
@@ -98,14 +100,21 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     // (T9), because every member and hosting is in that history, and it settles only what the
     // chain orders from the live head on: this piece persists no mediator state.
     let orderer = chain.orderer(&cfg.mediator, &members)?;
-    let reading_config = chain.reader(&cfg.mediator, cfg.domain.as_str(), &members);
+    let mut reading_config = chain.reader(&cfg.mediator, cfg.domain.as_str(), &members);
     let below = reader::live_head(&reading_config).await?;
+    // Issue #128, D7: below the live head the mediator folds topology and settles nothing, so a
+    // batch the relay compacted there serves it the broadcast leaf it needs. Its own leaf of a
+    // compacted batch above that would be a fault.
+    reading_config.own_leaves_from = below;
     // Issue #128: one relay per batch directory, claimed before anything reads or writes it, and
     // held until the relay stops serving.
     let claim = crate::relay::claim_dir(&cfg.batch_dir)?;
     let svc = RelayService::new(cfg.relay_keypair, members.clone(), cfg.batch_dir)
         .with_receipt_ttl(cfg.receipt_ttl).with_observed(ObservedRecordTime::default());
     svc.adopt_undated().await?;
+    // R3: the members' acknowledgements, read now so a damaged file stops the domain at start.
+    let acks = svc.acknowledgements();
+    let acknowledged = acks.load().await?;
     let orphans = svc.orphans();
     let candidates = orphans.scan().await?;
     let stream = reader::read(reading_config, Start::Genesis).await?;
@@ -116,7 +125,7 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     let (tx, inbox) = mpsc::channel::<SequencedMessage>(INBOX);
     let key = TopologyKey { domain: cfg.domain.clone(), key: topology_key };
     let admin = TopologyAdminService { orderer: chain.orderer(&cfg.mediator, &members)?,
-        sender: cfg.mediator.clone(), signer: topology_keypair.clone(), domain: cfg.domain.clone(),
+        sender: cfg.mediator.clone(), signers: topology_keypair.as_ref().into(), domain: cfg.domain.clone(),
         state: topology.clone() };
     let catch_up = CatchUp { below, topology: topology.clone(), key: key.clone(),
         node: SYNCHRONIZER.to_string() };
@@ -128,12 +137,12 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     // K11: the topology key signs the mediator's verdicts.
     let mediator_cfg = MediatorConfig {
         mediator: cfg.mediator.clone(),
-        parties: topology,
+        parties: topology.clone(),
         confirmation_timeout_ms: cfg.confirmation_timeout_ms,
         deadline_backstop_ms: cfg.deadline_backstop_ms,
         topology_key: Some(key),
         domain: cfg.domain.clone(),
-        signer: SigningKey::from_bytes(topology_keypair.secret_bytes()),
+        signers: topology_keypair.as_ref().into(),
         limits: cfg.limits,
     };
     let mediator = tokio::spawn(async move {
@@ -141,15 +150,40 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     });
 
     let interval = cfg.pruning_interval;
+    let (retention, mediator_id, spans_of) = (cfg.retention, cfg.mediator.clone(), topology.clone());
     let sweeping = tokio::spawn(async move {
         let mut tick = tokio::time::interval(interval);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
             orphans.sweep().await;
+            // Issue #128, R4: compact behind the prune point.
+            let acked = match acks.get().await {
+                Ok(acked) => acked,
+                Err(e) => {
+                    tracing::error!(node = SYNCHRONIZER, error = %e,
+                        "the relay cannot read its acknowledgements; it compacts nothing");
+                    continue;
+                }
+            };
+            let (spans, folded) = {
+                let state = spans_of.read();
+                (state.topology.member_spans(), state.seen.map_or(0, |s| s + 1))
+            };
+            let point = orphans.prune_point(&spans, &acked, &mediator_id, folded, below, retention);
+            if point.forced > point.acknowledged {
+                tracing::warn!(node = SYNCHRONIZER, point = point.point, acknowledged = point.acknowledged,
+                    "the retention period forces the prune point past a member's acknowledgement; \
+                     a member that has not read that far will stop as pruned");
+            }
+            let compacted = orphans.compact(point.point, members.clone()).await;
+            if !compacted.is_empty() {
+                tracing::info!(node = SYNCHRONIZER, compacted = compacted.len(), point = point.point,
+                    whole = orphans.whole(), "relay compacted ordered batches behind the prune point");
+            }
         }
     });
-    tracing::info!(node = SYNCHRONIZER, %listen, domain = %cfg.domain, candidates,
+    tracing::info!(node = SYNCHRONIZER, %listen, domain = %cfg.domain, candidates, acknowledged,
         pruning_interval_ms = interval.as_millis() as u64, "relay listening");
     // `serve_with_incoming` ignores the builder's TCP options, so the incoming stream sets
     // TCP_NODELAY itself, as `serve(addr)` did by default before the listener was bound here.

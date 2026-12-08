@@ -75,6 +75,9 @@ pub struct ParticipantConfig {
     pub signing_keypair: Option<std::path::PathBuf>,
     /// Issue #245: the automatic assignment's delay `d`, or `None` under `--no-auto-assign`.
     pub auto_assign_delay: Option<std::time::Duration>,
+    /// `--ack-interval-ms`: how often this node acknowledges its watermark to each chain domain's
+    /// relay (issue #128's design, D4).
+    pub ack_interval: std::time::Duration,
 }
 
 /// One `--domain` block: one ordering authority and what this node needs to use it.
@@ -232,6 +235,7 @@ impl ParticipantConfig {
         let mut signing_keypair = None;
         let mut auto_assign_delay = Some(crate::auto_assign::DEFAULT_DELAY);
         let mut no_auto_assign = false;
+        let mut ack_interval = crate::acknowledge::DEFAULT_ACK_INTERVAL;
         let mut blocks = vec![Block::new(None)];
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
@@ -254,6 +258,12 @@ impl ParticipantConfig {
                         .map_err(|e| format!("--auto-assign-delay: {e}"))?);
                 }
                 "--no-auto-assign" => no_auto_assign = true,
+                "--ack-interval-ms" => {
+                    let raw = it.next().ok_or("--ack-interval-ms needs a value")?;
+                    let ms: u64 = raw.parse().map_err(|_| format!("--ack-interval-ms: not a number: {raw}"))?;
+                    if ms == 0 { return Err("--ack-interval-ms must be above 0".into()); }
+                    ack_interval = std::time::Duration::from_millis(ms);
+                }
                 "--component" => {
                     let raw = it.next().ok_or("--component needs a value")?;
                     let (pkg, path) = raw
@@ -365,6 +375,7 @@ impl ParticipantConfig {
             domains,
             signing_keypair,
             auto_assign_delay: if no_auto_assign { None } else { auto_assign_delay },
+            ack_interval,
         })
     }
 }
