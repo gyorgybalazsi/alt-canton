@@ -63,3 +63,81 @@ async fn a_transient_contract_is_left_out_of_acs_delta_and_kept_in_ledger_effect
     let (acs, _) = reads::active_contracts(&store, 1, &EventFormat::wildcard_for([p("alice")]), None, 100).await.unwrap();
     assert_eq!(acs.iter().map(|c| c.created_event.contract_id.0.as_str()).collect::<Vec<_>>(), ["k1"]);
 }
+
+/// Applies `tops` as sequence `seq` on the default domain, for alice, and returns its offset.
+async fn apply(store: &ParticipantStore, seq: u64, tops: Vec<Action>) -> i64 {
+    let mut meta = ApplyMeta { ledger_time: Some(0), hosted: Some([p("alice")].into()), ..Default::default() };
+    for t in &tops {
+        let result = matches!(t, Action::Exercise(_)).then_some(altcanton_model::Value::Unit);
+        meta.push_top(t, vec![result], vec![]);
+    }
+    let (outcome, offset) = apply_views_with(store, &altcanton_model::DomainId::default_domain(), seq,
+        Hash([seq as u8; 32]),
+        altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])),
+        &[p("alice")], tops, 0, None, Some(5), meta).await.unwrap();
+    assert!(matches!(outcome, ApplyOutcome::Applied), "{outcome:?}");
+    offset.unwrap()
+}
+
+/// Every contract id the ACS at `at` holds, read in pages of `limit`, each once.
+async fn acs_ids(store: &ParticipantStore, at: i64, limit: usize) -> Vec<String> {
+    let format = EventFormat::wildcard_for([p("alice")]);
+    let (mut out, mut after) = (Vec::new(), None);
+    loop {
+        let (page, next) = reads::active_contracts(store, at, &format, after.as_ref(), limit).await.unwrap();
+        out.extend(page.into_iter().map(|c| c.created_event.contract_id.0));
+        match next { Some(c) => after = Some(c), None => break }
+    }
+    out.sort();
+    let n = out.len();
+    out.dedup();
+    assert_eq!(out.len(), n, "a contract came back twice at {at}");
+    out
+}
+
+/// #338: the ACS at an offset walks the contracts active at the ledger end, plus what
+/// changed after the offset, and nothing of the history before it. Thirty contracts
+/// created and archived before the read at 4 cost it nothing; a read at 1, when they
+/// were active, reads them because they closed after it. A page of 7 crosses from the open
+/// activations to the closed ones without losing or repeating a contract.
+#[tokio::test]
+async fn the_acs_reads_what_is_active_and_what_changed_since_not_the_history() {
+    let server = TestServer::start().await;
+    let store = ParticipantStore::connect("alice-node", &server.database("store").await).await.unwrap();
+    store.bootstrap().await.unwrap();
+    let old: Vec<String> = (0..30).map(|i| format!("a{i:02}")).collect();
+    assert_eq!(apply(&store, 0, old.iter().map(|c| create(c)).collect()).await, 1);
+    assert_eq!(apply(&store, 1, old.iter().map(|c| archive(c)).collect()).await, 2);
+    assert_eq!(apply(&store, 2, vec![create("k1"), create("k2")]).await, 3);
+    assert_eq!(apply(&store, 3, vec![archive("k1")]).await, 4);
+
+    for limit in [100, 7, 1] {
+        assert_eq!(acs_ids(&store, 4, limit).await, ["k2"]);
+        assert_eq!(acs_ids(&store, 3, limit).await, ["k1", "k2"]);
+        assert_eq!(acs_ids(&store, 2, limit).await, Vec::<String>::new());
+        assert_eq!(acs_ids(&store, 1, limit).await, old);
+        assert_eq!(acs_ids(&store, 0, limit).await, Vec::<String>::new());
+    }
+    // At the end: k2's open activation, and no closed one after 4.
+    assert_eq!(reads::active_contracts_rows_read(&store, 4, 100).await.unwrap(), 1);
+    // At 3: k2, and k1, closed at 4.
+    assert_eq!(reads::active_contracts_rows_read(&store, 3, 100).await.unwrap(), 2);
+    // At 1: k2 (opened at 3, walked past), the thirty closed at 2, and k1 (opened at 3,
+    // walked past).
+    assert_eq!(reads::active_contracts_rows_read(&store, 1, 100).await.unwrap(), 32);
+}
+
+/// #338: a store that applied updates before activation facts were written would read an
+/// empty ACS, so it is refused at startup. A fresh store starts, and starts again.
+#[tokio::test]
+async fn a_store_that_applied_updates_before_activation_facts_is_refused() {
+    let server = TestServer::start().await;
+    let store = ParticipantStore::connect("alice-node", &server.database("store").await).await.unwrap();
+    store.bootstrap().await.unwrap();
+    apply(&store, 0, vec![create("k1")]).await;
+    store.bootstrap().await.unwrap();
+    // The mark a fresh store gets is what an older store lacks.
+    altcanton_store::testing::query(&store.inner, "DELETE counter:['acs_facts']").await;
+    let err = store.bootstrap().await.unwrap_err();
+    assert!(err.to_string().contains("#338"), "{err}");
+}

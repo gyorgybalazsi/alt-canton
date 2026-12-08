@@ -775,6 +775,17 @@ async fn write_projection(
          template_name: $r.template_name ?? {tc}.template_name }}");
     bulk.write(&mut sc, &[("created", &created_extend), ("exercised", &exercised_extend),
         ("fetched", &fetched_extend)]);
+    // The ACS's activation facts (#338), after the creates so that a contract created and
+    // archived here is closed at the offset that opened it.
+    let consumed: Vec<String> = nodes.iter()
+        .filter(|n| witnessed.contains(&n.index))
+        .filter_map(|n| match n.action {
+            Action::Exercise(e) if e.consuming => Some(e.target.0.clone()),
+            _ => None,
+        })
+        .collect();
+    crate::acs_facts::created(&mut sc, &d, &lo, created_here.into_iter().collect());
+    crate::acs_facts::deactivated(&mut sc, &d, &lo, consumed);
     // 5. the watermark (next expected sequence), in the same transaction.
     advance_watermark(&mut sc, domain, seq, cursor, record_time);
     let ret = sc.stmt(format!("RETURN {lo}"));
