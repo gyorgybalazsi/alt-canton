@@ -27,7 +27,7 @@ Every event carries a **`node` field**, so filter on it rather than on span cont
 <run the node> 2>&1 >/dev/null | jq -c 'select(.fields.node == "alice-node")'
 ```
 
-`RUST_LOG` sets the level with the usual `tracing` syntax (`RUST_LOG=info,altcanton_view=debug`). When it is unset, the default also cuts the `surrealdb` client to `warn`. A configuration error ends a process with a plain `Error: ...` line, and a misspelled `RUST_LOG` prints `ignoring ...` and runs at the default.
+`RUST_LOG` sets the level with the usual `tracing` syntax (`RUST_LOG=info,altcanton_view=debug`). When it is unset, the default also cuts the `surrealdb` client to `warn`. A configuration error, or a participant whose subscription ended, ends a process with a plain `Error: ...` line and a non-zero exit, and a misspelled `RUST_LOG` prints `ignoring ...` and runs at the default.
 
 The demos narrate on **stdout** and log to **stderr**, so `2>/dev/null` reads the story alone and `1>/dev/null` the events alone.
 

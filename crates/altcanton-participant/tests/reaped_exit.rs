@@ -31,6 +31,8 @@ fn signal(pid: u32, sig: &str) {
 /// sequencer (4 deep) fills, and the sequencer drops it on a later submit. Thawed,
 /// it reads what was in flight, its stream ends cleanly, and before #61 it exited
 /// 0 there.
+const SUBMITS: usize = 256;
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_participant_reaped_for_lag_exits_non_zero() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -75,9 +77,10 @@ async fn a_participant_reaped_for_lag_exits_non_zero() {
     assert!(seen.iter().any(|l| l.contains("\"delivered\"")), "the child never reported the probe: {seen:#?}");
 
     signal(pid, "-STOP");
-    // 64 broadcasts of 64 KiB: past the stream's 64 KiB window and the channel's 4
-    // many times over.
-    for _ in 0..64 {
+    // 256 broadcasts of 64 KiB, 16 MiB: eight times the 2 MiB receive window hyper
+    // gives a client's stream by default, plus the channel's 4. Without a reap the
+    // child never exits, and the test fails on its wait rather than passing.
+    for _ in 0..SUBMITS {
         handle.submit("p2".into(), vec![Envelope::broadcast(vec![0xff; 64 * 1024])]).await.unwrap();
     }
     signal(pid, "-CONT");
@@ -98,6 +101,8 @@ async fn a_participant_reaped_for_lag_exits_non_zero() {
         "it says why, at ERROR: {seen:#?}");
     assert!(seen.iter().any(|l| l.starts_with("Error: SubscriptionEnded") && l.contains("\"default\"")),
         "`main`'s error names the domain: {seen:#?}");
-    let delivered = seen.iter().filter(|l| l.contains("\"delivered\"")).count();
-    assert!(delivered < 65, "it lost the tail, so its stream's end was a reap: {delivered} delivered");
+    // Only the junk, not the probes. The submit that triggers the reap is never
+    // delivered, so a reap leaves at most `SUBMITS - 1`; fewer is the lost tail.
+    let junk = seen.iter().filter(|l| l.contains("\"delivered\"") && l.contains("\"bytes\":65536")).count();
+    assert!(junk < SUBMITS - 1, "it lost the tail, so its stream's end was a reap: {junk} of {SUBMITS} delivered");
 }

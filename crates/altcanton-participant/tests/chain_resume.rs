@@ -124,7 +124,7 @@ impl Net {
                 store, id, run::default_route("mediator".to_string(), orderer, altcanton_validation::testing::topology_public(), signer), vec![],
                 outcomes, Duration::from_secs(30), topologies).await
             {
-                Ok(()) => "the apply loop ended cleanly".to_string(),
+                Ok(()) => "the apply loop returned Ok, which it never does since issue #61".to_string(),
                 Err(e) => e.to_string(),
             }
         })

@@ -982,7 +982,9 @@ where
             },
             finished = &mut worker => {
                 finished?.map_err(|e| -> BoxError { e.into() })?;
-                return Ok(());
+                // Unreachable: the worker ends `Ok` only once `tx` drops, and this
+                // loop holds it. Still not a clean end (issue #61).
+                return Err("the apply worker stopped while every stream was live".into());
             }
         }
     }

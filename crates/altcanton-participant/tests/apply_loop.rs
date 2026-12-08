@@ -1463,9 +1463,12 @@ async fn a_participant_reaped_for_lag_stops_with_an_error() {
     let (addr, handle) = start_sequencer_holding(dom(), None, 4).await;
     let mut c = client::connect(addr.clone()).await.unwrap();
     let stream = run::subscribe(&mut c, "p1").await.unwrap();
-    // 64 broadcasts of 64 KiB: past the stream's 64 KiB flow-control window and the
-    // channel's 4 many times over. Each is junk to p1, which skips it.
-    const SUBMITS: u64 = 64;
+    // 256 broadcasts of 64 KiB, 16 MiB: eight times the 2 MiB receive window hyper
+    // gives a client's stream by default, plus the channel's 4. The independent
+    // review measured the reap after 14 to 30 deliveries at 64 broadcasts. Without
+    // a reap the stream never ends, and the test times out rather than passing.
+    // Each is junk to p1, which skips it.
+    const SUBMITS: u64 = 256;
     for _ in 0..SUBMITS {
         handle.submit("p2".into(), vec![Envelope::broadcast(vec![0xff; 64 * 1024])]).await.unwrap();
     }
