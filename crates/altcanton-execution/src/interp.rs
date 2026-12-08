@@ -196,7 +196,9 @@ pub struct InterpCtx {
     /// runs every contract under the build it was created under.
     pub targets: Option<Arc<BTreeMap<String, PackageId>>>,
     /// Each contract's argument, translated to a target build and checked there (U4, U5), so a
-    /// contract the transaction reaches twice is checked once.
+    /// contract the transaction reaches twice is checked once. One per transaction at the
+    /// submitter, and one per envelope at a confirmer, shared by its cores as `core_budget` is,
+    /// so a confirmer never spends more fuel on the checks than the submitter did.
     pub upgraded: Arc<Mutex<BTreeMap<(ContractId, PackageId), FieldMap>>>,
     /// Set by the first upgrade failure under any call of this transaction. Like
     /// `auth_failure`, it is what the top level reports, as `ExErr::Upgrade`, whatever the
@@ -483,7 +485,12 @@ async fn under_target(ctx: &InterpCtx, r: &Resolved) -> Result<(PackageId, Field
     let fail = |m: String| ctx.upgrade_failed(format!(
         "Contract {} of {} cannot run under {module} {} (package {target}): {m}", r.target.0, r.code_ref, to.version));
     let args = crate::upgrade::translate(&r.arguments, &r.code_ref.name, &from.schema, &to.schema).map_err(fail)?;
-    // A guest's refusal is the verdict here; a trap or a store failure stays what it is.
+    // Appended `None`s can take a value past a payload's size limits, and the guest gets it next.
+    altcanton_model::value::validate(&args.0).map_err(|e| fail(format!("the translated argument: {e}")))?;
+    // A guest's refusal is the verdict here; a trap or a store failure stays what it is. Canton
+    // reports any failure while it evaluates the target's metadata as a failed upgrade; a trap
+    // here stays a trap, a named departure, because fuel exhaustion is a trap too and must not
+    // read as a verdict on the contract.
     let verdict = |e: ExErr| match e { ExErr::Reject(m) => fail(m), e => e };
     precond(ctx, &target, &r.code_ref, &args).await.map_err(verdict)?;
     let empty = FieldMap::default();
@@ -638,13 +645,16 @@ pub struct Interpreter {
     versions: Option<Arc<BTreeMap<PackageId, Version>>>,
     targets: Option<Arc<BTreeMap<String, PackageId>>>,
     core_budget: Arc<Budget>,
+    /// The upgrade cache every `run_core` on this interpreter shares, as it shares `core_budget`.
+    core_upgraded: Arc<Mutex<BTreeMap<(ContractId, PackageId), FieldMap>>>,
     ledger_time: Option<i64>,
 }
 
 impl Interpreter {
     pub fn new(components: Vec<(String, std::path::PathBuf)>) -> anyhow::Result<Self> {
         Ok(Self { registry: Arc::new(ComponentRegistry::new(components)?), reader: Arc::new(EmptyReader),
-            packages: None, versions: None, targets: None, core_budget: Arc::new(Budget::new()), ledger_time: None })
+            packages: None, versions: None, targets: None, core_budget: Arc::new(Budget::new()),
+            core_upgraded: Arc::default(), ledger_time: None })
     }
     pub fn with_reader(mut self, reader: Arc<dyn ContractReader>) -> Self { self.reader = reader; self }
 
@@ -681,6 +691,13 @@ impl Interpreter {
     pub fn with_targets(mut self, targets: BTreeMap<String, PackageId>) -> Self {
         self.targets = Some(Arc::new(targets));
         self
+    }
+
+    /// How many (contract, target) pairs the cores run on this interpreter have translated and
+    /// checked: one per pair, however many cores reach it.
+    #[cfg(feature = "testing")]
+    pub fn core_upgrades_checked(&self) -> usize {
+        self.core_upgraded.lock().expect("upgrade cache lock poisoned").len()
     }
 
     /// Every transaction this interpreter runs sees `micros` as its ledger time (the
@@ -799,6 +816,7 @@ impl Interpreter {
         });
         let mut ctx = InterpCtx::with_budget(self.registry.clone(), reader, builder.clone(),
             self.core_budget.clone());
+        ctx.upgraded = self.core_upgraded.clone();
         ctx.packages = self.packages.clone();
         ctx.versions = self.versions.clone();
         ctx.targets = self.targets.clone();

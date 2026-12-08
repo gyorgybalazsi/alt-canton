@@ -85,7 +85,9 @@ pub enum ReasonCode {
     /// other than its creation build, and the contract cannot run there: its argument does
     /// not translate to the build's types, or the build gives it other signatories, other
     /// non-signatory observers, or a failing precondition. Canton's
-    /// `checkContractUpgradable`, which Speedy reports as an interpretation error.
+    /// `checkContractUpgradable`, which Speedy reports as an interpretation error. Canton keeps
+    /// a translation failure (`TranslationFailed`) apart from a validation failure
+    /// (`ValidationFailed`); here one code covers both, as the upgrading design's U5 says.
     UpgradeValidation,
 }
 

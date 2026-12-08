@@ -78,7 +78,10 @@ impl Translate<'_> {
                             .ok_or_else(|| format!("type {a}: constructor {c} is not in build {}", self.to.version))?;
                         Ok(Value::Variant(c.clone(), Box::new(self.value(x, ta, tb, d)?)))
                     }
-                    (Value::Enum(c), TyDef::Enum(_), TyDef::Enum(cb)) => {
+                    (Value::Enum(c), TyDef::Enum(ca), TyDef::Enum(cb)) => {
+                        if !ca.contains(c) {
+                            return Err(format!("type {a}: constructor {c} is not in build {}", self.from.version));
+                        }
                         if !cb.contains(c) {
                             return Err(format!("type {a}: constructor {c} is not in build {}", self.to.version));
                         }
@@ -90,6 +93,8 @@ impl Translate<'_> {
             // Every other type carries no named type inside it, so a value of it crosses as it is,
             // once both builds agree on the type. A contract id is an id whatever template it names.
             (Value::ContractId(_), Ty::ContractId(_), Ty::ContractId(_)) => Ok(v.clone()),
+            // A stored value conforms to its creation build's type, which the strict decoder and
+            // the id check guarantee, so a scalar is not checked against its kind again here.
             (_, a, b) if a == b && !matches!(a, Ty::Named(_)) => Ok(v.clone()),
             (_, a, b) => Err(format!("a value of type {} cannot become {}", a.render(), b.render())),
         }
@@ -188,6 +193,36 @@ mod tests {
         let some = fields(vec![("items", Value::List(vec![rec(vec![("n", Value::Int64(1)), ("note", opt(Some(Value::Text("x".into()))))])]))]);
         let err = translate(&some, "T", &v2, &v1).unwrap_err();
         assert!(err.contains("field note holds a value"), "{err}");
+    }
+
+    /// A map whose keys are records that gain a field is re-sorted into canonical order, and a
+    /// tuple and a text map translate their insides.
+    #[test]
+    fn map_keys_tuples_and_text_maps_translate_their_insides() {
+        let key = |extra: bool| {
+            let mut fs = vec![("k".to_string(), Ty::Int64)];
+            if extra { fs.push(("z".to_string(), optional(Ty::Text))); }
+            ("m:K", TyDef::Record(fs))
+        };
+        let tys = |_: ()| vec![
+            ("g", Ty::GenMap(Box::new(Ty::Named("m:K".into())), Box::new(Ty::Int64))),
+            ("t", Ty::Record(vec![("_1".into(), Ty::Named("m:K".into())), ("_2".into(), Ty::Text)])),
+            ("x", Ty::TextMap(Box::new(Ty::Named("m:K".into())))),
+        ];
+        let v1 = build("1.0.0", tys(()), vec![key(false)]);
+        let v2 = build("1.1.0", tys(()), vec![key(true)]);
+        let k = |n: i64, z: bool| {
+            let mut fs = vec![("k", Value::Int64(n))];
+            if z { fs.push(("z", opt(None))); }
+            Value::Record(fields(fs).0)
+        };
+        let val = |z: bool| fields(vec![
+            ("g", Value::gen_map(vec![(k(2, z), Value::Int64(20)), (k(1, z), Value::Int64(10))]).unwrap()),
+            ("t", Value::Record(fields(vec![("_1", k(3, z)), ("_2", Value::Text("s".into()))]).0)),
+            ("x", Value::TextMap([("a".to_string(), k(4, z))].into())),
+        ]);
+        assert_eq!(translate(&val(false), "T", &v1, &v2).unwrap(), val(true));
+        assert_eq!(translate(&val(true), "T", &v2, &v1).unwrap(), val(false));
     }
 
     /// A field new in the target and not optional cannot be filled in. U3 refuses such a build,

@@ -73,8 +73,7 @@ impl ledger::Host for HostState {
             // A trap, so the guest cannot carry on past it. The flag on the context
             // is already set, so the top level reports the store failure.
             Err(interp::ExErr::Store(m)) => Err(wasmtime::Error::msg(format!("contract store failed: {m}"))),
-            // A trap, like an authorization failure: no body recovers from a contract that
-            // cannot run under its build. The flag is set, so the top level reports it.
+            // Unreachable today: a create runs no existing contract. A trap all the same.
             Err(interp::ExErr::Upgrade(m)) => Err(wasmtime::Error::msg(m)),
         }
     }

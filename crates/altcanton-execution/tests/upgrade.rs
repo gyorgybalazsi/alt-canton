@@ -114,6 +114,18 @@ async fn a_1_0_0_token_is_fetched_under_1_1_0() {
     assert!(matches!(&tx.roots[0], Action::Fetch(f) if f.target == ContractId("t0".into())), "{:?}", tx.roots);
 }
 
+/// A fetch runs the target's checks too: a 1.0.0 token above 1.1.0's cap is fetched under its
+/// creation build and refused under 1.1.0.
+#[tokio::test]
+async fn a_fetch_under_the_target_runs_the_targets_checks() {
+    let fetch = |i: Interpreter| async move {
+        i.run_commands(alice(), Seed([4; 32]), &[Command::Fetch { target: "t0".into() }]).await
+    };
+    fetch(interp(one_token(v1_0(), token_1_0(2_000_000)))).await.expect("the creation build fetches it");
+    let err = fetch(interp(one_token(v1_0(), token_1_0(2_000_000))).running(v1_1())).await.unwrap_err();
+    assert!(matches!(&err, ExErr::Upgrade(m) if m.contains("at most 1,000,000")), "got {err:?}");
+}
+
 /// A downgrade drops `memo` when it is `None`.
 #[tokio::test]
 async fn a_1_1_0_token_whose_memo_is_none_runs_under_1_0_0() {
@@ -208,4 +220,26 @@ async fn conformance_reports_an_upgrade_failure_as_its_own_error() {
     check_conformance(&interp(contracts()).creating(v1_1()), &tx).await.expect("the control conforms");
     let err = check_conformance(&interp(contracts()).running(v1_0()), &tx).await.unwrap_err();
     assert!(matches!(&err, ConformanceError::Upgrade(m) if m.contains("field memo holds a value")), "got {err:?}");
+}
+
+/// A transaction run under a target conforms when a confirmer re-runs it under the same target:
+/// both reach the same translated argument.
+#[tokio::test]
+async fn a_transaction_run_under_a_target_conforms_under_the_same_target() {
+    use altcanton_execution::conformance::check_conformance;
+    let contracts = || one_token(v1_0(), token_1_0(5));
+    let tx = exercise(&interp(contracts()).running(v1_1()), "Transfer", fm!{"to" => party("bob")}).await.unwrap();
+    check_conformance(&interp(contracts()).running(v1_1()), &tx).await.expect("it conforms under 1.1.0");
+}
+
+/// A confirmer's cores share one upgrade cache, as they share one budget, so two tops that reach
+/// one contract check it once, as the submitter, running both in one context, does.
+#[tokio::test]
+async fn the_cores_of_one_envelope_check_a_contract_once() {
+    let i = interp(one_token(v1_0(), token_1_0(5))).running(v1_1());
+    let fetch = Command::Fetch { target: "t0".into() };
+    for seed in [5u8, 6] {
+        i.run_core(Seed([seed; 32]), &fetch, &alice(), &[]).await.unwrap();
+    }
+    assert_eq!(i.core_upgrades_checked(), 1);
 }
