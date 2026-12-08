@@ -237,4 +237,28 @@ mod tests {
         assert!(value_of(Some("int64"), "x").is_err());
         assert!(value_of(Some("float"), "1").is_err());
     }
+
+    /// #285 stage B: `keygen` writes a key file of either scheme that reads back as that
+    /// scheme, readable by its owner alone, and never overwrites an existing file.
+    #[test]
+    fn keygen_writes_a_private_new_file_of_either_scheme() {
+        let dir = std::env::temp_dir().join(format!("altcanton-wallet-keygen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for scheme in ["ed25519", "ml-dsa-65"] {
+            let path = dir.join(scheme);
+            let path_str = path.to_str().unwrap();
+            keygen(scheme, path_str).unwrap();
+            assert_eq!(read(path_str).unwrap().scheme().as_str(), scheme);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600, "{scheme}");
+            }
+            let before = std::fs::read(&path).unwrap();
+            assert!(keygen(scheme, path_str).is_err(), "{scheme}: an existing file is never overwritten");
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+        assert!(keygen("rsa", dir.join("rsa").to_str().unwrap()).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
