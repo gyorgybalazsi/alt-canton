@@ -145,14 +145,15 @@ async fn a_store_that_applied_updates_before_activation_facts_is_refused() {
 /// #338's review: the stream reads the ACS as it stood when it began. A contract archived
 /// after the stream returned it does not come back from the closed records, and one archived
 /// before the stream reached it is still returned, since it was active at the offset read.
-/// Pages of 1 also cover a moved record beyond a full page's last key.
+/// Pages of 1 also cover a moved record inside a full page's key range (a02) and one beyond
+/// its last key (a05).
 #[tokio::test]
 async fn updates_applied_while_the_acs_streams_change_nothing_it_returns() {
     let server = TestServer::start().await;
     for limit in [2, 1] {
         let store = ParticipantStore::connect("alice-node", &server.database(&format!("s{limit}")).await).await.unwrap();
         store.bootstrap().await.unwrap();
-        let ids: Vec<String> = (0..4).map(|i| format!("a{i:02}")).collect();
+        let ids: Vec<String> = (0..6).map(|i| format!("a{i:02}")).collect();
         assert_eq!(apply(&store, 0, ids.iter().map(|c| create(c)).collect()).await, 1);
         let format = EventFormat::wildcard_for([p("alice")]);
         let (mut seen, mut after) = (Vec::new(), None);
@@ -162,16 +163,18 @@ async fn updates_applied_while_the_acs_streams_change_nothing_it_returns() {
             after = next;
         }
         assert_eq!(seen, ["a00", "a01"]);
-        // One already returned, one not reached yet, and a new contract the read must not see.
-        apply(&store, 1, vec![archive("a00"), archive("a03"), create("n1")]).await;
+        // One already returned, two not reached yet, and a new contract the read must not see.
+        apply(&store, 1, vec![archive("a00"), archive("a02"), archive("a05"), create("n1")]).await;
         while let Some(c) = after {
             let (page, next) = reads::active_contracts(&store, 1, &format, Some(&c), limit).await.unwrap();
             seen.extend(page.into_iter().map(|c| c.created_event.contract_id.0));
             after = next;
         }
+        // Order within a page is not promised; each contract once is.
+        seen.sort();
         assert_eq!(seen, ids, "pages of {limit}");
         // A stream begun now reads the new state.
-        assert_eq!(acs_ids(&store, 2, limit).await, ["a01", "a02", "n1"]);
+        assert_eq!(acs_ids(&store, 2, limit).await, ["a01", "a03", "a04", "n1"]);
         assert_eq!(acs_ids(&store, 1, limit).await, ids);
     }
 }

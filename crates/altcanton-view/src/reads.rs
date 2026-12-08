@@ -657,6 +657,7 @@ fn acs_range(s: &mut Script, part: &AcsPart, x: &str, e: &str) -> String {
 async fn acs_page(store: &ParticipantStore, at: i64, after: Option<&AcsCursor>, limit: usize)
     -> Result<(Vec<(ActivationRow, CreatedRow)>, i64, Option<AcsPart>), StoreError>
 {
+    let limit = limit.max(1);
     let part = after.map(|c| c.part.clone()).unwrap_or(AcsPart::Open(None));
     let mut s = Script::transaction();
     let x = s.bind(int(at));
@@ -737,7 +738,8 @@ async fn acs_page(store: &ParticipantStore, at: i64, after: Option<&AcsCursor>, 
 /// walks its key range in order and stops at its `limit`th match (its plan is
 /// `Limit`, `Filter`, `RecordIdScan`), so it walks every record from where it starts to the
 /// last one it takes, or to the end of the range when it takes fewer; an open page also
-/// walks every record closed after the stream's end. This counts those records. Each page
+/// walks every record closed after the stream's end, so a stream open while many updates
+/// apply pays for those once per page. This counts those records. Each page
 /// then reads as many created records, by id, as it returns.
 #[doc(hidden)]
 pub async fn active_contracts_rows_read(store: &ParticipantStore, at: i64, limit: usize)
