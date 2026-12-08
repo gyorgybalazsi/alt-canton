@@ -740,10 +740,11 @@ where
     // again, and one naming an approved root orders that root's settlement notice
     // again. So one root never draws two different verdicts while a tree for it can
     // still be approved, and `window` says why that is long enough.
-    let mut settled = Settled::new(&cfg.mediator, cfg.limits.max_settled_roots);
+    let mut settled = Settled::new(&cfg.mediator, cfg.limits.max_settled_roots,
+        cfg.limits.max_settled_bytes, window(&cfg.parties.read().topology, u64::MAX));
     // While the history is read, the ledger time each tree addressed to this mediator
     // binds, by root, until its verdict is read back.
-    let mut history: BTreeMap<Hash, Option<i64>> = BTreeMap::new();
+    let mut history: Notes = BTreeMap::new();
     // Piece 4's bookkeeping: which request each verdict releases (N8), and the
     // items that took locks no verdict will release (N15).
     let mut releases = Releases::default();
@@ -759,11 +760,10 @@ where
                 settled.on_record_time(msg.record_time);
                 if msg.sequence < live_from {
                     cfg.parties.fold_message(&cfg.mediator, cfg.topology_key.as_ref(), &msg);
+                    settled.widen(window(&cfg.parties.read().topology, u64::MAX));
                     recall(&cfg, &mut settled, &mut history, &msg);
                     continue;
                 }
-                // The history has ended, and every tree it noted has had its verdict.
-                if !history.is_empty() { history = BTreeMap::new(); }
                 // Every live aggregation sees every message's record time, which
                 // is what makes §10's deadline fire on a network that is still
                 // moving. Any message carries the authority's clock, its own
@@ -775,6 +775,14 @@ where
                 // transaction is judged with it, and before the sender filter
                 // below: on the chain the mediator orders topology itself.
                 cfg.parties.fold_message(&cfg.mediator, cfg.topology_key.as_ref(), &msg);
+                settled.widen(window(&cfg.parties.read().topology, u64::MAX));
+                // **A verdict the previous process ordered can land after the live head**,
+                // for a tree the history held, so no aggregation here will settle it.
+                // Read back as the history is, it is remembered all the same. A verdict
+                // this process sent is already remembered, and this changes nothing.
+                if msg.sender == cfg.mediator && !history.is_empty() {
+                    recall(&cfg, &mut settled, &mut history, &msg);
+                }
                 // The mediator never acts on its own message. The envelope
                 // filter below already drops a settled verdict, because that
                 // one names a participant rather than this mediator; the
@@ -815,16 +823,22 @@ where
                 let now = now_ms();
                 for agg in live.values_mut() { agg.on_clock(now); }
                 releases.on_clock(now);
+                // A noted tree whose verdict never came, its aggregation lost with the
+                // process before, is dropped once no verdict for it can still land.
+                if !history.is_empty() {
+                    let past = record_deadline(settled.record_time, cfg.confirmation_timeout_ms)
+                        .saturating_sub(settled.window);
+                    history.retain(|_, (_, at)| *at >= past);
+                }
             }
             // A verdict that finished ordering. On an empty set `join_next` answers
             // `None` at once, which fails the pattern, and `select!` then disables this
             // arm for the call and waits on the other two.
             Some(joined) = in_flight.join_next() => {
                 if let Some((root_hash, envelopes)) = ordered(joined)? {
-                    // The root's entry keeps its window. One the cap evicted while its
+                    // The root's entry keeps its anchor. One a cap evicted while its
                     // verdict was ordering starts a window of its own.
-                    let window = window(&cfg.parties.read().topology, u64::MAX);
-                    settled.insert(root_hash, Remembered::Rejected(envelopes), window, None);
+                    settled.insert(root_hash, Remembered::Rejected(envelopes), None);
                 }
             }
         }
@@ -842,12 +856,15 @@ where
     Ok(())
 }
 
+/// The trees the history addressed to this mediator, by root, while each waits for its
+/// verdict to be read back: the ledger time its root binds, and the tree's record time.
+type Notes = BTreeMap<Hash, (Option<i64>, i64)>;
+
 /// One message of the order's history, read for the settled record (issue #165). A tree
 /// addressed to this mediator notes the ledger time its root binds. One of the mediator's
 /// own batches remembers the root it settled, from that ledger time, as the live path
 /// would have.
-fn recall(cfg: &MediatorConfig, settled: &mut Settled, history: &mut BTreeMap<Hash, Option<i64>>,
-    msg: &SequencedMessage)
+fn recall(cfg: &MediatorConfig, settled: &mut Settled, history: &mut Notes, msg: &SequencedMessage)
 {
     if msg.sender != cfg.mediator {
         for env in msg.envelopes.iter().filter(|e| e.recipients.iter().any(|r| r == &cfg.mediator)) {
@@ -855,20 +872,22 @@ fn recall(cfg: &MediatorConfig, settled: &mut Settled, history: &mut BTreeMap<Ha
                 // A forged tree for the same root binds no time, and does not erase one an
                 // earlier tree for it bound.
                 let bound = bound_ledger_time(&tree);
-                // Bounded like the record: a note waits only for a verdict the history holds.
+                // Bounded like the record. A dropped note leaves its root's window to
+                // start at its verdict's record time, so it is reported.
                 if history.len() >= cfg.limits.max_settled_roots && !history.contains_key(&tree.root_hash) {
+                    tracing::warn!(node = %cfg.mediator, seq = msg.sequence, root_hash = %tree.root_hash,
+                        "too many trees in the history await a verdict; its ledger time is not noted");
                     continue;
                 }
-                let noted = history.entry(tree.root_hash).or_insert(bound);
-                if noted.is_none() { *noted = bound; }
+                let noted = history.entry(tree.root_hash).or_insert((bound, msg.record_time));
+                if noted.0.is_none() { noted.0 = bound; }
             }
         }
         return;
     }
     if let Some((root_hash, remembered)) = Remembered::of_batch(&msg.envelopes) {
-        let ledger_time = history.remove(&root_hash).flatten();
-        let window = window(&cfg.parties.read().topology, msg.sequence);
-        settled.insert(root_hash, remembered, window, ledger_time);
+        let ledger_time = history.remove(&root_hash).and_then(|(t, _)| t);
+        settled.insert(root_hash, remembered, ledger_time);
     }
 }
 
@@ -951,6 +970,11 @@ fn release_of(msg: &SequencedMessage) -> Release {
 /// ledger time. A sender who learns a root more than the tolerance before its ledger time
 /// can still have it rejected early and approved after the window: issue #165's pull
 /// request names that accept.
+///
+/// **A raised tolerance reaches every root still kept** ([`Settled::widen`]), but not one
+/// already forgotten: raise 60 s to 600 s, and a root forgotten at 120 s can be approved
+/// at 300 s. Canton refuses a raise past its deduplication timeout without a `force` flag;
+/// here it is the second named accept, and the topology fold does not refuse it.
 fn window(topology: &Topology, seq: u64) -> i64 {
     topology.ledger_time_tolerance(seq).max(0).saturating_mul(2)
 }
@@ -996,87 +1020,119 @@ impl Remembered {
 }
 
 /// Every root the mediator has sent a verdict for, until its window passes (issue #165),
-/// and at most `cap` of them.
+/// and at most `cap` of them, holding at most `cap_bytes` of envelopes.
 ///
-/// **The cap is a memory bound, not the retention rule.** Any sender can add a root by
-/// addressing the mediator a tree, so a flood fills the record faster than the window
-/// empties it. Past `cap` the root settled first goes, with a warning, because it can
-/// then draw a second verdict while its window is still open. The cap evicts in the
-/// order roots settled rather than the order they expire, so a sender cannot pin its own
-/// roots with a far ledger time and push everyone else's out.
+/// **The window is the domain's, and only grows.** Each root keeps its anchor, the later
+/// of the record time it settled at and the ledger time its tree binds, and is forgotten
+/// once the record time passes the anchor by the widest [`window`] this mediator has read.
+/// A tolerance raised while a root is kept stretches that root's window with it, since a
+/// confirmer judges a replay by the tolerance at the replay's own sequence. A lowered one
+/// shortens nothing, which only keeps a root longer.
+///
+/// **The caps are a memory bound, not the retention rule.** Any sender can add a root by
+/// addressing the mediator a tree, and a rejected root keeps its whole verdict batch, whose
+/// details a confirmer wrote, so a flood fills the record faster than the window empties
+/// it. Past either cap the root settled first goes, with a warning, because it can then
+/// draw a second verdict while its window is still open. The caps evict in the order roots
+/// settled rather than the order they expire, so a sender cannot pin its own roots with a
+/// far ledger time and push everyone else's out.
 #[derive(Default)]
 struct Settled {
     by_root: BTreeMap<Hash, Entry>,
-    /// Each root by the record time its window closes at.
-    by_expiry: BTreeSet<(i64, Hash)>,
-    /// Each root by the order it settled in, for the cap.
+    /// Each root by its anchor.
+    by_anchor: BTreeSet<(i64, Hash)>,
+    /// Each root by the order it settled in, for the caps.
     by_arrival: BTreeMap<u64, Hash>,
     arrivals: u64,
+    /// The envelope bytes every entry keeps, summed.
+    bytes: usize,
     /// The latest record time the mediator has read.
     record_time: i64,
+    /// The widest window this mediator has read.
+    window: i64,
     cap: usize,
+    cap_bytes: usize,
     node: String,
 }
 
 struct Entry {
     remembered: Remembered,
-    expires: i64,
+    anchor: i64,
     arrival: u64,
+    bytes: usize,
+}
+
+/// What a remembered batch holds, roughly: its payloads and the names it addresses.
+fn batch_bytes(remembered: &Remembered) -> usize {
+    let (Remembered::Rejected(envelopes) | Remembered::Approved(envelopes)) = remembered;
+    envelopes.iter().map(|e| e.payload.len() + e.recipients.iter().map(String::len).sum::<usize>()).sum()
 }
 
 impl Settled {
-    fn new(node: &str, cap: usize) -> Settled {
-        Settled { cap, node: node.to_string(), record_time: i64::MIN, ..Settled::default() }
+    fn new(node: &str, cap: usize, cap_bytes: usize, window: i64) -> Settled {
+        Settled { cap, cap_bytes, window, node: node.to_string(), record_time: i64::MIN,
+            ..Settled::default() }
     }
 
     fn get(&self, root_hash: &Hash) -> Option<&Remembered> {
         self.by_root.get(root_hash).map(|e| &e.remembered)
     }
 
+    /// Take the window the topology sets now, if it is wider than every one before.
+    fn widen(&mut self, window: i64) { self.window = self.window.max(window); }
+
     /// Forget every root whose window `record_time` has passed. **Strictly past**, the
     /// rule `Aggregator::on_record_time` and N15's orphans follow: at the closing record
     /// time itself a root is still remembered.
     fn on_record_time(&mut self, record_time: i64) {
         self.record_time = self.record_time.max(record_time);
-        while let Some(&(expires, root)) = self.by_expiry.first() {
-            if record_time <= expires { break; }
-            self.by_expiry.pop_first();
-            if let Some(entry) = self.by_root.remove(&root) { self.by_arrival.remove(&entry.arrival); }
+        while let Some(&(anchor, root)) = self.by_anchor.first() {
+            if record_time <= anchor.saturating_add(self.window) { break; }
+            self.by_anchor.pop_first();
+            if let Some(entry) = self.by_root.remove(&root) {
+                self.by_arrival.remove(&entry.arrival);
+                self.bytes -= entry.bytes;
+            }
         }
     }
 
-    /// Remember one root's verdict for `window` from the later of the latest record time
-    /// and the ledger time its tree binds. **A root already remembered keeps its window**,
-    /// and only what a later tree draws changes: it is the same transaction, and a sender
-    /// must not stretch its own entry by replaying it.
-    fn insert(&mut self, root_hash: Hash, remembered: Remembered, window: i64, ledger_time: Option<i64>) {
+    /// Remember one root's verdict from the later of the latest record time and the ledger
+    /// time its tree binds. **A root already remembered keeps its anchor**, and only what a
+    /// later tree draws changes: it is the same transaction, and a sender must not stretch
+    /// its own entry by replaying it.
+    fn insert(&mut self, root_hash: Hash, remembered: Remembered, ledger_time: Option<i64>) {
+        let bytes = batch_bytes(&remembered);
         if let Some(entry) = self.by_root.get_mut(&root_hash) {
+            self.bytes = self.bytes - entry.bytes + bytes;
+            entry.bytes = bytes;
             entry.remembered = remembered;
-            return;
+        } else {
+            let anchor = self.record_time.max(ledger_time.unwrap_or(i64::MIN));
+            let arrival = self.arrivals;
+            self.arrivals += 1;
+            self.by_root.insert(root_hash, Entry { remembered, anchor, arrival, bytes });
+            self.by_anchor.insert((anchor, root_hash));
+            self.by_arrival.insert(arrival, root_hash);
+            self.bytes += bytes;
         }
-        let expires = self.record_time.max(ledger_time.unwrap_or(i64::MIN)).saturating_add(window);
-        let arrival = self.arrivals;
-        self.arrivals += 1;
-        self.by_root.insert(root_hash, Entry { remembered, expires, arrival });
-        self.by_expiry.insert((expires, root_hash));
-        self.by_arrival.insert(arrival, root_hash);
-        while self.by_root.len() > self.cap {
+        while self.by_root.len() > self.cap || (self.bytes > self.cap_bytes && self.by_root.len() > 1) {
             let Some((_, oldest)) = self.by_arrival.pop_first() else { break };
             if let Some(entry) = self.by_root.remove(&oldest) {
-                self.by_expiry.remove(&(entry.expires, oldest));
+                self.by_anchor.remove(&(entry.anchor, oldest));
+                self.bytes -= entry.bytes;
                 tracing::warn!(node = %self.node, root_hash = %oldest, cap = self.cap,
-                    closes = entry.expires, record_time = self.record_time,
+                    cap_bytes = self.cap_bytes, closes = entry.anchor.saturating_add(self.window),
+                    record_time = self.record_time,
                     "the record of settled roots is full; forgetting a root before its window closes");
             }
         }
     }
 }
 
-/// How long a verdict's root is remembered: [`window`] at the request's sequence, from the
-/// ledger time its tree binds when it binds one.
+/// Where a verdict's root's window starts: the ledger time its tree binds, when it binds
+/// one, if that is later than the record time.
 #[derive(Clone, Copy)]
 struct Keep {
-    window: i64,
     ledger_time: Option<i64>,
 }
 
@@ -1106,7 +1162,7 @@ where
             envelopes.iter().filter(|e| e.recipients.is_empty()).cloned().collect())
     } else {
         Remembered::Rejected(envelopes.clone())
-    }, keep.window, keep.ledger_time);
+    }, keep.ledger_time);
     let fallback = fallback.unwrap_or_else(|| envelopes.clone());
     in_flight.spawn(order(orderer.clone(), cfg.mediator.clone(), root_hash, envelopes, release,
         if approve { Some(fallback) } else { None }));
@@ -1260,8 +1316,7 @@ where
         // the replay's pending request and its locks: `on_settlement_notice` is the
         // other caller of `LockRegistry::release`. Without it every replay would
         // strand both for the recipient's life.
-        let keep = Keep { window: window(&cfg.parties.read().topology, msg.sequence),
-            ledger_time: bound_ledger_time(&tree) };
+        let keep = Keep { ledger_time: bound_ledger_time(&tree) };
         match settled.get(&tree.root_hash) {
             Some(Remembered::Rejected(envelopes)) => {
                 tracing::warn!(node = %cfg.mediator, sender = %msg.sender, seq = msg.sequence,
@@ -1497,8 +1552,7 @@ where
         let agg = live.remove(&root_hash).expect("just listed from this map");
         let verdict = agg.verdict().expect("only settled aggregations are listed").clone();
         let release = releases.by_root.remove(&root_hash);
-        let keep = Keep { window: window(&cfg.parties.read().topology, agg.seq),
-            ledger_time: agg.ledger_time };
+        let keep = Keep { ledger_time: agg.ledger_time };
         submit_addressed_verdict(orderer, cfg, in_flight, settled, keep, &verdict, agg.recipients(),
             release);
     }
@@ -1605,41 +1659,63 @@ mod tests {
     /// window. Root 0 is kept far longer than the rest, with a ledger time well ahead, and
     /// still goes first, so a sender cannot pin its own roots past everyone else's.
     ///
-    /// **A repeat neither refreshes its place nor stretches its window.** Root 0 is
-    /// settled again before the cap is reached, and the eviction below still takes it.
+    /// **A repeat neither refreshes its place nor moves its anchor.** Root 0 is settled
+    /// again before the cap is reached, and the eviction below still takes it.
     #[test]
     fn the_cap_forgets_the_root_settled_first() {
-        let mut settled = Settled::new("mediator", 3);
+        let mut settled = Settled::new("mediator", 3, usize::MAX, 10);
         settled.on_record_time(0);
-        settled.insert(root(0), rejected(0), 10, Some(1_000_000));
-        settled.insert(root(1), rejected(1), 10, None);
-        settled.insert(root(0), rejected(9), 10, None);
-        settled.insert(root(2), rejected(2), 10, None);
+        settled.insert(root(0), rejected(0), Some(1_000_000));
+        settled.insert(root(1), rejected(1), None);
+        settled.insert(root(0), rejected(9), None);
+        settled.insert(root(2), rejected(2), None);
         assert_eq!(settled.get(&root(0)), Some(&rejected(9)), "a repeat changes what the root draws");
-        assert_eq!(settled.by_root[&root(0)].expires, 1_000_010, "a repeat moved the window");
+        assert_eq!(settled.by_root[&root(0)].anchor, 1_000_000, "a repeat moved the anchor");
 
-        settled.insert(root(3), rejected(3), 10, None);
+        settled.insert(root(3), rejected(3), None);
 
         assert_eq!(settled.by_root.len(), 3);
         assert!(settled.get(&root(0)).is_none(), "the root settled first survived the cap");
         assert!(settled.get(&root(1)).is_some(), "the cap took a second root");
-        assert_eq!(settled.by_expiry.len(), 3, "the evicted root's window is still indexed");
+        assert_eq!(settled.by_anchor.len(), 3, "the evicted root's anchor is still indexed");
         assert_eq!(settled.by_arrival.len(), 3);
+        assert_eq!(settled.bytes, 3, "the evicted root's bytes are still counted");
+    }
+
+    /// **The byte cap takes the root settled first too**, and counts a repeat's new batch
+    /// in place of its old one. Each batch here is one byte, root 1's repeat three, and
+    /// the cap five.
+    #[test]
+    fn the_byte_cap_forgets_the_root_settled_first() {
+        let big = Remembered::Rejected(vec![Envelope::broadcast(vec![0; 3])]);
+        let mut settled = Settled::new("mediator", usize::MAX, 5, 10);
+        settled.on_record_time(0);
+        settled.insert(root(0), rejected(0), None);
+        settled.insert(root(1), rejected(1), None);
+        settled.insert(root(2), rejected(2), None);
+        assert_eq!(settled.bytes, 3);
+        settled.insert(root(1), big.clone(), None);
+        assert_eq!(settled.bytes, 5, "the cap counted a repeat's old batch");
+        assert!(settled.get(&root(0)).is_some(), "at the cap nothing goes");
+        settled.insert(root(3), rejected(3), None);
+        assert!(settled.get(&root(0)).is_none(), "the root settled first survived the byte cap");
+        assert_eq!(settled.get(&root(1)), Some(&big));
+        assert_eq!(settled.bytes, 5);
     }
 
     /// **A root is forgotten strictly past its window**, from the later of the record time
     /// it settled at and the ledger time its tree binds, and a repeat does not stretch it.
     #[test]
     fn a_root_is_forgotten_strictly_past_its_window() {
-        let mut settled = Settled::new("mediator", 10);
+        let mut settled = Settled::new("mediator", 10, usize::MAX, 10);
         settled.on_record_time(100);
-        settled.insert(root(0), rejected(0), 10, None);
-        settled.insert(root(1), rejected(1), 10, Some(50));
-        settled.insert(root(2), rejected(2), 10, Some(200));
+        settled.insert(root(0), rejected(0), None);
+        settled.insert(root(1), rejected(1), Some(50));
+        settled.insert(root(2), rejected(2), Some(200));
 
         // A repeat later on draws again, and does not stretch the window it is drawn in.
         settled.on_record_time(105);
-        settled.insert(root(0), rejected(9), 10, None);
+        settled.insert(root(0), rejected(9), None);
         settled.on_record_time(110);
         assert!(settled.get(&root(0)).is_some(), "at its closing record time the root is still kept");
         assert!(settled.get(&root(1)).is_some(), "an earlier ledger time shortened the window");
@@ -1647,18 +1723,35 @@ mod tests {
         assert!(settled.get(&root(0)).is_none() && settled.get(&root(1)).is_none());
         assert!(settled.get(&root(2)).is_some(), "a later ledger time did not lengthen the window");
         settled.on_record_time(211);
-        assert!(settled.by_root.is_empty() && settled.by_expiry.is_empty() && settled.by_arrival.is_empty());
+        assert!(settled.by_root.is_empty() && settled.by_anchor.is_empty() && settled.by_arrival.is_empty());
+        assert_eq!(settled.bytes, 0);
+    }
+
+    /// **A wider window stretches every kept root's, and a narrower one shortens none.**
+    /// A confirmer judges a replay by the tolerance at the replay's sequence, so a raise
+    /// must reach roots settled before it.
+    #[test]
+    fn a_raised_tolerance_stretches_every_kept_window() {
+        let mut settled = Settled::new("mediator", 10, usize::MAX, 10);
+        settled.on_record_time(100);
+        settled.insert(root(0), rejected(0), None);
+        settled.widen(30);
+        settled.widen(5);
+        settled.on_record_time(130);
+        assert!(settled.get(&root(0)).is_some(), "the raise did not reach a root kept before it");
+        settled.on_record_time(131);
+        assert!(settled.get(&root(0)).is_none());
     }
 
     /// **A record time that runs backwards does not reopen a window.** The latest record
     /// time anchors a new root, so a message stamped earlier cannot start one shorter.
     #[test]
     fn a_root_settled_after_an_earlier_record_time_keeps_the_latest_anchor() {
-        let mut settled = Settled::new("mediator", 10);
+        let mut settled = Settled::new("mediator", 10, usize::MAX, 10);
         settled.on_record_time(100);
         settled.on_record_time(50);
-        settled.insert(root(0), rejected(0), 10, None);
-        assert_eq!(settled.by_root[&root(0)].expires, 110);
+        settled.insert(root(0), rejected(0), None);
+        assert_eq!(settled.by_root[&root(0)].anchor, 100);
     }
 
     /// One of the mediator's own batches names the root it settled and what a later tree

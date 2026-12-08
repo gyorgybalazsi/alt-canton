@@ -265,10 +265,18 @@ its tree binds: 120 s at the default tolerance. A tree replayed in that window d
 reject again, or an approved root's settlement notice. Past it, every honest confirmer rejects a
 tree for that root on its ledger time anyway, so a replay cannot draw an approve that contradicts
 the first verdict. This is Canton's `mediatorDeduplicationTimeout`, which must be at least twice
-its time tolerance. `--max-settled-roots` (100,000) caps the record against a flood; past it the
-root settled first is forgotten early, with a warning. On a Solana domain the mediator reads the
-chain from genesis, and it reads its own verdicts back from that history, so a restart forgets no
-root whose window is still open. A gRPC domain's order lives in the synchronizer's memory, so its
+its time tolerance. A raised tolerance stretches the window of every root still kept.
+
+Three cases fall outside that. A tree whose root binds no ledger time, a reassignment's or one
+that misstates its time, is kept from its record time alone, and a reassignment is held to its
+contract's activeness instead. A root forgotten before the tolerance is raised can be approved
+under the new one, a raise Canton refuses without a `force` flag. And `--max-settled-roots`
+(100,000) and `--max-settled-bytes` (256 MiB) cap the record against a flood: past either, the
+root settled first is forgotten early, with a warning.
+
+On a Solana domain the mediator reads the chain from genesis, and it reads its own verdicts back
+from that history, with each tree's ledger time, so a restart keeps every root whose window is
+still open, within the same caps. A gRPC domain's order lives in the synchronizer's memory, so its
 restart is a new history.
 
 The verdict is signed with the domain's topology key and ordered through the sequencer.

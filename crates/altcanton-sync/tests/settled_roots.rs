@@ -255,16 +255,18 @@ async fn a_restarted_mediator_keeps_a_root_from_its_trees_ledger_time() {
     let mut first = Running::start(config(), 0);
     let batch = reject(&mut first, &tree, LT).await;
 
-    // A tree that names the same root and misstates its ledger time binds none, and does
-    // not erase the time the first tree bound.
+    // A tree that names the same root and misstates its ledger time binds none. One
+    // before the honest tree does not stop it noting its time, and one after does not
+    // erase it.
     let mut forged = tree.clone();
     forged.ledger_time = Some(LT);
-    let mut second = Running::start(config(), 4);
-    second.send(submit(0, LT, &tree)).await;
-    second.send(submit(1, LT, &forged)).await;
-    second.send(answer(2, LT, &tree, false)).await;
-    second.send(message(3, "mediator", LT, batch.clone())).await;
-    second.send(submit(4, LT + WINDOW + ahead, &tree)).await;
+    let mut second = Running::start(config(), 5);
+    second.send(submit(0, LT, &forged)).await;
+    second.send(submit(1, LT, &tree)).await;
+    second.send(submit(2, LT, &forged)).await;
+    second.send(answer(3, LT, &tree, false)).await;
+    second.send(message(4, "mediator", LT, batch.clone())).await;
+    second.send(submit(5, LT + WINDOW + ahead, &tree)).await;
     assert_eq!(second.next().await, batch, "the restart kept the root from its record time alone");
 }
 
@@ -321,4 +323,66 @@ async fn the_history_is_folded_and_never_settled() {
     assert_eq!(state.seen, Some(2), "the mediator read every sequence of the history");
     let members: Vec<String> = state.topology.members(2).keys().cloned().collect();
     assert!(members.contains(&"p8".to_string()) && members.contains(&"p9".to_string()), "{members:?}");
+}
+
+/// **A verdict the previous process ordered can land after the live head**, for a tree the
+/// history held. No aggregation here settles that tree, so the verdict is read back on the
+/// live path too, and a replay draws it again.
+#[tokio::test]
+async fn a_verdict_landing_after_the_live_head_is_remembered() {
+    let tree = tree_at(9, LT);
+    let mut first = Running::start(config(), 0);
+    let batch = reject(&mut first, &tree, LT).await;
+
+    let mut second = Running::start(config(), 2);
+    second.send(submit(0, LT, &tree)).await;
+    second.send(answer(1, LT, &tree, false)).await;
+    second.send(message(2, "mediator", LT, batch.clone())).await;
+    second.quiet().await;
+    second.send(submit(3, LT, &tree)).await;
+    assert_eq!(second.next().await, batch, "the late verdict was not remembered");
+}
+
+/// Answers `StaleRelease` to any batch that releases locks, and orders every other one.
+#[derive(Clone)]
+struct Stale {
+    handed: mpsc::UnboundedSender<Vec<Envelope>>,
+}
+
+impl Orderer for Stale {
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, OrderError>> + Send {
+        std::future::ready(Ok(LT))
+    }
+
+    fn order(&self, item: OrderItem) -> impl std::future::Future<Output = Result<u64, OrderError>> + Send {
+        let answer = match item.release {
+            Some(r) => Err(OrderError::StaleRelease { release: r.holder }),
+            None => { let _ = self.handed.send(item.envelopes); Ok(0) }
+        };
+        std::future::ready(answer)
+    }
+}
+
+/// **An approve whose locks had expired goes out as a `timeout` reject, and the root is
+/// remembered as that reject** (N8). A replay draws the reject again, never the approve's
+/// settlement notice, which would tell a recipient the root was approved.
+#[tokio::test]
+async fn an_approve_that_fell_back_to_a_reject_is_remembered_as_the_reject() {
+    let (handed, ordered) = mpsc::unbounded_channel();
+    let (inbox, rx) = mpsc::channel(64);
+    tokio::spawn(mediator::run_from(Stale { handed }, config(), rx, 0));
+    let mut m = Running { inbox, ordered };
+    let tree = tree_at(10, LT);
+    let mut locked = submit(0, LT, &tree);
+    locked.nullifiers = vec![vec![7; 32]];
+    m.send(locked).await;
+    m.send(answer(1, LT, &tree, true)).await;
+    let fallback = m.next().await;
+    let verdict = verdict_of(&fallback);
+    assert!(!verdict.approve && verdict.reason.map(|r| r.code) == Some(ReasonCode::Timeout));
+
+    // Long enough for the ordering task's answer to reach the loop.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    m.send(submit(2, LT, &tree)).await;
+    assert_eq!(m.next().await, fallback, "a replay drew the approve's notice");
 }
