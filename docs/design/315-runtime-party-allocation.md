@@ -301,9 +301,13 @@ Each assumes Q1 is (A). Under (B), R1 and R3's ordering path change and the rest
 - **R13. The admin services are Canton's, on an address of their own.** A new
   `crates/altcanton-proto/proto/admin.proto` holds `PartyManagementService` and
   `PackageManagementService`, with Canton's service, call and field names where the field exists
-  here. The participant serves them on `--admin-listen`, apart from `--listen`, and serves none
-  without it (Q3). Canton serves them on the Ledger API port behind its `participant_admin`
-  right; alt-canton has no authentication, so a separate address is the only fence it can offer.
+  here. **Authorization follows #317** (the API auth design, PR #352): with `--auth` on, every
+  call here requires Canton's `ParticipantAdmin` right, checked by #317's auth layer, and the
+  services are served on `--listen` beside the Ledger API, as Canton serves them. **With `--auth`
+  off they are served only on a separate `--admin-listen` address**, and not at all without it,
+  so a node without authentication never offers them on its client port (Q3). Canton's
+  `user_id` field, which grants the new party's act-as right to a user, waits for #317's users
+  and is reserved until then.
 - **R14. External parties are allocated through the participant too** (Q2). `GenerateExternalPartyTopology(domain, public_key, hint)`
   returns the `PartyKey` and `Hosting` transactions with their serials and the hashes to sign;
   `AllocateExternalParty(domain, transactions, signatures)` checks the party's signatures, adds
@@ -331,7 +335,7 @@ service PartyManagementService {
   rpc GenerateExternalPartyTopology(...) returns (...);   // P4
   rpc AllocateExternalParty(...) returns (...);           // P4
 }
-message AllocatePartyRequest  { string party_id_hint = 1; reserved 2, 3, 4, 6; string domain = 5; }
+message AllocatePartyRequest  { string party_id_hint = 1; reserved 2, 3, 4, 6; string domain = 5; }  // 6: user_id, after #317
 message AllocatePartyResponse { PartyDetails party_details = 1; uint64 sequence = 16; }
 message PartyDetails { string party = 1; reserved 2, 4, 5; bool is_local = 3; repeated string domains = 16; }
 message ListKnownPartiesRequest  { string page_token = 2; int32 page_size = 3; string filter_party = 4; }
@@ -405,10 +409,10 @@ the shared registry), so they run one after the other, after P1.
   many hostings as its domain's ordering accepts. Canton's answer is sequencer traffic control,
   which charges every submission; alt-canton has none for any message. A follow-up issue,
   "Traffic control for sequencer submissions", records it.
-- **The admin address is unauthenticated**, as every service here is (§17). R13's separate
-  address, bound to loopback in the demos, is the fence.
-- **No users, identity providers, rights or party metadata.** They are Canton's Ledger API
-  authorization model, which this repository does not have.
+- **Without `--auth`, the admin address is unauthenticated**, as every service is today (§17).
+  R13's separate address, bound to loopback in the demos, is the fence until #317 is built.
+- **No identity providers or party metadata**, and no `user_id` on `AllocateParty` until #317's
+  users exist. Rights are #317's.
 - **A package is never removed.** Canton's admin API can remove a DAR under checks; nothing here
   asks for it.
 - **Rotating a member key orphans the parties it created.** `owner_latest` finds a local party's
@@ -431,11 +435,12 @@ the shared registry), so they run one after the other, after P1.
 - **Q2. Are external parties in #315?** **Recommended: yes, as stage P4.** Canton allocates them
   through the same service, and the wallet already signs. Alternative: a follow-up issue, which
   keeps #315 to the issue's acceptance criteria.
-- **Q3. Where are the admin services served?** **Recommended: on their own `--admin-listen`
-  address, not served without it.** `--listen` already lets any client submit as any hosted party,
-  so the fence is thin, but loading code runs it on the node, and party allocation now changes the
-  domain's shared state, so keeping both off the client port is worth one flag. Alternative: on
-  `--listen` beside the Ledger API, as Canton does behind its `participant_admin` right.
+- **Q3. Where are the admin services served?** **Recommended: Canton's place, on `--listen`
+  behind #317's `ParticipantAdmin` right when `--auth` is on, and only on a separate
+  `--admin-listen` when it is off.** `--listen` already lets any unauthenticated client submit as
+  any hosted party, so the fence is thin, but loading code runs it on the node and allocation
+  changes the domain's shared state. Alternative: always a separate address, which departs from
+  Canton even with authentication on.
 - **Q4. Who rebuilds the source bundle on upload?** **Recommended: the client**, as `vet` does
   today, sending the rebuilt bytes and the source id; the participant needs no cargo or toolchain.
   Alternative: the participant takes the bundle (about 55 MB, streamed) and rebuilds it itself,
