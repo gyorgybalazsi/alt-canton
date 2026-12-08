@@ -368,8 +368,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `with_timeout` shortens it for a test, and `a_call_to_a_frozen_store_fails_at_its_bound` pins it.
 - **Logging is `tracing`, and the stream is JSON on stderr.** `RUST_LOG` selects the level and
   the default is `info`, so an unconfigured run reports what each node did as well as what went
-  wrong. A node that says nothing did nothing. Every binary and demo calls `logging::init()` and
-  holds what it returns for the whole of `main`. `altcanton-sync` and `altcanton-participant` each
+  wrong. A node that says nothing did nothing. The two node binaries and the four participant demos call
+  `logging::init()` and hold what it returns for the whole of `main`. `altcanton-sync` and `altcanton-participant` each
   hold a copy of `logging.rs`, because neither may depend on the other, and
   `the_two_copies_of_the_logging_module_agree` keeps them identical.
 - **A node never waits on its stderr reader** (issue #62). `logging` writes through a lossy

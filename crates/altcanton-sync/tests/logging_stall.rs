@@ -9,11 +9,22 @@
 use altcanton_proto::{Envelope, SequencerClient, SubmitRequest};
 use solana_keypair::Keypair;
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 /// Comfortably past a 64 KiB pipe: a `sequenced` line is a few hundred bytes.
 const SUBMITS: u64 = 2_000;
+
+/// Kills the node however the test ends, so a failed assertion leaves no
+/// synchronizer running.
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_synchronizer_orders_while_nobody_reads_its_stderr() {
@@ -22,13 +33,15 @@ async fn the_synchronizer_orders_while_nobody_reads_its_stderr() {
     let keypair = dir.join("topology.json");
     solana_keypair::write_keypair_file(&Keypair::new(), &keypair).unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let mut sync = Command::new(env!("CARGO_BIN_EXE_altcanton-sync"))
+    let sync = Command::new(env!("CARGO_BIN_EXE_altcanton-sync"))
         .args(["--listen", &format!("127.0.0.1:{port}"), "--topology-keypair", keypair.to_str().unwrap()])
         .env_remove("RUST_LOG")
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let mut sync = KillOnDrop(sync);
+    let mut stderr = sync.0.stderr.take().unwrap();
     let url = format!("http://127.0.0.1:{port}");
 
     let mut client = None;
@@ -57,11 +70,9 @@ async fn the_synchronizer_orders_while_nobody_reads_its_stderr() {
     // Read what the pipe holds, then stop the node. The pipe's contents prove the
     // stream was on, at INFO, and filled the pipe: otherwise this test proves
     // nothing about a stalled reader.
-    let mut stderr = sync.stderr.take().unwrap();
-    sync.kill().unwrap();
+    drop(sync);
     let mut captured = Vec::new();
     stderr.read_to_end(&mut captured).unwrap();
-    let _ = sync.wait();
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(ordered.is_ok(), "a submit hung while nobody read stderr");

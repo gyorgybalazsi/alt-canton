@@ -15,10 +15,22 @@
 //! silent.
 //!
 //! **Hold the [`Logging`] for the life of `main`.** Dropping it flushes what the
-//! queue holds and stops the thread, waiting at most about 1.1 s, so a stalled
-//! reader cannot hang the exit. An event emitted after that is lost, and a
-//! process that ends by `std::process::exit` or an abort loses what the queue
-//! still holds.
+//! queue holds and stops the thread. Its own wait is bounded at about 1.1 s:
+//! under a stalled reader it gives up, abandons the queued lines, and
+//! tracing-appender prints `Failed to send shutdown signal to logging worker`
+//! on **stdout**, where a demo's narration is. An event emitted after the drop
+//! is lost, and a process that ends by `std::process::exit` or an abort loses
+//! what the queue still holds.
+//!
+//! **What bypasses the queue can still block.** The worker blocked in a write
+//! holds std's stderr lock, so under a stalled reader the `Error: <Debug>` line
+//! that `Termination` writes when `main` returns `Err`, and a panic message,
+//! wait on the pipe as they did before issue #62. Only the exit waits; no node
+//! is running by then.
+//!
+//! **A write error is not counted.** The worker discards an error from stderr,
+//! such as `EPIPE` after the reader closed, so those lines are lost without a
+//! report, as they were before.
 //!
 //! `altcanton-participant` holds an identical copy of this module in its own
 //! `logging.rs`, because neither crate may depend on the other.
@@ -30,8 +42,9 @@ use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 
-/// How many lines the queue holds before it drops. An event line is a few
-/// hundred bytes to a few KB, so a full queue costs tens of MB at most.
+/// How many lines the queue holds before it drops. The bound is on lines, not
+/// bytes: a typical event is a few hundred bytes, so a full queue holds a few
+/// MB, and a line carrying a long error string costs that much more.
 pub const BUFFERED_LINES: usize = 16_384;
 
 /// How often [`Logging::report_drops`] checks the drop counter.
@@ -126,8 +139,9 @@ pub fn subscriber<W: Write + Send + 'static>(writer: W, filter: EnvFilter)
 /// Two lines can still reach stderr without being JSON, and both bypass the
 /// queue. A config error, or a synchronizer whose mediator stopped, leaves
 /// `main` with an `Err`, and Rust's `Termination` writes `Error: <Debug>`
-/// itself, after the returned guard has flushed. And `from_env_lossy`'s
-/// `ignoring ...` for an unparseable `RUST_LOG`.
+/// itself, after the returned guard has flushed (see the module header for a
+/// stalled reader). And `from_env_lossy`'s `ignoring ...` for an unparseable
+/// `RUST_LOG`.
 pub fn init() -> Logging {
     // `SubscriberInitExt::init`, as `fmt().init()` was: it also routes the `log`
     // crate's records into this subscriber.
