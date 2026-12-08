@@ -279,6 +279,24 @@ later change that routes an internal caller through gRPC must revisit this.
   a bare client. Canton's key usage `SequencerAuthentication` has no counterpart: a member has one
   key, and it signs.
 
+**D13. A plain token from Auth0 or Keycloak works, with no custom claims.** The token carries
+only standard claims: `sub` names the user, `aud` names the participant, `exp` bounds it. Every
+right lives in the participant's store (D4), as in Canton's user management. We do not accept
+Canton's older custom-claims token (`https://daml.com/ledger-api` with `actAs`/`readAs`), which the
+identity providers cannot issue without custom code. Other claims a provider adds (`azp`, `scope`,
+`realm_access`, `iss`, `iat`) are ignored. What each provider needs:
+
+- **Keys:** `--auth jwks=<url>` (Q1). Keycloak publishes RS256 keys at
+  `/realms/<realm>/protocol/openid-connect/certs`, Auth0 at `https://<tenant>/.well-known/jwks.json`.
+- **`aud`:** in Auth0, the API's identifier becomes `aud`, so the API is created with the target
+  audience as its identifier. Keycloak adds no custom audience by default, so the client gets an
+  *Audience* protocol mapper that adds it. `--auth-target-audience` can make it a short string,
+  such as `altcanton-p1`.
+- **`sub` is the participant user id.** An administrator creates the user under exactly that id
+  and grants its rights. Keycloak's `sub` is a UUID (a service account's too); Auth0's is
+  `auth0|<id>` for a person and `<client id>@clients` for a machine-to-machine client. Canton's id
+  syntax admits `|`, `@` and `-`, so each fits as it is.
+
 ## 5. The wire
 
 ```proto
@@ -375,6 +393,9 @@ D12 is its own issue (Q2), blocked by A1 for its TLS listener.
 - **TLS:** a plaintext client against a TLS listener fails; a client without a certificate fails
   under `--tls-client-ca`; one with a certificate from another CA fails. Certificates come from
   `rcgen` at test time, so no key is committed.
+- **Provider-shaped tokens:** a Keycloak-shaped token (UUID `sub`, `azp`, `realm_access`,
+  `scope "openid profile"`) and an Auth0-shaped one (`sub` `abc@clients`, `aud` a list of two) pass
+  when the user exists and the audience matches, against a local JWKS endpoint.
 - **Sabotage rows** for the guards most likely to hide behind each other: the layer's verification
   and the handler's user lookup (a token for a deleted user must still fail), and the `user_id`
   match versus the `CanActAs` check.
