@@ -125,6 +125,7 @@ impl Choice for Best {
 
 altcanton_contract::guest! {
     module:    "market",
+    version:   "1.0.0",
     templates: [Listing, OrderBook],
     choices:   [Mint, Resell, Place, Best],
 }

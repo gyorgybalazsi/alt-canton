@@ -24,6 +24,12 @@ pub fn fixture_source(module: &str) -> SourceId {
     SourceId::of_files(&[("stand-in fixture source".to_string(), module.as_bytes().to_vec())])
 }
 
+/// The version every committed fixture declares (the smart contract upgrading design, U1): each
+/// guest's `guest!` or `module!` says `1.0.0`.
+pub fn fixture_version(_module: &str) -> altcanton_model::schema::Version {
+    altcanton_model::schema::Version::parse("1.0.0").expect("a version")
+}
+
 /// The modules of the seven committed component fixtures.
 pub const FIXTURE_MODULES: [&str; 7] = ["counter", "disclosure", "iou", "market", "probes", "ticket", "token"];
 
@@ -36,7 +42,8 @@ pub fn vet_fixtures(topology: altcanton_model::Topology) -> altcanton_model::Top
     let mut t = topology;
     for member in &members {
         for module in FIXTURE_MODULES {
-            t = t.with_vetting(member, module, fixture_package(module), fixture_source(module));
+            t = t.with_vetting(member, module, fixture_package(module), fixture_version(module),
+                fixture_source(module));
         }
     }
     t

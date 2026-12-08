@@ -18,7 +18,7 @@
 
 use altcanton_contract::prelude::*;
 
-altcanton_contract::module!("token");
+altcanton_contract::module!("token", "1.0.0");
 
 /// The issuer signs a token; the owner merely holds it.
 ///

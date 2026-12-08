@@ -6,7 +6,7 @@
 //! altcanton-topology <synchronizer-url> add|remove hosting <party> <host>[,<host>]... [--threshold <n>] [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove party-key <party> <key> [--sign <keypair>]...
 //! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--sign <keypair>]...
-//! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> [--sign <keypair>]...
+//! altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> <version> [--sign <keypair>]...
 //! ```
 //!
 //! **Code identity C5: `vet` names the package a participant runs as a module.** The participant's
@@ -19,6 +19,11 @@
 //! refuses a rebuild to any other. It orders nothing when the rebuild fails. The second
 //! form, a package as 64 hex digits or a component file plus a source id, rebuilds nothing: it is
 //! the bypass the design accepts, for an operator who checked the source some other way.
+//!
+//! **The smart contract upgrading design's U1: a vetting names the build's version.** The bundle
+//! form reads it from the rebuilt component's `version()`. The bypass form loads nothing, so the
+//! operator names it, and the participant still refuses to run a build whose own `version()`
+//! differs.
 //!
 //! `just topology` runs it with the same arguments. The synchronizer fills the serial and
 //! signs with the domain's topology key, so this client holds no topology key of its own.
@@ -39,6 +44,7 @@
 
 use altcanton_model::topology::{Mapping, Op, Permission};
 use altcanton_model::{PackageId, PartyId, SourceId};
+use altcanton_model::schema::Version;
 use solana_address::Address;
 use solana_keypair::Keypair;
 use altcanton_model::PublicKey;
@@ -52,7 +58,7 @@ const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove mem
     altcanton-topology <synchronizer-url> add|remove hosting <party> <host>[,<host>]... [--threshold <n>] [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove party-key <party> <key> [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--sign <keypair>]...\n       \
-    altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> [--sign <keypair>]...\n       \
+    altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> <version> [--sign <keypair>]...\n       \
     altcanton-topology <synchronizer-url> add|remove domain-parameters <tolerance-seconds> <reconciliation-interval-seconds> [<scheme>[,<scheme>]...]\n\n\
     The schemes are the signing schemes the domain accepts, ed25519 or ml-dsa-65, ed25519 alone\n\
     when left out. A scheme taken out of the set is retired, and the domain never accepts it again.\n\
@@ -152,8 +158,12 @@ fn parse(args: &[String]) -> Result<(String, Op, Target, Vec<PathBuf>), String> 
                 dir: PathBuf::from(dir), expect: Some(package(p)?) }, signers)),
         ["vet", _, _, dir] =>
             return Err(format!("vet: {dir} is no bundle directory; a package or component file needs its source id\n{USAGE}")),
-        ["vet", participant, module, p, s] => Mapping::VettedPackage { participant: participant.to_string(),
+        ["vet", _, _, p, _] => return Err(format!(
+            "vet: {p} is no bundle directory, so the vetting names its version itself: \
+             vet <participant> <module> <package> <source> <version>\n{USAGE}")),
+        ["vet", participant, module, p, s, v] => Mapping::VettedPackage { participant: participant.to_string(),
             module: module.to_string(), package: package(p)?,
+            version: Version::parse(v).map_err(|e| format!("version: {e}"))?,
             source: SourceId::from_hex(s).ok_or_else(|| format!("source: {s} is not 64 hex digits"))? },
         // One `DomainParameters` holds every parameter and a replace sets them all, so a form naming
         // one would reset the others, and its `remove` would not match the active mapping. Only the
@@ -205,9 +215,9 @@ fn resolve_with(target: Target, rebuild: impl FnOnce(&std::path::Path, &str) -> 
     };
     let v = rebuild(&dir, &module)?;
     expected(&dir, &v, expect)?;
-    eprintln!("rebuilt {} (source {}) to package {}, serving module {module}",
-        dir.display(), v.source.to_hex(), v.package.to_hex());
-    Ok(Mapping::VettedPackage { participant, module, package: v.package, source: v.source })
+    eprintln!("rebuilt {} (source {}) to package {}, serving module {module} at version {}",
+        dir.display(), v.source.to_hex(), v.package.to_hex(), v.version);
+    Ok(Mapping::VettedPackage { participant, module, package: v.package, version: v.version, source: v.source })
 }
 
 /// K12: a plain party name, completed with the fingerprint of the key that creates the party.
@@ -326,20 +336,26 @@ mod tests {
     fn a_vetting_takes_a_hex_package_or_hashes_a_file_and_names_its_source() {
         let hex = PackageId([0xab; 32]).to_hex();
         let src = SourceId([0xcd; 32]).to_hex();
-        let (_, op, mapping, _) = parse(&args(&format!("http://x remove vet p1 token {hex} {src}"))).unwrap();
+        let (_, op, mapping, _) = parse(&args(&format!("http://x remove vet p1 token {hex} {src} 1.2.0"))).unwrap();
         assert_eq!(op, Op::Remove);
         assert_eq!(mapping, Target::Ready(Mapping::VettedPackage { participant: "p1".into(), module: "token".into(),
-            package: PackageId([0xab; 32]), source: SourceId([0xcd; 32]) }));
+            package: PackageId([0xab; 32]), version: Version::parse("1.2.0").unwrap(), source: SourceId([0xcd; 32]) }));
         let file = std::env::temp_dir().join(format!("altcanton-vet-{}.wasm", std::process::id()));
         std::fs::write(&file, b"component bytes").unwrap();
-        let (_, _, mapping, _) = parse(&args(&format!("http://x add vet p1 token {} {src}", file.display()))).unwrap();
+        let (_, _, mapping, _) = parse(&args(&format!("http://x add vet p1 token {} {src} 1.0.0", file.display()))).unwrap();
+        // U1: the bypass form names the version, since it loads nothing to ask.
+        let unversioned = parse(&args(&format!("http://x add vet p1 token {} {src}", file.display()))).unwrap_err();
+        let bad = parse(&args(&format!("http://x add vet p1 token {hex} {src} 1.0."))).unwrap_err();
         let without = parse(&args(&format!("http://x add vet p1 token {}", file.display()))).unwrap_err();
         std::fs::remove_file(&file).unwrap();
         assert_eq!(mapping, Target::Ready(Mapping::VettedPackage { participant: "p1".into(), module: "token".into(),
-            package: PackageId::of_bytes(b"component bytes"), source: SourceId([0xcd; 32]) }));
+            package: PackageId::of_bytes(b"component bytes"), version: Version::parse("1.0.0").unwrap(),
+            source: SourceId([0xcd; 32]) }));
         assert!(without.contains("needs its source id"), "{without}");
-        assert!(parse(&args(&format!("http://x add vet p1 token /no/such/file.wasm {src}"))).unwrap_err().contains("neither"));
-        assert!(parse(&args(&format!("http://x add vet p1 token {hex} xyz"))).unwrap_err().contains("source: xyz"));
+        assert!(unversioned.contains("names its version itself"), "{unversioned}");
+        assert!(bad.starts_with("version: "), "{bad}");
+        assert!(parse(&args(&format!("http://x add vet p1 token /no/such/file.wasm {src} 1.0.0"))).unwrap_err().contains("neither"));
+        assert!(parse(&args(&format!("http://x add vet p1 token {hex} xyz 1.0.0"))).unwrap_err().contains("source: xyz"));
     }
 
     /// The bundle form rebuilds and checks the module before anything is ordered: a bundle
@@ -358,11 +374,12 @@ mod tests {
     /// `resolve` refuses a rebuild to a package other than the one named, and orders it otherwise.
     #[test]
     fn a_rebuild_to_another_package_than_the_one_named_is_refused() {
-        let built = || Ok(altcanton_bundle::Vetting { package: PackageId([0xab; 32]), source: SourceId([0xcd; 32]) });
+        let built = || Ok(altcanton_bundle::Vetting { package: PackageId([0xab; 32]),
+            version: Version::parse("2.0.0").unwrap(), source: SourceId([0xcd; 32]) });
         let target = |expect| Target::Bundle { participant: "p1".into(), module: "token".into(),
             dir: PathBuf::from("b"), expect };
         let vetted = Mapping::VettedPackage { participant: "p1".into(), module: "token".into(),
-            package: PackageId([0xab; 32]), source: SourceId([0xcd; 32]) };
+            package: PackageId([0xab; 32]), version: Version::parse("2.0.0").unwrap(), source: SourceId([0xcd; 32]) };
         assert_eq!(resolve_with(target(None), |_, _| built()), Ok(vetted.clone()));
         assert_eq!(resolve_with(target(Some(PackageId([0xab; 32]))), |_, _| built()), Ok(vetted));
         let err = resolve_with(target(Some(PackageId([0xac; 32]))), |_, _| built()).unwrap_err();
@@ -376,7 +393,7 @@ mod tests {
         let src = SourceId([0xcd; 32]).to_hex();
         let file = std::env::temp_dir().join(format!("altcanton-vet-BUNDLE-{}", std::process::id()));
         std::fs::write(&file, b"recipe").unwrap();
-        let err = parse(&args(&format!("http://x add vet p1 token {} {src}", file.display()))).unwrap_err();
+        let err = parse(&args(&format!("http://x add vet p1 token {} {src} 1.0.0", file.display()))).unwrap_err();
         std::fs::remove_file(&file).unwrap();
         assert!(err.contains("nor a .wasm component file"), "{err}");
     }
@@ -390,7 +407,8 @@ mod tests {
         assert_eq!(parse(&args(&format!("http://x add vet p1 token {}", dir.display()))).unwrap().2, bundle(None));
         assert_eq!(parse(&args(&format!("http://x add vet p1 token {} {hex}", dir.display()))).unwrap().2,
             bundle(Some(PackageId([0xab; 32]))));
-        let built = altcanton_bundle::Vetting { package: PackageId([0xab; 32]), source: SourceId([0xcd; 32]) };
+        let built = altcanton_bundle::Vetting { package: PackageId([0xab; 32]), version: Version::parse("1.0.0").unwrap(),
+            source: SourceId([0xcd; 32]) };
         assert_eq!(expected(&dir, &built, None), Ok(()));
         assert_eq!(expected(&dir, &built, Some(PackageId([0xab; 32]))), Ok(()));
         let err = expected(&dir, &built, Some(PackageId([0xac; 32]))).unwrap_err();

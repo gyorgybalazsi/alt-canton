@@ -97,4 +97,11 @@ world contract {
   // The module this component serves, from its `module!` declaration. The host reads
   // it at load, so a component listed under another module's name is refused there.
   export module: func() -> string;
+  // The version this build declares (the smart contract upgrading design, U1), checked at load
+  // against the version its vetting names.
+  export version: func() -> string;
+  // The package's type description in the canonical byte convention (U2): every template's
+  // argument type, every choice's argument and result types and consuming flag, and the named
+  // types they reach, each with the module and version that declared it.
+  export schema: func() -> list<u8>;
 }

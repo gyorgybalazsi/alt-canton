@@ -268,12 +268,15 @@ impl ComponentRegistry {
         for (id, path, package) in paths {
             // A component built against an earlier `contract.wit` lacks an export this host
             // calls, or exports one with an older signature, and fails to instantiate here. The
-            // latest changes are `exercise-choice`'s `cid` parameter (#284) and the `agreement`
-            // export. The error says so, rather than leaving wasmtime's message to explain it.
-            let served = crate::interp::module_of(&registry, package).map_err(|e| anyhow!(
-                "{} could not be instantiated as a contract component: {e:#}; a component built \
-                 against an earlier contract.wit, such as one whose `exercise-choice` export lacks the \
-                 `cid` parameter or one without the `agreement` export, must be rebuilt", path.display()))?;
+            // latest changes are the `version` and `schema` exports (the smart contract
+            // upgrading design, U1 and U2), `exercise-choice`'s `cid` parameter (#284) and the
+            // `agreement` export. The error says so, rather than leaving wasmtime's message to
+            // explain it. A version or schema that does not read is refused here too.
+            let served = crate::interp::identity_of(&registry, package).map_err(|e| anyhow!(
+                "{} could not be loaded as a contract component: {e:#}; a component built \
+                 against an earlier contract.wit, such as one without the `version` and `schema` \
+                 exports, one whose `exercise-choice` export lacks the `cid` parameter or one without \
+                 the `agreement` export, must be rebuilt", path.display()))?.module;
             if served != id {
                 return Err(anyhow!("{} is configured as module {id}, but the component serves module {served}",
                     path.display()));
