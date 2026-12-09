@@ -28,6 +28,11 @@ fn is_ledger(ty: &Type) -> bool {
 }
 
 fn method(f: &syn::TraitItemFn) -> syn::Result<Method> {
+    // The generated trait is rebuilt from the signature, so an attribute would be dropped; a
+    // `#[cfg]` dropped silently would keep a method the author meant to remove.
+    if let Some(a) = f.attrs.iter().find(|a| !a.path().is_ident("doc")) {
+        return Err(Error::new(a.span(), "an interface method takes no attribute but a doc comment"));
+    }
     if f.default.is_some() {
         return Err(Error::new(f.span(), "an interface method has no body: each instance gives it"));
     }
@@ -97,6 +102,12 @@ pub fn interface(attr: TokenStream, t: ItemTrait) -> syn::Result<TokenStream> {
     }
     if let Some(m) = methods.iter().find(|m| m.name == "view") {
         return Err(Error::new(m.name.span(), "`view` is every interface's own; name the method otherwise"));
+    }
+    // `Iface`'s own methods: a method of one of these names would be shadowed at `this.name()`.
+    if let Some(m) = methods.iter().find(|m| ["handle", "from_handle", "__call_pure", "__call_update"]
+        .iter().any(|r| m.name == r))
+    {
+        return Err(Error::new(m.name.span(), "an `Iface` method has this name; name the method otherwise"));
     }
 
     let vis = &t.vis;

@@ -523,11 +523,14 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   (`schema::check_instance`). An exercise or fetch through an interface checks the target's
   build declares the instance before any interface code runs, resolves the interface's build as
   a create's is (a confirmer reruns the recorded one), and records both on the action. An
-  `Iface` is a `u32` the host issued into `InterpCtx`'s handle table; each store may use only the
-  handles given to it, so a forged number traps. Whether a method is an update is read from the
-  interface build's schema, never from the guest. `tests/interfaces.rs` pins the rules and
-  `adversarial-guests/iface-probe` breaks each. `MockLedger` needs
-  `.with_instance::<T, dyn I>()` for each instance a test reaches.
+  `Iface` is a `u32` naming an entry of `InterpCtx`'s handle table, numbered per store: `this` is
+  0 and each `fetch-interface` answers the next, so a confirmer's core sees the numbers the
+  submitter's run saw, and any number the store was not given traps. Whether a method is an
+  update is read from the interface build's schema, never from the guest; an update method
+  that fails aborts the transaction, since its actions sit in the caller's frame.
+  `tests/interfaces.rs` pins the rules and `adversarial-guests/iface-probe` breaks each.
+  `MockLedger` needs `.with_instance::<T, dyn I>()` for each instance a test reaches, and is
+  laxer than the host in the three ways its documentation lists.
 - **A vetting names the source bundle its package was rebuilt from** (the overflow guarantee
   design, O2). `VettedPackage` carries `source`, a `SourceId`, which the topology key and the
   participant sign, the wire requires at 32 bytes, and the store keeps. The fold refuses an

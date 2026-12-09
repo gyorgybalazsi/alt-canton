@@ -7,8 +7,13 @@
 //!   methods run in `Mode::Pure`, so the host traps.
 //! - `Forge`'s controllers use a handle number the host never issued to them: the one issued
 //!   just before theirs, to another call, or a number never issued.
-//! - `Tick` is the honest use: `peek` from the controllers, `poke` from the body. It shares its
-//!   name with `probes`'s template choice `Tick` on `Ticker`, and the two stay distinct.
+//! - `Tick` is the honest use: `peek` from the controllers, `poke` from the body, and observers
+//!   read from the view. It shares its name with `probes`'s template choice `Tick` on `Ticker`,
+//!   and the two stay distinct.
+//! - `Shrug`'s body catches the failure of `spoil`, an update method that created first.
+//! - `Grab`'s body calls `grab`, which creates a contract signed by a party the body may lack.
+//! - `Number` writes the handle numbers its body sees into a create, and they must not depend
+//!   on where the exercise sits in the transaction.
 #![forbid(unsafe_code)]
 
 #![cfg_attr(not(test), no_std)]
@@ -27,6 +32,12 @@ pub trait Probe {
     fn peek(&self) -> Int;
     fn leak(&self) -> Int;
     fn poke(&self, l: &dyn Ledger) -> Update<Int>;
+    /// Creates, then fails: what it created must not survive the caller catching the failure.
+    fn spoil(&self, l: &dyn Ledger) -> Update<Int>;
+    /// Creates a contract `who` signs, which needs `who`'s authority from the calling body.
+    fn grab(&self, l: &dyn Ledger, who: Party) -> Update<Int>;
+    /// Creates a contract that carries `n`, so a number the body computed lands in the tree.
+    fn mark(&self, l: &dyn Ledger, n: Int) -> Update<Int>;
 }
 
 #[derive(Payload)]
@@ -73,5 +84,40 @@ impl InterfaceChoice for Tick {
         this.peek()?;
         Ok(vec![this.view()?.owner])
     }
+    fn choice_observers(&self, this: &Iface<dyn Probe>) -> Update<Vec<Party>> {
+        Ok(vec![this.view()?.owner, "auditor".into()])
+    }
     fn exercise(self, l: &dyn Ledger, this: Iface<dyn Probe>) -> Update<Int> { this.poke(l) }
+}
+
+#[derive(Payload)]
+pub struct Shrug;
+#[choice(nonconsuming)]
+impl InterfaceChoice for Shrug {
+    fn controllers(&self, this: &Iface<dyn Probe>) -> Update<Vec<Party>> { Ok(vec![this.view()?.owner]) }
+    fn exercise(self, l: &dyn Ledger, this: Iface<dyn Probe>) -> Update<()> {
+        let _ = this.spoil(l);
+        Ok(())
+    }
+}
+
+#[derive(Payload)]
+pub struct Grab {
+    pub who: Party,
+}
+#[choice(nonconsuming)]
+impl InterfaceChoice for Grab {
+    fn controllers(&self, this: &Iface<dyn Probe>) -> Update<Vec<Party>> { Ok(vec![this.view()?.owner]) }
+    fn exercise(self, l: &dyn Ledger, this: Iface<dyn Probe>) -> Update<Int> { this.grab(l, self.who) }
+}
+
+#[derive(Payload)]
+pub struct Number;
+#[choice(nonconsuming)]
+impl InterfaceChoice for Number {
+    fn controllers(&self, this: &Iface<dyn Probe>) -> Update<Vec<Party>> { Ok(vec![this.view()?.owner]) }
+    fn exercise(self, l: &dyn Ledger, this: Iface<dyn Probe>, self_id: ContractId<dyn Probe>) -> Update<Int> {
+        let again = l.fetch_interface(&self_id)?;
+        this.mark(l, Int::new(i64::from(this.handle()) * 10 + i64::from(again.handle())))
+    }
 }

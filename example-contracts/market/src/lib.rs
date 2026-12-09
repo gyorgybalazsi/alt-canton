@@ -62,7 +62,6 @@ impl Choice for Resell {
     }
 }
 
-/// Which way an order trades. Every constructor is bare, so it crosses as an enum.
 /// Settles any asset with `buyer` (#264): a token, an IOU, or a template written after this
 /// package, so long as it implements `asset`'s interface. `market` never names the asset's
 /// template: it exercises `asset`'s `Give` through the interface, and the seller and the buyer,
@@ -95,6 +94,7 @@ impl Choice for Appraise {
     }
 }
 
+/// Which way an order trades. Every constructor is bare, so it crosses as an enum.
 #[derive(Payload, Clone, Copy, Debug, PartialEq)]
 pub enum Side { Buy, Sell }
 
@@ -183,9 +183,6 @@ mod tests {
 
     fn p(s: &str) -> Party { s.into() }
 
-    /// Both directions across the package boundary, natively: `Mint` creates a `token` contract
-    /// and `Resell` exercises a `token` choice, which runs `token-lib`'s body. The zero mint
-    /// reaches `token`'s precondition and comes back with its message.
     /// #264: `Settle` gives a token through `asset`'s interface, without naming `Token`. The
     /// controllers come from the view, `give_to` runs in token's code, and the token moves.
     #[test]
@@ -218,6 +215,9 @@ mod tests {
         assert!(err.contains("does not implement interface asset:Asset"), "{err}");
     }
 
+    /// Both directions across the package boundary, natively: `Mint` creates a `token` contract
+    /// and `Resell` exercises a `token` choice, which runs `token-lib`'s body. The zero mint
+    /// reaches `token`'s precondition and comes back with its message.
     #[test]
     fn mint_and_resell_cross_into_the_token_package() {
         let l = MockLedger::new();

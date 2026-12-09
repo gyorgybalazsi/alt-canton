@@ -226,15 +226,78 @@ async fn a_forged_handle_traps() {
     assert!(format!("{err:?}").contains("was not issued"), "{err:?}");
 }
 
-/// After a fetch through the interface, `Forge` names the handle that fetch was issued: one the
-/// transaction's table holds, but not one issued to `Forge`'s controllers.
+/// After a fetch through the interface, `Forge` names the number after its own `this`. The
+/// transaction's table holds two entries by then, but a store's numbers are its own: `this` is
+/// 0 in every call, so 1 names nothing `Forge`'s controllers were given.
 #[tokio::test]
 async fn a_handle_issued_to_another_call_traps() {
     let fetch = Command::Fetch { target: "4#0".into(), interface: Some(probe()) };
     let err = interp().run_commands(vec![p("alice")], Seed::ZERO, &[fetch, through(probe(), "4#0", "Forge", fm!{})])
         .await.unwrap_err();
     assert!(matches!(&err, ExErr::Trap(_)), "{err:?}");
-    assert!(format!("{err:?}").contains("interface handle 0 was not issued to this call"), "{err:?}");
+    assert!(format!("{err:?}").contains("interface handle 1 was not issued to this call"), "{err:?}");
+}
+
+/// The handle numbers a body sees do not depend on what ran before it in the transaction, so a
+/// confirmer re-running the exercise as a core of its own sees the numbers the submitter's run
+/// saw. `Number` writes `this * 10 + fetched` into a create: 0 and 1, alone or after a fetch.
+#[tokio::test]
+async fn handle_numbers_do_not_depend_on_the_transaction_around_them() {
+    let marked = |tx: &Transaction| {
+        let Some(Action::Exercise(n)) = tx.roots.last() else { panic!("expected an exercise last") };
+        let [Action::Fetch(_), Action::Create(c)] = n.consequences.as_slice() else { panic!("{:?}", n.consequences) };
+        c.arguments.0["seq"].clone()
+    };
+    let alone = run(&["alice"], through(probe(), "4#0", "Number", fm!{})).await.unwrap();
+    assert_eq!(marked(&alone), Value::Int64(1));
+    let fetch = Command::Fetch { target: "4#0".into(), interface: Some(probe()) };
+    let after = interp().run_commands(vec![p("alice")], Seed::ZERO, &[fetch, through(probe(), "4#0", "Number", fm!{})])
+        .await.unwrap();
+    assert_eq!(marked(&after), Value::Int64(1));
+    holds(&after).await;
+}
+
+/// An update method adds its actions to the caller's frame, so one that fails after creating
+/// aborts the transaction, even when the body catches its error: `Shrug` would otherwise commit
+/// `spoil`'s create.
+#[tokio::test]
+async fn a_failing_update_method_aborts_even_when_caught() {
+    let err = run(&["alice"], through(probe(), "4#0", "Shrug", fm!{})).await.unwrap_err();
+    assert!(matches!(&err, ExErr::Trap(_)), "{err:?}");
+    assert!(format!("{err:?}").contains("update method spoil of interface iface_probe#Probe failed"), "{err:?}");
+}
+
+/// An update method has the calling body's authority and nothing more (design §7): `grab`
+/// creating a ticker bob signs is refused under alice's `Grab`, and one alice signs commits.
+#[tokio::test]
+async fn an_update_method_has_only_the_bodys_authority() {
+    let tx = run(&["alice"], through(probe(), "4#0", "Grab", fm!{"who" => party("alice")})).await.unwrap();
+    holds(&tx).await;
+    let err = run(&["alice"], through(probe(), "4#0", "Grab", fm!{"who" => party("bob")})).await.unwrap_err();
+    let msg = format!("{err:?}");
+    assert!(msg.contains("not authorized") && msg.contains("bob"), "{msg}");
+}
+
+/// An interface choice's observers are the interface's, read from the view: `Tick` names the
+/// owner and an auditor.
+#[tokio::test]
+async fn the_interface_choice_observers_are_recorded() {
+    let tx = run(&["alice"], through(probe(), "4#0", "Tick", fm!{})).await.unwrap();
+    let Action::Exercise(t) = &tx.roots[0] else { panic!("expected an exercise root") };
+    let mut obs = t.choice_observers.clone();
+    obs.sort();
+    assert_eq!(obs, vec![p("alice"), p("auditor")]);
+}
+
+/// A template build whose interface module the registry does not load: the exercise fails as a
+/// missing module, naming it, rather than running anything.
+#[tokio::test]
+async fn an_interface_module_not_loaded_fails_as_a_missing_module() {
+    let without_asset = Interpreter::new(components().into_iter().filter(|(m, _)| m != "asset").collect())
+        .unwrap().with_reader(Arc::new(facts()));
+    let err = without_asset.run_commands(vec![p("alice"), p("bob")], Seed::ZERO,
+        &[on_listing("Settle", fm!{"asset" => cid("2#0"), "buyer" => party("bob")})]).await.unwrap_err();
+    assert!(format!("{err:?}").contains("unknown module: asset"), "{err:?}");
 }
 
 /// I7: `fetch_view` records a fetch through the interface, with its build; `fetch_from_interface`
@@ -249,6 +312,16 @@ async fn appraise_fetches_through_the_interface() {
     assert_eq!((by_iface.target.clone(), by_iface.interface.clone()), (ContractId("2#0".into()), Some(asset())));
     assert_eq!((by_tpl.target.clone(), by_tpl.interface.clone()), (ContractId("2#0".into()), None));
     holds(&tx).await;
+
+    // The result: the view's amount, and whether the asset is a token, which
+    // `fetch_from_interface::<Token, _>` answers `None` for an IOU.
+    for (asset, expected) in [("2#0", (7, true)), ("3#0", (5, false))] {
+        let cmd = on_listing("Appraise", fm!{"asset" => cid(asset)});
+        let (_, results) = interp().run_core_with_results(Seed::ZERO, &cmd, &[p("alice")], &[]).await.unwrap();
+        let shown = format!("{:?}", results[0]);
+        assert!(shown.contains(&format!("Int64({})", expected.0)) && shown.contains(&format!("Bool({})", expected.1)),
+            "{asset}: {shown}");
+    }
 }
 
 /// A root `Fetch` command through the interface records it, and is refused on a contract
@@ -275,19 +348,21 @@ fn input(id: &str, module: &str, name: &str, args: FieldMap, sigs: &[&str], obs:
     }
 }
 
-/// I6 end to end: `Settle`'s tree splits into views, and every view, the one whose core is the
-/// `Give` through the interface included, re-runs to the same subtree on a confirmer that holds
+/// I6 end to end: `Settle`'s tree, on a token and on an IOU, splits into views, and every view,
+/// the one whose core is the `Give` through the interface included, re-runs to the same subtree on a confirmer that holds
 /// no contract of its own. The core carries the recorded interface build, so the confirmer runs
 /// the build the submitter ran.
 #[tokio::test]
 async fn every_view_of_a_settlement_conforms() {
     use altcanton_execution::conformance::check_view_conformance;
     use altcanton_validation::view::{ContractIndex, CoreKind, View};
-    let (tx, _) = settle("2#0").await;
+    for given in ["2#0", "3#0"] {
+    let (tx, _) = settle(given).await;
     let mut ix = ContractIndex::new();
     ix.insert(input("1#0", "market", "Listing", fm!{"seller" => party("alice")}, &["alice"], &[]));
     ix.insert(input("2#0", "token", "Token",
         fm!{"issuer" => party("acme"), "owner" => party("alice"), "amount" => 7i64}, &["acme"], &["alice"]));
+    ix.insert(input("3#0", "iou", "Iou", fm!{"owner" => party("alice"), "amount" => 5i64}, &["alice"], &[]));
     let views = altcanton_validation::decompose::decompose(&tx, &ix).unwrap();
     let bare = Interpreter::new(components()).unwrap();
     let (mut checked, mut through_iface) = (0, 0);
@@ -300,6 +375,19 @@ async fn every_view_of_a_settlement_conforms() {
         checked += 1;
         queue.extend(v.subviews.iter().map(|s| &s.view));
     }
-    assert!(checked >= 2, "acme is informed of Give only, so it gets a view of its own");
-    assert_eq!(through_iface, 1, "the Give view's core records the interface");
+    assert!(checked >= 1, "{given}: no view");
+    // With a token, acme is informed of `Give` only, so it gets a view of its own; with an IOU,
+    // alice and bob are informed of everything, and `Give` stays inside the one view.
+    assert_eq!(through_iface, usize::from(given == "2#0"), "{given}: the Give view's core records the interface");
+    }
+}
+
+/// A fetch through an interface checks the stakeholder rule before the instance, as a fetch by
+/// template does: bob, no stakeholder of alice's listing, is refused as unauthorized and learns
+/// nothing of the listing's template.
+#[tokio::test]
+async fn a_non_stakeholder_fetch_through_an_interface_learns_nothing() {
+    let err = run(&["bob"], Command::Fetch { target: "1#0".into(), interface: Some(asset()) }).await.unwrap_err();
+    let msg = format!("{err:?}");
+    assert!(msg.contains("is not authorized") && !msg.contains("Listing"), "{msg}");
 }

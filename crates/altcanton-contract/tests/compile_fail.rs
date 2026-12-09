@@ -51,6 +51,7 @@
 //!
 //! `iface*` and `guard6*` cover interfaces (#264, I-2): a supertrait, which would be Daml's
 //! `requires` and is not built yet, a method named `view`, which every interface declares itself,
+//! a method named after one of `Iface`'s own, a method attribute the macro would drop,
 //! an interface module's choice whose interface it does not list, and guard 6, an instance whose
 //! template `templates:` does not list.
 //!

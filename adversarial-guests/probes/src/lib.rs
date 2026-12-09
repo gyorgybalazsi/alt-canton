@@ -268,6 +268,18 @@ impl ProbeInstance for Ticker {
         l.create(&Ticker { owner: self.owner.clone(), seq: self.seq + Int::new(1) })?;
         Ok(self.seq)
     }
+    fn spoil(&self, l: &dyn Ledger) -> Update<Int> {
+        l.create(&Ticker { owner: self.owner.clone(), seq: self.seq + Int::new(100) })?;
+        Err("spoiled after creating".into())
+    }
+    fn grab(&self, l: &dyn Ledger, who: Party) -> Update<Int> {
+        l.create(&Ticker { owner: who, seq: self.seq })?;
+        Ok(self.seq)
+    }
+    fn mark(&self, l: &dyn Ledger, n: Int) -> Update<Int> {
+        l.create(&Ticker { owner: self.owner.clone(), seq: n })?;
+        Ok(n)
+    }
 }
 
 struct HostLedger;

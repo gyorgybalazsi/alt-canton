@@ -156,6 +156,13 @@ const MAX_DEPTH: usize = 100;
 /// let next = l.exercise_as(&[alice.clone()], &c, Increment)?;
 /// assert_eq!(l.get::<Counter>(&next).unwrap().count, Int::new(1));
 /// ```
+///
+/// **Interfaces (#264) differ from the interpreter in three ways**, all where the interpreter is
+/// stricter: the mock's handles live in one table per thread, usable by any call, where the
+/// host scopes them to the call they were issued to; an update method called from a
+/// controllers or observers function is a catchable error here and aborts there; and an update
+/// method that fails after acting is a catchable error here and aborts there. `mock_parity.rs`
+/// runs the rules the two share.
 pub struct MockLedger {
     state: RefCell<State>,
     /// The first failure of the running command that no body may catch. It lives outside

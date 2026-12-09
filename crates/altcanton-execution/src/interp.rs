@@ -638,6 +638,13 @@ async fn reach_by_interface(ctx: &InterpCtx, cid: &str, iface: &CodeRef)
     -> Result<(Resolved, PackageId, FieldMap), ExErr>
 {
     let r = resolve(ctx, cid).await?;
+    implementing(ctx, r, cid, iface).await
+}
+
+/// `reach_by_interface` for a contract already resolved.
+async fn implementing(ctx: &InterpCtx, r: Resolved, cid: &str, iface: &CodeRef)
+    -> Result<(Resolved, PackageId, FieldMap), ExErr>
+{
     let (package, arguments) = under_target(ctx, &r).await?;
     if ctx.registry.component(&package).is_none() {
         return Err(ExErr::MissingModule(format!("{} (package {package})", r.code_ref.module)));
@@ -651,7 +658,7 @@ async fn reach_by_interface(ctx: &InterpCtx, cid: &str, iface: &CodeRef)
     Ok((r, package, arguments))
 }
 
-/// A store for an interface export, allowed to use handle `h`.
+/// A store for an interface export, allowed to use handle `h`, which its guest knows as 0.
 fn store_with_handle(ctx: &InterpCtx, mode: Mode, authorizers: Vec<PartyId>, h: u32)
     -> Result<wasmtime::Store<HostState>, ExErr>
 {
@@ -679,8 +686,8 @@ async fn interface_parties(ctx: &InterpCtx, package: &PackageId, iface: &CodeRef
     let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
     let a = crate::wire::value_to_wit(&record_value(arg));
     let raw = match which {
-        PartyExport::ChoiceObservers => b.call_interface_choice_observers(&mut store, &to_wit(iface), h, choice, &a).await,
-        _ => b.call_interface_controllers(&mut store, &to_wit(iface), h, choice, &a).await,
+        PartyExport::ChoiceObservers => b.call_interface_choice_observers(&mut store, &to_wit(iface), 0, choice, &a).await,
+        _ => b.call_interface_controllers(&mut store, &to_wit(iface), 0, choice, &a).await,
     };
     let raw = metered(&store, raw)?
         .map_err(|msg| ExErr::Reject(format!("{which:?} on interface {iface} failed: {msg}")))?;
@@ -744,7 +751,7 @@ async fn run_interface_body(ctx: &InterpCtx, package: &PackageId, iface: &CodeRe
     let mut store = store_with_handle(ctx, Mode::Update, authorizers, h)?;
     let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
     let a = crate::wire::value_to_wit(&record_value(arg));
-    let r = b.call_interface_exercise(&mut store, &to_wit(iface), &target.0, h, choice, &a).await;
+    let r = b.call_interface_exercise(&mut store, &to_wit(iface), &target.0, 0, choice, &a).await;
     match metered(&store, r)? {
         Ok(v) => crate::wire::value_from_wit(v)
             .map_err(|e| ExErr::Reject(format!("Exercise through interface {iface} returned a bad result: {e}"))),
@@ -758,12 +765,16 @@ pub async fn do_fetch_interface(ctx: &InterpCtx, authorizers: &[PartyId], cid: &
     recorded: Option<PackageId>) -> Result<u32, ExErr>
 {
     ctx.count_node()?;
-    let (r, package, arguments) = reach_by_interface(ctx, cid, iface).await?;
-    let ipkg = interface_package(ctx, iface, recorded)?;
+    // The stakeholder rule first, as `do_fetch` checks it before the template: a body that may
+    // not see the contract learns nothing about its template, and its fetch aborts rather than
+    // failing as a refusal it could catch.
+    let r = resolve(ctx, cid).await?;
     let actors = fetch_actors(authorizers, &r.signatories, &r.observers);
     let actors = NonEmpty::new(actors).map_err(|_| ctx.unauthorized(format!(
         "Fetch of {cid} is not authorized: none of {} is a stakeholder of it",
         names(authorizers))))?;
+    let (r, package, arguments) = implementing(ctx, r, cid, iface).await?;
+    let ipkg = interface_package(ctx, iface, recorded)?;
     {
         let mut b = ctx.builder();
         b.record_fetch(r.target.clone(), actors);

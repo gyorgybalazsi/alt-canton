@@ -795,7 +795,10 @@ which answers an `Iface<dyn Asset>`, or `l.fetch_from_interface::<Token, dyn Ass
 answers `None` for a contract of another template. An `Iface` is a host handle, not the contract's
 data (design Q9): its view and methods run in the template's build, inside the host, so an
 interface's code never reads a template's fields. A handle is valid only in the call it was given
-to; any other number traps.
+to, and numbered there: `this` is 0 and each `fetch_interface` answers the next number, so the
+numbers do not depend on what ran before. Any other number traps. An update method's actions
+land in the calling body's frame, so an update method that fails aborts the transaction, even
+when the body would catch its error.
 
 **What the host checks.** An exercise or fetch through an interface first resolves the contract
 and refuses one whose build declares no instance of the interface, Daml's

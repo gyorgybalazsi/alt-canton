@@ -36,7 +36,10 @@ pub struct HostState {
     /// The fuel this store was given, so its spend can be charged to the transaction.
     pub fuel_given: u64,
     /// The interface handles this store's guest may use (#264, I3): the `this` it was called
-    /// with, and each answer `fetch-interface` gave it. Any other number traps.
+    /// with, and each answer `fetch-interface` gave it, as entries of the transaction's table.
+    /// The guest sees only its position here, so `this` is always 0 and the next fetch answers
+    /// 1, whatever ran before in the transaction: a confirmer re-running a core numbers them as
+    /// the submitter did. Any other number traps.
     pub handles: Vec<u32>,
 }
 
@@ -170,10 +173,10 @@ impl ledger::Host for HostState {
         let iface = crate::wire::from_wit(iface);
         let r = interp::do_fetch_interface(&self.ctx, &self.authorizers, &cid, &iface, None).await;
         let r = answer(&self.ctx, r)?;
-        if let Ok(h) = &r {
-            self.handles.push(*h);
-        }
-        Ok(r)
+        Ok(r.map(|h| {
+            self.handles.push(h);
+            (self.handles.len() - 1) as u32
+        }))
     }
     /// #264, I5: an exercise through an interface. The argument is a bare value whose root is a
     /// record, the choice's fields; the interface is named once, so nothing the guest alone
@@ -218,6 +221,13 @@ impl ledger::Host for HostState {
         }
         let arg = crate::wire::value_from_wit(arg).map_err(wasmtime::Error::msg)?;
         let r = interp::instance_method(&self.ctx, update, self.authorizers.clone(), &e, &method, &arg).await;
+        // An update method adds its actions to the caller's frame, with no frame of its own to
+        // drop, so a failure after an action would leave the action in the tree if the caller
+        // could catch it. It aborts the transaction instead, as a failing method does in Daml.
+        if update && let Err(interp::ExErr::Reject(m)) = &r {
+            return Err(wasmtime::Error::msg(format!(
+                "update method {method} of interface {} failed, which aborts the transaction: {m}", e.iface)));
+        }
         Ok(answer(&self.ctx, r)?.map(|v| crate::wire::value_to_wit(&v)))
     }
 }
@@ -239,12 +249,12 @@ fn answer<T>(ctx: &InterpCtx, r: Result<T, interp::ExErr>) -> wasmtime::Result<R
 }
 
 impl HostState {
-    /// The entry of handle `h`, when this store was given it.
+    /// The entry of this store's handle `h`, when it was given one by that number.
     fn entry(&self, h: u32) -> wasmtime::Result<interp::HandleEntry> {
-        if !self.handles.contains(&h) {
+        let Some(global) = self.handles.get(h as usize) else {
             return Err(wasmtime::Error::msg(format!("interface handle {h} was not issued to this call")));
-        }
-        self.ctx.handle(h).ok_or_else(|| wasmtime::Error::msg(format!("interface handle {h} was not issued")))
+        };
+        self.ctx.handle(*global).ok_or_else(|| wasmtime::Error::msg(format!("interface handle {h} has no entry")))
     }
 
     fn time(&self, call: &str) -> wasmtime::Result<i64> {
