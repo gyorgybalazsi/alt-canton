@@ -214,9 +214,10 @@ async fn an_owners_hosting_folds_unsigned_and_topology_travels_alone() {
 
 /// **#315 R16 at the confirmer.** p2 vets the counter package at a version it is not, and sends a
 /// request: p1 re-runs it with p2's choice of build but at p1's own version of it, so p2's wrong
-/// claim binds only p2, and a third member's claim reaches nobody.
-#[test]
-fn a_confirmer_runs_each_package_at_its_own_vettings_version() {
+/// claim binds only p2, and a third member's claim reaches nobody. The interpreter is the one the
+/// apply loop builds (`run::confirmer_interpreter`), so a create through it shows which version won.
+#[tokio::test]
+async fn a_confirmer_runs_each_package_at_its_own_vettings_version() {
     use altcanton_execution::testing::{fixture_package, fixture_source, fixture_version};
     let v = |s: &str| altcanton_model::schema::Version::parse(s).unwrap();
     let package = fixture_package("counter");
@@ -224,7 +225,20 @@ fn a_confirmer_runs_each_package_at_its_own_vettings_version() {
         .with_vetting("p1", "counter", package, fixture_version("counter"), fixture_source("counter"))
         .with_vetting("p2", "counter", package, v("9.0.0"), fixture_source("counter"))
         .with_vetting("p3", "counter", package, v("7.0.0"), fixture_source("counter"));
-    let (builds, versions) = run::confirmer_vettings(&t, "p1", "p2", 1);
-    assert_eq!(builds["counter"], (package, v("9.0.0")), "the sender's build, as it claims it");
-    assert_eq!(versions[&package], fixture_version("counter"), "run at this node's own version");
+    let components = vec![("counter".to_string(), std::path::PathBuf::from(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../altcanton-execution/tests/fixtures/counter.wasm")))];
+    let create = |node: &'static str, t: Topology| {
+        let components = components.clone();
+        async move {
+            run::confirmer_interpreter(components, &t, node, "p2", 1, 0).unwrap()
+                .run_create_command(vec![PartyId("bob".into())], altcanton_model::Seed([7; 32]),
+                    &altcanton_model::CodeRef::new("counter", "Counter"),
+                    altcanton_model::fm!{"owner" => altcanton_model::Value::Party("bob".into()), "count" => 0i64})
+                .await
+        }
+    };
+    create("p1", t.clone()).await.expect("p1 runs p2's build at p1's own version");
+    // The control: the same request at p2's own claim fails, so the line above measures the pin.
+    assert!(create("p2", t.clone()).await.is_err(), "p2's wrong version binds p2");
+    assert!(create("p3", t).await.is_err(), "and p3's binds p3");
 }

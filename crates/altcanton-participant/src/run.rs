@@ -826,16 +826,9 @@ where
                     // sender vetted last for the module, as of the request's sequence, so
                     // this node re-derives the same package the sender recorded.
                     let topology = topologies.snapshot(domain);
-                    let (sender_builds, own_versions) = confirmer_vettings(&topology, &id, &msg.sender, msg.sequence);
-                    let interp = Interpreter::new(components.clone())
-                        .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?
-                        .with_vetted(sender_builds)
-                        // U1: an input's package, too, runs only at the version this node
-                        // vetted it at (#315 R16: the pin is each participant's own).
-                        .with_package_versions(own_versions)
-                        // The ledger time design, L2: every view re-runs at the time the
-                        // submitter chose, which the root hash binds and check 1 verifies.
-                        .with_ledger_time(decoded.ledger_time);
+                    let interp = confirmer_interpreter(components.clone(), &topology, &id, &msg.sender,
+                            msg.sequence, decoded.ledger_time)
+                        .map_err(|e| format!("[{id}] no interpreter: {e}"))?;
                     // This node's own copies, for the input check (issue #71). Not
                     // the interpreter's reader, which reads the view's inputs alone.
                     let own = altcanton_execution::store_reader::StoreReader::new(
@@ -1041,16 +1034,20 @@ where
     }
 }
 
-/// What a confirmer re-runs a request from `sender` with: the builds the sender vetted last for
-/// each module (C4(b): a create runs the sender's choice), and the version each package runs at,
-/// from this node's **own** vettings, never the sender's or another member's (#315 R16). The
-/// fold pins a package's module and version per participant since P1, so another member's claim
-/// binds only that member; the interpreter applies these versions after the sender's
-/// (`Interpreter::with_package_versions` after `with_vetted`), so this node's claim wins
-/// wherever the two differ.
-pub fn confirmer_vettings(topology: &altcanton_model::Topology, node: &str, sender: &str, seq: u64)
-    -> (BTreeMap<String, (altcanton_model::PackageId, altcanton_model::schema::Version)>,
-        BTreeMap<altcanton_model::PackageId, altcanton_model::schema::Version>)
+/// The interpreter a confirmer re-runs a request from `sender` with, at the request's sequence
+/// `seq`: a create runs the build the sender vetted last for its module (C4(b): a create runs the
+/// sender's choice), and every package runs at the version **this node** vetted it at, never the
+/// sender's or another member's (#315 R16). The fold pins a package's module and version per
+/// participant since P1, so another member's claim binds only that member; `with_package_versions`
+/// comes after `with_vetted`, so this node's version wins wherever the two differ. The ledger time
+/// design, L2: every view re-runs at the time the submitter chose, which the root hash binds and
+/// check 1 verifies. The apply loop calls this and nothing else, so `tests/topology_apply.rs`
+/// drives the interpreter the loop builds.
+pub fn confirmer_interpreter(components: Vec<(String, std::path::PathBuf)>, topology: &altcanton_model::Topology,
+    node: &str, sender: &str, seq: u64, ledger_time: i64) -> Result<Interpreter, String>
 {
-    (topology.vetted_builds(sender, seq), topology.package_versions(node, seq))
+    Ok(Interpreter::new(components).map_err(|e| format!("{e:#}"))?
+        .with_vetted(topology.vetted_builds(sender, seq))
+        .with_package_versions(topology.package_versions(node, seq))
+        .with_ledger_time(ledger_time))
 }
