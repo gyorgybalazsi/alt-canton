@@ -59,16 +59,29 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   desktop app open) during the shift. A night shift needs it by default, so say explicitly when one
   does not, and when a day shift does.
 - A night shift gets only well-specified issues with clear acceptance criteria, which need no
-  question to György. Exploratory or judgment-heavy work goes to a day shift, and an issue
-  labelled `design decision` counts as judgment-heavy.
+  question to György, because nobody is awake to answer one. Exploratory or judgment-heavy work
+  goes to a day shift, and an issue labelled `design decision` counts as judgment-heavy.
 - A day shift is not design-only. Besides its designs, fill it with well-specified builds, so
   the whole of 9 am to 4 pm is used.
-- An approved scope is closed. Nothing is added to it, and only György can break it. Never decide
-  on your own that something is urgent enough to add.
+- An approved scope is closed. Nothing is added to it, and only György can break it, because he
+  sized his review time to the scope he approved. Urgency judged by Claude does not open it.
 
 **Running a shift**
 - Start every milestone issue that is not blocked by unfinished work and does not touch the same
-  files, modules or branch as a running task. Hold back the rest until they are clear.
+  files, modules or branch as a running task. Hold back the rest until they are clear. One thread
+  per issue is the default, because György asks a thread about its work; small related issues may
+  share a thread, which is then titled after its current issue. A thread decides for itself
+  whether to use subagents; independent review (one reviewer, two for a high-risk PR) is the only
+  required delegation.
+- A session that hits a problem with its environment or its task, such as a missing tool, a
+  credential that fails, a quota that runs out, or a tool that fails without an error, appends one
+  line to the problem log, `shift-problems.md` in the project's memory, outside the repo. The
+  end-of-shift summary lists what the log gained. Nobody is awake to hear about it at night, and
+  the log shows which parts of the setup keep failing.
+- Every thread's brief states when the shift ends, in Budapest time. Use the time that is left:
+  finish, test and polish a PR rather than stop early, and do not start a PR that cannot be
+  ready before the shift ends. An issue held back for that stays in the summary under what was
+  descoped, and why.
 - One PR per issue, linked to its issue and its milestone. The body names the issue on a line of
   its own near the top. `Closes #N` when merging the PR completes the issue. `Part of #N` when the
   issue stays open after it: a design document, whose issue stays open for its build, or one stage
@@ -103,17 +116,18 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   - **The reviewer answers a fixed checklist**, besides its own findings: Does each acceptance
     criterion have a test? Does every bug fix have a test that fails without the fix? Is every
     departure from Canton named in the PR? Are the error, restart and concurrency paths covered?
-  - **Re-check the blockers.** After the fixes, a second quick look, reading only the fix,
-    confirms that each blocker is closed.
+  - **Re-check a blocker only when its fix changes code the finding did not name.** A fix
+    confined to the named code is confirmed by its test, where it has one, and CI. Any other fix
+    gets a second quick look, reading only the fix.
   - **A high-risk PR gets a second independent reviewer.** High risk means consensus or mediator
     logic, crypto or keys, or a change to an on-disk or wire format. Every other PR keeps one.
   - **The PR body lists the findings and their status.**
 - Watch each PR's CI until it passes, and fix failures.
-- **Never merge a PR.** György reviews and merges every one.
+- György merges every PR, because he reviews each one. Claude does not merge.
 - An issue that gets stuck or grows much bigger than expected goes back to the backlog with a
   note saying why. Scope can shrink, never grow.
 - If the shift's work finishes early, stop. Grooming and the next proposal are fine; new work is
-  not.
+  not. Finishing and polishing a PR the shift already started is not new work.
 
 **At the end of each shift**, write György a short summary:
 - what is done, organised by thread: one bullet per working thread, led by a link to that
@@ -121,11 +135,11 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   that thread about its work;
 - what was descoped, and why;
 - anything you were unsure about;
-- the next shift's scope proposal;
-- an estimate of the tokens the shift used, from Claude Code's local session logs (for example
-  with `ccusage`), labelled as an estimate that does not show how much of the plan's limit is left;
-- for the first few night shifts, a reminder to check how much of the plan's usage the shift
-  took, so night shifts can be sized to fit.
+- the problems the shift logged;
+- the next shift's scope proposal.
+
+No token estimate: each thread runs in its own container, so no session's logs cover the shift.
+György reads usage on his plan's usage page.
 
 ## Commands
 
