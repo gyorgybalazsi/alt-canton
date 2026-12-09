@@ -50,7 +50,10 @@ fn hosting() -> SignedTopologyTransaction {
 fn party_key() -> SignedTopologyTransaction {
     SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 3,
-            mapping: Mapping::PartyKey { party: PartyId("bob".into()), key: altcanton_model::PublicKey::ed25519([19; 32]) } },
+            // A4b: two keys at threshold 2, so neither a dropped key nor a dropped
+            // threshold (which decodes to 0) round-trips.
+            mapping: Mapping::PartyKey { party: PartyId("bob".into()), keys: altcanton_model::topology::PartyKeys {
+                threshold: 2, keys: [altcanton_model::PublicKey::ed25519([19; 32]), altcanton_model::PublicKey::ed25519([18; 32])].into() } } },
         signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([20; 32]), [20; 64]),
         co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([21; 32]), [22; 64]), altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([23; 32]), [24; 64])],
     }
@@ -132,15 +135,16 @@ fn a_short_party_key_or_co_signature_is_refused() {
     let mut wire = topo::TopologyTransaction::decode(
         encode_topology_transaction_bytes(&party_key()).as_slice()).unwrap();
     if let Some(topo::topology_transaction::Mapping::PartyKey(k)) = wire.mapping.as_mut() {
-        k.key.as_mut().unwrap().key = vec![19; 33];
+        k.keys[1].key = vec![19; 33];
     }
     assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
-        Err(CodecError::BadLength { field: "PartyKey.key", len: 33 }));
+        Err(CodecError::BadLength { field: "PartyKey.keys", len: 33 }));
+    // A4b: one key named twice is refused, so a set never reads as smaller than it was signed.
     if let Some(topo::topology_transaction::Mapping::PartyKey(k)) = wire.mapping.as_mut() {
-        k.key = None;
+        k.keys[1] = k.keys[0].clone();
     }
     assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
-        Err(CodecError::MissingField("PartyKey.key")));
+        Err(CodecError::DuplicatePartyKey("bob".into())));
     let mut wire = topo::TopologyTransaction::decode(
         encode_topology_transaction_bytes(&member()).as_slice()).unwrap();
     wire.co_signatures[1].signed_by.pop();

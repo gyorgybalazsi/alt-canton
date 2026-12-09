@@ -191,6 +191,111 @@ pub fn check_envelope_consistency(subtrees: &[Action], store: &dyn LedgerStore)
         .map_err(|e| ViewRejection::new(ReasonCode::Consistency, e.to_string())))
 }
 
+/// The explicit disclosure design's D9 (issue #364): **a confirmer rejects a contract the
+/// transaction uses (exercises or fetches: an input contract) that it should hold and does
+/// not**, Canton's `InactiveContracts` rule. Once per envelope, beside
+/// [`check_envelope_consistency`], with one answer per view.
+///
+/// `views` is every view this participant received, every top with its subviews, in
+/// the order its verdicts are built. A contract a view's core exercises or fetches is
+/// **inactive** when no received view creates it and `store` does not hold it as
+/// active: unknown, archived or reassigned away. An inactive contract with a stakeholder
+/// that is `Role::Confirming` in that view, and that this participant hosts with a
+/// confirming permission (`confirming`, never every hosted party), rejects **that view**
+/// as `consistency`. The answer is `(index into views, rejection)` for each rejected view.
+///
+/// **The copy a view carries of a used contract proves integrity, not existence.** The salt
+/// is free (the submitter can pick any salt, and a recipient of a copy never sees the
+/// transaction that created it, so it cannot tell a real salt from an invented one), so a
+/// submitter can compute a self-consistent copy of a contract nobody created, naming
+/// any party as signatory, and [`check_input_contracts`] passes it. Check 4 and
+/// [`check_view_domain`] both concede a contract the store does not hold, so before
+/// this check the copy reached conformance and ran under the signatory's authority.
+/// The same concession let a contract active on domain A be used on domain B, whose
+/// hosts of the signatory never held it there.
+///
+/// **Why every received view's creates are exempt, not one view's.** `decompose`
+/// makes a contract an earlier root, or a sibling subview, created into an input of
+/// the view that uses it, and no store holds it before the verdict
+/// (`tests/two_phase.rs`'s mint-then-transfer). Canton removes every contract created
+/// in the views a participant sees before its activeness check
+/// (`ExtractUsedAndCreated`). A hosted confirming stakeholder of such a contract is an
+/// informee of its create, so its host always receives the creating view.
+///
+/// **Why used contracts, not declared inputs.** Canton judges the contracts a view's
+/// actions use, and the store a participant validates against is prefetched from the
+/// same targets, so a declared input the core never uses would read as unknown even
+/// where it is held. Such an input runs no code, and this check ignores it.
+///
+/// **Why confirming permission.** An observation-permission host does not answer,
+/// and a rejection from it would block its own write of a transaction its co-hosts
+/// committed.
+///
+/// The stakeholders are read from the view's own copy of the contract, whose integrity
+/// [`check_input_contracts`] establishes for a top that reaches conformance; a used
+/// contract with no copy fails conformance, and is skipped here. A view that failed
+/// that check may be judged on a copy nobody verified, which can only add a rejection
+/// to a view that already has one.
+///
+/// **A store failure is not a rejection**: it leaves through `?`, as in check 4. Each
+/// contract is read at most once per envelope.
+///
+/// Derived from Canton's `TransactionProcessingSteps` (the activeness result,
+/// `inactive = unknown ++ notActive`) and `TransactionConfirmationResponsesFactory`
+/// (`stakeholderOfUsedContractIsHostedConfirmingParty`, `InactiveContracts`),
+/// `digital-asset/canton` at `3694e3f`, read 2026-12-08.
+pub fn check_envelope_inputs_held(views: &[&View], store: &dyn LedgerStore,
+    confirming: &BTreeSet<PartyId>) -> Result<Vec<(usize, ViewRejection)>, StoreError>
+{
+    use crate::view::CoreKind;
+    let created: BTreeSet<&ContractId> = views.iter()
+        .flat_map(|v| v.core.iter())
+        .filter_map(|a| match &a.kind {
+            CoreKind::Create(c) => Some(&c.contract_id),
+            _ => None,
+        })
+        .collect();
+    let mut status: BTreeMap<ContractId, ContractStatus> = BTreeMap::new();
+    let mut out = Vec::new();
+    'views: for (i, v) in views.iter().enumerate() {
+        let judges: BTreeSet<&PartyId> = v.informees.iter()
+            .filter(|inf| inf.role == Role::Confirming && confirming.contains(&inf.party))
+            .map(|inf| &inf.party)
+            .collect();
+        if judges.is_empty() { continue; }
+        for a in &v.core {
+            let target = match &a.kind {
+                CoreKind::Exercise(e) => &e.target,
+                CoreKind::Fetch(f) => &f.target,
+                CoreKind::Create(_) => continue,
+            };
+            if created.contains(target) { continue; }
+            let Some(copy) = v.inputs.iter().find(|c| &c.contract_id == target) else { continue };
+            let Some(judge) = copy.signatories.iter().chain(copy.observers.iter())
+                .find(|p| judges.contains(p)) else { continue };
+            let state = match status.get(target) {
+                Some(s) => s.clone(),
+                None => {
+                    let s = store.contract_info(target)?.status;
+                    status.insert(target.clone(), s.clone());
+                    s
+                }
+            };
+            let state = match state {
+                ContractStatus::Active => continue,
+                ContractStatus::Unknown => "unknown",
+                ContractStatus::Archived => "archived",
+                ContractStatus::ReassignedAway { .. } => "reassigned away",
+            };
+            out.push((i, ViewRejection::new(ReasonCode::Consistency, format!(
+                "input contract {} is {state} here, and its stakeholder {} is a confirming party \
+                 this participant hosts", target.0, judge.0))));
+            continue 'views;
+        }
+    }
+    Ok(out)
+}
+
 /// §9's check 5, for a root view. A caller runs it only where the view's spine
 /// is empty, because a nested action's authority comes from its parent exercise,
 /// and conformance (check 3) judges that as the interpreter re-runs the subtree.
@@ -299,32 +404,68 @@ pub fn check_submitters(env: &crate::ViewEnvelope, sender: &str, domain: &Domain
                 to submit at sequence {seq}", s.0));
         }
     }
-    // Piece 5-3 (K4): an external submitter signs too, with its own key. The
-    // signatures present must be exactly the external submitters', so the
-    // store holds no signature nobody checked.
-    let mut signed: std::collections::BTreeMap<&PartyId, &crate::signature::Signature> = Default::default();
+    // Piece 5-3 (K4): an external submitter signs too, with its own keys, as many
+    // as its threshold asks (A4b). The signatures present must be exactly the
+    // external submitters', so the store holds no signature nobody checked.
+    let mut signed: std::collections::BTreeMap<&PartyId, Vec<&crate::signature::Signature>> = Default::default();
     for (party, signature) in &env.party_signatures {
-        if signed.insert(party, signature).is_some() {
-            return reject(format!("party {} signed twice", party.0));
-        }
+        signed.entry(party).or_default().push(signature);
     }
+    let hash = crate::signature::party_hash(domain, &env.root_hash);
     for s in &env.submitters {
-        let Some(key) = topo.party_key(s, seq) else { continue };
-        let Some(signature) = signed.remove(s) else {
+        let Some(keys) = topo.party_keys(s, seq) else { continue };
+        let Some(signatures) = signed.remove(s) else {
             return reject(format!("external submitter {} did not sign the request", s.0));
         };
-        // A3: a party whose scheme is retired can no longer submit; its contracts freeze.
-        if !topo.accepts(key.scheme(), seq) {
-            return reject(format!("external submitter {}'s key is {}, which the domain does not \
-                accept at sequence {seq}", s.0, key.scheme()));
-        }
-        if !verify(&key, &crate::signature::party_hash(domain, &env.root_hash), signature) {
-            return reject(format!("external submitter {}'s signature does not verify against its key \
-                at sequence {seq}", s.0));
-        }
+        check_party_quorum(s, &keys, &signatures, &hash, topo, seq).or_else(reject)?;
     }
     if let Some(party) = signed.keys().next() {
         return reject(format!("party {} signed, and it is not an external submitter", party.0));
+    }
+    Ok(())
+}
+
+/// An external party's signatures over `hash` meet its key set as of `seq` (the crypto
+/// agility design's A4b, Canton's `PartyToKeyMapping` threshold): each is by a key of the
+/// set, no key signs twice, each verifies, and at least `threshold` of them do.
+///
+/// **A signature by a key of a scheme the domain no longer accepts is refused**, not
+/// skipped (A3): a party left on a retired scheme can no longer act, and its contracts
+/// freeze. Check 0 and the reassignment check share this, so the two cannot drift.
+pub fn check_party_quorum(party: &PartyId, keys: &altcanton_model::topology::PartyKeys,
+    signatures: &[&crate::signature::Signature], hash: &crate::Hash, topo: &altcanton_model::Topology, seq: u64)
+    -> Result<(), String>
+{
+    // A set left without `threshold` keys of an accepted scheme is frozen, whatever signed.
+    let usable = keys.keys.iter().filter(|k| topo.accepts(k.scheme(), seq)).count();
+    if (usable as u64) < u64::from(keys.threshold)
+        && let Some(retired) = keys.keys.iter().find(|k| !topo.accepts(k.scheme(), seq))
+    {
+        return Err(format!("external submitter {}'s key is {}, which the domain does not accept \
+            at sequence {seq}", party.0, retired.scheme()));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for signature in signatures {
+        let fp = signature.signed_by();
+        let Some(key) = keys.keys.iter().find(|k| k.fingerprint() == fp) else {
+            return Err(format!("external submitter {} signed with a key that is not its own at sequence {seq}",
+                party.0));
+        };
+        if !seen.insert(fp) {
+            return Err(format!("external submitter {}'s key {} signed twice", party.0, fp));
+        }
+        if !topo.accepts(key.scheme(), seq) {
+            return Err(format!("external submitter {}'s key is {}, which the domain does not accept \
+                at sequence {seq}", party.0, key.scheme()));
+        }
+        if !crate::signature::verify(key, hash, signature) {
+            return Err(format!("external submitter {}'s signature does not verify against its key \
+                at sequence {seq}", party.0));
+        }
+    }
+    if (seen.len() as u64) < u64::from(keys.threshold) {
+        return Err(format!("external submitter {} signed with {} of its keys, and its threshold is {} \
+            at sequence {seq}", party.0, seen.len(), keys.threshold));
     }
     Ok(())
 }
@@ -512,7 +653,7 @@ mod tests {
         let alice = PartyId::with_fingerprint("alice", &crate::signature::public_key(&key("p1")));
         let mut t = Topology::genesis();
         for mapping in [Mapping::Member { id: "p1".into(), key: Some(crate::signature::public_key(&key("p1"))) },
-            Mapping::PartyKey { party: carol(), key: crate::signature::public_key(&carol_key()) },
+            Mapping::PartyKey { party: carol(), keys: altcanton_model::topology::PartyKeys::single(crate::signature::public_key(&carol_key())) },
             Mapping::single_host(carol(), "p1"),
             Mapping::single_host(alice, "p1")]
         {
@@ -550,7 +691,7 @@ mod tests {
         let other_domain = DomainId::new("domain-b").unwrap();
         let cases = [
             ("did not sign", vec![]),
-            ("does not verify", vec![carol_signs(&key("p1"), &dom())]),
+            ("not its own", vec![carol_signs(&key("p1"), &dom())]),
             ("does not verify", vec![carol_signs(&carol_key(), &other_domain)]),
             ("signed twice", vec![carol_signs(&carol_key(), &dom()), carol_signs(&carol_key(), &dom())]),
         ];
@@ -591,10 +732,37 @@ mod tests {
         let mut t = with_carol();
         let ml_dsa = PublicKey::new(SigningScheme::MlDsa65, vec![7; SigningScheme::MlDsa65.key_len()]).unwrap();
         t.fold_unchecked(1, TopologyTransaction { op: Op::Replace, serial: 2,
-            mapping: Mapping::PartyKey { party: carol(), key: ml_dsa } });
+            mapping: Mapping::PartyKey { party: carol(), keys: altcanton_model::topology::PartyKeys::single(ml_dsa) } });
         let r = check_submitters(&e, "p1", &dom(), &t, 2).unwrap_err();
         assert!(r.detail.contains("carol"), "{r}");
         assert!(r.detail.contains("is ml-dsa-65, which the domain does not accept"), "{r}");
+    }
+
+    /// The crypto agility design's AC4 (A4b): carol as a hybrid, two keys at threshold 2,
+    /// is refused when only one of them signed, either one, and passes with both. At
+    /// threshold 1 either key alone passes.
+    #[test]
+    fn check_0_refuses_a_hybrid_party_signed_by_one_of_its_two_keys() {
+        use altcanton_model::topology::{Mapping, Op, PartyKeys, TopologyTransaction};
+        let second = SigningKey::from_bytes(&[33; 32]);
+        let with = |threshold| {
+            let mut t = with_carol();
+            t.fold_unchecked(0, TopologyTransaction { op: Op::Replace, serial: 2, mapping: Mapping::PartyKey {
+                party: carol(), keys: PartyKeys { threshold, keys: [crate::signature::public_key(&carol_key()),
+                    crate::signature::public_key(&second)].into() } } });
+            t
+        };
+        let both = vec![carol_signs(&carol_key(), &dom()), carol_signs(&second, &dom())];
+        check_submitters(&external(both.clone()), "p1", &dom(), &with(2), 1).unwrap();
+        for one in [&both[..1], &both[1..]] {
+            let r = check_submitters(&external(one.to_vec()), "p1", &dom(), &with(2), 1).unwrap_err();
+            assert_eq!(r.code, ReasonCode::SubmitterAuthentication, "{r}");
+            assert!(r.detail.contains("signed with 1 of its keys, and its threshold is 2"), "{r}");
+            check_submitters(&external(one.to_vec()), "p1", &dom(), &with(1), 1).unwrap();
+        }
+        // One key signing twice is one key, not two.
+        let twice = vec![both[0].clone(), both[0].clone()];
+        assert!(check_submitters(&external(twice), "p1", &dom(), &with(2), 1).unwrap_err().detail.contains("signed twice"));
     }
 
     /// A party signature nobody asked for is refused, so nothing unchecked is

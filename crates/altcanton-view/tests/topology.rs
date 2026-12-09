@@ -52,8 +52,10 @@ fn party(name: &str) -> PartyId {
     PartyId::with_fingerprint(name, &altcanton_validation::signature::public_key(&own(creator)))
 }
 
-fn party_key(name: &str, key: u8) -> Mapping {
-    Mapping::PartyKey { party: party(name), key: altcanton_validation::signature::public_key(&own(key)) }
+/// #306 A4b: `keys` at `threshold`.
+fn party_keys(name: &str, threshold: u32, keys: &[u8]) -> Mapping {
+    Mapping::PartyKey { party: party(name), keys: altcanton_model::topology::PartyKeys { threshold,
+        keys: keys.iter().map(|k| altcanton_validation::signature::public_key(&own(*k))).collect() } }
 }
 
 fn hosting(name: &str, participant: &str) -> Mapping {
@@ -74,10 +76,11 @@ fn vetting(participant: &str, module: &str, b: u8) -> Mapping {
         source: SourceId([b ^ 0x80; 32]) }
 }
 
-/// Sequence 0 admits three members, 1 gives bob his own key and p2 vets a
+/// Sequence 0 admits three members, 1 gives bob his own two keys at threshold 2
+/// (a set and a threshold a dropped column would not read back as) and p2 vets a
 /// package, 2 hosts alice and bob on one participant each and carol on all
 /// three and sets the ledger time tolerance, 3 removes bob, with his own
-/// consent alone.
+/// consent alone, both of his keys.
 ///
 /// **Carol's hosting carries every value piece 6 stores**: threshold 2, which
 /// a dropped column would not read back as, and two permissions, so a list
@@ -87,17 +90,17 @@ fn history() -> Vec<(u64, Vec<SignedTopologyTransaction>)> {
         (0, vec![signed(Op::Replace, 1, member("p1", 7), 11, &[7]),
                  signed(Op::Replace, 1, member("p2", 8), 12, &[8]),
                  signed(Op::Replace, 1, member("p3", 10), 16, &[10])]),
-        (1, vec![signed(Op::Replace, 1, party_key("bob", 9), 18, &[9]),
+        (1, vec![signed(Op::Replace, 1, party_keys("bob", 2, &[9, 23]), 18, &[9, 23]),
                  signed(Op::Replace, 1, vetting("p2", "token", 5), 19, &[8])]),
         (2, vec![signed(Op::Replace, 1, hosting("alice", "p1"), 13, &[7]),
-                 signed(Op::Replace, 1, hosting("bob", "p2"), 14, &[8, 9]),
+                 signed(Op::Replace, 1, hosting("bob", "p2"), 14, &[8, 9, 23]),
                  signed(Op::Replace, 1, carol(), 17, &[7, 8, 10]),
                  signed(Op::Replace, 1, Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000, reconciliation_interval_secs: 7,
                      // Two schemes, not the default Ed25519 alone, so a dropped column cannot pass.
                      signing_schemes: [altcanton_model::SigningScheme::Ed25519, altcanton_model::SigningScheme::MlDsa65].into() },
                      20, &[])]), // not the default 60, which a dropped column reads as
         // #306 A4a: a rotated topology key, co-signed by the new key.
-        (3, vec![signed(Op::Remove, 2, hosting("bob", "p2"), 15, &[9]),
+        (3, vec![signed(Op::Remove, 2, hosting("bob", "p2"), 15, &[9, 23]),
                  signed(Op::Replace, 1, Mapping::DomainKey { key: altcanton_validation::signature::public_key(&own(21)) },
                      22, &[21])]),
     ]
@@ -138,9 +141,12 @@ async fn a_restarted_participant_rebuilds_the_same_topology_from_its_store() {
             assert_eq!(rebuilt.hosts(&p, seq), live.hosts(&p, seq), "{name} at {seq}");
             assert_eq!(rebuilt.hosts_of(&p, seq), live.hosts_of(&p, seq), "{name}'s hosts at {seq}");
             assert_eq!(rebuilt.threshold_of(&p, seq), live.threshold_of(&p, seq), "{name}'s threshold at {seq}");
-            assert_eq!(rebuilt.party_key(&p, seq), live.party_key(&p, seq), "{name}'s key at {seq}");
+            assert_eq!(rebuilt.party_keys(&p, seq), live.party_keys(&p, seq), "{name}'s key at {seq}");
         }
         assert_eq!(rebuilt.members(seq), live.members(seq), "members at {seq}");
+        for name in ["alice", "bob", "carol"] {
+            assert_eq!(rebuilt.owner_member(&party(name)), live.owner_member(&party(name)), "{name}'s owner");
+        }
         assert_eq!(rebuilt.ledger_time_tolerance(seq), live.ledger_time_tolerance(seq), "tolerance at {seq}");
         let genesis = altcanton_validation::signature::public_key(&own(1));
         assert_eq!(rebuilt.topology_key(&genesis, seq), live.topology_key(&genesis, seq), "topology key at {seq}");
@@ -152,7 +158,8 @@ async fn a_restarted_participant_rebuilds_the_same_topology_from_its_store() {
     assert_eq!(rebuilt.hosts(&party("bob"), 3), Some("p2"));
     assert_eq!(rebuilt.hosts(&party("bob"), 4), None);
     assert_eq!(rebuilt.threshold_of(&party("carol"), 3), Some(2));
-    assert_eq!(rebuilt.party_key(&party("bob"), 2), Some(altcanton_validation::signature::public_key(&own(9))));
+    assert_eq!(rebuilt.party_keys(&party("bob"), 2).map(|k| (k.threshold, k.keys.len())), Some((2, 2)));
+    assert_eq!(rebuilt.owner_member(&party("carol")), Some("p1"), "A4b: the creator is recorded on rebuild too");
     assert_eq!(rebuilt.ledger_time_tolerance(3), 45_000_000);
     assert_eq!(rebuilt.topology_key(&altcanton_validation::signature::public_key(&own(1)), 4),
         altcanton_validation::signature::public_key(&own(21)));

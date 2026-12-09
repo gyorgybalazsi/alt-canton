@@ -24,7 +24,8 @@ fn envelope(kind: ReassignmentKind) -> ReassignmentEnvelope {
     };
     let (informees, threshold) = stakeholder_informees(&contract);
     ReassignmentEnvelope {
-        request_signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), party_signature: Some(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([9; 32]), [9; 64])),
+        request_signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([6; 32]), [6; 64]), party_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([9; 32]), [9; 64]),
+            altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([10; 32]), [10; 64])],
         submitter: p("carol"),
         view: ReassignmentView {
             seed: Seed([5; 32]),
@@ -49,7 +50,7 @@ fn an_unassignment_round_trips() {
 #[test]
 fn an_assignment_round_trips() {
     // An assignment carries no party signature (K13), so this one's absence round-trips too.
-    let e = ReassignmentEnvelope { party_signature: None,
+    let e = ReassignmentEnvelope { party_signatures: Vec::new(),
         ..envelope(ReassignmentKind::Assign { unassignment_seq: 12, reassignment_id: Hash([9; 32]) }) };
     assert_eq!(decode_reassignment_envelope_bytes(&encode_reassignment_envelope_bytes(&e)).unwrap(), e);
 }
@@ -88,9 +89,9 @@ fn a_reassignment_signature_of_the_wrong_width_is_a_decode_failure() {
     let mut short_request = good.clone();
     short_request.request_signature.as_mut().unwrap().signature.pop();
     let mut short_party = good;
-    short_party.party_signature.as_mut().unwrap().signature.pop();
+    short_party.party_signatures[1].signature.pop();
     for (field, wire) in [("ReassignmentEnvelope.request_signature", short_request),
-        ("ReassignmentEnvelope.party_signature", short_party)]
+        ("ReassignmentEnvelope.party_signatures", short_party)]
     {
         let got = decode_reassignment_envelope_bytes(&wire.encode_to_vec());
         assert!(matches!(got, Err(CodecError::BadLength { field: f, len: 63 }) if f == field), "{got:?}");

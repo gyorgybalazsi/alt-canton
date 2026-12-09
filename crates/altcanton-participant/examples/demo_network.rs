@@ -341,7 +341,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
         refused.downcast::<tonic::Status>().map_err(|e| format!("not a status: {e}"))?.message());
     let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(), domain: None, act_as: vec![carol.0.clone()], seed: vec![6; 32],
         commands: vec![create_carols()] };
-    let (reviewed, resp) = altcanton_participant::wallet::submit(client, request, carol, carol_key).await?;
+    let (reviewed, resp) = altcanton_participant::wallet::submit(client, request, carol, &[carol_key]).await?;
     assert_eq!(resp.outcome, Outcome::Applied as i32, "carol's Private: {}", resp.reason);
     println!("        so her wallet calls Prepare, which answers with {} view and root hash {}.",
         reviewed.views.len(), reviewed.root_hash);
@@ -729,7 +729,7 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
     let carol_id = PartyId::with_fingerprint("carol", &altcanton_model::PublicKey::ed25519(carol.pubkey().to_bytes()));
     parties.insert("carol".to_string(), carol_id.clone());
     for (mapping, consent) in [
-        (Mapping::PartyKey { party: carol_id.clone(), key: altcanton_model::PublicKey::ed25519(carol.pubkey().to_bytes()) }, vec![carol]),
+        (Mapping::PartyKey { party: carol_id.clone(), keys: altcanton_model::topology::PartyKeys::single(altcanton_model::PublicKey::ed25519(carol.pubkey().to_bytes())) }, vec![carol]),
         (Mapping::single_host(carol_id, "alice-node"),
             vec![keys["alice-node"].as_ref(), carol]),
     ] {

@@ -80,6 +80,18 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
 - A PR body is short: what changed and why, how it was tested, and what György should look at
   closely. No long change log, no restated code. The sabotage rows and the `CHANGELOG.md` entry
   that "Working in this repo" asks for still go in.
+- **A PR body answers the reviewer's questions before they are asked** (György, 2026-12-09, from
+  the review of PR 365). Before the findings and sabotage tables it has four short sections:
+  - **Problem.** What can go wrong today, and for whom, in plain terms. Lead with the problem,
+    not with the design or issue the work came from.
+  - **Idea.** How the change works, in one sentence, not only what it adds.
+  - **Risk and where to look.** Whether the change is high-impact and why; the one function to
+    read closely; the ways it could go wrong, and which test or sabotage row guards each.
+  - **Canton and limits.** What matches Canton, naming the Canton file, and every departure. What
+    the tests cannot catch, and why it holds today; file an issue where it does not.
+  Say exactly what each key word means, in the code's sense ("input contract (a contract the
+  transaction exercises or fetches)"). Jargon is fine, but explain it in brackets at first use
+  ("the salt is free (the submitter can pick any salt)").
 - A working thread is titled after its current work: `#<issue> <short name>`, such as
   `#42 Add retry to sync client`. A reused thread is renamed for its new work; where it cannot be
   renamed, start a new thread.
@@ -402,8 +414,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **The default cuts `surrealdb` to WARN, and must not cut it further.** A driver's INFO lines are
   about its connection, not the ledger, and cutting to WARN keeps every warning the client raises.
   The directive applies only when `RUST_LOG` is unset, so the variable stays authoritative.
-- **Two lines can reach stderr without being JSON.** A config error, or a synchronizer whose
-  mediator stopped, leaves `main` with an `Err`, and Rust's `Termination` writes `Error: <Debug>`
+- **Two lines can reach stderr without being JSON.** A config error, a synchronizer whose
+  mediator stopped, or a participant whose subscription ended (issue #61), leaves `main` with an `Err`, and Rust's `Termination` writes `Error: <Debug>`
   itself. An unparseable `RUST_LOG` makes
   `from_env_lossy` print `ignoring ...` and then run at the default, so a typo'd level shows
   neither events nor a machine-readable reason.
@@ -585,7 +597,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 | Crate | Owns |
 |---|---|
-| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, party ids (`name::fingerprint`, piece 5's K12: `fingerprint`, `PartyId::split`), `canon` (the canonical byte convention every hash goes through), `value` (a payload `Value`, its canonical encoding, the strict decoder and `validate`) and `topology` (a domain's topology ledger: `Member`, `Hosting`, `PartyKey`, `VettedPackage`, `DomainParameters` and `DomainKey` transactions folded into a history that `hosts`, `parties_of`, `members`, `party_key`, `vets`, `vetted_modules`, `ledger_time_tolerance`, `reconciliation_interval` and `topology_key` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), `domain` (`DomainId`, the configured name of one ordering authority), `schema` (#332 U1–U2: a build's `Version` and the strict decoder of its `schema()` export, whose types are `altcanton-contract`'s `schema::Ty`; U3: `check_upgrade` and `check_lineage`, Canton's upgrade rules), and `crypto` (#285 A1–A2: `SigningScheme`, the scheme-tagged `PublicKey` and `Signature`, and the scheme-bound `Fingerprint`; `altcanton-validation::signature::verify` dispatches on the scheme, and refuses ML-DSA-65 until stage B). A3's `signing_schemes` domain parameter is in `topology`, and its `testing` feature adds `Topology::fold_unchecked`, for a history no fold reaches yet. No I/O. |
+| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, party ids (`name::fingerprint`, piece 5's K12: `fingerprint`, `PartyId::split`), `canon` (the canonical byte convention every hash goes through), `value` (a payload `Value`, its canonical encoding, the strict decoder and `validate`) and `topology` (a domain's topology ledger: `Member`, `Hosting`, `PartyKey`, `VettedPackage`, `DomainParameters` and `DomainKey` transactions folded into a history that `hosts`, `parties_of`, `members`, `party_keys` (A4b: a key set with a threshold), `owner_member` (A4b: the member that created a local party), `vets`, `vetted_modules`, `ledger_time_tolerance`, `reconciliation_interval` and `topology_key` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), `domain` (`DomainId`, the configured name of one ordering authority), `schema` (#332 U1–U2: a build's `Version` and the strict decoder of its `schema()` export, whose types are `altcanton-contract`'s `schema::Ty`; U3: `check_upgrade` and `check_lineage`, Canton's upgrade rules), and `crypto` (#285 A1–A2: `SigningScheme`, the scheme-tagged `PublicKey` and `Signature`, and the scheme-bound `Fingerprint`; `altcanton-validation::signature::verify` dispatches on the scheme, and refuses ML-DSA-65 until stage B). A3's `signing_schemes` domain parameter is in `topology`, and its `testing` feature adds `Topology::fold_unchecked`, for a history no fold reaches yet. No I/O. |
 | `altcanton-validation` | Layer 1: consistency, authorization, projection. Also 3d's view tree (`view`, `decompose`, `seeds`) and its wire-facing half: `hash` (the four field hashes and the view hash), `spine` (the inclusion spine and §9's check 1), `checks` (§9's checks 4, 5 and 7, piece 5-2's check 0: the request signature and the sender hosting every submitter, and the ledger time design's L5, `check_ledger_time`), `signature` (piece 5-2: the hashes a request, a response, a verdict and a settlement notice are signed over, each binding its domain), `grounding` (§9's check 6), `locks` (the in-flight lock registry and §9's check 8), `informee` (the mediator's tree and its shape checks), `reason` (§7.2's closed reason-code set), `topology` (piece 3: the hash a domain's topology key signs, the ed25519 check, and the broadcast rule before the fold; piece 5: the co-signature check against `consent`), `testing` (behind the `testing` feature: deterministic member keys and signed fixtures for tests), `commitment` (the ACS commitments design's pure half: `LtHash16Blake3`, the per-party and per-participant digests, the record-time grid, period matching and the check a received commitment passes), and `batch` (the Solana ordering design's per-member Merkle commitment, with a salted leaf for every configured member, and its delivery proofs). It carries payloads and reads one in a single place, where `seeds` hashes a create's arguments to re-derive its id. |
 | `altcanton-contract` | The contract-author surface: `Template`, `Choice`, `Ledger`, the payload traits, `guest!`. Compiled into every guest, so it stays small and must **never** depend on `altcanton-model`. |
 | `altcanton-contract-macros` | `#[template]`, `#[choice]`, `#[derive(Payload)]`. |

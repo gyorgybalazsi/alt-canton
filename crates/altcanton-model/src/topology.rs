@@ -41,7 +41,10 @@ use std::fmt;
 /// whole set, so a threshold check never races a host change.
 ///
 /// **`PartyKey` makes a party external on this domain** (piece 5, K4 and K6):
-/// its own key, held outside every participant, and one active key per party.
+/// its own keys, held outside every participant. Since the crypto agility design's
+/// A4b they are a set with a threshold, Canton's `PartyToKeyMapping`: a request
+/// needs `threshold` of them, and a set of keys of different schemes whose
+/// threshold is its size is a hybrid, safe while either scheme holds.
 ///
 /// **`VettedPackage` says a participant will run one build of a module** (code
 /// identity, C5). It is keyed by participant and package, so a participant can
@@ -81,7 +84,7 @@ use std::fmt;
 pub enum Mapping {
     Member { id: String, key: Option<PublicKey> },
     Hosting { party: PartyId, threshold: u32, hosts: BTreeMap<String, Permission> },
-    PartyKey { party: PartyId, key: PublicKey },
+    PartyKey { party: PartyId, keys: PartyKeys },
     VettedPackage { participant: String, module: String, package: PackageId, version: Version, source: SourceId },
     /// The ACS commitments design adds `reconciliation_interval_secs`: the spacing of the
     /// record-time grid commitments are exchanged on, Canton's
@@ -93,6 +96,22 @@ pub enum Mapping {
     DomainParameters { ledger_time_tolerance_micros: i64, reconciliation_interval_secs: u64,
         signing_schemes: BTreeSet<SigningScheme> },
     DomainKey { key: PublicKey },
+}
+
+/// An external party's keys and how many of them must sign (A4b). The fold keeps
+/// `threshold` between 1 and the number of keys, and the set never empty.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PartyKeys {
+    pub threshold: u32,
+    pub keys: BTreeSet<PublicKey>,
+}
+
+impl PartyKeys {
+    /// One key at threshold 1: every external party before A4b.
+    pub fn single(key: PublicKey) -> PartyKeys { PartyKeys { threshold: 1, keys: BTreeSet::from([key]) } }
+
+    /// The keys as a quorum a consent can ask for.
+    pub fn quorum(&self) -> Quorum { Quorum { threshold: self.threshold, keys: self.keys.clone() } }
 }
 
 /// The signing schemes a domain accepts before any `DomainParameters` names them, and
@@ -201,22 +220,48 @@ impl Mapping {
 /// The keys whose co-signatures a transaction needs besides the topology key's
 /// (piece 5, K6 and K7), read off the state before it folds.
 ///
-/// **`all` must each sign, and each set in `any` needs one of its keys.** An
-/// `any` set is an either-or clause: a removed host or a downgrade is consented
-/// by the owner *or* that host (piece 6, H7), so one hosting change can carry
-/// several. A key outside `all` and every `any` set may not sign at all (K8).
+/// **`all` must each sign, and each clause in `any` needs one of its quorums met.**
+/// A clause is an either-or: a removed host or a downgrade is consented by the
+/// owner *or* that host (piece 6, H7), so one hosting change can carry several.
+/// A quorum is `threshold` of its keys (A4b): an external party's key set, or one
+/// key at threshold 1. A key outside `all` and every clause may not sign at all (K8).
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Consent {
     pub all: BTreeSet<PublicKey>,
-    pub any: Vec<BTreeSet<PublicKey>>,
+    pub any: Vec<BTreeSet<Quorum>>,
+}
+
+/// `threshold` of `keys` (A4b).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Quorum {
+    pub threshold: u32,
+    pub keys: BTreeSet<PublicKey>,
+}
+
+impl Quorum {
+    /// One key at threshold 1.
+    pub fn one(key: PublicKey) -> Quorum { Quorum { threshold: 1, keys: BTreeSet::from([key]) } }
+
+    /// Whether the keys present meet it.
+    pub fn met_by(&self, present: impl Fn(&PublicKey) -> bool) -> bool {
+        self.keys.iter().filter(|k| present(k)).count() as u64 >= u64::from(self.threshold)
+    }
 }
 
 impl Consent {
-    /// Every key that may sign: `all` and every `any` set.
+    /// Every key that may sign: `all` and every key of every clause.
     pub fn allowed(&self) -> BTreeSet<PublicKey> {
         let mut out = self.all.clone();
-        for set in &self.any { out.extend(set.iter().cloned()); }
+        for clause in &self.any {
+            for q in clause { out.extend(q.keys.iter().cloned()); }
+        }
         out
+    }
+
+    /// Ask for `q`: every key into `all` when all of them must sign, which is one key
+    /// or a hybrid, otherwise a clause of its own.
+    pub fn require(&mut self, q: Quorum) {
+        if q.threshold as usize >= q.keys.len() { self.all.extend(q.keys); } else { self.any.push(BTreeSet::from([q])); }
     }
 }
 
@@ -342,6 +387,10 @@ pub enum TopologyRejection {
     /// A `DomainKey` removal (A4a). Removing the rotated key would put the genesis key
     /// back in force, and a domain rotates away from a key it no longer trusts.
     DomainKeyRemoved,
+    /// A `PartyKey` with no key (A4b).
+    NoPartyKeys { party: PartyId },
+    /// A `PartyKey` whose threshold is 0 or above its number of keys (A4b).
+    BadPartyThreshold { party: PartyId, threshold: u32, keys: u32 },
     /// A `DomainKey` that names a key an active member holds (A4a), so a rotation cannot
     /// hand the topology key to a participant. The separate signing domains already keep the
     /// two kinds of signature apart, and a chain domain's genesis makes its mediator a member
@@ -400,6 +449,9 @@ impl fmt::Display for TopologyRejection {
                 write!(f, "member {member}'s key still uses {scheme}, so the domain cannot retire it"),
             RetiredScheme { scheme } => write!(f, "{scheme} is retired here, and a retired scheme never comes back"),
             DomainKeyRemoved => write!(f, "the topology key rotates and is never removed"),
+            NoPartyKeys { party } => write!(f, "party {} is given no key", party.0),
+            BadPartyThreshold { party, threshold, keys } =>
+                write!(f, "party {} has threshold {threshold} over {keys} keys", party.0),
             DomainKeyHeldByMember { member } =>
                 write!(f, "member {member} holds that key, and the topology key is no member's"),
         }
@@ -428,6 +480,12 @@ pub struct Topology {
     /// How many entries this topology holds, genesis included: the next entry's
     /// `order`.
     entries: u64,
+    /// The member that created each local party (A4b): the host whose key its
+    /// fingerprint named at its first hosting. The owner of a local party is this
+    /// member's **current** key, so a host can rotate its key and keep its parties.
+    /// `None` once that member is removed: the party is orphaned for good, so a
+    /// member later admitted under the same id, with another key, never owns it.
+    owners: BTreeMap<PartyId, Option<String>>,
 }
 
 impl Topology {
@@ -517,6 +575,7 @@ impl Topology {
     /// `mapping` as a genesis entry, from sequence 0 at serial 1, replacing any
     /// genesis entry for its key.
     fn insert_genesis(&mut self, mapping: Mapping) {
+        self.note_owner(&TopologyTransaction { op: Op::Replace, serial: 1, mapping: mapping.clone() });
         let order = self.next_order();
         self.history.insert(mapping.key(), vec![Entry { from: 0, order,
             tx: TopologyTransaction { op: Op::Replace, serial: 1, mapping } }]);
@@ -539,6 +598,17 @@ impl Topology {
                     *key = Some(key_of(id));
                 }
             }
+        }
+        // A4b: with keys in place, a genesis party's creator is known, so its owner
+        // survives its host's rotation as a folded party's does.
+        let genesis: Vec<(PartyId, BTreeMap<String, Permission>)> = self.history.values()
+            .filter_map(|es| match &es.first()?.tx.mapping {
+                Mapping::Hosting { party, hosts, .. } => Some((party.clone(), hosts.clone())),
+                _ => None,
+            }).collect();
+        for (party, hosts) in genesis {
+            if self.owners.contains_key(&party) { continue; }
+            if let Some(h) = self.creator(&party, &hosts) { self.owners.insert(party, Some(h)); }
         }
         self
     }
@@ -585,13 +655,22 @@ impl Topology {
         }
     }
 
-    /// `party`'s own key, as of `seq`, when the party is external on this
-    /// domain (K4). `None` is a local party, whose host speaks for it.
-    pub fn party_key(&self, party: &PartyId, seq: u64) -> Option<PublicKey> {
+    /// `party`'s own keys and their threshold, as of `seq`, when the party is
+    /// external on this domain (K4, A4b). `None` is a local party, whose host
+    /// speaks for it.
+    pub fn party_keys(&self, party: &PartyId, seq: u64) -> Option<PartyKeys> {
         match self.active_at(&MappingKey::PartyKey(party.clone()), seq)?.mapping {
-            Mapping::PartyKey { ref key, .. } => Some(key.clone()),
+            Mapping::PartyKey { ref keys, .. } => Some(keys.clone()),
             _ => None,
         }
+    }
+
+    /// The member recorded as `party`'s creator (A4b), when it is a local party
+    /// whose creator is still a member. `None` otherwise: an external party, a party
+    /// whose creator was removed, or one no hosting recorded, whose owner is then
+    /// the active member its fingerprint names.
+    pub fn owner_member(&self, party: &PartyId) -> Option<&str> {
+        self.owners.get(party)?.as_deref()
     }
 
     /// The topology key in force at `seq` (A4a): the last `DomainKey` that took effect
@@ -652,7 +731,7 @@ impl Topology {
         let Some(permission) = self.hosts_of(party, seq).and_then(|h| h.get(participant)) else {
             return false;
         };
-        *permission == Permission::Submission || self.party_key(party, seq).is_some()
+        *permission == Permission::Submission || self.party_keys(party, seq).is_some()
     }
 
     fn parties_with(&self, participant: &str, seq: u64, keep: impl Fn(Permission) -> bool)
@@ -865,6 +944,7 @@ impl Topology {
     /// agree for every transaction ordered after the last one folded.
     pub fn fold(&mut self, seq: u64, tx: TopologyTransaction) -> Result<(), TopologyRejection> {
         self.check(seq, &tx)?;
+        self.note_owner(&tx);
         self.last = Some(seq);
         let order = self.next_order();
         self.history.entry(tx.mapping.key()).or_default()
@@ -879,10 +959,40 @@ impl Topology {
     /// a hand-made history. Never enabled by a binary.
     #[cfg(feature = "testing")]
     pub fn fold_unchecked(&mut self, seq: u64, tx: TopologyTransaction) {
+        self.note_owner(&tx);
         self.last = Some(seq);
         let order = self.next_order();
         self.history.entry(tx.mapping.key()).or_default()
             .push(Entry { from: seq.saturating_add(1), order, tx });
+    }
+
+    /// A4b, before `tx` joins the history: a local party's first hosting records
+    /// the host that created it, and a member's removal orphans every party it
+    /// created, for good.
+    fn note_owner(&mut self, tx: &TopologyTransaction) {
+        match tx {
+            TopologyTransaction { op: Op::Replace, mapping: Mapping::Hosting { party, hosts, .. }, .. } => {
+                if self.history.contains_key(&MappingKey::Hosting(party.clone()))
+                    || self.party_key_latest(party).is_some()
+                {
+                    return;
+                }
+                if let Some(h) = self.creator(party, hosts) { self.owners.insert(party.clone(), Some(h)); }
+            }
+            TopologyTransaction { op: Op::Remove, mapping: Mapping::Member { id, .. }, .. } => {
+                for owner in self.owners.values_mut() {
+                    if owner.as_deref() == Some(id.as_str()) { *owner = None; }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The host among `hosts` whose current member key `party`'s fingerprint names.
+    fn creator(&self, party: &PartyId, hosts: &BTreeMap<String, Permission>) -> Option<String> {
+        let (_, fp) = party.split()?;
+        hosts.keys().find(|h| matches!(self.member_key_latest(h),
+            Some(Some(ref k)) if crate::fingerprint(k) == fp)).cloned()
     }
 
     /// The co-signatures `tx` needs, read off the latest state, as the fold's
@@ -915,13 +1025,13 @@ impl Topology {
                 };
                 let owner = self.owner_latest(party);
                 let need_owner = |c: &mut Consent| -> Result<(), TopologyRejection> {
-                    c.all.insert(owner.clone().ok_or_else(|| NoOwner { party: party.clone() })?);
+                    c.require(owner.clone().ok_or_else(|| NoOwner { party: party.clone() })?);
                     Ok(())
                 };
-                let either = |host: &str| -> Result<BTreeSet<PublicKey>, TopologyRejection> {
-                    let mut set = BTreeSet::from([self.consenting_member(host)?]);
-                    set.extend(owner.clone());
-                    Ok(set)
+                let either = |host: &str| -> Result<BTreeSet<Quorum>, TopologyRejection> {
+                    let mut clause = BTreeSet::from([Quorum::one(self.consenting_member(host)?)]);
+                    clause.extend(owner.clone());
+                    Ok(clause)
                 };
                 match prev {
                     // A party's first hosting: every host it names, and the
@@ -931,7 +1041,7 @@ impl Topology {
                     // remaining host could re-create the party on itself.
                     None => {
                         for host in hosts.keys() { c.all.insert(self.consenting_member(host)?); }
-                        if let Some(k) = self.party_key_latest(party) { c.all.insert(k); }
+                        if let Some(k) = self.party_key_latest(party) { c.require(k.quorum()); }
                         if self.history.contains_key(&MappingKey::Hosting(party.clone())) { need_owner(&mut c)?; }
                     }
                     Some((old_t, old)) => {
@@ -975,22 +1085,27 @@ impl Topology {
             // a remove needs the owner. A host of several leaves with a
             // replace instead.
             (Mapping::Hosting { party, hosts, .. }, Op::Remove) => {
-                let mut set: BTreeSet<PublicKey> = self.owner_latest(party).into_iter().collect();
+                let mut clause: BTreeSet<Quorum> = self.owner_latest(party).into_iter().collect();
                 if hosts.len() == 1
                     && let Some(host) = hosts.keys().next()
                 {
-                    set.insert(self.consenting_member(host)?);
+                    clause.insert(Quorum::one(self.consenting_member(host)?));
                 }
-                if set.is_empty() { return Err(NoOwner { party: party.clone() }); }
-                c.any.push(set);
+                if clause.is_empty() { return Err(NoOwner { party: party.clone() }); }
+                c.any.push(clause);
             }
-            // A new key proves possession, and a rotation needs the current key
-            // as well, so a leaked topology key alone cannot re-key a party.
-            (Mapping::PartyKey { party, key }, Op::Replace) => {
-                c.all.insert(key.clone());
-                if let Some(k) = self.party_key_latest(party) { c.all.insert(k); }
+            // Every new key proves possession, and a rotation needs the current set's
+            // threshold as well, so a leaked topology key alone cannot re-key a party
+            // (A4b, Canton's `PartyToKeyMapping` rule). A key the current set already
+            // holds proved possession when it joined.
+            (Mapping::PartyKey { party, keys }, Op::Replace) => {
+                let current = self.party_key_latest(party);
+                for k in &keys.keys {
+                    if !current.as_ref().is_some_and(|cur| cur.keys.contains(k)) { c.all.insert(k.clone()); }
+                }
+                if let Some(cur) = current { c.require(cur.quorum()); }
             }
-            (Mapping::PartyKey { key, .. }, Op::Remove) => { c.all.insert(key.clone()); }
+            (Mapping::PartyKey { keys, .. }, Op::Remove) => { c.require(keys.quorum()); }
             // Only a participant says what it runs, so its own key signs a vetting
             // and an unvetting both. Canton's `VettedPackages` is the participant's
             // alone in the same way, so a leaked topology key cannot change it.
@@ -1027,22 +1142,30 @@ impl Topology {
         }
     }
 
-    /// The key that speaks for `party` itself (piece 6, H7): its own key when
-    /// it is external, otherwise the key of the active member its fingerprint
-    /// names (K12), which is the host that created it. `None` when neither
-    /// exists any more.
-    fn owner_latest(&self, party: &PartyId) -> Option<PublicKey> {
-        if let Some(k) = self.party_key_latest(party) { return Some(k); }
+    /// The keys that speak for `party` itself (piece 6, H7): its own key set when
+    /// it is external, otherwise the **current** key of the member recorded as its
+    /// creator (A4b), so a host's key rotation keeps its parties, and nobody's once
+    /// that member is removed. A party nothing recorded, one whose genesis hosting
+    /// named no keyed creator, falls back to the active member its fingerprint names
+    /// (K12). `None` when neither exists any more.
+    fn owner_latest(&self, party: &PartyId) -> Option<Quorum> {
+        if let Some(k) = self.party_key_latest(party) { return Some(k.quorum()); }
+        if let Some(recorded) = self.owners.get(party) {
+            return match self.member_key_latest(recorded.as_deref()?) {
+                Some(Some(k)) => Some(Quorum::one(k)),
+                _ => None,
+            };
+        }
         let (_, fp) = party.split()?;
         self.history.keys().find_map(|k| match self.active_latest(k)?.mapping {
-            Mapping::Member { key: Some(ref key), .. } if crate::fingerprint(key) == fp => Some(key.clone()),
+            Mapping::Member { key: Some(ref key), .. } if crate::fingerprint(key) == fp => Some(Quorum::one(key.clone())),
             _ => None,
         })
     }
 
-    fn party_key_latest(&self, party: &PartyId) -> Option<PublicKey> {
+    fn party_key_latest(&self, party: &PartyId) -> Option<PartyKeys> {
         match self.active_latest(&MappingKey::PartyKey(party.clone()))?.mapping {
-            Mapping::PartyKey { ref key, .. } => Some(key.clone()),
+            Mapping::PartyKey { ref keys, .. } => Some(keys.clone()),
             _ => None,
         }
     }
@@ -1148,18 +1271,26 @@ impl Topology {
                             threshold: *threshold, confirming });
                     }
                 }
-                Mapping::PartyKey { party, key: party_key } => {
+                Mapping::PartyKey { party, keys } => {
                     let Some((_, fp)) = party.split() else { return Err(BadPartyId { party: party.clone() }) };
+                    // A4b: a set of at least one key, and a threshold it can meet.
+                    if keys.keys.is_empty() { return Err(NoPartyKeys { party: party.clone() }); }
+                    if keys.threshold == 0 || keys.threshold as usize > keys.keys.len() {
+                        return Err(BadPartyThreshold { party: party.clone(), threshold: keys.threshold,
+                            keys: keys.keys.len() as u32 });
+                    }
                     let hosted = self.history.contains_key(&MappingKey::Hosting(party.clone()));
                     if hosted && self.party_key_latest(party).is_none() {
                         return Err(PartyKeyAfterHosting { party: party.clone() });
                     }
-                    // K12: a party's first key, or one after its removal, is the
+                    // K12: a party's first set, or one after its removal, holds the
                     // key its fingerprint names. A rotation keeps the id it had.
-                    if self.party_key_latest(party).is_none() && crate::fingerprint(party_key) != fp {
+                    if self.party_key_latest(party).is_none()
+                        && !keys.keys.iter().any(|k| crate::fingerprint(k) == fp)
+                    {
                         return Err(FingerprintMismatch { party: party.clone() });
                     }
-                    self.check_accepted(party_key)?;
+                    for k in &keys.keys { self.check_accepted(k)?; }
                 }
                 Mapping::VettedPackage { participant, module, package, version, source } => {
                     if *source == SourceId([0; 32]) {
@@ -1495,7 +1626,7 @@ mod tests {
         assert_eq!(t.member_key("p1", 0), Some(PublicKey::ed25519([b'1' + 2; 32])));
         assert_eq!(t.member_key("p2", 0), Some(PublicKey::ed25519([b'2' + 2; 32])));
         assert_eq!(t.hosts(&PartyId("bob".into()), 0), Some("p2"));
-        assert_eq!(t.party_key(&PartyId("bob".into()), 0), None);
+        assert_eq!(t.party_keys(&PartyId("bob".into()), 0), None);
     }
 
     /// The serial boundary: exactly the last serial plus one, from 1. A replay
@@ -1614,11 +1745,12 @@ mod tests {
     }
 
     fn party_key(serial: u32, party: &str, key: u8) -> TopologyTransaction {
-        TopologyTransaction { op: Op::Replace, serial, mapping: Mapping::PartyKey { party: p(party), key: PublicKey::ed25519([key; 32]) } }
+        TopologyTransaction { op: Op::Replace, serial, mapping: Mapping::PartyKey { party: p(party), keys: PartyKeys::single(PublicKey::ed25519([key; 32])) } }
     }
 
     fn consent(all: &[PublicKey], any: &[PublicKey]) -> Consent {
-        Consent { all: all.iter().cloned().collect(), any: if any.is_empty() { Vec::new() } else { vec![any.iter().cloned().collect()] } }
+        Consent { all: all.iter().cloned().collect(),
+            any: if any.is_empty() { Vec::new() } else { vec![any.iter().cloned().map(Quorum::one).collect()] } }
     }
 
     /// K4: a party with an active key is external from the sequence after its
@@ -1627,12 +1759,12 @@ mod tests {
     fn a_party_key_takes_effect_from_the_sequence_after_its_own() {
         let mut t = ledger();
         t.fold(5, party_key(1, "bob", 9)).unwrap();
-        assert_eq!(t.party_key(&p("bob"), 5), None);
-        assert_eq!(t.party_key(&p("bob"), 6), Some(PublicKey::ed25519([9; 32])));
+        assert_eq!(t.party_keys(&p("bob"), 5), None);
+        assert_eq!(t.party_keys(&p("bob"), 6), Some(PartyKeys::single(PublicKey::ed25519([9; 32]))));
         t.fold(6, party_key(2, "bob", 8)).unwrap();
-        assert_eq!(t.party_key(&p("bob"), 7), Some(PublicKey::ed25519([8; 32])));
+        assert_eq!(t.party_keys(&p("bob"), 7), Some(PartyKeys::single(PublicKey::ed25519([8; 32]))));
         t.fold(7, remove(party_key(2, "bob", 8), 3)).unwrap();
-        assert_eq!(t.party_key(&p("bob"), 8), None);
+        assert_eq!(t.party_keys(&p("bob"), 8), None);
     }
 
     /// K6's last rule: a key precedes the party's first hosting. Alice is
@@ -1684,7 +1816,7 @@ mod tests {
         let host = |party: PartyId, participant: &str| TopologyTransaction { op: Op::Replace, serial: 1,
             mapping: Mapping::single_host(party, participant) };
         let keyed = |party: PartyId, key: u8| TopologyTransaction { op: Op::Replace, serial: 1,
-            mapping: Mapping::PartyKey { party, key: PublicKey::ed25519([key; 32]) } };
+            mapping: Mapping::PartyKey { party, keys: PartyKeys::single(PublicKey::ed25519([key; 32])) } };
         // Dave's id names p9's key, so p1 cannot create him, and p9 can.
         assert_eq!(t.fold(6, hosting(1, "dave", "p1")),
             Err(TopologyRejection::FingerprintMismatch { party: p("dave") }));
@@ -1734,6 +1866,120 @@ mod tests {
         t.fold(5, party_key(1, "bob", 9)).unwrap();
         assert_eq!(t.consent(&party_key(2, "bob", 8)), Ok(consent(&[PublicKey::ed25519([9; 32]), PublicKey::ed25519([8; 32])], &[])));
         assert_eq!(t.consent(&remove(party_key(1, "bob", 9), 2)), Ok(consent(&[PublicKey::ed25519([9; 32])], &[])));
+    }
+
+    fn keyset(serial: u32, party: &str, threshold: u32, keys: &[u8]) -> TopologyTransaction {
+        TopologyTransaction { op: Op::Replace, serial, mapping: Mapping::PartyKey { party: p(party),
+            keys: PartyKeys { threshold, keys: keys.iter().map(|b| PublicKey::ed25519([*b; 32])).collect() } } }
+    }
+
+    /// A4b: a key set is never empty, and its threshold is between 1 and its size.
+    #[test]
+    fn a_party_key_set_needs_a_key_and_a_threshold_it_can_meet() {
+        let mut t = ledger();
+        assert_eq!(t.fold(5, keyset(1, "bob", 1, &[])), Err(TopologyRejection::NoPartyKeys { party: p("bob") }));
+        assert_eq!(t.fold(5, keyset(1, "bob", 0, &[9, 8])),
+            Err(TopologyRejection::BadPartyThreshold { party: p("bob"), threshold: 0, keys: 2 }));
+        assert_eq!(t.fold(5, keyset(1, "bob", 3, &[9, 8])),
+            Err(TopologyRejection::BadPartyThreshold { party: p("bob"), threshold: 3, keys: 2 }));
+        // K12: the first set holds the key bob's id names, wherever it sorts.
+        assert_eq!(t.fold(5, keyset(1, "bob", 1, &[7, 8])), Err(TopologyRejection::FingerprintMismatch { party: p("bob") }));
+        t.fold(5, keyset(1, "bob", 2, &[8, 9])).unwrap();
+        assert_eq!(t.party_keys(&p("bob"), 6).map(|k| k.threshold), Some(2));
+        // A rotation may drop the key the id names: the id stays.
+        t.fold(6, keyset(2, "bob", 1, &[7])).unwrap();
+        assert_eq!(t.party_keys(&p("bob"), 7), Some(PartyKeys::single(PublicKey::ed25519([7; 32]))));
+    }
+
+    /// A4b: a rotation needs every new key and the current set's threshold. A hybrid,
+    /// whose threshold is its size, needs all of its keys; one of two at threshold 1
+    /// is a clause of its own.
+    #[test]
+    fn a_party_key_set_rotation_needs_its_threshold_and_every_new_key() {
+        let key = |b: u8| PublicKey::ed25519([b; 32]);
+        let mut t = ledger();
+        assert_eq!(t.consent(&keyset(1, "bob", 2, &[8, 9])), Ok(consent(&[key(8), key(9)], &[])));
+        t.fold(5, keyset(1, "bob", 2, &[8, 9])).unwrap();
+        // Hybrid to one new key: both current keys, and the new one.
+        assert_eq!(t.consent(&keyset(2, "bob", 1, &[7])), Ok(consent(&[key(7), key(8), key(9)], &[])));
+        // Adding a key to the set: the kept keys sign as the current threshold, not as new keys.
+        assert_eq!(t.consent(&keyset(2, "bob", 2, &[7, 8, 9])), Ok(consent(&[key(7), key(8), key(9)], &[])));
+        t.fold(6, keyset(2, "bob", 1, &[8, 9])).unwrap();
+        // At threshold 1 either key consents, so the clause is one quorum of both.
+        let quorum = Quorum { threshold: 1, keys: BTreeSet::from([key(8), key(9)]) };
+        assert_eq!(t.consent(&keyset(3, "bob", 1, &[8])),
+            Ok(Consent { all: BTreeSet::new(), any: vec![BTreeSet::from([quorum.clone()])] }));
+        assert_eq!(t.consent(&remove(keyset(3, "bob", 1, &[8, 9]), 3)),
+            Ok(Consent { all: BTreeSet::new(), any: vec![BTreeSet::from([quorum.clone()])] }));
+        assert!(quorum.met_by(|k| *k == key(9)));
+        assert!(!quorum.met_by(|_| false));
+        assert!(!Quorum { threshold: 2, keys: quorum.keys.clone() }.met_by(|k| *k == key(9)));
+    }
+
+    /// A4b, design §4.2: a local party's owner is the member that created it, by its
+    /// **current** key, so the host rotates its key and still changes alice's hosting.
+    /// Before A4b the owner was searched by fingerprint, and the rotation orphaned her.
+    #[test]
+    fn a_local_partys_owner_is_its_creators_current_key() {
+        use Permission::{Confirmation as C, Submission as S};
+        let mut t = three();
+        // carol's fingerprint names p2, which sorts after p1, so the creator is found by
+        // key, not by place.
+        let carol = PartyId::with_fingerprint("carol", &key_of("p2"));
+        let hosting = |serial, hosts: &[(&str, Permission)]| TopologyTransaction { op: Op::Replace, serial,
+            mapping: Mapping::Hosting { party: carol.clone(), threshold: 1,
+                hosts: hosts.iter().map(|(h, perm)| (h.to_string(), *perm)).collect() } };
+        t.fold(4, hosting(1, &[("p1", C), ("p2", S)])).unwrap();
+        assert_eq!(t.owner_member(&carol), Some("p2"));
+        let rotated = PublicKey::ed25519([42; 32]);
+        t.fold(5, member(2, "p2", Some(rotated.clone()))).unwrap();
+        // Upgrading p1 needs the owner, now p2's rotated key, and p1.
+        let upgrade = hosting(2, &[("p1", S), ("p2", S)]);
+        assert_eq!(t.consent(&upgrade), Ok(consent(&[key_of("p1"), rotated.clone()], &[])));
+        t.fold(6, upgrade).unwrap();
+        // Unhosted and hosted again on its old hosts, carol keeps her owner.
+        t.fold(7, remove(hosting(2, &[("p1", S), ("p2", S)]), 3)).unwrap();
+        let again = hosting(4, &[("p2", S)]);
+        assert_eq!(t.consent(&again), Ok(consent(&[rotated], &[])));
+        t.fold(8, again).unwrap();
+        assert_eq!(t.owner_member(&carol), Some("p2"));
+        // An external party records no owner: its keys speak for it.
+        t.fold(9, party_key(1, "bob", 9)).unwrap();
+        t.fold(10, hosting_of("bob", "p1")).unwrap();
+        assert_eq!(t.owner_member(&p("bob")), None);
+    }
+
+    fn hosting_of(party: &str, participant: &str) -> TopologyTransaction { hosting(1, party, participant) }
+
+    /// A4b review: a removed creator orphans its parties for good. A member admitted
+    /// later under the same id, with its own key, does not own them, so a leaked
+    /// topology key cannot remove a host and re-admit its id to take its parties.
+    #[test]
+    fn a_removed_creator_leaves_its_parties_orphaned() {
+        let mut t = ledger();
+        t.fold(5, remove(hosting(1, "alice", "p1"), 2)).unwrap();
+        t.fold(6, remove(member(1, "p1", k("p1")), 2)).unwrap();
+        assert_eq!(t.owner_member(&p("alice")), None);
+        let impostor = PublicKey::ed25519([66; 32]);
+        t.fold(7, member(3, "p1", Some(impostor))).unwrap();
+        assert_eq!(t.consent(&hosting(3, "alice", "p1")), Err(TopologyRejection::NoOwner { party: p("alice") }));
+    }
+
+    /// A4b review: a genesis party's creator is recorded once its members have keys,
+    /// so its owner too survives the creator's rotation.
+    #[test]
+    fn a_genesis_partys_owner_survives_its_creators_rotation() {
+        let keyed = |id: &str| k(id).unwrap();
+        let alice = PartyId::with_fingerprint("alice", &keyed("p1"));
+        let mut t = Topology::from_hostings([Mapping::Hosting { party: alice.clone(), threshold: 1, hosts: [
+            ("p1".to_string(), Permission::Submission), ("p2".to_string(), Permission::Confirmation)].into() }])
+            .with_member_keys(keyed);
+        assert_eq!(t.owner_member(&alice), Some("p1"));
+        let rotated = PublicKey::ed25519([42; 32]);
+        t.fold(1, member(2, "p1", Some(rotated.clone()))).unwrap();
+        let upgrade = TopologyTransaction { op: Op::Replace, serial: 2, mapping: Mapping::Hosting { party: alice,
+            threshold: 1, hosts: [("p1".to_string(), Permission::Submission), ("p2".to_string(), Permission::Submission)].into() } };
+        assert_eq!(t.consent(&upgrade), Ok(consent(&[keyed("p2"), rotated], &[])));
     }
 
     /// A genesis built from pairs holds keyless members, and nothing can be
@@ -1871,14 +2117,14 @@ mod tests {
         let c = t.consent(&multi(2, "alice", 2, &[("p1", C), ("p2", O), ("p3", C)])).unwrap();
         assert_eq!(c.all, BTreeSet::from([owner.clone()]));
         // ...and the downgrade of p1 in the same transaction is owner or p1.
-        assert_eq!(c.any, vec![BTreeSet::from([owner.clone()])]);
+        assert_eq!(c.any, vec![BTreeSet::from([Quorum::one(owner.clone())])]);
         // An upgrade: the owner and that host.
         let c = t.consent(&multi(2, "alice", 1, &[("p1", S), ("p2", C), ("p3", C)])).unwrap();
         assert_eq!(c.all, BTreeSet::from([owner.clone(), key_of("p2")]));
         // A removal: the owner or that host.
         let c = t.consent(&multi(2, "alice", 1, &[("p1", S), ("p2", O)])).unwrap();
         assert!(c.all.is_empty());
-        assert_eq!(c.any, vec![BTreeSet::from([owner.clone(), key_of("p3")])]);
+        assert_eq!(c.any, vec![BTreeSet::from([Quorum::one(owner.clone()), Quorum::one(key_of("p3"))])]);
         // No change at all: the owner, Canton's fallback.
         let c = t.consent(&multi(2, "alice", 1, &[("p1", S), ("p2", O), ("p3", C)])).unwrap();
         assert_eq!(c.all, BTreeSet::from([owner.clone()]));
@@ -1957,7 +2203,7 @@ mod tests {
         t.fold(4, multi(1, "alice", 1, &[("p1", S), ("p2", C)])).unwrap();
         let mut rm = multi(2, "alice", 1, &[("p1", S), ("p2", C)]);
         rm.op = Op::Remove;
-        assert_eq!(t.consent(&rm).unwrap().any, vec![BTreeSet::from([key_of("p1")])]);
+        assert_eq!(t.consent(&rm).unwrap().any, vec![BTreeSet::from([Quorum::one(key_of("p1"))])]);
     }
 
     fn vet(serial: u32, participant: &str, module: &str, b: u8) -> TopologyTransaction {
@@ -2186,7 +2432,7 @@ mod tests {
         // An external party's first key, of the newly accepted scheme.
         let erin = PartyId::with_fingerprint("erin", &ml_dsa(5));
         t.fold(5, TopologyTransaction { op: Op::Replace, serial: 1,
-            mapping: Mapping::PartyKey { party: erin.clone(), key: ml_dsa(5) } }).unwrap();
+            mapping: Mapping::PartyKey { party: erin.clone(), keys: PartyKeys::single(ml_dsa(5)) } }).unwrap();
         assert_eq!(t.fold(6, schemes(2, &[MlDsa65])), Err(SchemeInUse { scheme: Ed25519, member: "p1".into() }));
         t.fold(6, member(2, "p1", Some(ml_dsa(1)))).unwrap();
         // bob, external under Ed25519, does not hold the retirement back.

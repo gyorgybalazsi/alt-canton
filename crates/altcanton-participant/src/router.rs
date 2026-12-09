@@ -258,7 +258,7 @@ fn reader_for(req: &Request, input: &Input, (src, source): (&Topology, &DomainId
         .map(|p| Informee { party: p.clone(), role: Role::Confirming }).collect();
     let mut why = Vec::new();
     for r in readers {
-        if src.party_key(r, LATEST).is_some() {
+        if src.party_keys(r, LATEST).is_some() {
             why.push(format!("{} is external on {source}, and moves only through its own wallet", r.0));
         } else if !src.may_submit(r, req.node, LATEST) || !tgt.may_submit(r, req.node, LATEST) {
             why.push(format!("this participant may not submit for {} on both {source} and {target}", r.0));
@@ -479,7 +479,7 @@ mod tests {
         let hosted = || Topology::from_hostings([Mapping::single_host(alice.clone(), "n1")]);
         // The key first: a party hosted without one is local for good (K4).
         let mut a = altcanton_validation::testing::keyed(map("bob=n1"));
-        for mapping in [Mapping::PartyKey { party: alice.clone(), key }, Mapping::single_host(alice.clone(), "n1")] {
+        for mapping in [Mapping::PartyKey { party: alice.clone(), keys: altcanton_model::topology::PartyKeys::single(key) }, Mapping::single_host(alice.clone(), "n1")] {
             a.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
         }
         let m = BTreeMap::from([(d("a"), a), (d("b"), hosted())]);
