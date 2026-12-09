@@ -196,6 +196,14 @@ every view it applies (`confirm.rs`, check 3), so the same source is available h
   latest activation on that domain, its create or its last assignment, as Canton's
   `ActiveContract.created_event` comment says. `active_at_offset` above the ledger end is refused with
   `OUT_OF_RANGE`. `include_incomplete_reassignments` is **Q4**.
+  *Amended in the build of #338 (PR 369):* the facts are kept as activation records, one per
+  activation of a contract on a domain: open ones in `active`, moved to `deactivation` when they
+  close, in the same write (`crates/altcanton-view/src/acs_facts.rs`), as Canton's Active Contracts
+  Head Snapshot. The rule above is unchanged. The stream reads the records open at the ledger end
+  when it began, in `(contract_id, domain, activation offset)` order, then those closed between
+  `active_at_offset` and that end, in the order they closed, so it is no longer ordered by
+  `(contract_id, domain)` overall, and its cost is the ACS at that end plus the updates after
+  `active_at_offset`.
 
 - **R7. The update stream reads by `ledger_offset`, then waits.** `GetUpdates` reads the records
   with `begin_exclusive < ledger_offset <= end` in pages, builds each update, applies the filter,

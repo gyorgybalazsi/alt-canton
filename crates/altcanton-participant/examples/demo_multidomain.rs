@@ -8,7 +8,7 @@
 //! 3. Watch the store in SurrealDB Explorer: `just explorer alice` opens its Canton view
 //!    (`just demo-multidomain-up` opens it itself) on `ws://localhost:8000`, namespace
 //!    `altcanton`, database `alice`, user `alice`, password `password`. Every `transaction` and
-//!    `created` record carries the `domain` that ordered it, and `SELECT * FROM counter`
+//!    `created` record carries the `domain` that ordered it, and `SELECT * FROM counter WHERE name = 'applied_seq'`
 //!    shows one watermark per domain.
 //!
 //! Override the connection with SURREAL_URL, SURREAL_NAMESPACE and STORE_PASSWORD.
