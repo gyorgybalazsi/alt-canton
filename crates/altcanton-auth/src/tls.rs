@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::mpsc;
 use tokio_rustls::server::TlsStream;
 use tokio_rustls::TlsAcceptor;
 use tokio_stream::wrappers::ReceiverStream;
@@ -35,13 +35,11 @@ use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity};
 use tonic::{Request, Status};
 
 /// How long a connection may take to finish its handshake before it is dropped. A client that
-/// opens a socket and says nothing would otherwise hold a handshake slot forever.
+/// opens a socket and says nothing would otherwise hold its task and descriptor forever.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How many handshakes run at once on one listener. Past it the listener stops accepting until
-/// one finishes, so a flood of silent sockets delays new connections rather than growing
-/// without bound.
-pub const MAX_HANDSHAKES: usize = 256;
+/// How many finished handshakes wait for the server to take them.
+const READY: usize = 64;
 
 /// The crypto provider, named rather than taken from the process default: `rustls` resolves
 /// with both `ring` and `aws-lc-rs` in this workspace, and then has no default to take.
@@ -64,6 +62,8 @@ pub enum ClientCertificates {
 #[derive(Clone)]
 pub struct ServerTls {
     acceptor: TlsAcceptor,
+    /// [`HANDSHAKE_TIMEOUT`] unless a test shortens it.
+    handshake_timeout: Duration,
     /// True when a client CA was given under [`ClientCertificates::AdminOnly`].
     admin_requires_certificate: bool,
 }
@@ -128,8 +128,17 @@ impl ServerTls {
         config.alpn_protocols = vec![b"h2".to_vec()];
         Ok(ServerTls {
             acceptor: TlsAcceptor::from(Arc::new(config)),
+            handshake_timeout: HANDSHAKE_TIMEOUT,
             admin_requires_certificate: client_ca.is_some() && mode == ClientCertificates::AdminOnly,
         })
+    }
+}
+
+impl ServerTls {
+    /// The same listener with another handshake bound, for a test that cannot wait 10 s.
+    pub fn with_handshake_timeout(mut self, timeout: Duration) -> ServerTls {
+        self.handshake_timeout = timeout;
+        self
     }
 }
 
@@ -173,22 +182,24 @@ impl ServerTlsFlags {
 }
 
 /// Accept TLS connections on `listener`. **Each handshake runs on its own task**, so one slow
-/// client cannot hold up the next, at most [`MAX_HANDSHAKES`] at once and each bounded by
-/// [`HANDSHAKE_TIMEOUT`]. A refused handshake is logged and dropped; the stream never yields an
-/// error, so no client can stop the server. It ends once the server drops it.
+/// client cannot hold up the next, and each is bounded by [`HANDSHAKE_TIMEOUT`]. A refused
+/// handshake is logged and dropped; the stream never yields an error, so no client can stop the
+/// server. It ends once the server drops it.
+///
+/// **No cap on handshakes in flight.** A cap that gated `accept` would let a few hundred silent
+/// sockets, reopened every timeout, lock every real client out, on a port (the sequencer's) that
+/// asks no certificate; both independent reviews found that in a first version. The plaintext
+/// path has no cap either: the process's descriptor limit bounds both, and the timeout frees a
+/// silent socket's descriptor.
 pub fn incoming(listener: TcpListener, tls: &ServerTls, node: &str)
     -> ReceiverStream<Result<TlsStream<TcpStream>, std::io::Error>>
 {
-    let (tx, rx) = mpsc::channel(MAX_HANDSHAKES);
+    let (tx, rx) = mpsc::channel(READY);
     let acceptor = tls.acceptor.clone();
+    let timeout = tls.handshake_timeout;
     let node = node.to_string();
-    let slots = Arc::new(Semaphore::new(MAX_HANDSHAKES));
     tokio::spawn(async move {
         loop {
-            let slot = tokio::select! {
-                _ = tx.closed() => return,
-                s = slots.clone().acquire_owned() => s.expect("the semaphore is never closed"),
-            };
             let accepted = tokio::select! {
                 _ = tx.closed() => return,
                 a = listener.accept() => a,
@@ -206,8 +217,7 @@ pub fn incoming(listener: TcpListener, tls: &ServerTls, node: &str)
             let _ = tcp.set_nodelay(true);
             let (acceptor, tx, node) = (acceptor.clone(), tx.clone(), node.clone());
             tokio::spawn(async move {
-                let _slot = slot;
-                match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
+                match tokio::time::timeout(timeout, acceptor.accept(tcp)).await {
                     Ok(Ok(stream)) => { let _ = tx.send(Ok(stream)).await; }
                     Ok(Err(e)) => tracing::warn!(node = %node, %peer, error = %e, "TLS handshake refused"),
                     Err(_) => tracing::warn!(node = %node, %peer, "TLS handshake timed out"),

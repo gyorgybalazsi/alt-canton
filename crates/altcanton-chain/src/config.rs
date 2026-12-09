@@ -124,13 +124,14 @@ impl ChainOptions {
         let path = self.keypair.ok_or("--ordering solana requires --keypair")?;
         let keypair = solana_keypair::read_keypair_file(&path)
             .map_err(|e| format!("--keypair {}: {e}", path.display()))?;
+        let rpc_url = self.rpc_url.ok_or("--ordering solana requires --rpc-url")?;
         let relay = self.relay.ok_or("--ordering solana requires --relay")?;
         let relay_tls = self.relay_tls.resolve()?;
         // Checked here rather than at the first fetch, where a scheme mismatch would read as a
         // relay fault.
         altcanton_auth::tls::endpoint(&relay, relay_tls.as_ref()).map_err(|e| format!("--relay {e}"))?;
         Ok(Some(ChainConfig {
-            rpc_url: self.rpc_url.ok_or("--ordering solana requires --rpc-url")?,
+            rpc_url,
             relay,
             relay_tls,
             relay_key: self.relay_key.ok_or("--ordering solana requires --relay-key")?,

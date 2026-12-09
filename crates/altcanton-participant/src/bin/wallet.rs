@@ -188,6 +188,9 @@ async fn run(args: &[String], tls: Option<&ClientTls>) -> Result<(), BoxError> {
 #[tokio::main]
 async fn main() -> ExitCode {
     let outcome = match altcanton_auth::tls::take_client_flags(std::env::args().skip(1), TOOL_FLAGS) {
+        // Only `submit` and `reassign` dial; a TLS flag on any other command would go unused.
+        Ok((args, Some(_))) if !matches!(args.first().map(String::as_str), Some("submit" | "reassign")) =>
+            Err("--ca, --client-cert and --client-key apply only to submit and reassign".into()),
         Ok((args, tls)) => run(&args, tls.as_ref()).await,
         Err(e) => Err(e.into()),
     };

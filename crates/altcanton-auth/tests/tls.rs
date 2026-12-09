@@ -236,6 +236,37 @@ async fn a_tls_1_2_client_is_refused() {
     assert!(connect(TLS13).await.is_ok());
 }
 
+/// The handshake loop: silent sockets, more than any cap a first version had, do not keep a real
+/// client out, because each handshake runs on its own task and nothing gates `accept`.
+#[tokio::test]
+async fn silent_sockets_do_not_keep_a_real_client_out() {
+    let pki = Pki::new();
+    let port = serve(Some(pki.server(None, ClientCertificates::Required))).await;
+    let mut silent = Vec::new();
+    for _ in 0..300 {
+        silent.push(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+    }
+    let served = tokio::time::timeout(std::time::Duration::from_secs(5),
+        call(&format!("https://localhost:{port}"), Some(&pki.client(false)))).await;
+    assert_eq!(served.expect("a real client waited behind silent sockets"), (SERVED, SERVED));
+    drop(silent);
+}
+
+/// The handshake bound: a socket that says nothing is closed once it passes.
+#[tokio::test]
+async fn a_silent_socket_is_closed_at_the_handshake_timeout() {
+    use tokio::io::AsyncReadExt;
+    let pki = Pki::new();
+    let tls = pki.server(None, ClientCertificates::Required)
+        .with_handshake_timeout(std::time::Duration::from_millis(200));
+    let port = serve(Some(tls)).await;
+    let mut silent = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut buf = [0u8; 16];
+    let read = tokio::time::timeout(std::time::Duration::from_secs(3), silent.read(&mut buf)).await;
+    // Closed: an end of stream, or a reset, but within the bound rather than never.
+    assert!(matches!(read, Ok(Ok(0)) | Ok(Err(_))), "{read:?}");
+}
+
 /// A bad file fails at load and names itself.
 #[test]
 fn a_bad_file_fails_at_load_and_names_itself() {
