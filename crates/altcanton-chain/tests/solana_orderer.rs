@@ -64,8 +64,8 @@ async fn net() -> Net {
     Net { relay, p1, p2, keys, relay_url, dir }
 }
 
-/// N9's `D` at its default.
-const LOCK_TTL: u64 = 40;
+/// N9's `D` at its default, 60 s in microseconds of record time (issue #310).
+const LOCK_TTL: u64 = 60_000_000;
 
 const TIMING: Timing = Timing { finality_timeout: Duration::from_secs(60), poll_interval: Duration::from_millis(50) };
 

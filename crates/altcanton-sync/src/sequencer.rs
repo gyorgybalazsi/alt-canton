@@ -14,7 +14,7 @@
 use altcanton_model::DomainId;
 use altcanton_chain::{OrderError, OrderItem, Orderer};
 use altcanton_proto::order::nullifiers_to_wire;
-use crate::order_locks::{OrderLocks, DEFAULT_LOCK_TTL};
+use crate::order_locks::{OrderLocks, DEFAULT_LOCK_TTL_MS};
 use altcanton_proto::{Envelope, SequencedMessage};
 use tokio::sync::{mpsc, oneshot};
 use tracing::Instrument;
@@ -66,7 +66,7 @@ impl SequencerHandle {
     /// locks. A sequencer naming another one refuses every verdict that releases, and its
     /// mediator stops on the first.
     pub fn spawn_on(domain: DomainId, mediator: &str, sub_capacity: usize) -> SequencerHandle {
-        SequencerHandle::spawn_with(domain, sub_capacity, OrderLocks::new(mediator, DEFAULT_LOCK_TTL))
+        SequencerHandle::spawn_with(domain, sub_capacity, OrderLocks::new(mediator, DEFAULT_LOCK_TTL_MS))
     }
 
     /// [`SequencerHandle::spawn_on`] with piece 4's lock set: the mediator that alone
@@ -204,7 +204,7 @@ async fn run(mut rx: mpsc::Receiver<Command>, domain: DomainId, mut locks: Order
                 }
                 // Piece 4: the lock set judges the item before it takes a sequence,
                 // so a refusal leaves `next` where it was (N4).
-                if let Err(e) = locks.admit(next, &item) {
+                if let Err(e) = locks.admit(next, record_time, &item) {
                     tracing::info!(node = SYNCHRONIZER, sender = %item.sender, error = %e,
                         "refused an order");
                     let _ = reply.send(Err(e));

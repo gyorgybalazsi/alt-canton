@@ -18,6 +18,8 @@
 //! | `acs_period` | `[domain, peer]`: that peer's periods, as bytes |
 //! | `acs_pending` | `[domain, peer, period end]`: a commitment owed and not yet ordered |
 //! | `acs_received` | `[domain, sender, period start, period end, digest]`: a received commitment, kept as evidence |
+//! | `active` | `[contract id, domain, activation offset]`: an activation still open at the ledger end, the ACS's head (#338, `altcanton_view::acs_facts`) |
+//! | `deactivation` | `[deactivation offset, contract id, domain, activation offset]`: a closed activation, keyed so that the ones closed after an offset are one key range |
 //!
 //! **An edge's id is `[in, out]`**, with a unique index on `in, out`, so writing an edge
 //! twice is idempotent the way Neo4j's `MERGE` was.
@@ -44,6 +46,8 @@ DEFINE TABLE IF NOT EXISTS acs_participant_digest TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS acs_period TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS acs_pending TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS acs_received TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS active TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS deactivation TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS action TYPE RELATION IN transaction OUT created | exercised | fetched SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS consequence TYPE RELATION IN exercised OUT created | exercised | fetched SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS target TYPE RELATION IN exercised | fetched OUT created SCHEMALESS;
@@ -80,4 +84,5 @@ DEFINE INDEX IF NOT EXISTS created_ledger_offset ON created FIELDS ledger_offset
 DEFINE INDEX IF NOT EXISTS created_contract ON created FIELDS contract_id;
 DEFINE INDEX IF NOT EXISTS exercised_ledger_offset ON exercised FIELDS ledger_offset;
 DEFINE INDEX IF NOT EXISTS exercised_contract ON exercised FIELDS contract_id;
+DEFINE INDEX IF NOT EXISTS active_contract ON active FIELDS contract_id;
 ";

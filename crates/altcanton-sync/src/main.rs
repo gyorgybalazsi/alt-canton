@@ -44,7 +44,7 @@ async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
     let topology = SharedTopology::new(Topology::genesis());
     // Piece 4: the sequencer holds the in-flight lock set, and only this mediator releases.
     let handle = SequencerHandle::spawn_with(cfg.domain.clone(), INBOX,
-        altcanton_sync::order_locks::OrderLocks::new(cfg.mediator.clone(), cfg.lock_ttl));
+        altcanton_sync::order_locks::OrderLocks::new(cfg.mediator.clone(), cfg.lock_ttl_ms));
     // Subscribe, then spawn. Delivery is live-only, so a mediator that subscribed
     // inside its own spawned future could miss a tree submitted meanwhile: the
     // rule `altcanton_participant::run::subscribe` states, applied here. The event
@@ -111,7 +111,7 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
         .map_err(|e| format!("--listen {}: {e}", cfg.listen))?;
 
     let domain = ChainDomainConfig { mediator: cfg.mediator.clone(), domain: cfg.domain.clone(),
-        relay_keypair, batch_dir, lock_ttl: cfg.lock_ttl, confirmation_timeout_ms: cfg.confirmation_timeout_ms,
+        relay_keypair, batch_dir, lock_ttl_ms: cfg.lock_ttl_ms, confirmation_timeout_ms: cfg.confirmation_timeout_ms,
         deadline_backstop_ms: cfg.deadline_backstop_ms, limits: cfg.limits,
         receipt_ttl: std::time::Duration::from_millis(cfg.receipt_ttl_ms),
         pruning_interval: std::time::Duration::from_millis(cfg.pruning_interval_ms),
