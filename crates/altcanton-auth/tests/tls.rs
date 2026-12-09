@@ -243,7 +243,8 @@ async fn silent_sockets_do_not_keep_a_real_client_out() {
     let pki = Pki::new();
     let port = serve(Some(pki.server(None, ClientCertificates::Required))).await;
     let mut silent = Vec::new();
-    for _ in 0..300 {
+    // Above the 256 a first version capped at, and no more: each costs two descriptors here.
+    for _ in 0..260 {
         silent.push(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap());
     }
     let served = tokio::time::timeout(std::time::Duration::from_secs(5),
