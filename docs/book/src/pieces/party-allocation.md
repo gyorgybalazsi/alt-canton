@@ -20,8 +20,8 @@ the hosting itself.
 **The party's id.** `AllocateParty` takes a hint, the party's name. The id is
 `<hint>::<fingerprint of this participant's member key>`, so the participant is its owner. An
 empty hint draws `party-<32 hex digits>`, Canton's `party-<UUID>`. A hint follows Canton's party
-name rule: letters, digits, space, `:`, `-` and `_`, at most 255 characters, and never `::`, which
-separates the fingerprint.
+name rule: letters, digits, space, `:`, `-` and `_`, at most 185 characters (Canton's identifier limit, so the id fits
+255), and never `::`, which separates the fingerprint.
 
 **One key on every domain.** One hint names one party everywhere only if the participant signs
 with one key on every domain. A gRPC domain signs with `--signing-keypair` and a chain domain with
@@ -48,9 +48,14 @@ rather than listening for it. The answers:
 | another participant hosts it | `FAILED_PRECONDITION` |
 | the fold refused it | `FAILED_PRECONDITION`, with the fold's reason |
 | a bad hint, an unknown domain, or no domain named with several | `INVALID_ARGUMENT` |
-| not folded within 60 s | `DEADLINE_EXCEEDED` |
+| not folded within 60 s | `DEADLINE_EXCEEDED`: not known yet, so ask `GetParties` before retrying |
 
 A party this participant removed is allocated again at the next serial.
+
+**A deadline frees nothing early.** The work behind a call runs on its own, and keeps the party's
+slot for up to twice the wait once it has it, whether or not the caller is still there. A retry
+after `DEADLINE_EXCEEDED` therefore waits for the first hosting's outcome rather than ordering a
+second one at the same serial, and answers `ALREADY_EXISTS` once the first has folded.
 
 **Which domain.** The request may name one. With none named, a participant with one domain uses
 it, and one with several refuses, as Canton's does.
@@ -60,12 +65,16 @@ and others', in id order, each with whether this participant hosts it and the do
 on. **Every page reads the state the first page read**: the page token carries each domain's
 sequence, and the topology keeps its history, so a party allocated between two pages never shows
 up on the second. `filter_party` keeps the parties whose id starts with a prefix; a page is a key
-range read, so it costs its own entries, not the domain. `GetParties` reads named parties, and
-`GetParticipantId` the participant's id.
+range read, so it costs its own entries, not the domain. `page_size` follows Canton's rule: 0
+lets the server choose, here its maximum of 10,000, and a negative size or one over the maximum
+is `INVALID_ARGUMENT`. The token is this participant's own and carries no filter, so a later page
+asked with another filter reads the same snapshot under the new prefix. `GetParties` reads named
+parties, a party named twice answered once, and `GetParticipantId` the participant's id.
 
 **Where it is served.** On `--admin-listen`, an address of its own, never `--listen`. Allocation
 changes the domain's shared state, and nothing authenticates a caller until issue #317's users
-and rights exist; the demos bind it to loopback.
+and rights exist. The address is plaintext, with no TLS, and the participant warns at start when
+it is not a loopback address; the demos bind it to loopback.
 
 ## Using it
 
@@ -99,6 +108,9 @@ The service, its calls and its field names are Canton's (`party_management_servi
   `ParticipantAdmin` right. Without authentication here they get `--admin-listen`.
 - **The 5 ms linger is ours.** Canton's outbox sends what it holds; the linger lets allocations
   that arrive together share a message.
+- **The 60 s wait is a constant of ours.** Canton bounds the same wait with its configurable
+  `managementServiceTimeout`. A call answers `DEADLINE_EXCEEDED` after it, and the work goes on
+  behind it, as described above.
 - **The answer carries the sequence** the hosting was ordered at, which the demos print.
 - **External parties** are allocated through `just party register`, not this service, until
   stage P4.

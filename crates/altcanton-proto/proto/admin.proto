@@ -32,11 +32,11 @@ message GetParticipantIdResponse { string participant_id = 1; }
 
 message AllocatePartyRequest {
   // The party's name, before `::`. Empty: `party-<32 hex digits>`, Canton's
-  // `party-<UUID>`. Letters, digits, space, `:`, `-` and `_`, at most 255
-  // characters, and no `::`.
+  // `party-<UUID>`. Letters, digits, space, `:`, `-` and `_`, at most 185
+  // characters (Canton's identifier limit), and no `::`.
   string party_id_hint = 1;
-  // Canton's local_metadata (3), identity_provider_id (4), user_id (6) and
-  // synchronizer_id's companion fields. user_id waits for #317's users.
+  // Canton's removed display_name (2), local_metadata (3), identity_provider_id
+  // (4) and user_id (6). user_id waits for #317's users.
   reserved 2, 3, 4, 6;
   // The domain to allocate on. Empty: the participant's one domain; with
   // several, the call is refused. Canton's `synchronizer_id`.
@@ -68,8 +68,9 @@ message ListKnownPartiesRequest {
   reserved 1;
   // Empty for the first page; then the previous page's next_page_token.
   string page_token = 2;
-  // At most this many entries. 0 or less: the default, 1000; more than 10000
-  // is cut to 10000.
+  // At most this many entries, as Canton's rule says: 0 lets the server
+  // choose (here its maximum, 10000); a negative size or one over 10000 is
+  // refused with INVALID_ARGUMENT.
   int32 page_size = 3;
   // Only parties whose id starts with this.
   string filter_party = 4;

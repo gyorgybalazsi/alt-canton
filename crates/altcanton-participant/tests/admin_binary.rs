@@ -46,6 +46,8 @@ async fn the_binary_allocates_a_party_on_its_admin_address() {
     let admin_port = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
     let admin = format!("127.0.0.1:{admin_port}");
     let admin_url = format!("http://{admin}");
+    let listen_port = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let listen = format!("127.0.0.1:{listen_port}");
     let topology = match topology_public().as_ed25519() {
         Some(k) => solana_address::Address::new_from_array(k).to_string(),
         None => unreachable!("the test topology key is Ed25519"),
@@ -56,7 +58,7 @@ async fn the_binary_allocates_a_party_on_its_admin_address() {
             "--store-user", &store.username, "--store-pass", &store.password,
             "--signing-keypair", keypair.to_str().unwrap(),
             "--component", &format!("counter={}", altcanton_execution::testing::fixture_path("counter")),
-            "--admin-listen", &admin, "--log-file", dir.join("p1.log").to_str().unwrap()])
+            "--listen", &listen, "--admin-listen", &admin, "--log-file", dir.join("p1.log").to_str().unwrap()])
         .stdout(Stdio::null()).stderr(Stdio::null())
         .spawn().expect("the participant binary runs"));
 
@@ -72,6 +74,10 @@ async fn the_binary_allocates_a_party_on_its_admin_address() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(ready, "the admin address never answered");
+    // R13: the ledger address serves no admin call.
+    let out = tokio::task::spawn_blocking(move || parties(&["id", &format!("http://{listen}")])).await.unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Unimplemented"), "{}", String::from_utf8_lossy(&out.stderr));
 
     // The domain admits p1, as `just topology ... add member` would: the topology key signs it.
     let member = TopologyTransaction { op: Op::Replace, serial: 1,

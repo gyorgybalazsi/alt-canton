@@ -364,7 +364,9 @@ impl ParticipantConfig {
             if store_uri.is_none() {
                 return Err("--admin-listen requires --store-uri: a party is allocated through the topology the apply loop folds".into());
             }
-            if admin_listen == listen {
+            let parsed = |flag: &str, a: &str| a.parse::<std::net::SocketAddr>().map_err(|e| format!("{flag} {a}: {e}"));
+            let admin: std::net::SocketAddr = parsed("--admin-listen", admin_listen.as_deref().unwrap_or_default())?;
+            if let Some(l) = &listen && parsed("--listen", l)? == admin {
                 return Err("--admin-listen must differ from --listen: the admin services get an address of their own".into());
             }
         }

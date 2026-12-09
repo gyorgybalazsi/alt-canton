@@ -307,9 +307,10 @@ async fn known_parties_are_listed_from_one_snapshot() {
     let bad = client.list_known_parties(page("zz".into(), 0, "")).await.unwrap_err();
     assert_eq!(bad.code(), Code::InvalidArgument);
 
-    let got = client.get_parties(GetPartiesRequest { parties: vec![theirs.0.clone(), "nobody".into()] })
+    let got = client.get_parties(GetPartiesRequest {
+        parties: vec![theirs.0.clone(), "nobody".into(), theirs.0.clone()] })
         .await.unwrap().into_inner().party_details;
-    assert_eq!(got.len(), 1, "an unknown party is left out");
+    assert_eq!(got.len(), 1, "an unknown party is left out, and one named twice is answered once");
     assert_eq!((got[0].party.as_str(), got[0].is_local), (theirs.0.as_str(), false));
 }
 
@@ -423,4 +424,99 @@ async fn parties_allocated_at_runtime_transact_across_participants() {
 /// `id`'s admin service, ordering on `orderer`.
 fn admin_on<O: Orderer + Clone + Send + Sync + 'static>(id: &str, orderer: O, topologies: &Topologies) -> PartyAdmin {
     PartyAdmin::new(id.to_string(), BTreeMap::from([(dom(), (orderer, signer(id)))]), topologies.clone())
+}
+
+/// Review finding (R5): a caller that gives up does not free the party. Its allocation keeps the
+/// key until the hosting's outcome is known, so a retry waits for it and answers
+/// `ALREADY_EXISTS`, and only one hosting is ever ordered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deadline_keeps_the_partys_slot_until_its_outcome_is_known() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    // p1 reads each delivery 1 s late; the caller waits 0.6 s, its allocation up to 1.2 s.
+    let (p1, _) = node(&server, &handle, "p1", genesis(), Duration::from_secs(1)).await;
+    let counting = Counting { inner: handle.clone(), envelopes: Arc::default() };
+    let admin = admin_on("p1", counting.clone(), &p1).with_wait(Duration::from_millis(600));
+    let e = admin.allocate_party("gina", "").await.unwrap_err();
+    assert!(matches!(&e, AdminError::Deadline(m) if m.contains("GetParties")), "{e:?}");
+    let retry = admin.allocate_party("gina", "").await;
+    assert_eq!(retry, Err(AdminError::AlreadyExists { party: local("gina", "p1"), permission: Permission::Submission }));
+    assert_eq!(counting.envelopes.load(std::sync::atomic::Ordering::SeqCst), 1, "one hosting was ordered");
+}
+
+/// R5's other answers, read off the state before anything is ordered: a party another
+/// participant hosts is refused, and one this participant hosts answers `ALREADY_EXISTS` with
+/// the permission it holds, whatever that is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_existing_hosting_answers_before_anything_is_ordered() {
+    let (carol, dave) = (local("carol", "p1"), local("dave", "p1"));
+    let hosting = |party: &PartyId, host: &str, permission| Mapping::Hosting { party: party.clone(), threshold: 1,
+        hosts: BTreeMap::from([(host.to_string(), permission)]) };
+    let topologies = Topologies::from_genesis([(dom(), Topology::from_hostings([
+        hosting(&carol, "p2", Permission::Submission), hosting(&dave, "p1", Permission::Confirmation)]))]);
+    let counting = Counting { inner: SequencerHandle::spawn(4), envelopes: Arc::default() };
+    let admin = admin_on("p1", counting.clone(), &topologies);
+    let e = admin.allocate_party("carol", "").await.unwrap_err();
+    assert!(matches!(&e, AdminError::Refused(m) if m.contains("p2")), "{e:?}");
+    assert_eq!(admin.allocate_party("dave", "").await,
+        Err(AdminError::AlreadyExists { party: dave, permission: Permission::Confirmation }));
+    assert_eq!(counting.envelopes.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// A restarted participant still knows the parties it allocated: the apply loop rebuilds the
+/// topology from its store before it reads a delivery.
+#[tokio::test(flavor = "multi_thread")]
+async fn allocated_parties_survive_a_restart() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let (p1, uri) = node(&server, &handle, "p1", genesis(), Duration::ZERO).await;
+    let hana = admin("p1", &handle, &p1).allocate_party("hana", "").await.unwrap().party;
+
+    let store = ParticipantStore::connect("p1", &uri).await.unwrap();
+    let restarted = Topologies::from_genesis([(dom(), genesis())]);
+    let routes = run::default_route("mediator".into(), handle.clone(), topology_public(), signer("p1"));
+    let (outcomes, _) = tokio::sync::broadcast::channel(16);
+    let silent = Box::pin(futures_util::stream::pending::<Result<Delivery, tonic::Status>>());
+    tokio::spawn(run::apply_stream(vec![(dom(), silent)], store, "p1".into(), routes, vec![], outcomes,
+        Duration::from_secs(30), restarted.clone()));
+    wait_until("the restarted node rebuilds hana's hosting",
+        || restarted.hosts_of(&dom(), &hana, LATEST).is_some()).await;
+    let (page, _) = admin("p1", &handle, &restarted).list_known_parties("", 0, "").unwrap();
+    assert_eq!(page.iter().map(|k| (&k.party, k.is_local)).collect::<Vec<_>>(), [(&hana, true)]);
+    assert_eq!(admin("p1", &handle, &restarted).allocate_party("hana", "").await,
+        Err(AdminError::AlreadyExists { party: hana, permission: Permission::Submission }));
+}
+
+/// R8 over two domains: a party hosted on both is one entry naming both, pages page through the
+/// merge, and `page_size` follows Canton's rule.
+#[tokio::test(flavor = "multi_thread")]
+async fn known_parties_merge_every_domain() {
+    let (a, b) = (DomainId::new("domain-a").unwrap(), DomainId::new("domain-b").unwrap());
+    let p = |n: &str| PartyId(format!("{n}::f"));
+    let topologies = Topologies::from_genesis([
+        (a.clone(), Topology::from_pairs([(p("both"), "p1".into()), (p("only-a"), "p2".into())])),
+        (b.clone(), Topology::from_pairs([(p("both"), "p1".into()), (p("only-b"), "p1".into())]))]);
+    let admin = PartyAdmin::new("p1".into(), BTreeMap::from([
+        (a.clone(), (SequencerHandle::spawn(4), signer("p1"))), (b.clone(), (SequencerHandle::spawn(4), signer("p1")))]),
+        topologies);
+    let mut all = Vec::new();
+    let mut token = String::new();
+    loop {
+        let (page, next) = admin.list_known_parties(&token, 1, "").unwrap();
+        assert_eq!(page.len(), 1);
+        all.extend(page);
+        if next.is_empty() { break }
+        token = next;
+    }
+    let got: Vec<(String, bool, Vec<DomainId>)> = all.into_iter()
+        .map(|k| (k.party.0, k.is_local, k.domains)).collect();
+    assert_eq!(got, [
+        ("both::f".to_string(), true, vec![a.clone(), b.clone()]),
+        ("only-a::f".to_string(), false, vec![a.clone()]),
+        ("only-b::f".to_string(), true, vec![b.clone()]),
+    ]);
+    for bad in [-1, 10_001] {
+        assert!(matches!(admin.list_known_parties("", bad, ""), Err(AdminError::Invalid(_))), "{bad}");
+    }
+    assert_eq!(admin.list_known_parties("", 10_000, "").unwrap().0.len(), 3);
 }

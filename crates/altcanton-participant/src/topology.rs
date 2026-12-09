@@ -30,24 +30,38 @@ pub const LATEST: u64 = u64::MAX;
 /// **`outcomes` is what the worker did with each topology transaction it read** (#315 R3), kept
 /// so that a caller that ordered one learns whether it folded. A broadcast channel would not do:
 /// on the gRPC path the worker can fold a sequence before the caller's `Orderer::submit` returns,
-/// and a channel drops what nobody was listening for. It keeps the last [`OUTCOMES_KEPT`]
-/// sequences that carried topology, per domain.
+/// and a channel drops what nobody was listening for. It keeps the outcomes of the last
+/// [`OUTCOMES_KEPT`] topology transactions, per domain, in whole sequences.
 #[derive(Clone, Debug, Default)]
 pub struct Topologies {
     states: Arc<RwLock<BTreeMap<DomainId, Topology>>>,
     seen: Arc<RwLock<BTreeMap<DomainId, u64>>>,
-    outcomes: Arc<Mutex<BTreeMap<DomainId, BTreeMap<u64, Outcomes>>>>,
+    outcomes: Arc<Mutex<BTreeMap<DomainId, Kept>>>,
     recorded: Arc<tokio::sync::Notify>,
+    /// The bound on kept outcomes; 0 means [`OUTCOMES_KEPT`]. Only a test changes it.
+    outcomes_cap: usize,
+}
+
+/// One domain's kept outcomes.
+#[derive(Debug, Default)]
+struct Kept {
+    by_sequence: BTreeMap<u64, Outcomes>,
+    /// How many transactions `by_sequence` holds.
+    transactions: usize,
+    /// The highest sequence whose outcomes were dropped.
+    evicted_through: Option<u64>,
 }
 
 /// One sequence's topology transactions and what the worker did with each, in envelope order.
 type Outcomes = Vec<(TopologyTransaction, TopologyOutcome)>;
 
-/// How many sequences' topology outcomes each domain keeps (#315 R3). A caller reads its own
-/// outcome right after its order returns, so only a backlog of this many topology messages
-/// between the two could push it out, and the caller then reads the state instead
-/// ([`Awaited::Gone`]).
-pub const OUTCOMES_KEPT: usize = 4096;
+/// How many topology transactions' outcomes each domain keeps (#315 R3), counted in
+/// transactions, not sequences, so a run of full batches cannot hold more than this many: about
+/// 16,384 transactions of a few hundred bytes each, a few MiB. A caller reads its own outcome
+/// right after its order returns, so only a backlog of this many topology transactions between
+/// the two could push it out, and the caller then reads the state instead ([`Awaited::Gone`]).
+/// The newest sequence is always kept, whatever its size.
+pub const OUTCOMES_KEPT: usize = 16_384;
 
 /// What this node's apply loop did with one topology transaction it read (#315 R3).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,7 +80,11 @@ pub enum Awaited {
     NotDelivered,
     /// The sequence's outcomes were recorded and have since been dropped ([`OUTCOMES_KEPT`]).
     Gone,
-    /// Nothing recorded for the sequence within the wait.
+    /// Nothing recorded for the sequence within the wait. **A sequence that carried no topology
+    /// for this node ends here too, after the whole wait**: outcomes are recorded only for
+    /// sequences that carried topology, and `seen` moves before they are recorded, so it
+    /// cannot tell "none" from "not yet". An order that returned a sequence put the
+    /// transaction in it, so only a lost or refused delivery waits this out.
     TimedOut,
 }
 
@@ -99,10 +117,18 @@ impl Topologies {
         outcomes: Vec<(TopologyTransaction, TopologyOutcome)>)
     {
         {
+            let cap = if self.outcomes_cap == 0 { OUTCOMES_KEPT } else { self.outcomes_cap };
             let mut all = self.outcomes.lock().unwrap_or_else(|e| e.into_inner());
             let kept = all.entry(domain.clone()).or_default();
-            kept.insert(seq, outcomes);
-            while kept.len() > OUTCOMES_KEPT { kept.pop_first(); }
+            kept.transactions += outcomes.len();
+            if let Some(replaced) = kept.by_sequence.insert(seq, outcomes) {
+                kept.transactions -= replaced.len();
+            }
+            while kept.transactions > cap && kept.by_sequence.len() > 1 {
+                let Some((dropped, outcomes)) = kept.by_sequence.pop_first() else { break };
+                kept.transactions -= outcomes.len();
+                kept.evicted_through = Some(kept.evicted_through.map_or(dropped, |e| e.max(dropped)));
+            }
         }
         self.recorded.notify_waiters();
     }
@@ -122,11 +148,11 @@ impl Topologies {
             {
                 let all = self.outcomes.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(kept) = all.get(domain) {
-                    if let Some(outcomes) = kept.get(&seq) {
+                    if let Some(outcomes) = kept.by_sequence.get(&seq) {
                         return outcomes.iter().find(|(t, _)| t == tx)
                             .map_or(Awaited::NotDelivered, |(_, o)| Awaited::Outcome(o.clone()));
                     }
-                    if kept.len() >= OUTCOMES_KEPT && kept.first_key_value().is_some_and(|(first, _)| *first > seq) {
+                    if kept.evicted_through.is_some_and(|e| e >= seq) {
                         return Awaited::Gone;
                     }
                 }
@@ -206,4 +232,58 @@ impl altcanton_chain::relay::MemberHistory for DomainMembers {
                 .into_iter().map(|(id, k)| (id, k.and_then(|k| k.as_ed25519()))))
     }
     fn folded(&self) -> Option<u64> { self.all.seen(&self.domain) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use altcanton_model::topology::{Mapping, Op};
+
+    fn tx(name: &str) -> TopologyTransaction {
+        TopologyTransaction { op: Op::Replace, serial: 1,
+            mapping: Mapping::single_host(PartyId(format!("{name}::f")), "p1") }
+    }
+
+    fn short() -> Duration { Duration::from_millis(50) }
+
+    #[tokio::test]
+    async fn an_outcome_is_read_whether_recorded_before_or_during_the_wait() {
+        let t = Topologies::default();
+        let d = DomainId::new("d").unwrap();
+        t.record_outcomes(&d, 3, vec![(tx("a"), TopologyOutcome::Folded),
+            (tx("b"), TopologyOutcome::Refused("no".into()))]);
+        assert_eq!(t.await_outcome(&d, 3, &tx("a"), short()).await, Awaited::Outcome(TopologyOutcome::Folded));
+        assert_eq!(t.await_outcome(&d, 3, &tx("b"), short()).await,
+            Awaited::Outcome(TopologyOutcome::Refused("no".into())));
+        assert_eq!(t.await_outcome(&d, 3, &tx("c"), short()).await, Awaited::NotDelivered);
+        assert_eq!(t.await_outcome(&d, 4, &tx("c"), short()).await, Awaited::TimedOut);
+        let (t2, d2) = (t.clone(), d.clone());
+        let later = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            t2.record_outcomes(&d2, 5, vec![(tx("e"), TopologyOutcome::Folded)]);
+        });
+        assert_eq!(t.await_outcome(&d, 5, &tx("e"), Duration::from_secs(5)).await,
+            Awaited::Outcome(TopologyOutcome::Folded));
+        later.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn outcomes_are_bounded_by_transactions_and_a_dropped_one_is_gone() {
+        let t = Topologies { outcomes_cap: 3, ..Topologies::default() };
+        let d = DomainId::new("d").unwrap();
+        t.record_outcomes(&d, 1, vec![(tx("a"), TopologyOutcome::Folded)]);
+        t.record_outcomes(&d, 2, vec![(tx("b"), TopologyOutcome::Folded), (tx("c"), TopologyOutcome::Folded)]);
+        // Four transactions over a cap of three: sequence 1 goes, sequence 2 stays.
+        t.record_outcomes(&d, 4, vec![(tx("d"), TopologyOutcome::Folded)]);
+        assert_eq!(t.await_outcome(&d, 1, &tx("a"), short()).await, Awaited::Gone);
+        assert_eq!(t.await_outcome(&d, 2, &tx("c"), short()).await, Awaited::Outcome(TopologyOutcome::Folded));
+        // A sequence below the eviction point that carried no topology reads as gone too,
+        // and the caller then reads the state; one above it is still awaited.
+        assert_eq!(t.await_outcome(&d, 0, &tx("z"), short()).await, Awaited::Gone);
+        assert_eq!(t.await_outcome(&d, 3, &tx("z"), short()).await, Awaited::TimedOut);
+        // One sequence larger than the cap is kept whole.
+        t.record_outcomes(&d, 5, (0..5).map(|i| (tx(&format!("x{i}")), TopologyOutcome::Folded)).collect());
+        assert_eq!(t.await_outcome(&d, 5, &tx("x4"), short()).await, Awaited::Outcome(TopologyOutcome::Folded));
+        assert_eq!(t.await_outcome(&d, 4, &tx("d"), short()).await, Awaited::Gone);
+    }
 }

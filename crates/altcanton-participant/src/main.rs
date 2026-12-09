@@ -316,6 +316,12 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
             let listener = tokio::net::TcpListener::bind(parsed).await
                 .map_err(|e| format!("--admin-listen {addr}: {e}"))?;
             tracing::info!(node = %cfg.id, admin_listen = %addr, "admin services starting");
+            // R13 leaves the admin port's guard to #317: until then anyone who reaches it may
+            // allocate parties, so say so when it is reachable from beyond this machine.
+            if !parsed.ip().is_loopback() {
+                tracing::warn!(node = %cfg.id, admin_listen = %addr,
+                    "the admin services are plaintext and unauthenticated, and listen beyond loopback");
+            }
             Some((admin, listener))
         }
         None => None,
@@ -345,7 +351,7 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     let Some(listen) = cfg.listen.clone() else {
         return tokio::select! {
             applied = &mut apply => applied?.map_err(|e| -> BoxError { e }),
-            served = &mut admin_serving => { served??; Ok(()) }
+            served = &mut admin_serving => { served??; Err("the admin service stopped".into()) }
         };
     };
     let svc = svc.expect("--listen was Some, so the service was built above");
@@ -374,9 +380,10 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
             served??;
             Ok(())
         }
+        // The admin server returns only when it fails, so an `Ok` is an unexplained stop.
         served = &mut admin_serving => {
             served??;
-            Ok(())
+            Err("the admin service stopped".into())
         }
     }
 }

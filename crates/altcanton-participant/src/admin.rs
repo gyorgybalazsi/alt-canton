@@ -53,13 +53,14 @@ pub const LINGER: Duration = Duration::from_millis(5);
 /// order takes about 2.5 s, so one at a time would allocate about 40 parties a second.
 pub const BATCHES_IN_FLIGHT: usize = 16;
 
-/// A `ListKnownParties` page without a size (Canton's `partyManagement.maxPartiesPageSize`
-/// default), and the most a page holds whatever the request asks.
-pub const DEFAULT_PAGE_SIZE: usize = 1000;
+/// The most a `ListKnownParties` page holds. As Canton's `page_size` rule says, a request for
+/// more is refused and a request for 0 gets the server's choice, which here is this maximum.
 pub const MAX_PAGE_SIZE: usize = 10_000;
 
-/// The longest party id hint, Canton's limit on a party name.
-pub const MAX_HINT_LEN: usize = 255;
+/// The longest party id hint: Canton's `UniqueIdentifier` holds its identifier in a
+/// `String185`, so that `identifier::fingerprint` fits a `String255` (`topology/Identifier.scala`,
+/// read 2026-12-09 at `3694e3f`).
+pub const MAX_HINT_LEN: usize = 185;
 
 /// Why a call failed, before it is a gRPC status.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,7 +123,17 @@ struct Route {
 type KeyLock = Arc<tokio::sync::Mutex<()>>;
 
 /// The party management service (R2 to R6, R8): allocation, lookup and listing.
+///
+/// **An allocation runs in a task of its own**, which holds the party's key lock (R5) until the
+/// hosting's outcome is known or its own bound runs out, whatever happens to the call. A caller
+/// that times out or hangs up therefore never frees the key while its transaction is in flight,
+/// so a retry cannot order a second transaction at the same serial.
+#[derive(Clone)]
 pub struct PartyAdmin {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
     id: String,
     routes: BTreeMap<DomainId, Route>,
     topologies: Topologies,
@@ -151,17 +162,61 @@ impl PartyAdmin {
             tokio::spawn(dispatch(id.clone(), domain.clone(), orderer, rx, batch.max(1), linger));
             (domain, Route { pending, signer })
         }).collect();
-        PartyAdmin { id, routes, topologies, in_flight: Mutex::new(BTreeMap::new()), wait: ADMIN_WAIT }
+        PartyAdmin { inner: Arc::new(Inner { id, routes, topologies, in_flight: Mutex::new(BTreeMap::new()),
+            wait: ADMIN_WAIT }) }
     }
 
     /// Wait at most `wait` for an allocation's hosting to fold, rather than [`ADMIN_WAIT`].
-    pub fn with_wait(mut self, wait: Duration) -> PartyAdmin {
-        self.wait = wait;
-        self
+    /// Called before the service is shared.
+    pub fn with_wait(self, wait: Duration) -> PartyAdmin {
+        let mut inner = Arc::try_unwrap(self.inner).unwrap_or_else(|_| panic!("with_wait on a shared PartyAdmin"));
+        inner.wait = wait;
+        PartyAdmin { inner: Arc::new(inner) }
     }
 
-    pub fn participant_id(&self) -> &str { &self.id }
+    pub fn participant_id(&self) -> &str { &self.inner.id }
 
+    /// Allocate a local party (R2 to R5).
+    ///
+    /// **The answer comes within the wait; the work may outlast it.** The task behind the call
+    /// keeps the party's key for up to twice the wait after it takes it, so a hosting ordered
+    /// late still has its outcome read before another allocation of the party may order.
+    /// `DEADLINE_EXCEEDED` therefore means "not known yet": the party may still appear, and
+    /// `GetParties` says whether it did.
+    pub async fn allocate_party(&self, hint: &str, domain: &str) -> Result<Allocated, AdminError> {
+        let name = party_name(hint)?;
+        let domain = self.inner.domain(domain)?;
+        let signer = self.inner.routes[&domain].signer.clone();
+        let party = PartyId::with_fingerprint(&name, &altcanton_validation::signature::public_key(&signer));
+        let key = MappingKey::Hosting(party.clone());
+        let (answer, answered) = oneshot::channel();
+        let inner = self.inner.clone();
+        let task_party = party.clone();
+        tokio::spawn(async move {
+            let lock = inner.key_lock(&domain, key.clone());
+            let held = lock.clone().lock_owned().await;
+            // A caller that gave up while this task waited for the key orders nothing.
+            let result = if answer.is_closed() {
+                None
+            } else {
+                Some(inner.allocate_locked(&domain, &task_party, &key, &signer).await)
+            };
+            drop(held);
+            inner.release(&domain, key, lock);
+            if let Some(result) = result { let _ = answer.send(result); }
+        });
+        match tokio::time::timeout(self.inner.wait, answered).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(AdminError::Unavailable("the allocation task stopped without an answer".into())),
+            Err(_) => Err(AdminError::Deadline(format!(
+                "the hosting of {} was not folded within {} s; it may still fold, so ask GetParties before retrying",
+                party.0, self.inner.wait.as_secs()))),
+        }
+    }
+
+}
+
+impl Inner {
     /// The domain a request names, or this node's one domain (R4, Canton's
     /// `PartyAllocationCannotDetermineSynchronizer`).
     fn domain(&self, named: &str) -> Result<DomainId, AdminError> {
@@ -182,35 +237,19 @@ impl PartyAdmin {
     }
 
     /// The lock for one mapping key (R5), created on first use.
-    fn key_lock(&self, domain: &DomainId, key: MappingKey) -> Arc<tokio::sync::Mutex<()>> {
+    fn key_lock(&self, domain: &DomainId, key: MappingKey) -> KeyLock {
         self.in_flight.lock().unwrap_or_else(|e| e.into_inner())
             .entry((domain.clone(), key)).or_default().clone()
     }
 
     /// Drop a key's lock once nobody else holds or waits on it.
-    fn release(&self, domain: &DomainId, key: MappingKey, lock: Arc<tokio::sync::Mutex<()>>) {
+    fn release(&self, domain: &DomainId, key: MappingKey, lock: KeyLock) {
         let mut all = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
         let entry = (domain.clone(), key);
         // Two references: the map's and `lock`. A waiter holds a third.
         if all.get(&entry).is_some_and(|l| Arc::ptr_eq(l, &lock) && Arc::strong_count(l) == 2) {
             all.remove(&entry);
         }
-    }
-
-    /// Allocate a local party (R2 to R5).
-    pub async fn allocate_party(&self, hint: &str, domain: &str) -> Result<Allocated, AdminError> {
-        let name = party_name(hint)?;
-        let domain = self.domain(domain)?;
-        let signer = self.routes[&domain].signer.clone();
-        let party = PartyId::with_fingerprint(&name, &altcanton_validation::signature::public_key(&signer));
-        let key = MappingKey::Hosting(party.clone());
-        let lock = self.key_lock(&domain, key.clone());
-        let result = {
-            let _held = lock.lock().await;
-            self.allocate_locked(&domain, &party, &key, &signer).await
-        };
-        self.release(&domain, key, lock);
-        result
     }
 
     /// [`PartyAdmin::allocate_party`] once this call holds the party's key.
@@ -227,15 +266,20 @@ impl PartyAdmin {
             mapping: Mapping::single_host(party.clone(), self.id.clone()) };
         let mut signed = unsigned(tx.clone());
         signed.co_signatures.push(co_sign(signer, domain, &tx));
-        let deadline = tokio::time::Instant::now() + self.wait;
+        // The task's own bound, twice the caller's wait (see `PartyAdmin::allocate_party`). Every
+        // step below runs under it, the hand-off to the dispatcher included.
+        let deadline = tokio::time::Instant::now() + self.wait.saturating_mul(2);
         let (reply, ordered) = oneshot::channel();
-        self.routes[domain].pending
-            .send(Pending { envelope: Envelope::broadcast(encode_topology_transaction_bytes(&signed)), reply })
-            .await
-            .map_err(|_| AdminError::Unavailable(format!("domain {domain}'s dispatcher has stopped")))?;
+        let pending = Pending { envelope: Envelope::broadcast(encode_topology_transaction_bytes(&signed)), reply };
+        match tokio::time::timeout_at(deadline, self.routes[domain].pending.send(pending)).await {
+            Err(_) => return Err(AdminError::Deadline(format!(
+                "the hosting of {party_id} was not handed to domain {domain}'s dispatcher in time"))),
+            Ok(Err(_)) => return Err(AdminError::Unavailable(format!("domain {domain}'s dispatcher has stopped"))),
+            Ok(Ok(())) => {}
+        }
         let sequence = match tokio::time::timeout_at(deadline, ordered).await {
             Err(_) => return Err(AdminError::Deadline(format!(
-                "the hosting of {party_id} was not ordered within {} s", self.wait.as_secs()))),
+                "the hosting of {party_id} was not ordered within {} s", self.wait.saturating_mul(2).as_secs()))),
             Ok(Err(_)) => return Err(AdminError::Unavailable(format!("domain {domain}'s dispatcher has stopped"))),
             Ok(Ok(Err(e))) => return Err(AdminError::Unavailable(format!("ordering the hosting of {party_id}: {e}"))),
             Ok(Ok(Ok(seq))) => seq,
@@ -252,15 +296,27 @@ impl PartyAdmin {
                 self.existing(domain, party)?;
                 Err(AdminError::Refused(format!("the hosting of {party_id} was refused at sequence {sequence}: {reason}")))
             }
+            // No outcome to read. The state still says whether this transaction is the one
+            // that folded: the key's last entry is it, from the sequence after its order.
             Awaited::NotDelivered | Awaited::Gone => {
+                if self.folded_here(domain, key, &tx, sequence) {
+                    tracing::info!(node = %self.id, %domain, party = %party.0, seq = sequence, "allocated a party");
+                    return Ok(Allocated { party: party.clone(), domain: domain.clone(), sequence });
+                }
                 self.existing(domain, party)?;
                 Err(AdminError::Refused(format!(
                     "the hosting of {party_id} was ordered at sequence {sequence}, and this participant read no outcome for it")))
             }
             Awaited::TimedOut => Err(AdminError::Deadline(format!(
                 "the hosting of {party_id} was ordered at sequence {sequence} and not folded within {} s",
-                self.wait.as_secs()))),
+                self.wait.saturating_mul(2).as_secs()))),
         }
+    }
+
+    /// Whether `tx`, ordered at `sequence`, is the last transaction folded for `key`.
+    fn folded_here(&self, domain: &DomainId, key: &MappingKey, tx: &TopologyTransaction, sequence: u64) -> bool {
+        self.topologies.read().get(domain).and_then(|t| t.last_entry(key))
+            .is_some_and(|(from, last)| from == sequence.saturating_add(1) && last == tx)
     }
 
     /// `Err` when `party` already has an active hosting on `domain` (R5): `AlreadyExists` with
@@ -278,14 +334,17 @@ impl PartyAdmin {
         }
     }
 
+}
+
+impl PartyAdmin {
     /// The named parties the topology knows now, in the order named, unknown ones left out.
     pub fn get_parties(&self, parties: &[PartyId]) -> Vec<KnownParty> {
-        let all = self.topologies.read();
+        let all = self.inner.topologies.read();
         parties.iter().filter_map(|party| {
             let mut known = KnownParty { party: party.clone(), is_local: false, domains: Vec::new() };
             for (domain, t) in all.iter() {
                 if let Some(hosts) = t.hosts_of(party, LATEST) {
-                    known.is_local |= hosts.contains_key(&self.id);
+                    known.is_local |= hosts.contains_key(&self.inner.id);
                     known.domains.push(domain.clone());
                 }
             }
@@ -299,16 +358,18 @@ impl PartyAdmin {
     pub fn list_known_parties(&self, page_token: &str, page_size: i32, prefix: &str)
         -> Result<(Vec<KnownParty>, String), AdminError>
     {
-        let limit = match page_size {
-            n if n <= 0 => DEFAULT_PAGE_SIZE,
-            n => (n as usize).min(MAX_PAGE_SIZE),
+        let limit = match usize::try_from(page_size) {
+            Ok(0) => MAX_PAGE_SIZE,
+            Ok(n) if n <= MAX_PAGE_SIZE => n,
+            _ => return Err(AdminError::Invalid(format!(
+                "page_size: {page_size} is outside 0 to {MAX_PAGE_SIZE}, this participant's maximum"))),
         };
-        let all = self.topologies.read();
+        let all = self.inner.topologies.read();
         let (snapshot, after) = if page_token.is_empty() {
             // The state as of the next sequence holds every fold so far: a fold at `s` takes
             // effect from `s + 1` (T2).
             let snapshot: BTreeMap<DomainId, u64> = all.keys()
-                .map(|d| (d.clone(), self.topologies.seen(d).map_or(0, |s| s.saturating_add(1))))
+                .map(|d| (d.clone(), self.inner.topologies.seen(d).map_or(0, |s| s.saturating_add(1))))
                 .collect();
             (snapshot, None)
         } else {
@@ -322,7 +383,7 @@ impl PartyAdmin {
             for (party, hosts) in t.hosted_parties(after.as_ref(), prefix, *seq, limit + 1) {
                 let entry = merged.entry(party.clone())
                     .or_insert_with(|| KnownParty { party, is_local: false, domains: Vec::new() });
-                entry.is_local |= hosts.contains_key(&self.id);
+                entry.is_local |= hosts.contains_key(&self.inner.id);
                 entry.domains.push(domain.clone());
             }
         }
@@ -445,7 +506,7 @@ impl PartyManagementService for PartyAdmin {
     async fn get_participant_id(&self, _: Request<wire::GetParticipantIdRequest>)
         -> Result<Response<wire::GetParticipantIdResponse>, Status>
     {
-        Ok(Response::new(wire::GetParticipantIdResponse { participant_id: self.id.clone() }))
+        Ok(Response::new(wire::GetParticipantIdResponse { participant_id: self.inner.id.clone() }))
     }
 
     async fn allocate_party(&self, request: Request<wire::AllocatePartyRequest>)
@@ -463,11 +524,10 @@ impl PartyManagementService for PartyAdmin {
     async fn get_parties(&self, request: Request<wire::GetPartiesRequest>)
         -> Result<Response<wire::GetPartiesResponse>, Status>
     {
-        let parties: Vec<PartyId> = request.into_inner().parties.into_iter().map(PartyId).collect();
-        let unique: BTreeSet<&PartyId> = parties.iter().collect();
-        if unique.len() != parties.len() {
-            return Err(Status::invalid_argument("parties: a party is named twice"));
-        }
+        // A party named twice is answered once, in the place it was first named.
+        let mut named = BTreeSet::new();
+        let parties: Vec<PartyId> = request.into_inner().parties.into_iter()
+            .filter(|p| named.insert(p.clone())).map(PartyId).collect();
         Ok(Response::new(wire::GetPartiesResponse {
             party_details: PartyAdmin::get_parties(self, &parties).into_iter().map(details).collect() }))
     }
