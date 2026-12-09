@@ -48,6 +48,14 @@ async fn p1_on(server: &TestServer, domains: &[DomainId], components: &[(&str, &
 async fn serve(server: &TestServer, domains: &[DomainId], components: &[(&str, &str)], t: Topology)
     -> SubmissionClient<Channel>
 {
+    serve_each(server, &domains.iter().map(|d| (d.clone(), t.clone())).collect::<Vec<_>>(), components).await
+}
+
+/// p1's submission service on each domain, each over its own topology, loading the given builds.
+async fn serve_each(server: &TestServer, topologies: &[(DomainId, Topology)], components: &[(&str, &str)])
+    -> SubmissionClient<Channel>
+{
+    let domains: Vec<DomainId> = topologies.iter().map(|(d, _)| d.clone()).collect();
     let store = ParticipantStore::connect("p1", &server.database("p1").await).await.unwrap();
     store.bootstrap().await.unwrap();
     let routes = domains.iter().map(|d| (d.clone(), SubmitRoute { orderer: SequencerHandle::spawn(16),
@@ -55,7 +63,7 @@ async fn serve(server: &TestServer, domains: &[DomainId], components: &[(&str, &
     let components = components.iter().map(|(m, b)| (m.to_string(), fixture_path(b).into())).collect();
     let (_outcomes, received) = tokio::sync::broadcast::channel(16);
     let svc = SubmissionService::new("p1".into(), routes, store.inner.clone(), components, received,
-        Topologies::from_genesis(domains.iter().map(|d| (d.clone(), t.clone()))));
+        Topologies::from_genesis(topologies.iter().cloned()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
@@ -165,4 +173,55 @@ async fn another_members_wrong_version_does_not_reach_this_submitter() {
             fixture_source("counter"));
     let mut client = serve(&server, &[dom()], &[("counter", "counter")], t).await;
     client.prepare(counter()).await.expect("p1 runs counter at its own vetting's version");
+}
+
+/// **Issue #393.** p1 vets the counter package at its own version, 1.0.0, on domain-a, and at
+/// 9.0.0, which it is not, on domain-b. A request on domain-a runs the package at domain-a's
+/// version, as domain-a's recipients will check it, and prepares, unnamed too; one named to
+/// domain-b is refused there. Before the fix, the versions of every domain were merged, the
+/// last domain in order (domain-b) won, and the domain-a request was refused as well.
+#[tokio::test]
+async fn a_package_runs_at_the_version_vetted_on_the_domain_it_orders_on() {
+    let server = TestServer::start().await;
+    let package = fixture_package("counter");
+    let at = |version: &str| keyed(Topology::parse("alice=p1,bob=p2").unwrap())
+        .with_vetting("p1", "counter", package, altcanton_model::schema::Version::parse(version).unwrap(),
+            fixture_source("counter"));
+    let (a, b) = (DomainId::new("domain-a").unwrap(), DomainId::new("domain-b").unwrap());
+    let mut client = serve_each(&server, &[(a, at("1.0.0")), (b, at("9.0.0"))], &[("counter", "counter")]).await;
+    let mut on_a = counter();
+    on_a.domain = Some("domain-a".into());
+    let prepared = client.prepare(on_a).await.expect("domain-a vets counter at its own version").into_inner();
+    assert_eq!(prepared.domain, "domain-a");
+    let prepared = client.prepare(counter()).await.expect("unnamed, domain-a's vettings serve").into_inner();
+    assert_eq!(prepared.domain, "domain-a");
+    let mut on_b = counter();
+    on_b.domain = Some("domain-b".into());
+    let refused = client.prepare(on_b).await.expect_err("domain-b vets counter at a version it is not");
+    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused:?}");
+    assert!(refused.message().contains("9.0.0"), "{refused:?}");
+}
+
+/// **Issue #393, the other way round.** The misstated version is on domain-a, the first in
+/// order. A request named to domain-a is refused at the submitter, where before the fix
+/// domain-b's correct version won and let it through to be rejected by domain-a's recipients;
+/// one named to domain-b prepares there.
+#[tokio::test]
+async fn a_version_misstated_on_one_domain_leaves_the_other_usable() {
+    let server = TestServer::start().await;
+    let package = fixture_package("counter");
+    let at = |version: &str| keyed(Topology::parse("alice=p1,bob=p2").unwrap())
+        .with_vetting("p1", "counter", package, altcanton_model::schema::Version::parse(version).unwrap(),
+            fixture_source("counter"));
+    let (a, b) = (DomainId::new("domain-a").unwrap(), DomainId::new("domain-b").unwrap());
+    let mut client = serve_each(&server, &[(a, at("9.0.0")), (b, at("1.0.0"))], &[("counter", "counter")]).await;
+    let mut on_a = counter();
+    on_a.domain = Some("domain-a".into());
+    let refused = client.prepare(on_a).await.expect_err("domain-a vets counter at a version it is not");
+    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused:?}");
+    assert!(refused.message().contains("9.0.0"), "{refused:?}");
+    let mut on_b = counter();
+    on_b.domain = Some("domain-b".into());
+    let prepared = client.prepare(on_b).await.expect("domain-b vets counter at its own version").into_inner();
+    assert_eq!(prepared.domain, "domain-b");
 }

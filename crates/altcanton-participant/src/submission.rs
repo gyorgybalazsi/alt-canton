@@ -1096,6 +1096,14 @@ pub fn wait_needed(ledger_time: i64, domain_time: i64, tolerance: i64) -> i64 {
     ledger_time.saturating_sub(tolerance / 2).saturating_sub(domain_time).max(0)
 }
 
+/// One node's vettings on one domain ([`SubmissionService::vettings`]): what a create of each
+/// module runs, and the version every package it vetted there runs at (U1).
+#[derive(PartialEq)]
+struct Vettings {
+    builds: BTreeMap<String, (altcanton_model::PackageId, altcanton_model::schema::Version)>,
+    versions: BTreeMap<altcanton_model::PackageId, altcanton_model::schema::Version>,
+}
+
 /// How many prepared requests a node keeps for `Execute`. A full table refuses
 /// the next `Prepare` rather than evict a request a wallet is still signing.
 pub const PREPARED_CAPACITY: usize = 1024;
@@ -1104,21 +1112,29 @@ impl<O> SubmissionService<O>
 where
     O: Orderer + Send + Sync + 'static,
 {
-    /// One interpretation of the commands, creating under `packages`, this node's vettings
-    /// on one domain, and where the router sends it: to `named` if the client named one,
-    /// and never to a domain in `dead`, whose time cannot be read.
+    /// One interpretation of the commands under this node's vettings on domain `on`, and where
+    /// the router sends it: to `named` if the client named one, and never to a domain in
+    /// `dead`, whose time cannot be read.
     async fn interpret(&self, submitters: &[PartyId], seed: Seed, commands: &[Command],
-        packages: BTreeMap<String, (altcanton_model::PackageId, altcanton_model::schema::Version)>, ledger_time: i64,
+        on: &DomainId, ledger_time: i64,
         (named, dead): (Option<&DomainId>, &BTreeMap<DomainId, String>)) -> Result<(Routed, DomainId), Status>
     {
         // The interpreter awaits: a guest's `fetch` reads the store through
         // `StoreReader`, and this worker serves other requests while it waits.
         let reader = Arc::new(StoreReader::new(Arc::new(self.store.clone())));
         // U1: every package that runs, an input's included, at the version this participant's own
-        // vetting names (#315 R16: another member's claim binds only that member). A version is a
-        // property of a package's bytes, so this participant's vettings agree on it on every domain.
-        let mut versions = BTreeMap::new();
-        for d in self.routes.keys() { versions.extend(self.topologies.snapshot(d).package_versions(&self.id, LATEST)); }
+        // vetting on `on` names (#315 R16: another member's claim binds only that member). Only
+        // `on`'s, never every domain's (issue #393): each domain's topology is its own, as each
+        // Canton synchronizer's vetting state is, and the recipients on the domain the request
+        // orders on check each package against that domain's vettings alone. Merging every
+        // domain's took a package's version from whichever domain came last. `prepare` keeps an
+        // interpretation only where the router sends it to `on`, or to a domain whose vettings
+        // agree ([`Vettings`]). **A departure from Canton makes the conflict possible at all**:
+        // there a package's version is in its archive, which its id hashes, so no two
+        // synchronizers can disagree on it; here `VettedPackage` carries the version as a claim
+        // beside the package, and nothing but running the build checks it. A domain whose
+        // vetting misstates the version is unusable for that package, and only that domain.
+        let Vettings { builds: packages, versions } = self.vettings(on);
         let interp = Interpreter::new(self.components.clone())
             .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
             .with_reader(reader)
@@ -1129,6 +1145,14 @@ where
         let routed = self.route(txn, submitters, named, dead).await?;
         let target = routed.rank.target.clone();
         Ok((routed, target))
+    }
+
+    /// This node's vettings on domain `d`, at its applied head: the build each module creates
+    /// under, and the version of every package it vetted there.
+    fn vettings(&self, d: &DomainId) -> Vettings {
+        let topology = self.topologies.snapshot(d);
+        Vettings { builds: topology.vetted_builds(&self.id, LATEST),
+            versions: topology.package_versions(&self.id, LATEST) }
     }
 
     /// §8's third step and the router (G1): index the inputs, decompose, and
@@ -1222,7 +1246,6 @@ where
         // pre-selects a synchronizer for the same reason
         // (`computeHighestRankedSynchronizerFromAdmissible`). Inputs run their recorded packages,
         // so the second pass routes the same way unless a new contract's code chose them.
-        let vetted = |d: &DomainId| self.topologies.snapshot(d).vetted_builds(&self.id, LATEST);
         let guess = named.clone()
             .or_else(|| (self.routes.len() == 1).then(|| self.routes.keys().next().expect("one route").clone()));
         //
@@ -1236,21 +1259,26 @@ where
                 // The router always answers the guess here (a named domain is the target,
                 // and a single route is the only one), so one pass serves; the second is a
                 // guard should that change.
-                let mut packages = vetted(&guess);
+                let mut on = guess.clone();
                 let ledger_time = self.domain_time(&guess).await?;
                 let mut passes = 0;
                 loop {
                     passes += 1;
-                    let (routed, domain) = self.interpret(&submitters, seed, &commands, packages.clone(),
+                    let (routed, domain) = self.interpret(&submitters, seed, &commands, &on,
                         ledger_time, (named.as_ref(), &BTreeMap::new())).await?;
-                    let resolved = vetted(&domain);
-                    if resolved == packages { break (routed, domain, ledger_time); }
+                    // The versions too (issue #393), not only the builds: a package vetted at
+                    // another version on the routed domain is checked there at that one. The
+                    // whole maps, deliberately conservative: a difference in a package this
+                    // request never ran costs a second pass, never a wrong version.
+                    if domain == on || self.vettings(&domain) == self.vettings(&on) {
+                        break (routed, domain, ledger_time);
+                    }
                     if passes == 2 {
                         return Err(Status::failed_precondition(format!(
                             "the request's inputs route it to {domain} only under another domain's \
                              vettings; name the domain")));
                     }
-                    packages = resolved;
+                    on = domain;
                 }
             }
             // **Several domains and none named: try each domain's vettings**, and keep the
@@ -1278,7 +1306,7 @@ where
                 unreachable = dead.clone();
                 for d in order {
                     let Some(&ledger_time) = times.get(d) else { continue };
-                    match self.interpret(&submitters, seed, &commands, vetted(d), ledger_time,
+                    match self.interpret(&submitters, seed, &commands, d, ledger_time,
                         (named.as_ref(), &dead)).await {
                         Ok((routed, domain)) if &domain == d => { found = Some((routed, domain, ledger_time)); break; }
                         Ok(_) => {}
@@ -1314,7 +1342,7 @@ where
                 input_floor = ?floor, next,
                 "the provisional ledger time does not stand; interpreting again");
             ledger_time = next;
-            let (again, to) = self.interpret(&submitters, seed, &commands, vetted(&domain),
+            let (again, to) = self.interpret(&submitters, seed, &commands, &domain,
                 ledger_time, (named.as_ref(), &unreachable)).await?;
             if to != domain {
                 return Err(Status::failed_precondition(format!(
