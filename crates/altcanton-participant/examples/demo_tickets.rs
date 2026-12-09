@@ -143,7 +143,7 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, nodes
                 version: altcanton_execution::testing::fixture_version(Cash::MODULE), source },
             Mapping::single_host(party.clone(), node),
         ] {
-            let (seq, _) = order_remote(url, Op::Replace, &m, &[key]).await?;
+            let (seq, _) = order_remote(url, None, Op::Replace, &m, &[key]).await?;
             println!("  {} at sequence {seq}", topology_line(&m));
         }
         parties.insert(node, party);
@@ -289,8 +289,11 @@ async fn purchases(api: &mut Api) -> Result<Vec<(i64, altcanton_contract::Contra
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // The same subscriber as the binaries: JSON events on stderr, the story on stdout.
-    let logging = altcanton_participant::logging::init();
+    // The same subscriber as the binaries; the story stays on stdout.
+    // The full stream goes to `.demo/log/demo-tickets.log` (issue #363), at the repository
+    // root whatever the working folder, and stderr carries WARN and above.
+    let logging = altcanton_participant::logging::init(&altcanton_participant::logging::LogOptions::from_env()?,
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.demo/log/demo-tickets.log"))?;
     logging.report_drops("demo-tickets");
 
     let url = std::env::var("SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into());

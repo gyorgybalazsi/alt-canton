@@ -73,7 +73,7 @@ fn a_commitment_and_every_other_payload_never_decode_as_each_other() {
     let topology = encode_topology_transaction_bytes(&SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 3,
             mapping: Mapping::Member { id: "participant-a".into(), key: Some(altcanton_model::PublicKey::ed25519([3; 32])) } },
-        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([5; 32]), [5; 64]), co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([11; 32]), [12; 64])] });
+        signature: Some(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([5; 32]), [5; 64])), co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([11; 32]), [12; 64])] });
     for other in [&view, &verdict, &notice, &reassignment, &topology] {
         assert!(decode_acs_commitment_bytes(other).is_err());
     }

@@ -6,7 +6,8 @@
 //! **One `topology_transaction` record per accepted transaction**, its id
 //! `[domain, offset, position]`: its domain, the sequence that ordered it as
 //! `offset`, and its position among that sequence's topology transactions. It
-//! carries its op, serial, mapping and signature. A hosting or a party key links
+//! carries its op, serial, mapping and signature, which is absent on an owner's mapping
+//! its owners ordered themselves (#315 R1). A hosting or a party key links
 //! to its party with `hosts` or `keys`, so the graph answers "which transactions
 //! placed alice" without parsing a field.
 //!
@@ -134,7 +135,8 @@ pub async fn apply_topology(
         // The crypto agility design, A3: the accepted schemes by name, as the CLI spells them.
         let sch = sc.bind(opt(schemes.map(strings)));
         let dkey = sc.bind(opt(domain_key.map(bytes)));
-        let sig = sc.bind(bytes(signed.signature.canonical()));
+        // #315 R1: absent on an owner's mapping its owners ordered themselves.
+        let sig = sc.bind(opt(signed.signature.as_ref().map(|s| bytes(s.canonical()))));
         let co = sc.bind(bytes(co_signatures_bytes(&signed.co_signatures)));
         let t = sc.let_var(format!("type::record('topology_transaction', [{d}, {off}, {pos}])"));
         sc.stmt(format!(
@@ -256,8 +258,10 @@ pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
             "domain_key" => Mapping::DomainKey { key: key_of(&r.bytes("domain_key")?, "topology key")? },
             other => return Err(backend(format!("a stored topology mapping is {other:?}"))),
         };
-        let sig = r.bytes("signature")?;
-        let signature = signature_of(&sig, "topology signature")?;
+        // #315 R1: an owner's mapping may have none. The rebuild never checks it (below), and
+        // a domain-owned mapping was refused without one before it was stored.
+        let signature = r.opt_bytes("signature")?
+            .map(|sig| signature_of(&sig, "topology signature")).transpose()?;
         // **Absent is an error, not an empty list.** A record without
         // `co_signatures` was not written by this code, and reading it as none
         // would fold a transaction whose consent nobody stored.

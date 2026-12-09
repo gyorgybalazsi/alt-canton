@@ -21,13 +21,16 @@ type BoxError = Box<dyn std::error::Error>;
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // Newline-delimited JSON on stderr, through a background writer (issue #62),
-    // so a reader that stops draining a pipe drops events rather than stalling the
+    // Newline-delimited JSON to `log/<id>.log` in full and to stderr from WARN up
+    // (issue #363, Canton's layout), each through a background writer (issue
+    // #62), so a stalled reader or disk drops events rather than stalling the
     // apply loop or a request. `logging` says what that trades, and why the guard
-    // lives as long as `main`.
-    let logging = altcanton_participant::logging::init();
+    // lives as long as `main`. The configuration is parsed first, for the id that
+    // names the file; a parse error has no event to write anyway.
+    let (log, args) = altcanton_participant::logging::LogOptions::split(std::env::args().skip(1))?;
+    let mut cfg = ParticipantConfig::parse(args)?;
+    let logging = altcanton_participant::logging::init(&log, format!("log/{}.log", cfg.id))?;
 
-    let mut cfg = ParticipantConfig::parse(std::env::args().skip(1))?;
     // Joined rather than recorded with `?`, for the reason submission.rs gives:
     // `Debug` on a `Vec<String>` puts escaped Rust syntax into the JSON.
     tracing::info!(
@@ -61,8 +64,9 @@ async fn main() -> Result<(), BoxError> {
     match domain.chain {
         Some(_) => unreachable!("ParticipantConfig::parse refuses --ordering solana without --store-uri"),
         None => {
-            let synchronizer = domain.synchronizer.expect("--ordering grpc requires --synchronizer");
-            let mut c = client::connect(synchronizer).await?;
+            let synchronizer = domain.synchronizer.as_deref().expect("--ordering grpc requires --synchronizer");
+            let mut c = client::connect_with(synchronizer, domain.synchronizer_tls.as_ref()).await
+                .map_err(|e| -> BoxError { e })?;
             // Subscribe first (live-only), so the node observes its own submission in the
             // ordered stream, then report what arrives.
             let stream = c
@@ -149,8 +153,9 @@ async fn open(id: &str, store: &ParticipantStore, domain: &DomainConfig, topolog
             }
         }
         None => {
-            let synchronizer = domain.synchronizer.clone().expect("--ordering grpc requires --synchronizer");
-            Opened::Grpc { client: client::connect(synchronizer).await? }
+            let synchronizer = domain.synchronizer.as_deref().expect("--ordering grpc requires --synchronizer");
+            Opened::Grpc { client: client::connect_with(synchronizer, domain.synchronizer_tls.as_ref()).await
+                .map_err(|e| -> BoxError { e })? }
         }
     })
 }
@@ -310,16 +315,18 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         return apply.await?.map_err(|e| -> BoxError { e });
     };
     let svc = svc.expect("--listen was Some, so the service was built above");
-    // Worded as a start, not a success: the bind that could still fail happens
-    // inside the spawned `serve` below, after this reports.
-    tracing::info!(node = %cfg.id, listen = %listen, "submission service starting");
-    let addr = listen.parse()?;
+    let addr: std::net::SocketAddr = listen.parse()?;
+    // Bound here rather than inside the spawned task, so a port in use stops the node with
+    // the flag's name. Issue #317 needed the listener in hand to wrap it in TLS.
+    let listener = tokio::net::TcpListener::bind(addr).await
+        .map_err(|e| format!("--listen {listen}: {e}"))?;
+    tracing::info!(node = %cfg.id, listen = %listen, tls = cfg.tls.is_some(), "submission service starting");
     let ledger_api = ledger_api.expect("--listen was Some");
-    let mut serving = tokio::spawn(Server::builder()
+    let router = Server::builder()
         .add_service(SubmissionServer::from_arc(svc))
         .add_service(altcanton_proto::ledger::state_service_server::StateServiceServer::from_arc(ledger_api.clone()))
-        .add_service(altcanton_proto::ledger::update_service_server::UpdateServiceServer::from_arc(ledger_api))
-        .serve(addr));
+        .add_service(altcanton_proto::ledger::update_service_server::UpdateServiceServer::from_arc(ledger_api));
+    let mut serving = tokio::spawn(altcanton_auth::tls::serve(router, listener, cfg.tls.clone(), cfg.id.clone()));
 
     // A participant whose apply loop stopped would accept submissions whose
     // outcome it can never report, answering every one with Aborted. Stop

@@ -47,7 +47,7 @@ fn sizes(k: &SigningKey) -> Vec<(&'static str, usize)> {
     sign_notice(k, &dom(), &mut notice);
     let tx = TopologyTransaction { op: Op::Replace, serial: 2,
         mapping: Mapping::Member { id: "p1".into(), key: Some(k.public_key().clone()) } };
-    let rotation = SignedTopologyTransaction { signature: sign(k, &altcanton_validation::topology::signing_hash(&dom(), &tx)),
+    let rotation = SignedTopologyTransaction { signature: Some(sign(k, &altcanton_validation::topology::signing_hash(&dom(), &tx))),
         co_signatures: vec![co_sign(k, &dom(), &tx), co_sign(k, &dom(), &tx)], tx };
     vec![
         ("view envelope (request + party signature)", encode_view_envelope_bytes(&envelope).len()),

@@ -42,8 +42,13 @@ async fn a_participant_reaped_for_lag_exits_non_zero() {
     tokio::spawn(Server::builder().add_service(SequencerServer::new(svc))
         .serve_with_incoming(TcpListenerStream::new(listener)));
 
+    let log_dir = std::env::temp_dir().join(format!("altcanton-reaped-exit-{}", std::process::id()));
+    let log_file = log_dir.join("p1.log").to_str().unwrap().to_string();
     let mut child = Command::new(env!("CARGO_BIN_EXE_altcanton-participant"))
         .args(["--id", "p1", "--synchronizer", &format!("http://{addr}")])
+        // The test reads `delivered` at INFO off stderr, whose default is WARN
+        // (issue #363), and keeps the log file out of this crate's folder.
+        .args(["--log-level-stderr", "info", "--log-file", &log_file])
         .stdout(Stdio::null()).stderr(Stdio::piped())
         .spawn().expect("the participant binary runs");
     let pid = child.id();
@@ -95,6 +100,7 @@ async fn a_participant_reaped_for_lag_exits_non_zero() {
     }).await.unwrap();
     pump.join().unwrap();
     seen.extend(lines.try_iter());
+    let _ = std::fs::remove_dir_all(&log_dir);
     let status = status.unwrap_or_else(|| panic!("the reaped child never exited: {seen:#?}"));
     assert!(!status.success(), "a reaped participant must not exit 0 (issue #61): {status}; {seen:#?}");
     assert!(seen.iter().any(|l| l.contains("subscription ended") && l.contains("\"ERROR\"")),

@@ -30,7 +30,7 @@ fn member() -> SignedTopologyTransaction {
     SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Remove, serial: 7,
             mapping: Mapping::Member { id: "participant-a".into(), key: Some(altcanton_model::PublicKey::ed25519([3; 32])) } },
-        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([9; 32]), [9; 64]),
+        signature: Some(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([9; 32]), [9; 64])),
         co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([11; 32]), [12; 64]), altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([13; 32]), [14; 64])],
     }
 }
@@ -42,7 +42,7 @@ fn hosting() -> SignedTopologyTransaction {
                 ("p1".to_string(), Permission::Confirmation), ("p2".to_string(), Permission::Observation),
                 ("p3".to_string(), Permission::Confirmation), ("p4".to_string(), Permission::Submission),
             ].into() } },
-        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([5; 32]), [5; 64]),
+        signature: Some(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([5; 32]), [5; 64])),
         co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([15; 32]), [16; 64]), altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([17; 32]), [18; 64])],
     }
 }
@@ -54,7 +54,7 @@ fn party_key() -> SignedTopologyTransaction {
             // threshold (which decodes to 0) round-trips.
             mapping: Mapping::PartyKey { party: PartyId("bob".into()), keys: altcanton_model::topology::PartyKeys {
                 threshold: 2, keys: [altcanton_model::PublicKey::ed25519([19; 32]), altcanton_model::PublicKey::ed25519([18; 32])].into() } } },
-        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([20; 32]), [20; 64]),
+        signature: Some(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([20; 32]), [20; 64])),
         co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([21; 32]), [22; 64]), altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([23; 32]), [24; 64])],
     }
 }
@@ -66,7 +66,7 @@ fn vetted_package() -> SignedTopologyTransaction {
                 package: PackageId([29; 32]),
                 version: altcanton_model::schema::Version::parse("2.10.3").unwrap(),
                 source: SourceId([35; 32]) } },
-        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([30; 32]), [30; 64]),
+        signature: Some(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([30; 32]), [30; 64])),
         co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([31; 32]), [32; 64]), altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([33; 32]), [34; 64])],
     }
 }
@@ -76,7 +76,7 @@ fn every_mapping_and_op_round_trips() {
     let keyless = SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 2,
             mapping: Mapping::Member { id: "p2".into(), key: None } },
-        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([1; 32]), [1; 64]),
+        signature: Some(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([1; 32]), [1; 64])),
         co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([25; 32]), [26; 64]), altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([27; 32]), [28; 64])],
     };
     let params = SignedTopologyTransaction {
@@ -84,13 +84,13 @@ fn every_mapping_and_op_round_trips() {
             mapping: Mapping::DomainParameters { ledger_time_tolerance_micros: 45_000_000, reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS,
                 // Both schemes, so a dropped field, which reads as none, cannot round-trip.
                 signing_schemes: [altcanton_model::SigningScheme::Ed25519, altcanton_model::SigningScheme::MlDsa65].into() } },
-        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([35; 32]), [35; 64]),
+        signature: Some(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([35; 32]), [35; 64])),
         co_signatures: vec![],
     };
     let domain_key = SignedTopologyTransaction {
         tx: TopologyTransaction { op: Op::Replace, serial: 4,
             mapping: Mapping::DomainKey { key: altcanton_model::PublicKey::ed25519([36; 32]) } },
-        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([37; 32]), [37; 64]),
+        signature: Some(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([37; 32]), [37; 64])),
         co_signatures: vec![altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([38; 32]), [38; 64])],
     };
     for s in [member(), hosting(), party_key(), vetted_package(), keyless, params, domain_key] {
@@ -124,9 +124,19 @@ fn a_short_key_or_signature_is_refused() {
     wire.signature.as_mut().unwrap().signature.clear();
     assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
         Err(CodecError::BadLength { field: "TopologyTransaction.signature", len: 0 }));
-    wire.signature = None;
-    assert_eq!(decode_topology_transaction_bytes(&wire.encode_to_vec()),
-        Err(CodecError::MissingField("TopologyTransaction.signature")));
+}
+
+/// #315 R1: an owner's mapping its owners order themselves carries no topology signature,
+/// and decodes as one without. The fold, not the codec, refuses a domain-owned mapping
+/// without it, so a member decodes without one too, and is refused later.
+#[test]
+fn an_absent_topology_signature_decodes_as_none() {
+    for s in [hosting(), member()] {
+        let unsigned = SignedTopologyTransaction { signature: None, ..s };
+        let bytes = encode_topology_transaction_bytes(&unsigned);
+        assert!(topo::TopologyTransaction::decode(bytes.as_slice()).unwrap().signature.is_none());
+        assert_eq!(decode_topology_transaction_bytes(&bytes).unwrap(), unsigned);
+    }
 }
 
 /// Every fixed-width field piece 5 adds is checked on decode.

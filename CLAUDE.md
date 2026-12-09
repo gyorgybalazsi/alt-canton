@@ -4,18 +4,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Goal
 
-`alt-canton` is an **alternative implementation of the Canton ledger model** built in **Rust**, using **SurrealDB** as the underlying store. The Canton ledger model describes a multi-party, privacy-aware distributed ledger: contracts, parties, sub-transactions, and the causality/authorization rules that govern how transactions commit across participants. This project re-implements that model. From Layer 3 onward it runs as **independent OS processes** — participant nodes and a synchronizer — communicating over a **real gRPC transport**; that transport is deliberately minimal and local (plaintext localhost, no TLS/auth/service-discovery/production hardening). The focus remains the Canton **ledger model**, not a production networking stack.
+`alt-canton` is an **alternative implementation of the Canton ledger model** built in **Rust**, using **SurrealDB** as the underlying store. The Canton ledger model describes a multi-party, privacy-aware distributed ledger: contracts, parties, sub-transactions, and the causality/authorization rules that govern how transactions commit across participants. This project re-implements that model. From Layer 3 onward it runs as **independent OS processes** — participant nodes and a synchronizer — communicating over a **real gRPC transport**; that transport is deliberately minimal and local (plaintext localhost by default, with optional TLS since #317 A1; no token auth yet, no service discovery or production hardening). The focus remains the Canton **ledger model**, not a production networking stack.
 
 The graph database choice is central: Canton's data (contracts, their creation/archival, exercise trees, and the causal ordering between them) is naturally a directed graph, and SurrealDB's graph edges make that structure explicit rather than encoding it in relational tables. The store was Neo4j until the migration to SurrealDB, which followed `canton-event-graph-syncer`'s.
 
 ## Key Decisions
 
-- **Multi-crate Cargo workspace** — fourteen focused crates under `crates/` rather than one, plus the eleven guest crates as members. See Architecture Notes for what each owns.
+- **Multi-crate Cargo workspace** — fifteen focused crates under `crates/` rather than one, plus the eleven guest crates as members. See Architecture Notes for what each owns.
 - **The `surrealdb` client with a typed query layer** — store access goes through the `surrealdb` crate over WebSocket, wrapped in a typed query layer (`altcanton_store::script`) so callers work with domain types rather than raw SurrealQL strings and untyped rows. SurrealQL is confined to `altcanton-store` and `altcanton-view`, and every value in it is a bound parameter.
 
 ## Status
 
-**Layers 1, 2 and 3 are built and merged.** The repo holds fourteen crates under `crates/`, eleven
+**Layers 1, 2 and 3 are built and merged.** The repo holds fifteen crates under `crates/`, eleven
 guest crates, and a Layer 3 demo. The demo runs two participant processes against a real gRPC
 synchronizer. The Solana ordering program and its test probe sit under `solana-programs/ordering/`, in a Cargo workspace of its own.
 
@@ -59,16 +59,29 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   desktop app open) during the shift. A night shift needs it by default, so say explicitly when one
   does not, and when a day shift does.
 - A night shift gets only well-specified issues with clear acceptance criteria, which need no
-  question to György. Exploratory or judgment-heavy work goes to a day shift, and an issue
-  labelled `design decision` counts as judgment-heavy.
+  question to György, because nobody is awake to answer one. Exploratory or judgment-heavy work
+  goes to a day shift, and an issue labelled `design decision` counts as judgment-heavy.
 - A day shift is not design-only. Besides its designs, fill it with well-specified builds, so
   the whole of 9 am to 4 pm is used.
-- An approved scope is closed. Nothing is added to it, and only György can break it. Never decide
-  on your own that something is urgent enough to add.
+- An approved scope is closed. Nothing is added to it, and only György can break it, because he
+  sized his review time to the scope he approved. Urgency judged by Claude does not open it.
 
 **Running a shift**
 - Start every milestone issue that is not blocked by unfinished work and does not touch the same
-  files, modules or branch as a running task. Hold back the rest until they are clear.
+  files, modules or branch as a running task. Hold back the rest until they are clear. One thread
+  per issue is the default, because György asks a thread about its work; small related issues may
+  share a thread, which is then titled after its current issue. A thread decides for itself
+  whether to use subagents; independent review (one reviewer, two for a high-risk PR) is the only
+  required delegation.
+- A session that hits a problem with its environment or its task, such as a missing tool, a
+  credential that fails, a quota that runs out, or a tool that fails without an error, appends one
+  line to the problem log, `shift-problems.md` in the project's memory, outside the repo. The
+  end-of-shift summary lists what the log gained. Nobody is awake to hear about it at night, and
+  the log shows which parts of the setup keep failing.
+- Every thread's brief states when the shift ends, in Budapest time. Use the time that is left:
+  finish, test and polish a PR rather than stop early, and do not start a PR that cannot be
+  ready before the shift ends. An issue held back for that stays in the summary under what was
+  descoped, and why.
 - One PR per issue, linked to its issue and its milestone. The body names the issue on a line of
   its own near the top. `Closes #N` when merging the PR completes the issue. `Part of #N` when the
   issue stays open after it: a design document, whose issue stays open for its build, or one stage
@@ -103,17 +116,18 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   - **The reviewer answers a fixed checklist**, besides its own findings: Does each acceptance
     criterion have a test? Does every bug fix have a test that fails without the fix? Is every
     departure from Canton named in the PR? Are the error, restart and concurrency paths covered?
-  - **Re-check the blockers.** After the fixes, a second quick look, reading only the fix,
-    confirms that each blocker is closed.
+  - **Re-check a blocker only when its fix changes code the finding did not name.** A fix
+    confined to the named code is confirmed by its test, where it has one, and CI. Any other fix
+    gets a second quick look, reading only the fix.
   - **A high-risk PR gets a second independent reviewer.** High risk means consensus or mediator
     logic, crypto or keys, or a change to an on-disk or wire format. Every other PR keeps one.
   - **The PR body lists the findings and their status.**
 - Watch each PR's CI until it passes, and fix failures.
-- **Never merge a PR.** György reviews and merges every one.
+- György merges every PR, because he reviews each one. Claude does not merge.
 - An issue that gets stuck or grows much bigger than expected goes back to the backlog with a
   note saying why. Scope can shrink, never grow.
 - If the shift's work finishes early, stop. Grooming and the next proposal are fine; new work is
-  not.
+  not. Finishing and polishing a PR the shift already started is not new work.
 
 **At the end of each shift**, write György a short summary:
 - what is done, organised by thread: one bullet per working thread, led by a link to that
@@ -121,11 +135,11 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   that thread about its work;
 - what was descoped, and why;
 - anything you were unsure about;
-- the next shift's scope proposal;
-- an estimate of the tokens the shift used, from Claude Code's local session logs (for example
-  with `ccusage`), labelled as an estimate that does not show how much of the plan's limit is left;
-- for the first few night shifts, a reminder to check how much of the plan's usage the shift
-  took, so night shifts can be sized to fit.
+- the problems the shift logged;
+- the next shift's scope proposal.
+
+No token estimate: each thread runs in its own container, so no session's logs cover the shift.
+György reads usage on his plan's usage page.
 
 ## Commands
 
@@ -391,19 +405,27 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **Every store call is bounded by `CALL_TIMEOUT`, 30 s.** A killed server refuses the connection
   and the call fails at once, but a frozen one leaves it waiting forever without the bound.
   `with_timeout` shortens it for a test, and `a_call_to_a_frozen_store_fails_at_its_bound` pins it.
-- **Logging is `tracing`, and the stream is JSON on stderr.** `RUST_LOG` selects the level and
-  the default is `info`, so an unconfigured run reports what each node did as well as what went
-  wrong. A node that says nothing did nothing. The two node binaries and the four participant demos call
-  `logging::init()` and hold what it returns for the whole of `main`. `altcanton-sync` and `altcanton-participant` each
+- **Logging is `tracing`, and the stream is JSON in a log file, as Canton's is** (issue #363).
+  `RUST_LOG` selects the file's level and the default is `info`, so an unconfigured run reports
+  what each node did as well as what went wrong. A node that says nothing did nothing. stderr
+  carries WARN and up (`--log-level-stderr`, or `LOG_LEVEL_STDERR`, Canton's `LOG_LEVEL_STDOUT`).
+  The file is `log/synchronizer.log` or `log/<id>.log` under the working folder (`--log-file`),
+  and a demo's is `.demo/log/<demo>.log`; it rolls daily, gzips the rolled file and keeps 12
+  (`--log-rolling`, `--log-compress`, `--log-keep`). The two node binaries and the four participant
+  demos call `logging::init` and hold what it returns for the whole of `main`. A test that starts
+  a node binary passes `--log-file` into a temporary folder, or the run leaves `log/` in the
+  crate's folder. `altcanton-sync` and `altcanton-participant` each
   hold a copy of `logging.rs`, because neither may depend on the other, and
   `the_two_copies_of_the_logging_module_agree` keeps them identical.
-- **A node never waits on its stderr reader** (issue #62). `logging` writes through a lossy
-  background queue of 16,384 lines: a reader that stops draining a pipe loses events, never
-  ordering, applies or requests, and a WARN `events dropped: the stderr reader fell behind`
-  reports the running total once there is room. A test that installs its own synchronous writer
+- **A node never waits on its stderr reader or its disk** (issues #62 and #363). `logging` writes
+  each sink through its own lossy background queue of 16,384 lines: a reader that stops draining
+  a pipe, or a disk that stalls, loses events, never ordering, applies or requests, and a WARN
+  `events dropped: the stderr reader fell behind` or `... the log file writer fell behind`
+  reports the sink's running total once there is room. Canton never drops; this does. A test that installs its own synchronous writer
   brings the stall back, which is fine for a test and wrong for a binary.
-- **The demo's narration is stdout; the events are stderr.** In a terminal the two interleave.
-  `just demo-network-up 2>/dev/null` reads the story alone; `1>/dev/null` reads the events alone.
+- **The demo's narration is stdout; the events are in `.demo/log/<demo>.log`.** stderr carries
+  only WARN and up beside the story. `LOG_LEVEL_STDERR=info just demo-network-up` puts the whole
+  stream back in the terminal.
 - **A span is a convenience, not a guarantee of identity. The field is the guarantee.** Every
   event that has a node in scope carries `node` as a field of its own — at every level, not
   only WARN and ERROR — `altcanton-view`'s included, which is why `ParticipantStore` holds the node it belongs to. A filter that names
@@ -605,7 +627,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 ## Architecture Notes
 
-**Workspace layout.** Fourteen crates under `crates/`, roughly by layer. The eleven guest crates are workspace members too, and this table does not list them:
+**Workspace layout.** Fifteen crates under `crates/`, roughly by layer. The eleven guest crates are workspace members too, and this table does not list them:
 
 | Crate | Owns |
 |---|---|
@@ -620,6 +642,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 | `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It holds the ordering program's address and the program's LiteSVM tests, which load the committed `.so`. `altcanton_chain::relay` holds what the Solana ordering design's relay and its members agree on: the bytes each one signs, the member-key map, and the wire's conversions to the batch commitment. `altcanton_chain::solana` holds the Solana submitter, `SolanaOrderer`, and `initialize`. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
 | `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-participant::wallet` and the `altcanton-wallet` binary are an external party's wallet: it recomputes the root hash `Prepare` answers with and signs it for `Execute`. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, serves a member its own leaf and the broadcast leaf, keeps the members' acknowledgements, deletes orphans and compacts ordered batches behind the prune point (#128). `altcanton-sync::on_chain::start` starts a chain domain: the counter, the mediator reading the chain, and the relay. The binary's `--ordering solana` and `altcanton_sync::testing::ChainDomain` both call it. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
+| `altcanton-auth` | Issue #317's API authentication. Stage A1 holds TLS: the listener's config (TLS 1.3 only, the client CA required on every call or only by `AdminGate` on the admin service), the handshake loop `tls::serve` runs, and the client's `endpoint`, where TLS follows the URL's scheme. Its `rustls` provider is named, never the process default, because `ring` and `aws-lc-rs` both resolve here. |
 | `altcanton-bundle` | The overflow guarantee design's O2: a guest's source bundle (its path crates, the WIT, a pruned lockfile, vendored registry sources, the toolchain pin), its `SourceId`, and the offline rebuild that must reproduce the published component byte for byte. The `altcanton-bundle` binary packs, builds and verifies one. |
 
 **Confirmation's three modules.** `altcanton_validation::confirmation` holds the model types,

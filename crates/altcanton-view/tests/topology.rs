@@ -36,7 +36,7 @@ fn signed(op: Op, serial: u32, mapping: Mapping, sig: u8, co: &[u8]) -> SignedTo
     let tx = TopologyTransaction { op, serial, mapping };
     let co_signatures = co.iter().map(|&seed| co_sign(&own(seed), &a(), &tx)).collect();
     let signature = altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([sig; 32]), [sig; 64]);
-    SignedTopologyTransaction { tx, signature, co_signatures }
+    SignedTopologyTransaction { tx, signature: Some(signature), co_signatures }
 }
 
 fn a() -> DomainId { d("domain-a") }

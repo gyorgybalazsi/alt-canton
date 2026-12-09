@@ -1,10 +1,18 @@
 # Watching a running network
 
-A running network reports what it does in two places. Every node writes JSON events to stderr, and every participant keeps its view of the ledger in a database of its own. This page shows how to read both, and how to see a participant's graph drawn.
+A running network reports what it does in two places. Every node writes JSON events to a log file, and every participant keeps its view of the ledger in a database of its own. This page shows how to read both, and how to see a participant's graph drawn.
 
 ## The event stream
 
-The synchronizer and every participant write one JSON object per line to **stderr**, at `info` by default, so a run reports what each node did as well as what went wrong. **A node that says nothing did nothing.**
+The synchronizer and every participant write one JSON object per line to a **log file**, at `info` by default, so a run reports what each node did as well as what went wrong. **A node that says nothing did nothing.** stderr carries only `WARN` and above, as Canton's stdout does, so a terminal shows what went wrong and the file holds the whole story.
+
+| Process | Log file |
+|---|---|
+| `altcanton-sync` | `log/synchronizer.log` |
+| `altcanton-participant --id p1` | `log/p1.log` |
+| a demo, such as `just demo-network-up` | `.demo/log/demo-network.log` |
+
+`log/` is relative to the folder the node starts in. `--log-file <path>` names another file, and `--log-level-stderr info` (or `LOG_LEVEL_STDERR=info`, Canton's `LOG_LEVEL_STDOUT`) puts the whole stream back on stderr too.
 
 ```text
 {"level":"INFO","fields":{"message":"delivered","node":"alice-node","seq":12,"envelopes":2, ...}, ...}
@@ -24,14 +32,16 @@ The synchronizer and every participant write one JSON object per line to **stder
 Every event carries a **`node` field**, so filter on it rather than on span context. A submission's `submit` span carries `node`, `act_as` and `seq`, which pairs it with its `verdict` and `applied` lines.
 
 ```sh
-<run the node> 2>&1 >/dev/null | jq -c 'select(.fields.node == "alice-node")'
+tail -f .demo/log/demo-network.log | jq -c 'select(.fields.node == "alice-node")'
 ```
 
-**A node never waits for whoever reads its stderr.** A background thread writes the stream from a queue of 16,384 lines, so a reader that stops draining a pipe costs events, not progress. While the queue is full, new events are dropped, and once it has room again the node writes a `WARN` `events dropped: the stderr reader fell behind`, with `dropped_total`, so a gap is never silent. A process that is killed loses what the queue still holds.
+**The file rolls daily.** At midnight UTC the active file is renamed by its day and gzipped, as `p1.log.2026-12-09.gz`, and the twelve newest rolled files are kept, Canton's rolling values. Canton rolls at local midnight and keeps the files of the last twelve days; we roll in UTC and keep the twelve newest files, however old. One process writes a file: a second one started on the same file is refused, so give each node its own `--log-file`. The active file keeps its name, so `tail -f` follows it across a roll; `zcat` reads a rolled one. `--log-rolling daily|hourly|never`, `--log-keep <n>` (0 keeps every file) and `--log-compress on|off` change that. A restart within the day appends to the day's file, and a file from an earlier day is rolled when the node starts.
 
-`RUST_LOG` sets the level with the usual `tracing` syntax (`RUST_LOG=info,altcanton_view=debug`). When it is unset, the default also cuts the `surrealdb` client to `warn`. A configuration error, or a participant whose subscription ended, ends a process with a plain `Error: ...` line and a non-zero exit, and a misspelled `RUST_LOG` prints `ignoring ...` and runs at the default.
+**A node never waits for whoever reads its stderr, or for its disk.** Two background threads write the stream, one to stderr and one to the file, each from a queue of 16,384 lines, so a reader that stops draining a pipe, or a disk that stalls, costs events, not progress. While a queue is full, new events are dropped from that sink, and once it has room again the node writes a `WARN`, `events dropped: the stderr reader fell behind` or `events dropped: the log file writer fell behind`, with `dropped_total`, so a gap is never silent. Canton never drops a line; we trade that for a node that cannot stall on its log. A process that is killed loses what the queues still hold. A failed file write, such as on a full disk, loses its line and is reported as `events lost: writing the log file failed`, with `lost_total`.
 
-The demos narrate on **stdout** and log to **stderr**, so `2>/dev/null` reads the story alone and `1>/dev/null` the events alone.
+`RUST_LOG` sets the level with the usual `tracing` syntax (`RUST_LOG=info,altcanton_view=debug`). When it is unset, the default also cuts the `surrealdb` client to `warn`. `RUST_LOG` governs the file, and stderr applies its own level on top. A configuration error, or a participant whose subscription ended, ends a process with a plain `Error: ...` line on stderr, not in the file, and a non-zero exit, and a misspelled `RUST_LOG` prints `ignoring ...` and runs at the default.
+
+The demos narrate on **stdout**, with only warnings and errors beside the story on stderr, and write the full stream to `.demo/log/<demo>.log`.
 
 ## A participant's ledger
 

@@ -20,8 +20,8 @@
 //! chain, `just demo-multidomain-up solana` does every step at once, and `--rpc-url`
 //! points it elsewhere. Either way each domain numbers from 0.
 //!
-//! The demo narrates on stdout, and the nodes' events go to stderr as JSON, as in the Layer 3
-//! demo. `2>/dev/null` reads the story alone.
+//! The demo narrates on stdout, and the nodes' events go as JSON to `.demo/log/demo-multidomain.log`,
+//! with WARN and up on stderr too, as in the Layer 3 demo.
 
 use altcanton_chain::config::Ordering;
 use altcanton_chain::reader::{self, Start};
@@ -212,8 +212,11 @@ async fn counter_on(store: &ParticipantStore, domain: &str) -> Result<String, Bo
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // The same subscriber as the binaries, through the background writer (issue #62).
-    let logging = altcanton_participant::logging::init();
+    // The same subscriber as the binaries; the story stays on stdout.
+    // The full stream goes to `.demo/log/demo-multidomain.log` (issue #363), at the repository
+    // root whatever the working folder, and stderr carries WARN and above.
+    let logging = altcanton_participant::logging::init(&altcanton_participant::logging::LogOptions::from_env()?,
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.demo/log/demo-multidomain.log"))?;
     logging.report_drops("demo-multidomain");
 
     let (ordering, rpc_url) = args()?;
@@ -361,7 +364,7 @@ where
             version: altcanton_execution::testing::fixture_version("counter"),
             source: altcanton_execution::testing::fixture_source("counter") };
         for mapping in [member, vetting, hosting] {
-            let (seq, serial) = order_remote(&d.admin, Op::Replace, &mapping, &[&node_key]).await?;
+            let (seq, serial) = order_remote(&d.admin, None, Op::Replace, &mapping, &[&node_key]).await?;
             println!("   {}: {} at sequence {seq}, serial {serial}", d.name, describe(&mapping));
         }
         // The admin call returns once the mediator has folded it; the node folds on its own.

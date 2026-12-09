@@ -250,6 +250,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
+name = "altcanton-auth"
+version = "0.1.0"
+dependencies = [
+ "altcanton-proto",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "tonic",
+ "tracing",
+]
+
+[[package]]
 name = "altcanton-bundle"
 version = "0.1.0"
 dependencies = [
@@ -264,6 +279,7 @@ dependencies = [
 name = "altcanton-chain"
 version = "0.1.0"
 dependencies = [
+ "altcanton-auth",
  "altcanton-chain",
  "altcanton-model",
  "altcanton-proto",
@@ -272,6 +288,7 @@ dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
  "litesvm",
+ "rcgen",
  "reqwest 0.12.28",
  "serde_json",
  "sha2 0.10.9",
@@ -370,6 +387,7 @@ dependencies = [
 name = "altcanton-participant"
 version = "0.1.0"
 dependencies = [
+ "altcanton-auth",
  "altcanton-chain",
  "altcanton-contract",
  "altcanton-execution",
@@ -384,8 +402,10 @@ dependencies = [
  "anyhow",
  "async-trait",
  "disclosure-lib",
+ "flate2",
  "futures-util",
  "getrandom 0.3.4",
+ "rcgen",
  "serde_json",
  "solana-address 2.6.1",
  "solana-keypair",
@@ -432,6 +452,7 @@ dependencies = [
 name = "altcanton-sync"
 version = "0.1.0"
 dependencies = [
+ "altcanton-auth",
  "altcanton-bundle",
  "altcanton-chain",
  "altcanton-execution",
@@ -439,7 +460,9 @@ dependencies = [
  "altcanton-participant",
  "altcanton-proto",
  "altcanton-validation",
+ "flate2",
  "prost",
+ "rcgen",
  "serde_json",
  "solana-address 2.6.1",
  "solana-client",
@@ -1151,7 +1174,7 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.8.0",
 ]
 
 [[package]]
@@ -1159,6 +1182,15 @@ name = "bit-vec"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
+
+[[package]]
+name = "bit-vec"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "bitflags"
@@ -4503,6 +4535,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pem"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d354a98a3d1251555de99e8fdd8afda05573c31b82f59063a7b0a29b5527f120"
+dependencies = [
+ "base64 0.23.1",
+ "serde_core",
+]
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4787,7 +4829,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4b45fcc2344c680f5025fe57779faef368840d0bd1f42f216291f0dc4ace4744"
 dependencies = [
  "bit-set",
- "bit-vec",
+ "bit-vec 0.8.0",
  "bitflags",
  "num-traits",
  "rand 0.9.5",
@@ -5233,6 +5275,20 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
+]
+
+[[package]]
+name = "rcgen"
+version = "0.14.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "583c44c2a24fa99b42f798a62fb22a13ec819d1d381d58a424453ebfda8e724e"
+dependencies = [
+ "pem 4.0.0",
+ "ring",
+ "rustls-pki-types",
+ "time",
+ "x509-parser",
+ "yasna",
 ]
 
 [[package]]
@@ -7683,7 +7739,7 @@ dependencies = [
  "log",
  "nix",
  "num_cpus",
- "pem",
+ "pem 1.1.1",
  "quinn",
  "rand 0.9.5",
  "rustls",
@@ -10495,8 +10551,19 @@ dependencies = [
  "lazy_static",
  "nom",
  "oid-registry",
+ "ring",
  "rusticata-macros",
  "thiserror 2.0.21",
+ "time",
+]
+
+[[package]]
+name = "yasna"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
+dependencies = [
+ "bit-vec 0.9.1",
  "time",
 ]
 
