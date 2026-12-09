@@ -153,16 +153,19 @@ async fn a_tree_less_item_is_released_at_its_record_time_deadline() {
     handle.order(take_x()).await.expect("X is free after the release-only item");
 }
 
-/// N8's safety rule. The request's lock expires (`D` = 1) and another item takes
-/// `X` over before the approve. Ordered as it stands, the approve would commit a
-/// consume while another request holds the contract, so it goes out as a
-/// `timeout` reject with no release, and the new holder keeps `X`.
+/// N8's safety rule. The request's lock expires (`D` = 1 ms of record time) and
+/// another item takes `X` over before the approve. Ordered as it stands, the approve
+/// would commit a consume while another request holds the contract, so it goes out
+/// as a `timeout` reject with no release, and the new holder keeps `X`. A `D` below
+/// the confirmation timeout is what the binary's configuration refuses (issue #310);
+/// built by hand here, it is the only way to reach the fallback.
 #[tokio::test]
 async fn an_approve_whose_locks_expired_goes_out_as_a_timeout_reject() {
     let (handle, mut alice, running) = start(OrderLocks::new("mediator", 1), config(30_000, 30_000)).await;
     let t = tree(3);
     let seq = handle.order(request(&t)).await.unwrap();
-    handle.order(take_x()).await.expect("D = 1 lets the next order take X over");
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    handle.order(take_x()).await.expect("D = 1 ms lets an order 5 ms later take X over");
     approve(&handle, &t).await;
     let msg = next_from_mediator(&mut alice).await;
     let verdict = verdict_in(&msg).unwrap();
@@ -171,6 +174,33 @@ async fn an_approve_whose_locks_expired_goes_out_as_a_timeout_reject() {
     assert_eq!(msg.release, None, "the fallback releases nothing");
     assert_ne!(Some(seq), msg.release);
     assert!(!running.is_finished(), "a stale release does not stop the mediator");
+}
+
+/// Issue #310. `D` is in record time, so junk traffic cannot expire a live request's
+/// locks: two hundred empty items, five times the old `D` of 40 sequences, are ordered
+/// while the request waits, and another request's order of `X` is still refused. The
+/// approve then goes out as an approve that releases the request's own lock. Under a
+/// sequence-counted `D` of 40 the takeover succeeds and the approve becomes a `timeout`
+/// reject, which is the liveness attack #86 closed for the deadline.
+#[tokio::test]
+async fn junk_traffic_does_not_expire_a_live_requests_locks() {
+    let (handle, mut alice, _m) = start(
+        OrderLocks::new("mediator", altcanton_sync::order_locks::DEFAULT_LOCK_TTL_MS),
+        config(30_000, 30_000)).await;
+    let t = tree(5);
+    let seq = handle.order(request(&t)).await.unwrap();
+    for _ in 0..200 {
+        handle.order(OrderItem { sender: "p2".into(), envelopes: vec![Envelope::broadcast(vec![0u8])],
+            nullifiers: vec![], release: None, max_record_time: None }).await.unwrap();
+    }
+    assert!(matches!(handle.order(take_x()).await, Err(OrderError::Conflict { .. })),
+        "no count of orders expires a lock inside its record-time TTL");
+    approve(&handle, &t).await;
+    let msg = next_from_mediator(&mut alice).await;
+    let verdict = verdict_in(&msg).unwrap();
+    assert!(verdict.approve, "{verdict:?}");
+    assert_eq!(msg.release, Some(seq), "the approve releases the request's own lock");
+    handle.order(take_x()).await.expect("X is free once the verdict is ordered");
 }
 
 /// The sequencer behind a log of every item the mediator hands it.

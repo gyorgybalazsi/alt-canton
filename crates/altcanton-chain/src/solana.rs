@@ -43,7 +43,8 @@ pub fn counter_address(relay: &Address) -> Address {
 }
 
 /// `Initialize`'s accounts: the payer, who must be the relay; the counter; the system program.
-/// Its arguments: the relay, the one key that may release locks, and N9's `D` (piece 4).
+/// Its arguments: the relay, the one key that may release locks, and N9's `D` (piece 4), in
+/// microseconds of record time since issue #310.
 pub fn initialize_instruction(relay: &Address, mediator: &Address, lock_ttl: u64) -> Instruction {
     let mut data = discriminator("initialize").to_vec();
     data.extend_from_slice(relay.as_ref());
@@ -71,14 +72,33 @@ pub fn lock_address(counter: &Address, nullifier: &Hash) -> Address {
 }
 
 /// A lock account's holder and payer, read from its data: Anchor's 8-byte discriminator, the
-/// holder's sequence, the payer's key, and the bump. `None` for anything else.
+/// holder's sequence, the payer's key, the bump, and the record time it was taken at (issue
+/// #310). `None` for anything else, a lock written before #310 included.
 pub fn lock_of(data: &[u8]) -> Option<(u64, Address)> {
-    if data.len() != 8 + 8 + 32 + 1 || data[..8] != account_discriminator("Lock") {
+    if data.len() != LOCK_LEN || data[..8] != account_discriminator("Lock") {
         return None;
     }
     let holder = u64::from_le_bytes(data[8..16].try_into().ok()?);
     let payer = Address::new_from_array(data[16..48].try_into().ok()?);
     Some((holder, payer))
+}
+
+/// A lock account's length: discriminator, holder, payer, bump, `taken_at`.
+pub const LOCK_LEN: usize = 8 + 8 + 32 + 1 + 8;
+
+/// A lock's `taken_at`, the record time in microseconds of the order that took it (issue #310).
+pub fn lock_taken_at(data: &[u8]) -> Option<i64> {
+    lock_of(data)?;
+    Some(i64::from_le_bytes(data[49..57].try_into().ok()?))
+}
+
+/// The counter's `lock_ttl`, in microseconds of record time since issue #310: Anchor's
+/// discriminator, the relay, `next`, the bump and the mediator come first. `None` for anything
+/// that is not a counter.
+pub fn counter_lock_ttl(data: &[u8]) -> Option<u64> {
+    const AT: usize = 8 + 32 + 8 + 1 + 32;
+    if data.len() < AT + 8 || data[..8] != account_discriminator("Counter") { return None; }
+    Some(u64::from_le_bytes(data[AT..AT + 8].try_into().ok()?))
 }
 
 /// Anchor's account discriminator: the first eight bytes of `sha256("account:<name>")`.
@@ -188,6 +208,17 @@ pub async fn initialize_if_absent(rpc: &RpcClient, relay: &Keypair, mediator: &A
         Err(e) if already_created(&e) => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+/// The relay's counter's `lock_ttl` as the chain holds it, finalized; `None` when the counter is
+/// absent or is not a counter. A synchronizer reads it after `initialize_if_absent`, because a
+/// counter found is kept with whatever `D` it was created with (issue #310).
+pub async fn read_counter_lock_ttl(rpc: &RpcClient, relay: &Address) -> Result<Option<u64>, OrderError> {
+    let found = rpc
+        .get_account_with_commitment(&counter_address(relay), CommitmentConfig::finalized())
+        .await
+        .map_err(chain)?;
+    Ok(found.value.and_then(|a| counter_lock_ttl(&a.data)))
 }
 
 /// Does this failed `initialize` mean another process created the counter first?

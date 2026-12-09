@@ -106,10 +106,12 @@ pub mod altcanton_ordering {
             None => require!(released.is_empty(), OrderingError::WrongLockAccount),
         }
 
-        // Rule 6: take. A duplicate in the list, or a lock another request holds and has held for
-        // fewer than `lock_ttl` sequences, refuses the whole order.
+        // Rule 6: take. A duplicate in the list, or a lock another request took at a record time
+        // this order's is not yet strictly past by `lock_ttl` microseconds, refuses the whole
+        // order (issue #310: record time, as the mediator's deadline, so no count of orders can
+        // expire a live request's locks).
         let counter_key = ctx.accounts.counter.key();
-        let ttl = ctx.accounts.counter.lock_ttl;
+        let ttl = i64::try_from(ctx.accounts.counter.lock_ttl).unwrap_or(i64::MAX);
         for (i, (nullifier, lock)) in nullifiers.iter().zip(to_take).enumerate() {
             require!(!nullifiers[..i].contains(nullifier), OrderingError::DuplicateNullifier);
             let (address, bump) =
@@ -117,15 +119,17 @@ pub mod altcanton_ordering {
             require_keys_eq!(lock.key(), address, OrderingError::WrongLockAccount);
             if lock.owner == &crate::ID && !lock.data_is_empty() {
                 let mut held = Lock::try_deserialize(&mut &lock.try_borrow_data()?[..])?;
-                require!(held.holder.saturating_add(ttl) <= next, OrderingError::NullifierHeld);
+                require!(record_time > held.taken_at.saturating_add(ttl), OrderingError::NullifierHeld);
                 // Taken over. The rent stays with the payer that put it up, which a release refunds.
                 held.holder = next;
+                held.taken_at = record_time;
                 held.try_serialize(&mut &mut lock.try_borrow_mut_data()?[..])?;
             } else {
                 let seeds: &[&[u8]] = &[b"lock", counter_key.as_ref(), nullifier, &[bump]];
                 create_lock(lock, &ctx.accounts.submitter.to_account_info(),
                     &ctx.accounts.system_program.to_account_info(), seeds)?;
-                let fresh = Lock { holder: next, payer: ctx.accounts.submitter.key(), bump };
+                let fresh = Lock { holder: next, payer: ctx.accounts.submitter.key(), bump,
+                    taken_at: record_time };
                 fresh.try_serialize(&mut &mut lock.try_borrow_mut_data()?[..])?;
             }
         }
@@ -230,7 +234,9 @@ pub struct Counter {
     pub bump: u8,
     /// Piece 4. The one key that may release, the synchronizer's chain keypair under T6.
     pub mediator: Pubkey,
-    /// Piece 4, N9's `D`: a lock held this many sequences may be taken over.
+    /// Piece 4, N9's `D`, **in microseconds of record time** since issue #310 (it counted
+    /// sequences before): a lock may be taken over by an order whose record time is strictly
+    /// past the lock's `taken_at` plus this.
     pub lock_ttl: u64,
     /// The ledger time design's L1: the last record time stamped, in microseconds since the Unix
     /// epoch. The next stamp is never below it, so record time never goes backwards.
@@ -255,6 +261,9 @@ pub struct Lock {
     /// Who paid its rent, and gets it back at release.
     pub payer: Pubkey,
     pub bump: u8,
+    /// Issue #310: the record time of the order that took it, in microseconds. Last, so the
+    /// holder and payer keep their offsets.
+    pub taken_at: i64,
 }
 
 #[derive(Accounts)]

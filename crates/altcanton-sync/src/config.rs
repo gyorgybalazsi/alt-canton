@@ -40,10 +40,12 @@ pub struct SyncConfig {
     /// `--confirmation-timeout-ms`, default 30 000, at least 1.
     pub confirmation_timeout_ms: u64,
     pub deadline_backstop_ms: u64,
-    /// Piece 4, N9's `D`: a lock its holder has held this many sequences may be
-    /// taken over. `--lock-ttl`, default 40. The gRPC sequencer reads it, and under `--ordering solana` it is fixed in
-    /// the counter when the counter is created.
-    pub lock_ttl: u64,
+    /// Piece 4, N9's `D`, in record time since issue #310: a lock may be taken over by
+    /// an order stamped strictly more than this many milliseconds after the lock was
+    /// taken. `--lock-ttl-ms`, default 60 000, always above `--confirmation-timeout-ms`.
+    /// The gRPC sequencer reads it, and under `--ordering solana` it is fixed in the
+    /// counter when the counter is created. The old `--lock-ttl`, in sequences, is refused.
+    pub lock_ttl_ms: u64,
     pub mediator: String,
     /// Which ordering path this synchronizer runs. `grpc` is the default.
     pub ordering: Ordering,
@@ -189,7 +191,7 @@ impl SyncConfig {
         let mut next_topology_keypairs = Vec::new();
         let mut confirmation_timeout_ms = DEFAULT_CONFIRMATION_TIMEOUT_MS;
         let mut deadline_backstop_ms = DEFAULT_DEADLINE_BACKSTOP_MS;
-        let mut lock_ttl = crate::order_locks::DEFAULT_LOCK_TTL;
+        let mut lock_ttl_ms = crate::order_locks::DEFAULT_LOCK_TTL_MS;
         let mut mediator = "mediator".to_string();
         let mut relay_keypair: Option<PathBuf> = None;
         let mut batch_dir: Option<PathBuf> = None;
@@ -264,12 +266,9 @@ impl SyncConfig {
                     retention_min_sequences = Some(v.parse()
                         .map_err(|_| format!("--retention-min-sequences: not a number: {v}"))?);
                 }
-                "--lock-ttl" => {
-                    let v = it.next().ok_or("--lock-ttl needs a value")?;
-                    lock_ttl = v.parse().map_err(|_| format!("--lock-ttl: not a number: {v}"))?;
-                    // A lock of zero sequences is taken over by the very next order,
-                    // so no conflict is ever refused.
-                    if lock_ttl == 0 { return Err("--lock-ttl must be at least 1".into()); }
+                "--lock-ttl-ms" => {
+                    let v = it.next().ok_or("--lock-ttl-ms needs a value")?;
+                    lock_ttl_ms = v.parse().map_err(|_| format!("--lock-ttl-ms: not a number: {v}"))?;
                 }
                 "--domain" => {
                     let raw = it.next().ok_or("--domain needs a value")?;
@@ -292,6 +291,16 @@ impl SyncConfig {
             }
         }
         let listen = listen.ok_or("--listen is required")?;
+        // Issue #310: a lock that expired before its request's deadline could be taken over
+        // while the request may still be approved, and its verdict's release would then be
+        // stale. This also refuses zero.
+        // Strictly above: an approve decided on a response stamped at the deadline is ordered
+        // later still, and the difference is the time its verdict has to reach the orderer.
+        if lock_ttl_ms <= confirmation_timeout_ms {
+            return Err(format!("--lock-ttl-ms {lock_ttl_ms} is not above --confirmation-timeout-ms \
+                {confirmation_timeout_ms}: a lock must outlive its request's deadline, with room for \
+                the verdict to be ordered"));
+        }
         // A batch keys its broadcast leaf by the empty string, so the mediator may not take it.
         if mediator.is_empty() {
             return Err("--mediator must not be empty: a batch reserves the empty name for its broadcasts".into());
@@ -364,7 +373,7 @@ impl SyncConfig {
             .unwrap_or(crate::relay::DEFAULT_RETENTION_MIN_SEQUENCES);
         let chain = chain.resolve()?;
         Ok(SyncConfig { listen, topology_keypair, next_topology_keypairs, confirmation_timeout_ms, deadline_backstop_ms,
-            lock_ttl, mediator, ordering, chain, relay_keypair, batch_dir, receipt_ttl_ms, pruning_interval_ms, retention_ms,
+            lock_ttl_ms, mediator, ordering, chain, relay_keypair, batch_dir, receipt_ttl_ms, pruning_interval_ms, retention_ms,
             retention_min_sequences, domain, limits })
     }
 
