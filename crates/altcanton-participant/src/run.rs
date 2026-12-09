@@ -348,7 +348,7 @@ where
             // against its active contracts, and the sends owed before a restart.
             let mut commitments = crate::commitment::Commitments::load(&store, &id, &seen, &topologies).await?;
             commitments.resend(&store, &routes).await?;
-            while let Some((domain, Delivery { message: msg, cursor, .. })) = rx.recv().await {
+            while let Some((domain, Delivery { message: mut msg, cursor, .. })) = rx.recv().await {
                 // Every write of the watermark below writes the cursor beside it.
                 let cursor = cursor.as_deref();
                 let domain = &domain;
@@ -359,17 +359,32 @@ where
                 commitments.before_delivery(&store, domain, msg.sequence, msg.record_time, &topologies, route)
                     .await?;
                 // Piece 3. A delivery carrying topology transactions is folded and
-                // stored in one step, and carries nothing else this node reads:
-                // the synchronizer orders each one in a batch of its own.
+                // stored in one step, and carries nothing else this node reads.
                 let topology: Vec<_> = msg.envelopes.iter()
                     .filter_map(|e| decode_topology_transaction_bytes(&e.payload).ok()
                         .map(|t| (t, e.recipients.is_empty())))
                     .collect();
-                if !topology.is_empty() {
+                // **A topology transaction must travel alone** (#315 R1). Any member may
+                // order an owner's mapping now, so a message whose broadcast envelopes carry
+                // topology beside anything else is refused here as the mediator refuses it
+                // (`altcanton_proto::topology::mixes_topology`), and both fold the same. Its
+                // other envelopes are read as any delivery's, as the mediator reads them.
+                // **Broadcast envelopes only**, because they are the ones every node
+                // receives: an addressed envelope reaches its recipients alone (§7.1), so
+                // a rule that counted it would fold on one node and refuse on another.
+                if altcanton_proto::topology::mixes_topology(&msg.envelopes) {
+                    tracing::warn!(node = %id, %domain, seq = msg.sequence, sender = %msg.sender,
+                        topology = topology.len(),
+                        "refused the topology transactions of a message that broadcasts anything else; \
+                         a topology transaction must travel alone");
+                    msg.envelopes.retain(|e| decode_topology_transaction_bytes(&e.payload).is_err());
+                } else if !topology.is_empty() {
+                    // Only envelopes addressed to this node can sit beside the topology here,
+                    // and they are the sender's own to lose: nothing else of the delivery is read.
                     let others = msg.envelopes.len() - topology.len();
                     if others > 0 {
                         tracing::warn!(node = %id, %domain, seq = msg.sequence, others,
-                            "a delivery mixed topology with other envelopes; only the topology is read");
+                            "a delivery mixed topology with addressed envelopes; only the topology is read");
                     }
                     let mut accepted = Vec::new();
                     let mut hosting_changed = BTreeSet::new();
@@ -814,8 +829,9 @@ where
                     let interp = Interpreter::new(components.clone())
                         .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?
                         .with_vetted(topology.vetted_builds(&msg.sender, msg.sequence))
-                        // U1: an input's package, too, runs only at the version vetted for it.
-                        .with_package_versions(topology.package_versions(msg.sequence))
+                        // U1: an input's package, too, runs only at the version this node
+                        // vetted it at (#315 R16: the pin is each participant's own).
+                        .with_package_versions(topology.package_versions(&id, msg.sequence))
                         // The ledger time design, L2: every view re-runs at the time the
                         // submitter chose, which the root hash binds and check 1 verifies.
                         .with_ledger_time(decoded.ledger_time);

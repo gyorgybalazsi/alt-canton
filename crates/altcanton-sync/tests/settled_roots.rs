@@ -307,7 +307,7 @@ async fn the_history_is_folded_and_never_settled() {
         let signature = altcanton_validation::signature::sign(&SigningKey::from_bytes(signer.secret_bytes()), &hash);
         let co_signatures = vec![altcanton_validation::signature::sign(&SigningKey::from_bytes(own.secret_bytes()), &hash)];
         message(seq, "mediator", LT, vec![Envelope::broadcast(encode_topology_transaction_bytes(
-            &SignedTopologyTransaction { tx, signature, co_signatures }))])
+            &SignedTopologyTransaction { tx, signature: Some(signature), co_signatures }))])
     };
     let mut cfg = config();
     cfg.topology_key = Some(TopologyKey { domain: dom(),

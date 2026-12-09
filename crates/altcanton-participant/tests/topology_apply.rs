@@ -44,7 +44,7 @@ fn signed(key: &Keypair, co: &[&Keypair], op: Op, serial: u32, mapping: Mapping)
     let hash = signing_hash(&dom(), &tx);
     let signature = altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(key.secret_bytes()), &hash);
     let co_signatures = co.iter().map(|k| altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(k.secret_bytes()), &hash)).collect();
-    encode_topology_transaction_bytes(&SignedTopologyTransaction { tx, signature, co_signatures })
+    encode_topology_transaction_bytes(&SignedTopologyTransaction { tx, signature: Some(signature), co_signatures })
 }
 
 fn delivery(sequence: u64, envelope: Envelope) -> Result<Delivery, tonic::Status> {
@@ -146,4 +146,68 @@ async fn a_node_folds_stores_and_rebuilds_its_topology() {
     assert_eq!(restarted.hosts(&dom(), &alice(), 2).as_deref(), Some("p1"));
     // The rebuild resumes the watermark, so a resumed reader waits for nothing.
     wait_until("the restarted node resumes its watermark", || restarted.seen(&dom()) == Some(5)).await;
+}
+
+/// One topology transaction for the default domain, co-signed by `co` and not signed by the
+/// topology key: an owner's mapping its owners order themselves (#315 R1).
+fn owners_only(co: &[&Keypair], op: Op, serial: u32, mapping: Mapping) -> Vec<u8> {
+    let tx = TopologyTransaction { op, serial, mapping };
+    let hash = signing_hash(&dom(), &tx);
+    let co_signatures = co.iter().map(|k| altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(k.secret_bytes()), &hash)).collect();
+    encode_topology_transaction_bytes(&SignedTopologyTransaction { tx, signature: None, co_signatures })
+}
+
+fn delivery_of(sequence: u64, envelopes: Vec<Envelope>) -> Result<Delivery, tonic::Status> {
+    Ok(Delivery {
+        message: SequencedMessage { sequence, sender: "p1".into(), envelopes, domain: "default".into(),
+            nullifiers: vec![], release: None, record_time: 0 },
+        cursor: None, root: None,
+    })
+}
+
+/// **#315 R1 through the apply loop.** A hosting with no topology signature folds on its owner's
+/// consent, is stored without one and rebuilt after a restart; a member without one is refused;
+/// and a topology transaction broadcast beside anything else is refused (it must travel alone),
+/// while one beside an envelope addressed elsewhere still folds, because only broadcast
+/// envelopes reach every node alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owners_hosting_folds_unsigned_and_topology_travels_alone() {
+    let (_container, uri) = start_store().await;
+    let key = Keypair::new();
+    let p1_key = p1_key();
+    let p2_key = Keypair::new();
+    let member = |id: &str, k: &Keypair| Mapping::Member { id: id.into(),
+        key: Some(altcanton_model::PublicKey::ed25519(k.pubkey().to_bytes())) };
+    let hosting = |name: &str| Mapping::single_host(party(name), "p1");
+    let topologies = Topologies::from_genesis([(dom(), Topology::genesis())]);
+    let feed = start_loop(&uri, altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes()), topologies.clone()).await;
+    for d in [
+        delivery(0, Envelope::broadcast(signed(&key, &[&p1_key], Op::Replace, 1, member("p1", &p1_key)))),
+        delivery_of(1, vec![Envelope::broadcast(owners_only(&[&p1_key], Op::Replace, 1, hosting("dave")))]),
+        delivery_of(2, vec![Envelope::broadcast(owners_only(&[&p1_key], Op::Replace, 1, hosting("erin"))),
+            Envelope::broadcast(b"not topology".to_vec())]),
+        delivery_of(3, vec![Envelope::broadcast(owners_only(&[&p1_key], Op::Replace, 1, hosting("frank"))),
+            Envelope::to(vec!["p1".into()], b"not topology either".to_vec())]),
+        delivery_of(4, vec![Envelope::broadcast(owners_only(&[&p2_key], Op::Replace, 1, member("p2", &p2_key)))]),
+    ] {
+        feed.send(d).await.unwrap();
+    }
+    wait_until("the node reads sequence 4", || topologies.seen(&dom()) == Some(4)).await;
+    assert_eq!(topologies.hosts(&dom(), &party("dave"), LATEST).as_deref(), Some("p1"), "its owner's consent is enough");
+    assert_eq!(topologies.hosts(&dom(), &party("erin"), LATEST), None, "broadcast beside another envelope");
+    assert_eq!(topologies.hosts(&dom(), &party("frank"), LATEST).as_deref(), Some("p1"),
+        "an addressed envelope does not count");
+    assert!(!topologies.read()[&dom()].members(LATEST).contains_key("p2"), "a member needs the topology key");
+
+    let reader = ParticipantStore::connect("p1", &uri).await.unwrap();
+    let stored = stored_topology(&reader, &dom()).await.unwrap();
+    assert_eq!(stored.len(), 3, "p1, dave and frank: {stored:?}");
+    assert!(stored[0].1.signature.is_some() && stored[1].1.signature.is_none());
+
+    drop(feed);
+    let restarted = Topologies::from_genesis([(dom(), Topology::genesis())]);
+    let _feed = start_loop(&uri, altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes()), restarted.clone()).await;
+    wait_until("the restarted node rebuilds dave's hosting",
+        || restarted.hosts(&dom(), &party("dave"), LATEST).is_some()).await;
+    assert_eq!(restarted.hosts(&dom(), &party("frank"), LATEST).as_deref(), Some("p1"));
 }
