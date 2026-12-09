@@ -166,10 +166,11 @@ together**, because two tops of one transaction could each consume the same cont
 check 4 alone (§9). The **domain check** of [several synchronizers](../pieces/several-synchronizers.md) rejects a view whose held contract sits on a different
 domain from the one that delivered the request (`wrong_domain`). The **coverage check** of [order-time conflicts](../pieces/order-time-conflicts.md)
 rejects a consume of a held contract that the request did not declare as a nullifier. Last,
-the **inactive-input check** is Canton's `InactiveContracts` rule: a contract a view exercises or
-fetches, created in no received view, that this participant does not hold as active rejects that
+the **inactive-input check** is Canton's `InactiveContracts` rule: a contract the transaction uses,
+which a view exercises or fetches (an input contract), created in no received view, that this participant does not hold as active rejects that
 view (`consistency`) when a stakeholder of it is a confirming party of the view hosted here with
-confirming permission. An input's id proves only that its copy is intact, since anyone can pick a
+confirming permission. The view carries a copy of each such contract, written by the submitter, and
+the copy's id proves only that the copy is intact, since anyone can pick a
 fresh salt; this check is what proves the contract exists, because a stakeholder's confirming host
 stored it from its creation on.
 

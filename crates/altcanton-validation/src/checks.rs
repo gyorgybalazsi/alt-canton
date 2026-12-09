@@ -191,9 +191,10 @@ pub fn check_envelope_consistency(subtrees: &[Action], store: &dyn LedgerStore)
         .map_err(|e| ViewRejection::new(ReasonCode::Consistency, e.to_string())))
 }
 
-/// The explicit disclosure design's D9 (issue #364): **a confirmer rejects an input it
-/// should hold and does not**, Canton's `InactiveContracts` rule. Once per envelope,
-/// beside [`check_envelope_consistency`], with one answer per view.
+/// The explicit disclosure design's D9 (issue #364): **a confirmer rejects a contract the
+/// transaction uses (exercises or fetches: an input contract) that it should hold and does
+/// not**, Canton's `InactiveContracts` rule. Once per envelope, beside
+/// [`check_envelope_consistency`], with one answer per view.
 ///
 /// `views` is every view this participant received, every top with its subviews, in
 /// the order its verdicts are built. A contract a view's core exercises or fetches is
@@ -203,7 +204,7 @@ pub fn check_envelope_consistency(subtrees: &[Action], store: &dyn LedgerStore)
 /// confirming permission (`confirming`, never every hosted party), rejects **that view**
 /// as `consistency`. The answer is `(index into views, rejection)` for each rejected view.
 ///
-/// **An input's id proves integrity, not existence.** The salt is free, so a
+/// **The copy a view carries of a used contract proves integrity, not existence.** The salt is free, so a
 /// submitter can compute a self-consistent copy of a contract nobody created, naming
 /// any party as signatory, and [`check_input_contracts`] passes it. Check 4 and
 /// [`check_view_domain`] both concede a contract the store does not hold, so before
