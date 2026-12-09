@@ -54,7 +54,8 @@
 //! `just topology` runs it with the same arguments. The synchronizer fills the serial and
 //! signs with the domain's topology key, so this client holds no topology key of its own.
 //!
-//! **Piece 5: each `--sign` is a consenting key** (K7, K8), a Solana CLI keypair file: the
+//! **Piece 5: each `--sign` is a consenting key** (K7, K8), a Solana CLI keypair file for an
+//! Ed25519 key or an `ml-dsa-65:<seed hex>` file for an ML-DSA-65 one (#285, stage B): the
 //! member's own key for its admission and for a hosting on it, and an external party's own key
 //! for its key and its hosting. The client asks the synchronizer for the serial, builds the hash
 //! itself, and signs it with each file.
@@ -73,9 +74,8 @@ use altcanton_model::topology::{Mapping, Op, Permission};
 use altcanton_model::{PackageId, PartyId, SourceId};
 use altcanton_model::schema::{Schema, Version};
 use solana_address::Address;
-use solana_keypair::Keypair;
+use altcanton_validation::signature::SigningKey;
 use altcanton_model::PublicKey;
-use solana_signer::Signer;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -370,11 +370,11 @@ async fn main() -> Result<(), BoxError> {
     altcanton_auth::tls::endpoint(&url, tls.as_ref())?;
     // The keypair files are read before a bundle rebuilds, so a wrong path fails in a moment.
     let signers = paths.iter()
-        .map(|p| solana_keypair::read_keypair_file(p).map_err(|e| format!("--sign {}: {e}", p.display())))
-        .collect::<Result<Vec<Keypair>, String>>()?;
+        .map(|p| SigningKey::read_key_file(p).map_err(|e| format!("--sign {e}")))
+        .collect::<Result<Vec<SigningKey>, String>>()?;
     let mapping = resolve(&url, tls.as_ref(), op, target).await?;
-    let signers: Vec<&Keypair> = signers.iter().collect();
-    let mapping = complete(mapping, signers.first().map(|k| PublicKey::ed25519(k.pubkey().to_bytes())));
+    let mapping = complete(mapping, signers.first().map(|k| k.public_key().clone()));
+    let signers: Vec<&dyn altcanton_sync::topology::CoSigner> = signers.iter().map(|k| k as _).collect();
     let (sequence, serial) = altcanton_sync::topology::order_remote(&url, tls.as_ref(), op, &mapping, &signers).await?;
     println!("{} {}: sequence {sequence}, serial {serial}", op.as_str(),
         altcanton_sync::topology::describe(&mapping));

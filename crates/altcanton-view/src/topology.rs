@@ -12,7 +12,7 @@
 //! placed alice" without parsing a field.
 //!
 //! **Piece 5 stores the consent too** (K14): `co_signatures` is one bytes
-//! field of 96-byte `key ‖ signature` records, so `rebuild_topology` can
+//! field of canonical, self-delimiting signature records (#285 A1), so `rebuild_topology` can
 //! check every one of them again. A record without it was not written by this
 //! code, and the rebuild refuses it rather than folding a transaction nobody
 //! consented to. A rejected

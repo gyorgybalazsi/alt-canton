@@ -17,7 +17,7 @@ use altcanton_validation::{check_envelope_consistency, check_inclusion, check_in
     check_top_grounding, check_view_conflict, check_view_consistency, check_view_informees,
     decompose, envelope_for, informee_tree, root_hash, validate, view_hash, LockRegistry, View,
     ViewEnvelope};
-use ed25519_dalek::SigningKey;
+use altcanton_validation::signature::SigningKey;
 use std::collections::BTreeSet;
 use std::hint::black_box;
 

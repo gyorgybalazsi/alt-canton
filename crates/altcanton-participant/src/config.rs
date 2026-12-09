@@ -159,8 +159,11 @@ impl Block {
             "--synchronizer" => self.synchronizer = Some(it.next().ok_or("--synchronizer needs a value")?),
             "--topology-key" => {
                 let raw = it.next().ok_or("--topology-key needs a value")?;
-                self.topology_key = Some(parse_public_key(&raw)
-                    .map_err(|e| format!("--topology-key: {e}"))?);
+                let key = parse_public_key(&raw).map_err(|e| format!("--topology-key: {e}"))?;
+                // #285 stage B: the configured key is the genesis key, which no fold checks.
+                altcanton_model::topology::check_genesis_key(&key)
+                    .map_err(|e| format!("--topology-key: {e}"))?;
+                self.topology_key = Some(key);
             }
             "--mediator" => self.mediator = it.next().ok_or("--mediator needs a value")?,
             "--priority" => {
@@ -449,17 +452,20 @@ impl ParticipantConfig {
     /// must name the same key. **Reads the `--signing-keypair` file**, which `parse` never does,
     /// so `main` calls this before it starts anything.
     pub fn check_one_member_key(&self) -> Result<(), String> {
-        let mut keys: Vec<(String, [u8; 32])> = Vec::new();
+        // Compared as scheme-tagged keys: since #306 B a gRPC member key may be ML-DSA-65,
+        // while a chain domain's relay key is always Ed25519, so those two never match.
+        let mut keys: Vec<(String, altcanton_model::PublicKey)> = Vec::new();
         if let Some(path) = &self.signing_keypair
             && self.domains.iter().any(|d| d.chain.is_none())
         {
-            let kp = solana_keypair::read_keypair_file(path)
-                .map_err(|e| format!("--signing-keypair {}: {e}", path.display()))?;
-            keys.push(("--signing-keypair".into(), solana_signer::Signer::pubkey(&kp).to_bytes()));
+            let key = altcanton_validation::signature::SigningKey::read_key_file(path)
+                .map_err(|e| format!("--signing-keypair {e}"))?;
+            keys.push(("--signing-keypair".into(), key.public_key().clone()));
         }
         for d in &self.domains {
             if let Some(chain) = &d.chain {
-                keys.push((format!("--domain {}'s --keypair", d.id), solana_signer::Signer::pubkey(&chain.keypair).to_bytes()));
+                keys.push((format!("--domain {}'s --keypair", d.id),
+                    altcanton_model::PublicKey::ed25519(solana_signer::Signer::pubkey(&chain.keypair).to_bytes())));
             }
         }
         if let Some((first, key)) = keys.first()

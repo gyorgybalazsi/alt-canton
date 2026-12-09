@@ -81,7 +81,7 @@ topology *args:
     #!/bin/sh
     exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" topology "$@"
 
-# An external party's wallet (piece 5-3): `party keygen <file>`, `party id <name> <file>`, `party register <synchronizer-url> <name> <file> <participant> <participant-keypair>`, `party submit <participant-url> <file> <name> --create <module>:<template> [field=value]...` (or `--exercise <contract-id> <choice> [field=value]...`), or `party reassign <participant-url> <file> <name> <contract-id> <target-domain>`
+# An external party's wallet (piece 5-3): `party keygen [--scheme ed25519|ml-dsa-65] <file>`, `party id <name> <file>`, `party register <synchronizer-url> <name> <file> <participant> <participant-keypair>`, `party submit <participant-url> <file> <name> --create <module>:<template> [field=value]...` (or `--exercise <contract-id> <choice> [field=value]...`), or `party reassign <participant-url> <file> <name> <contract-id> <target-domain>`
 [positional-arguments]
 party *args:
     #!/bin/sh

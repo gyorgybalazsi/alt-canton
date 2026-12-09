@@ -209,10 +209,9 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     // Piece 5-2, K2: the key this node signs with on its gRPC domains. A chain domain signs
     // with its own `--keypair`, below.
     let grpc_signer = match &cfg.signing_keypair {
-        Some(path) => Some(Arc::new(SigningKey::from_bytes(
-            solana_keypair::read_keypair_file(path)
-                .map_err(|e| format!("--signing-keypair {}: {e}", path.display()))?
-                .secret_bytes()))),
+        // #285 stage B: a Solana keypair file for an Ed25519 key, or an `ml-dsa-65:` file.
+        Some(path) => Some(Arc::new(SigningKey::read_key_file(path)
+            .map_err(|e| format!("--signing-keypair {e}"))?)),
         None => None,
     };
     let mut opened = Vec::with_capacity(domains.len());

@@ -7,7 +7,7 @@
 //! needs the private half of each.
 
 use altcanton_model::Topology;
-use ed25519_dalek::SigningKey;
+use crate::signature::SigningKey;
 use sha2::{Digest, Sha256};
 
 /// `id`'s member key: the same for the same id, in every test and every crate.
@@ -16,6 +16,15 @@ pub fn member_key(id: &str) -> SigningKey {
     h.update(b"altcanton-testing-member-key");
     h.update(id.as_bytes());
     SigningKey::from_bytes(&h.finalize().into())
+}
+
+/// `id`'s ML-DSA-65 member key (#285, stage B): derived as [`member_key`] is, under
+/// another label, and signing deterministically so a test's bytes are stable.
+pub fn ml_dsa_member_key(id: &str) -> SigningKey {
+    let mut h = Sha256::new();
+    h.update(b"altcanton-testing-ml-dsa-65-member-key");
+    h.update(id.as_bytes());
+    SigningKey::ml_dsa_65_deterministic(&h.finalize().into())
 }
 
 /// `topology` with every member keyed by [`member_key`].

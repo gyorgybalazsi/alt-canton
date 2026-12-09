@@ -623,6 +623,17 @@ fn a_topology_key_names_its_scheme() {
     assert!(err.contains("--topology-key"), "{err}");
 }
 
+/// #285 stage B: `--topology-key` is the domain's genesis key, which no fold checks, so a key
+/// of a scheme a domain does not accept at genesis is refused here. A domain reaches an
+/// ML-DSA-65 topology key by rotating to it once it accepts that scheme.
+#[test]
+fn an_ml_dsa_65_topology_key_is_refused_at_genesis() {
+    let key = altcanton_model::PublicKey::new(altcanton_model::SigningScheme::MlDsa65, vec![7; 1952]).unwrap();
+    let err = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x",
+        "--topology-key", &key.to_string()])).unwrap_err();
+    assert!(err.contains("--topology-key") && err.contains("at genesis") && err.contains("ml-dsa-65"), "{err}");
+}
+
 /// Issue #317, A1: a directory holding a CA and a server certificate it signed, as PEM files.
 fn tls_files(tag: &str) -> std::path::PathBuf {
     use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
@@ -757,4 +768,14 @@ fn a_node_signing_with_two_keys_across_its_domains_is_refused() {
     let v = args(&["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--topology-key", KEY,
         "--store-uri", "ws://x", "--signing-keypair", grpc.to_str().unwrap(), "--component", "c=/a.wasm"]);
     ParticipantConfig::parse(v).unwrap().check_one_member_key().unwrap();
+    // #306 B: an ML-DSA-65 member key reads, and alone it is one key; beside a chain domain,
+    // whose relay key is Ed25519, it is two.
+    let ml_dsa = dir.join("ml-dsa.key");
+    std::fs::write(&ml_dsa, format!("ml-dsa-65:{}\n", "07".repeat(32))).unwrap();
+    let v = args(&["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--topology-key", KEY,
+        "--store-uri", "ws://x", "--signing-keypair", ml_dsa.to_str().unwrap(), "--component", "c=/a.wasm"]);
+    ParticipantConfig::parse(v).unwrap().check_one_member_key().expect("an ML-DSA-65 key alone is one key");
+    let mut mixed = with(&grpc);
+    mixed.signing_keypair = Some(ml_dsa);
+    assert!(mixed.check_one_member_key().unwrap_err().contains("different keys"));
 }

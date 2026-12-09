@@ -1,7 +1,7 @@
 //! Piece 5-3's wallet (K5): an external party's key, kept away from every participant.
 //!
 //! ```text
-//! altcanton-wallet keygen <keypair-file>
+//! altcanton-wallet keygen [--scheme ed25519|ml-dsa-65] <keypair-file>
 //! altcanton-wallet pubkey <keypair-file>
 //! altcanton-wallet id <name> <keypair-file>
 //! altcanton-wallet submit <participant-url> <keypair-file>[,<keypair-file>]... <name> --create <module>:<template> [field[:kind]=value]...
@@ -13,7 +13,10 @@
 //! `--client-cert <pem>` with `--client-key <pem>` answer its `--tls-client-ca`. They may stand
 //! anywhere on the line.
 //!
-//! `just party` runs it, and adds `register`. A keypair file is a Solana CLI keypair file.
+//! `just party` runs it, and adds `register`. A keypair file is a Solana CLI keypair file for an
+//! Ed25519 key, or `ml-dsa-65:<seed hex>` for an ML-DSA-65 one (#285, stage B), which
+//! `keygen --scheme ml-dsa-65` writes. `pubkey` prints an Ed25519 key as a Solana address and
+//! any other as `<scheme>:<hex>`, the forms `altcanton-topology` reads.
 //! `<name>` is the party's plain name, completed to `name::fingerprint` with the file's key (K12).
 //! A party with a key set (#306 A4b) lists a file per key, comma-separated, and the wallet signs
 //! with each: the first names the party, as `altcanton-topology`'s `party-key` does. List only
@@ -40,7 +43,7 @@ use std::process::ExitCode;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-const USAGE: &str = "usage: altcanton-wallet keygen <keypair-file>\n       \
+const USAGE: &str = "usage: altcanton-wallet keygen [--scheme ed25519|ml-dsa-65] <keypair-file>\n       \
     altcanton-wallet pubkey <keypair-file>\n       \
     altcanton-wallet id <name> <keypair-file>\n       \
     altcanton-wallet submit <participant-url> <keypair-file>[,<keypair-file>]... <name> --create <module>:<template> [field[:kind]=value]...\n       \
@@ -49,20 +52,29 @@ const USAGE: &str = "usage: altcanton-wallet keygen <keypair-file>\n       \
     Over TLS, give an https:// url and --ca <pem>, with --client-cert <pem> --client-key <pem>\n\
     when the participant requires a client certificate.";
 
-fn read(path: &str) -> Result<Keypair, BoxError> {
-    solana_keypair::read_keypair_file(path).map_err(|e| format!("{path}: {e}").into())
+fn read(path: &str) -> Result<SigningKey, BoxError> {
+    Ok(SigningKey::read_key_file(std::path::Path::new(path))?)
 }
 
 /// Every key of a comma-separated list of keypair files, in order (A4b), and the party the
 /// first one names.
 fn keys_of(name: &str, paths: &str) -> Result<(PartyId, Vec<SigningKey>), BoxError> {
-    let pairs = paths.split(',').map(read).collect::<Result<Vec<_>, _>>()?;
-    let party = party_of(name, &pairs[0]);
-    Ok((party, pairs.iter().map(|k| SigningKey::from_bytes(k.secret_bytes())).collect()))
+    let keys = paths.split(',').map(read).collect::<Result<Vec<_>, _>>()?;
+    let party = party_of(name, &keys[0]);
+    Ok((party, keys))
 }
 
-fn party_of(name: &str, keypair: &Keypair) -> PartyId {
-    PartyId::with_fingerprint(name, &altcanton_model::PublicKey::ed25519(keypair.pubkey().to_bytes()))
+fn party_of(name: &str, key: &SigningKey) -> PartyId {
+    PartyId::with_fingerprint(name, key.public_key())
+}
+
+/// A key as `altcanton-topology` reads it: an Ed25519 key as a Solana address, so the
+/// wallet prints what it printed before stage B, and any other as `<scheme>:<hex>`.
+fn printable(key: &altcanton_model::PublicKey) -> String {
+    match key.as_ed25519() {
+        Some(k) => solana_address::Address::from(k).to_string(),
+        None => key.to_string(),
+    }
 }
 
 /// `field=value` pairs, typed by the rule the module doc gives.
@@ -133,15 +145,37 @@ async fn connect(url: &str, tls: Option<&ClientTls>) -> Result<SubmissionClient<
     Ok(SubmissionClient::new(altcanton_auth::tls::endpoint(url, tls)?.connect().await?))
 }
 
-async fn run(args: &[String], tls: Option<&ClientTls>) -> Result<(), BoxError> {
-    match args {
-        [cmd, path] if cmd == "keygen" => {
+/// Write a fresh key of `scheme` to a new file at `path`, readable by its owner alone, and
+/// print its public half. An existing file is never overwritten, as `solana-keygen` refuses
+/// to without `--force`.
+fn keygen(scheme: &str, path: &str) -> Result<(), BoxError> {
+    let (text, public) = match scheme {
+        "ed25519" => {
             let keypair = Keypair::new();
             let bytes: Vec<String> = keypair.to_bytes().iter().map(u8::to_string).collect();
-            std::fs::write(path, format!("[{}]", bytes.join(",")))?;
-            println!("{}", keypair.pubkey());
+            (zeroize::Zeroizing::new(format!("[{}]", bytes.join(","))), keypair.pubkey().to_string())
         }
-        [cmd, path] if cmd == "pubkey" => println!("{}", read(path)?.pubkey()),
+        "ml-dsa-65" => {
+            let key = SigningKey::generate_ml_dsa_65()?;
+            (key.to_key_file().expect("an ML-DSA-65 key has a key file"), printable(key.public_key()))
+        }
+        other => return Err(format!("{other} is not a scheme: ed25519 or ml-dsa-65").into()),
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path).map_err(|e| format!("{path}: {e}"))?;
+    std::io::Write::write_all(&mut file, text.as_bytes())?;
+    println!("{public}");
+    Ok(())
+}
+
+async fn run(args: &[String], tls: Option<&ClientTls>) -> Result<(), BoxError> {
+    match args {
+        [cmd, path] if cmd == "keygen" => keygen("ed25519", path)?,
+        [cmd, flag, scheme, path] if cmd == "keygen" && flag == "--scheme" => keygen(scheme, path)?,
+        [cmd, path] if cmd == "pubkey" => println!("{}", printable(read(path)?.public_key())),
         [cmd, name, path] if cmd == "id" => println!("{}", party_of(name, &read(path)?).0),
         [cmd, url, path, name, rest @ ..] if cmd == "submit" => {
             let (party, keys) = keys_of(name, path)?;
@@ -220,5 +254,29 @@ mod tests {
         assert_eq!(value_of(Some("date"), "-1"), Ok(Value::Date(-1)));
         assert!(value_of(Some("int64"), "x").is_err());
         assert!(value_of(Some("float"), "1").is_err());
+    }
+
+    /// #285 stage B: `keygen` writes a key file of either scheme that reads back as that
+    /// scheme, readable by its owner alone, and never overwrites an existing file.
+    #[test]
+    fn keygen_writes_a_private_new_file_of_either_scheme() {
+        let dir = std::env::temp_dir().join(format!("altcanton-wallet-keygen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for scheme in ["ed25519", "ml-dsa-65"] {
+            let path = dir.join(scheme);
+            let path_str = path.to_str().unwrap();
+            keygen(scheme, path_str).unwrap();
+            assert_eq!(read(path_str).unwrap().scheme().as_str(), scheme);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600, "{scheme}");
+            }
+            let before = std::fs::read(&path).unwrap();
+            assert!(keygen(scheme, path_str).is_err(), "{scheme}: an existing file is never overwritten");
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+        assert!(keygen("rsa", dir.join("rsa").to_str().unwrap()).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

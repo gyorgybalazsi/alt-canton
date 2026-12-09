@@ -10,7 +10,7 @@ use altcanton_proto::{Envelope, SequencerServer};
 use altcanton_store::testing::TestServer;
 use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_validation::signature::public_key;
-use altcanton_validation::testing::{member_key, topology_key, topology_public};
+use altcanton_validation::testing::{topology_key, topology_public};
 use altcanton_validation::topology::{co_sign, sign};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -41,7 +41,9 @@ async fn the_binary_allocates_a_party_on_its_admin_address() {
     let dir = std::env::temp_dir().join(format!("altcanton-admin-binary-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let keypair = dir.join("p1.json");
-    solana_keypair::write_keypair_file(&solana_keypair::Keypair::new_from_array(member_key("p1").to_bytes()), &keypair)
+    let p1_pair = solana_keypair::Keypair::new();
+    let p1_key = altcanton_validation::signature::SigningKey::from_bytes(p1_pair.secret_bytes());
+    solana_keypair::write_keypair_file(&p1_pair, &keypair)
         .unwrap();
     let admin_port = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
     let admin = format!("127.0.0.1:{admin_port}");
@@ -81,16 +83,16 @@ async fn the_binary_allocates_a_party_on_its_admin_address() {
 
     // The domain admits p1, as `just topology ... add member` would: the topology key signs it.
     let member = TopologyTransaction { op: Op::Replace, serial: 1,
-        mapping: Mapping::Member { id: "p1".into(), key: Some(public_key(&member_key("p1"))) } };
+        mapping: Mapping::Member { id: "p1".into(), key: Some(public_key(&p1_key)) } };
     let mut signed = sign(&topology_key(), &DomainId::default_domain(), member.clone());
-    signed.co_signatures.push(co_sign(&member_key("p1"), &DomainId::default_domain(), &member));
+    signed.co_signatures.push(co_sign(&p1_key, &DomainId::default_domain(), &member));
     altcanton_chain::Orderer::submit(&handle, "synchronizer".into(),
         vec![Envelope::broadcast(encode_topology_transaction_bytes(&signed))]).await.unwrap();
 
     let out = tokio::task::spawn_blocking({ let url = admin_url.clone();
         move || parties(&["allocate", &url, "alice"]) }).await.unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let alice = PartyId::with_fingerprint("alice", &public_key(&member_key("p1")));
+    let alice = PartyId::with_fingerprint("alice", &public_key(&p1_key));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), alice.0);
 
     let out = tokio::task::spawn_blocking({ let url = admin_url.clone();
