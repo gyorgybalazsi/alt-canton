@@ -38,10 +38,16 @@ pub fn participant_audience(participant: &str) -> String {
 /// How often a JWKS verifier refetches its key set, as Canton's `JwksVerifier` caches it.
 pub const JWKS_REFRESH: Duration = Duration::from_secs(5 * 60);
 
-/// The shortest time between two fetches a token's unknown `kid` causes. **Ours, not
-/// Canton's**: without it, a caller sending tokens with random `kid`s makes this node fetch the
-/// key set once per call.
+/// The shortest time between two fetches a token's unknown `kid` causes, as Canton's
+/// `minRefreshInterval`: without it, a caller sending tokens with random `kid`s makes this node
+/// fetch the key set once per call.
 pub const JWKS_MISS_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How long a key set stays usable without a successful fetch, as Canton's `cacheExpiration`,
+/// "a safety catch for the case where a public key … is revoked": an identity server that stays
+/// unreachable cannot keep a revoked key valid forever. Three refresh intervals, so one failed
+/// refresh locks nobody out.
+pub const JWKS_EXPIRY: Duration = Duration::from_secs(3 * 5 * 60);
 
 /// What `--auth` names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,7 +73,16 @@ impl AuthKind {
             "unsafe-hmac256" => Ok(AuthKind::UnsafeHmac256(value.into())),
             "rs256-crt" => Ok(AuthKind::Rs256Crt(value.into())),
             "es256-crt" => Ok(AuthKind::Es256Crt(value.into())),
-            "jwks" => Ok(AuthKind::Jwks(value.to_string())),
+            "jwks" => {
+                // Keys fetched in clear could be replaced by anyone on the path, so only a
+                // loopback identity server may be plain http.
+                let loopback = ["http://127.0.0.1", "http://localhost", "http://[::1]"].iter()
+                    .any(|p| value.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/'])));
+                if !value.starts_with("https://") && !loopback {
+                    return Err(format!("--auth jwks={value}: the key set URL must be https:// (plain http only on loopback)"));
+                }
+                Ok(AuthKind::Jwks(value.to_string()))
+            }
             other => Err(format!("--auth: unknown verifier {other:?}")),
         }
     }
@@ -136,6 +151,10 @@ impl AuthFlags {
                 // A file written by `echo` ends in a newline that is not part of the secret.
                 let secret = raw.strip_suffix(b"\n").unwrap_or(&raw);
                 let secret = secret.strip_suffix(b"\r").unwrap_or(secret);
+                if secret.len() < 32 && !secret.is_empty() {
+                    tracing::warn!(file = %path.display(), bytes = secret.len(),
+                        "the --auth unsafe-hmac256 secret is shorter than 32 bytes; anyone who guesses it can mint tokens");
+                }
                 if secret.is_empty() {
                     return Err(format!("--auth unsafe-hmac256={}: the secret is empty", path.display()));
                 }
@@ -202,7 +221,9 @@ impl std::fmt::Debug for Verifier {
 
 /// Seconds since the Unix epoch, on this node's clock.
 pub fn now_secs() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    // A clock before 1970 would make every token unexpired; stop rather than accept them.
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .expect("the system clock reads after 1970").as_secs() as i64
 }
 
 fn unauthenticated(why: impl std::fmt::Display) -> Status {
@@ -213,10 +234,12 @@ fn unauthenticated(why: impl std::fmt::Display) -> Status {
 struct Payload {
     sub: Option<String>,
     exp: Option<i64>,
+    nbf: Option<i64>,
 }
 
 impl Verifier {
     /// A verifier over one fixed key, for a test that mints its own tokens.
+    #[cfg(feature = "testing")]
     pub fn hmac_for_tests(secret: &[u8], audience: &str) -> Verifier {
         Verifier { keys: Keys::Static(DecodingKey::from_secret(secret).expect("a test secret is not empty"),
             Algorithm::HS256),
@@ -225,6 +248,7 @@ impl Verifier {
 
     /// A token [`Verifier::hmac_for_tests`] over the same `secret` accepts: HS256, `sub` = `user`,
     /// `aud` = `audience`, and `exp` when given.
+    #[cfg(feature = "testing")]
     pub fn hmac_token_for_tests(secret: &[u8], user: &str, audience: &str, exp: Option<i64>) -> String {
         #[derive(serde::Serialize)]
         struct Minted<'a> {
@@ -267,9 +291,17 @@ impl Verifier {
         validation.required_spec_claims = HashSet::from(["sub".to_string(), "aud".to_string()]);
         validation.set_audience(&[self.audience.as_str()]);
         let data = jsonwebtoken::decode::<Payload>(token, &key, &validation).map_err(unauthenticated)?;
-        let Payload { sub, exp } = data.claims;
+        let Payload { sub, exp, nbf } = data.claims;
         let user = sub.ok_or_else(|| unauthenticated("it has no sub"))?;
         check_user_id(&user).map_err(unauthenticated)?;
+        // `nbf`, when present, within the leeway, as Canton's verifier checks it, against the
+        // same clock as `exp`. `iat` is not checked: a departure, since Canton's java-jwt also
+        // refuses an `iat` in the future.
+        if let Some(nbf) = nbf
+            && now.saturating_add(self.leeway) < nbf
+        {
+            return Err(unauthenticated(format!("it is not valid before {nbf}")));
+        }
         if expired(exp, now, self.leeway) {
             return Err(unauthenticated(format!("it expired at {}", exp.unwrap_or_default())));
         }
@@ -291,12 +323,15 @@ pub struct Jwks {
     keys: RwLock<HashMap<String, (DecodingKey, Algorithm)>>,
     /// When an unknown `kid` last caused a fetch.
     last_miss: Mutex<Option<Instant>>,
+    /// When the key set was last fetched successfully.
+    fetched: std::sync::Mutex<Option<Instant>>,
 }
 
 impl Jwks {
     fn new(url: String) -> Jwks {
         Jwks { url, client: reqwest::Client::builder().timeout(Duration::from_secs(10)).build()
-            .expect("a default reqwest client builds"), keys: RwLock::new(HashMap::new()), last_miss: Mutex::new(None) }
+            .expect("a default reqwest client builds"), keys: RwLock::new(HashMap::new()), last_miss: Mutex::new(None),
+            fetched: std::sync::Mutex::new(None) }
     }
 
     /// Fetch the key set and replace the cached one. Keys this node cannot use (another
@@ -326,6 +361,7 @@ impl Jwks {
             return Err("the key set holds no RS256 or ES256 key with a kid".into());
         }
         *self.keys.write().await = keys;
+        *self.fetched.lock().expect("not poisoned") = Some(Instant::now());
         Ok(())
     }
 
@@ -344,17 +380,35 @@ impl Jwks {
     /// The key `kid` names, fetching the set again once when it is unknown, at most once per
     /// [`JWKS_MISS_INTERVAL`].
     async fn key(&self, kid: &str) -> Result<(DecodingKey, Algorithm), String> {
+        self.key_within(kid, JWKS_EXPIRY).await
+    }
+
+    /// [`Self::key`], with the key set usable for `expiry` after its last successful fetch.
+    async fn key_within(&self, kid: &str, expiry: Duration) -> Result<(DecodingKey, Algorithm), String> {
+        let fresh = || self.fetched.lock().expect("not poisoned").is_some_and(|t| t.elapsed() < expiry);
+        if !fresh() {
+            // Expired: one fetch, rate-limited as a miss, and no key until it succeeds.
+            let mut last = self.last_miss.lock().await;
+            if !fresh() && last.is_none_or(|t| t.elapsed() >= JWKS_MISS_INTERVAL) {
+                *last = Some(Instant::now());
+                if let Err(e) = self.refresh().await {
+                    tracing::warn!(url = %self.url, error = %e, "the JWKS fetch failed");
+                }
+            }
+            if !fresh() {
+                return Err(format!("the key set has not been fetched for {} s", expiry.as_secs()));
+            }
+        }
         if let Some(k) = self.keys.read().await.get(kid) { return Ok(k.clone()); }
         {
             let mut last = self.last_miss.lock().await;
+            // Another caller may have fetched it while this one waited for the lock.
+            if let Some(k) = self.keys.read().await.get(kid) { return Ok(k.clone()); }
             if last.is_some_and(|t| t.elapsed() < JWKS_MISS_INTERVAL) {
                 return Err(format!("key {kid} is not in the key set"));
             }
             *last = Some(Instant::now());
-            // Another caller may have fetched it while this one waited for the lock.
-            if self.keys.read().await.get(kid).is_none() {
-                self.refresh().await?;
-            }
+            self.refresh().await?;
         }
         self.keys.read().await.get(kid).cloned().ok_or_else(|| format!("key {kid} is not in the key set"))
     }

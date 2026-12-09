@@ -734,7 +734,6 @@ fn the_auth_flags_parse_and_refuse_what_they_cannot_guard() {
     assert!(e.contains("above 0"), "{e}");
     let e = with(&["--admin-user", "not a user"]).unwrap_err();
     assert!(e.starts_with("--admin-user: "), "{e}");
-    let e = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x", "--admin-user", "ops"]))
-        .unwrap_err();
-    assert!(e.contains("--admin-user") && e.contains("--store-uri"), "{e}");
+    let e = with(&["--listen", "127.0.0.1:0", "--admin-user", "ops"]).unwrap_err();
+    assert!(e.starts_with("--admin-user needs --auth"), "{e}");
 }

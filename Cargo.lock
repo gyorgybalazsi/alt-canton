@@ -253,6 +253,7 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 name = "altcanton-auth"
 version = "0.1.0"
 dependencies = [
+ "altcanton-auth",
  "altcanton-proto",
  "base64 0.22.1",
  "http",

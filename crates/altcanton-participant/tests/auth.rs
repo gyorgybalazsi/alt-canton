@@ -70,6 +70,7 @@ async fn start_domain(map: &Topology) -> String {
 /// The participant's four clients, none carrying a token: each call takes its own.
 struct Node {
     _server: TestServer,
+    store: ParticipantStore,
     submit: SubmissionClient<Channel>,
     state: StateServiceClient<Channel>,
     updates: UpdateServiceClient<Channel>,
@@ -88,7 +89,7 @@ async fn start(recheck: Duration) -> Node {
     store.bootstrap().await.unwrap();
     assert!(altcanton_view::users::ensure_admin(&store.inner, ADMIN).await.unwrap());
     let reader = || ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
-    let (api_store, svc_store) = (reader(), reader());
+    let (api_store, svc_store, kept) = (reader(), reader(), reader());
 
     let mut c = client::connect(domain).await.unwrap();
     let stream = run::subscribe(&mut c, NODE).await.unwrap().map(|i| i.map(Delivery::from));
@@ -118,7 +119,7 @@ async fn start(recheck: Duration) -> Node {
         .add_service(UpdateServiceServer::from_arc(api))
         .serve_with_incoming(TcpListenerStream::new(listener)));
     let channel = Channel::from_shared(addr).unwrap().connect().await.unwrap();
-    Node { _server: server, submit: SubmissionClient::new(channel.clone()),
+    Node { _server: server, store: kept, submit: SubmissionClient::new(channel.clone()),
         state: StateServiceClient::new(channel.clone()), updates: UpdateServiceClient::new(channel.clone()),
         users: UserManagementServiceClient::new(channel) }
 }
@@ -356,4 +357,57 @@ async fn execute_needs_the_preparing_user_and_act_as_for_a_local_party() {
         rights: vec![act_as("alice")] })).await.unwrap();
     let r = n.submit.execute(with("preparer", execute())).await.expect("the request is still prepared").into_inner();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+}
+
+/// D6's single reads and the any-party filter: `GetUpdateByOffset` and `GetUpdateById` need
+/// `CanReadAs` for every party the format names, and `filters_for_any_party` needs
+/// `CanReadAsAnyParty`, which `CanActAs` of one party does not give.
+#[tokio::test(flavor = "multi_thread")]
+async fn single_reads_and_the_any_party_filter_need_their_rights() {
+    let mut n = start(Duration::from_secs(5)).await;
+    user(&mut n, "bob-user", vec![act_as("bob")]).await;
+    user(&mut n, "auditor", vec![right(R::CanReadAsAnyParty(um::right::CanReadAsAnyParty {}))]).await;
+    assert_eq!(submit(&mut n, "bob-user", "bob", "", 1).await.unwrap(), Outcome::Applied);
+    let end = n.state.get_ledger_end(with("bob-user", pb::GetLedgerEndRequest {})).await.unwrap().into_inner().offset;
+    let of = |p: &str| Some(pb::UpdateFormat { include_transactions: Some(acs_delta_for([p])), include_reassignments: None });
+    let at = |p: &str| pb::GetUpdateByOffsetRequest { offset: end, update_format: of(p) };
+    let u = n.updates.get_update_by_offset(with("bob-user", at("bob"))).await.unwrap().into_inner();
+    let Some(pb::get_update_response::Update::Transaction(tx)) = u.update else { panic!("bob's transaction") };
+    assert_eq!(code(n.updates.get_update_by_offset(with("bob-user", at("alice"))).await), Code::PermissionDenied);
+    let by_id = |p: &str| pb::GetUpdateByIdRequest { update_id: tx.update_id.clone(), update_format: of(p) };
+    n.updates.get_update_by_id(with("bob-user", by_id("bob"))).await.unwrap();
+    assert_eq!(code(n.updates.get_update_by_id(with("bob-user", by_id("alice"))).await), Code::PermissionDenied);
+
+    let any = pb::GetActiveContractsRequest { active_at_offset: end, include_incomplete_reassignments: false,
+        event_format: Some(pb::EventFormat { filters_by_party: Default::default(),
+            filters_for_any_party: Some(pb::Filters::default()), verbose: false }) };
+    assert_eq!(code(n.state.get_active_contracts(with("bob-user", any.clone())).await.map(|_| ())),
+        Code::PermissionDenied);
+    let mut s = n.state.get_active_contracts(with("auditor", any)).await.unwrap().into_inner();
+    while let Some(m) = s.next().await { m.unwrap(); }
+}
+
+/// The rights cache's expiry, alone: a revocation written straight to the store, as another
+/// process sharing it would, reaches the node within the cache's expiry, with no `forget`.
+/// Here a running stream ends within 2 s at a 200 ms expiry and re-check.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revocation_written_elsewhere_takes_effect_within_the_cache_expiry() {
+    let mut n = start(Duration::from_millis(200)).await;
+    user(&mut n, "bob-user", vec![act_as("bob")]).await;
+    let mut s = n.updates.get_updates(with("bob-user", pb::GetUpdatesRequest { begin_exclusive: 0,
+        end_inclusive: None, update_format: Some(pb::UpdateFormat {
+            include_transactions: Some(acs_delta_for(["bob"])), include_reassignments: None }) }))
+        .await.unwrap().into_inner();
+    // Warm the cache with a call, so the next read must come from its expiry.
+    assert_eq!(submit(&mut n, "bob-user", "bob", "", 1).await.unwrap(), Outcome::Applied);
+    altcanton_view::users::revoke(&n.store.inner, "bob-user", &[("can_act_as".into(), "bob".into())]).await.unwrap();
+    let end = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match s.next().await {
+                Some(Ok(_)) => continue,
+                other => return other,
+            }
+        }
+    }).await.expect("the stream ends within 2 s").expect("with an error");
+    assert_eq!(end.unwrap_err().code(), Code::PermissionDenied);
 }

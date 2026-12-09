@@ -9,6 +9,8 @@
 //!
 //! **An unknown or deactivated user is `UNAUTHENTICATED`**, as Canton's `UserBasedClaimResolver`
 //! answers both (read 2026-12-09 at `3694e3f`): the token was good, and names nobody who may call.
+//! **Departure:** a store that fails while the user is read is `UNAVAILABLE`, where Canton's
+//! resolver answers `UNAUTHENTICATED`: the client should retry, not fetch a new token.
 //!
 //! **A stream is re-checked** ([`watch`], D9): every [`Guard::recheck`] interval, and at the token's
 //! `exp`, it ends with `PERMISSION_DENIED` once the user lost a right it needs, or with
@@ -30,6 +32,9 @@ use tonic::Status;
 
 /// Canton's rights cache expiry, and its stream re-check interval.
 pub const RIGHTS_TTL: Duration = Duration::from_secs(5);
+
+/// The cache size past which an insert first drops expired entries.
+const CACHE_SWEEP: usize = 1024;
 
 /// A user's state as the cache keeps it: `None` when the store holds no such user.
 type Entry = Option<(bool, BTreeSet<Right>)>;
@@ -106,7 +111,12 @@ impl Guard {
                         .map(|(k, p)| Right::from_parts(k, p))
                         .collect::<Result<BTreeSet<_>, _>>().map_err(store_status)?)),
                 };
-                cache.lock().expect("not poisoned").insert(user.to_string(), (Instant::now(), entry.clone()));
+                let mut cache = cache.lock().expect("not poisoned");
+                // Entries past their expiry are dead weight, and an unknown `sub` adds one each.
+                if cache.len() >= CACHE_SWEEP {
+                    cache.retain(|_, (at, _)| at.elapsed() < *ttl);
+                }
+                cache.insert(user.to_string(), (Instant::now(), entry.clone()));
                 entry
             }
         };
@@ -200,7 +210,9 @@ pub fn watch<T: Send + 'static>(guard: std::sync::Arc<Guard>, caller: Caller, ne
             }
             if let Err(refused) = guard.still(&caller, &needs).await {
                 producer.abort();
-                let _ = tx.send(Err(refused)).await;
+                // A client that stops reading must not hold this task forever: one interval to
+                // take the refusal, then the stream just ends.
+                let _ = tokio::time::timeout(every, tx.send(Err(refused))).await;
                 return;
             }
         }

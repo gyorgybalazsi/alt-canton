@@ -95,6 +95,9 @@ pub async fn create(store: &SurrealStore, user: &User, rights: &[RightRow]) -> R
     let (i, p, d) = (s.bind(string(user.id.clone())), s.bind(string(user.primary_party.clone())),
         s.bind(Value::Bool(user.is_deactivated)));
     s.stmt(format!("CREATE {r} CONTENT {{ user_id: {i}, primary_party: {p}, is_deactivated: {d} }} RETURN NONE"));
+    // A grant that raced a delete of an earlier user of this id may have left rows behind;
+    // a new user starts with only the rights it is created with.
+    s.stmt(format!("DELETE user_right WHERE user = {i} RETURN NONE"));
     insert_rights(&mut s, &user.id, rights);
     count_check(&mut s, &user.id);
     match store.run(s).await {
@@ -204,6 +207,9 @@ pub async fn grant(store: &SurrealStore, id: &str, rights: &[RightRow]) -> Resul
     let r = user_record(&mut s, id);
     s.throw_if(format!("{r}.user_id = NONE"), MISSING);
     let u = s.bind(string(id));
+    // Writing the user record makes two writes to one user's rights conflict, so one of them
+    // fails rather than both commit: the rights bound holds, and no grant outlives a delete.
+    s.stmt(format!("UPDATE {r} SET rights_version = (rights_version ?? 0) + 1 RETURN NONE"));
     let before = s.stmt(format!("SELECT kind, party FROM user_right WHERE user = {u}"));
     insert_rights(&mut s, id, rights);
     count_check(&mut s, id);
@@ -227,6 +233,9 @@ pub async fn revoke(store: &SurrealStore, id: &str, rights: &[RightRow]) -> Resu
     let r = user_record(&mut s, id);
     s.throw_if(format!("{r}.user_id = NONE"), MISSING);
     let u = s.bind(string(id));
+    // Writing the user record makes two writes to one user's rights conflict, so one of them
+    // fails rather than both commit: the rights bound holds, and no grant outlives a delete.
+    s.stmt(format!("UPDATE {r} SET rights_version = (rights_version ?? 0) + 1 RETURN NONE"));
     let before = s.stmt(format!("SELECT kind, party FROM user_right WHERE user = {u}"));
     for (kind, party) in rights {
         let (k, p) = (s.bind(string(kind.clone())), s.bind(string(party.clone())));

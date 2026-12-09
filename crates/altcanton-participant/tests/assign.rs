@@ -94,13 +94,25 @@ impl Node {
 }
 
 async fn start_node(node: &str, uri: &StoreConfig, domains: &Domains, auto: Option<Policy>) -> Node {
-    start_guarded(node, uri, domains, auto, |_| Guard::wildcard()).await
+    start_guarded(node, uri, domains, auto, None).await
 }
 
-/// [`start_node`], its service under the guard `guard` builds over the node's store.
+/// The secret of [`start_guarded`]'s test verifier.
+const SECRET: &[u8] = b"a test secret for #317";
+
+/// A token `start_guarded`'s verifier accepts, for `user`.
+fn token(user: &str) -> altcanton_auth::layer::Bearer {
+    altcanton_auth::layer::Bearer::new(&altcanton_auth::jwt::Verifier::hmac_token_for_tests(SECRET, user,
+        &altcanton_auth::jwt::participant_audience(NODE), None)).unwrap()
+}
+
+/// [`start_node`]; with `auth`, behind issue #317's auth layer over [`SECRET`], its users and
+/// rights read from the node's store.
 async fn start_guarded(node: &str, uri: &StoreConfig, domains: &Domains, auto: Option<Policy>,
-    guard: impl FnOnce(&ParticipantStore) -> Guard) -> Node
+    auth: Option<()>) -> Node
 {
+    let verifier = auth.map(|()| Arc::new(altcanton_auth::jwt::Verifier::hmac_for_tests(SECRET,
+        &altcanton_auth::jwt::participant_audience(node))));
     let store = ParticipantStore::connect(node, uri).await.unwrap();
     store.bootstrap().await.unwrap();
     let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
@@ -124,7 +136,10 @@ async fn start_guarded(node: &str, uri: &StoreConfig, domains: &Domains, auto: O
         ("disclosure".to_string(), DISCLOSURE_WASM.into())];
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let svc = Arc::new(SubmissionService::new(node.to_string(), submit_routes, reader.inner.clone(),
-        components.clone(), outcomes.subscribe(), topologies.clone()).with_guard(Arc::new(guard(&reader))));
+        components.clone(), outcomes.subscribe(), topologies.clone()).with_guard(Arc::new(match &verifier {
+            Some(_) => Guard::users(reader.inner.clone(), 0),
+            None => Guard::wildcard(),
+        })));
     let feed = auto.map(|policy| auto_assign::spawn(svc.clone(), policy));
     let id = node.to_string();
     let apply = tokio::spawn(async move {
@@ -136,7 +151,8 @@ async fn start_guarded(node: &str, uri: &StoreConfig, domains: &Domains, auto: O
     let server = tokio::spawn({
         let svc = svc.clone();
         async move {
-            let _ = Server::builder().add_service(SubmissionServer::from_arc(svc))
+            let _ = Server::builder().layer(altcanton_auth::layer::AuthLayer::new(verifier))
+                .add_service(SubmissionServer::from_arc(svc))
                 .serve_with_incoming(TcpListenerStream::new(listener)).await;
         }
     });
@@ -547,7 +563,7 @@ async fn assign_under_a_token_picks_a_stakeholder_the_user_acts_as() {
     use altcanton_proto::participant::submission_server::Submission;
     let (_server, uri) = surreal().await;
     let domains = start_domains(alice_alone(), alice_alone()).await;
-    let node = start_guarded(NODE, &uri, &domains, None, |s| Guard::users(s.inner.clone(), 0)).await;
+    let node = start_guarded(NODE, &uri, &domains, None, Some(())).await;
     for (id, party) in [("alice-user", "alice"), ("bob-user", "bob"), ("carol-user", "carol")] {
         altcanton_view::users::create(&node.store.inner, &altcanton_view::users::User {
             id: id.into(), primary_party: String::new(), is_deactivated: false },
@@ -581,4 +597,70 @@ async fn assign_under_a_token_picks_a_stakeholder_the_user_acts_as() {
     let submitter = strings(&node.store.inner,
         "SELECT VALUE submitter FROM reassignment WHERE kind = 'assign'").await;
     assert_eq!(submitter, vec!["bob".to_string()], "bob assigned, not alice");
+}
+
+/// Issue #317's D6 for an external party and for reassignment. carol is external: a user with
+/// `CanReadAs` and `CanExecuteAs` for her, and no `CanActAs`, prepares and executes her create
+/// with her wallet's signature (design section 8). `Reassign` needs `CanActAs`, so that user
+/// cannot reassign directly; `ExecuteReassign` needs `CanExecuteAs`, so a user that may only
+/// read her cannot execute; and the reader's preparation stays the reader's.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_external_party_runs_under_execute_as_and_reassignment_checks_its_rights() {
+    use altcanton_auth::layer::Bearer;
+    use altcanton_participant::wallet;
+    let (_c, uri) = surreal().await;
+    let domains = start_domains(with_carol(), with_carol()).await;
+    let mut node = start_guarded(NODE, &uri, &domains, None, Some(())).await;
+    let rights = |kinds: &[&str]| kinds.iter().map(|k| (k.to_string(), carol().0)).collect::<Vec<_>>();
+    for (id, r) in [("alice-user", vec![("can_act_as".to_string(), "alice".to_string())]),
+        ("carol-wallet", rights(&["can_read_as", "can_execute_as"])), ("carol-viewer", rights(&["can_read_as"]))]
+    {
+        altcanton_view::users::create(&node.store.inner, &altcanton_view::users::User {
+            id: id.into(), primary_party: String::new(), is_deactivated: false }, &r).await.unwrap();
+    }
+    for (d, seed) in [("a", 10), ("b", 11)] {
+        let r = node.client.submit_commands(Bearer::request(Some(&token("alice-user")), SubmitCommandsRequest {
+            command_id: altcanton_participant::dedup::fresh_command_id(), domain: Some(d.into()),
+            act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![counter_of("alice")],
+            user_id: String::new() })).await.unwrap().into_inner();
+        assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    }
+    let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
+        domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
+        commands: vec![counter_of(&carol().0)], user_id: String::new() };
+    let refused = wallet::submit_with(&mut node.client, request.clone(), &carol(), &[&carol_key()],
+        Some(&token("carol-viewer"))).await.unwrap_err();
+    assert!(format!("{refused:?}").contains("PermissionDenied"), "{refused:?}");
+    let (reviewed, r) = wallet::submit_with(&mut node.client, request, &carol(), &[&carol_key()],
+        Some(&token("carol-wallet"))).await.unwrap();
+    assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    let altcanton_validation::CoreKind::Create(created) = &reviewed.views[0].core[0].kind else {
+        panic!("carol's request creates");
+    };
+    let cid = created.contract_id.clone();
+    let move_it = |seed: u8| ReassignRequest { submitter: carol().0, contract_id: cid.0.clone(), target: "b".into(),
+        seed: vec![seed; 32], user_id: String::new() };
+
+    let e = node.client.reassign(Bearer::request(Some(&token("carol-wallet")), move_it(3))).await.unwrap_err();
+    assert_eq!(e.code(), tonic::Code::PermissionDenied, "Reassign needs CanActAs: {e}");
+    let prepared = node.client.prepare_reassign(Bearer::request(Some(&token("carol-viewer")), move_it(3)))
+        .await.unwrap().into_inner();
+    let execute = wallet::execute_reassign_request(&wallet::review_reassign(&prepared).unwrap(), &carol(),
+        &[&carol_key()]).unwrap();
+    let e = node.client.execute_reassign(Bearer::request(Some(&token("carol-viewer")), execute.clone()))
+        .await.unwrap_err();
+    assert_eq!(e.code(), tonic::Code::PermissionDenied, "{e}");
+    assert!(e.message().contains("CanExecuteAs"), "{e}");
+    let e = node.client.execute_reassign(Bearer::request(Some(&token("carol-wallet")), execute)).await.unwrap_err();
+    assert!(e.message().contains("prepared by another user"), "{e}");
+    let e = node.client.prepare_reassign(Bearer::request(Some(&token("carol-wallet")), move_it(3)))
+        .await.unwrap_err();
+    assert_eq!(e.code(), tonic::Code::AlreadyExists, "the viewer's preparation stays the viewer's: {e}");
+    assert_eq!(state(&node.store, &cid).await.0, altcanton_validation::ContractStatus::Active);
+
+    let (_, r) = wallet::reassign_with(&mut node.client, move_it(4), &carol(), &[&carol_key()],
+        Some(&token("carol-wallet"))).await.unwrap();
+    let assign = r.assign.expect("an assignment outcome");
+    assert_eq!(Outcome::try_from(assign.outcome).unwrap(), Outcome::Applied, "{}", assign.reason);
+    assert_eq!(state(&node.store, &cid).await, arrived());
 }

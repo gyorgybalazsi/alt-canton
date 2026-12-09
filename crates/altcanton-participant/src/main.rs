@@ -195,11 +195,14 @@ async fn connect_store(cfg: &ParticipantConfig, uri: &str) -> Result<Participant
 async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     let uri = cfg.store_uri.clone().expect("serve runs with a store");
     let store = connect_store(&cfg, &uri).await?;
-    ensure_admins(&cfg, &store.inner).await?;
     // Issue #317, stage A2: the verifier, loaded before anything listens, so a bad key file or an
     // unreachable JWKS URL stops the node at startup.
     let verifier = cfg.auth.load(altcanton_auth::jwt::participant_audience(&cfg.id)).await
         .map_err(|e| format!("node {}: {e}", cfg.id))?;
+    // Users mean something only with tokens on, so `--auth none` writes none and runs as before.
+    if verifier.is_some() {
+        ensure_admins(&cfg, &store.inner).await?;
+    }
     let guard = Arc::new(match &verifier {
         Some(v) => altcanton_participant::auth::Guard::users(store.inner.clone(), v.leeway()),
         None => altcanton_participant::auth::Guard::wildcard(),

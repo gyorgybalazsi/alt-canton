@@ -52,7 +52,8 @@ pub fn bearer(headers: &http::HeaderMap) -> Result<&str, Status> {
     let value = headers.get(http::header::AUTHORIZATION)
         .ok_or_else(|| Status::unauthenticated("the call carries no authorization: Bearer <token> metadata"))?;
     let value = value.to_str().map_err(|_| Status::unauthenticated("the authorization metadata is not text"))?;
-    let token = value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("bearer "))
+    // The scheme is case-insensitive (RFC 7235).
+    let token = value.get(..7).filter(|scheme| scheme.eq_ignore_ascii_case("bearer ")).map(|_| &value[7..])
         .ok_or_else(|| Status::unauthenticated("the authorization metadata is not Bearer <token>"))?;
     Ok(token.trim())
 }

@@ -380,8 +380,8 @@ impl ParticipantConfig {
         if auth.tuning_without_verifier() {
             return Err("--auth-target-audience, --auth-max-token-lifetime and --auth-leeway need --auth".into());
         }
-        if !admin_users.is_empty() && store_uri.is_none() {
-            return Err("--admin-user needs --store-uri: users live in the participant's store".into());
+        if !admin_users.is_empty() && auth.kind == AuthKind::None {
+            return Err("--admin-user needs --auth: users mean nothing without tokens".into());
         }
         if listen.is_some() {
             if store_uri.is_none() {

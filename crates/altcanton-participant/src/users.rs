@@ -10,7 +10,13 @@
 //! the page before, where Canton's is that id in base64.
 //!
 //! **Departure:** a grant does not check that a party exists or is hosted here, as in Canton's
-//! default; the hosting check at submission still runs (D5).
+//! default; the hosting check at submission still runs (D5). Nor does it check a party id's
+//! syntax, which Canton's `requireParty` does: a malformed party matches no request, so the
+//! right is inert.
+//!
+//! **Departure:** the service is served only under `--auth`, where Canton serves it under its
+//! wildcard too: with no tokens, users mean nothing, and an open service would let anyone grant
+//! themselves rights before authentication is turned on.
 
 use crate::auth::Guard;
 use altcanton_auth::rights::{check_user_id, Caller, Need, Right, MAX_RIGHTS_PER_USER};

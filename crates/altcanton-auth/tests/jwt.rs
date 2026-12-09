@@ -286,3 +286,64 @@ async fn the_test_verifier_checks_its_audience() {
     assert!(v.verify(&hs(b"k", json!({"sub": "u", "aud": "aud-y"})), NOW).await.is_err());
 }
 
+
+/// `nbf`, at the same boundary as `exp` and against the same clock: a token not yet valid is
+/// refused, valid from the second it names, and the leeway admits it early.
+#[tokio::test]
+async fn a_token_before_its_nbf_is_refused_within_the_leeway() {
+    let t = hs(b"k", json!({"sub": "alice", "aud": AUD, "nbf": NOW + 1}));
+    assert_eq!(hmac(b"k", None, 0).await.verify(&t, NOW).await.unwrap_err().code(), Code::Unauthenticated);
+    assert!(hmac(b"k", None, 0).await.verify(&t, NOW + 1).await.is_ok(), "valid from the second nbf names");
+    assert!(hmac(b"k", None, 1).await.verify(&t, NOW).await.is_ok(), "the leeway admits it a second early");
+}
+
+/// Algorithm confusion, pinned so widening the accepted algorithms cannot pass unnoticed: an
+/// unsigned `alg: none` token, an HS256 token keyed with the RSA certificate's own bytes, and an
+/// RS384 token from the right key are all refused by `rs256-crt`.
+#[tokio::test]
+async fn a_token_in_another_algorithm_is_refused() {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["idp".into()]).unwrap().self_signed(&key).unwrap();
+    let d = dir();
+    let pem = cert.pem();
+    let v = AuthFlags { kind: AuthKind::Rs256Crt(write(&d, "idp.pem", pem.as_bytes())), target_audience: None,
+        max_token_lifetime: None, leeway: 0 }.load(AUD.to_string()).await.unwrap().unwrap();
+    let b64 = |v: serde_json::Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
+    let none = format!("{}.{}.", b64(json!({"alg": "none", "typ": "JWT"})), b64(json!({"sub": "alice", "aud": AUD})));
+    assert_eq!(v.verify(&none, NOW).await.unwrap_err().code(), Code::Unauthenticated);
+    let confused = hs(pem.as_bytes(), json!({"sub": "alice", "aud": AUD}));
+    assert_eq!(v.verify(&confused, NOW).await.unwrap_err().code(), Code::Unauthenticated);
+    let rs384 = encode(&Header::new(Algorithm::RS384), &json!({"sub": "alice", "aud": AUD}),
+        &EncodingKey::from_rsa_pem(key.serialize_pem().as_bytes()).unwrap()).unwrap();
+    assert_eq!(v.verify(&rs384, NOW).await.unwrap_err().code(), Code::Unauthenticated);
+    // The control: the same claims, RS256.
+    let rs256 = encode(&Header::new(Algorithm::RS256), &json!({"sub": "alice", "aud": AUD}),
+        &EncodingKey::from_rsa_pem(key.serialize_pem().as_bytes()).unwrap()).unwrap();
+    assert!(v.verify(&rs256, NOW).await.is_ok());
+}
+
+/// A key set fetched in clear could be replaced on the path, so only loopback may be http.
+#[test]
+fn a_jwks_url_must_be_https_unless_it_is_loopback() {
+    assert!(AuthKind::parse("jwks=https://idp.example/certs").is_ok());
+    assert!(AuthKind::parse("jwks=http://127.0.0.1:8080/certs").is_ok());
+    assert!(AuthKind::parse("jwks=http://localhost/certs").is_ok());
+    let e = AuthKind::parse("jwks=http://idp.example/certs").unwrap_err();
+    assert!(e.contains("https://"), "{e}");
+    assert!(AuthKind::parse("jwks=http://localhost.evil.example/certs").is_err());
+}
+
+/// Two calls carrying a newly rotated `kid` at once both pass: the second waits for the first's
+/// fetch and reads the key it brought, rather than being refused by the miss interval.
+#[tokio::test]
+async fn concurrent_calls_with_a_new_kid_share_one_fetch() {
+    let first = p256();
+    let server = jwks_server(json!({"keys": [es_jwk(&first, "k1")]})).await;
+    let v = jwks_verifier(&server.url, None).await;
+    let rotated = p256();
+    *server.body.lock().unwrap() = json!({"keys": [es_jwk(&first, "k1"), es_jwk(&rotated, "k2")]}).to_string();
+    let t = es_token(&rotated, "k2", json!({"sub": "alice", "aud": AUD}));
+    let (a, b) = tokio::join!(v.verify(&t, NOW), v.verify(&t, NOW));
+    assert!(a.is_ok() && b.is_ok(), "{a:?} {b:?}");
+    assert_eq!(*server.hits.lock().unwrap(), 2, "one fetch at load, one for k2");
+}

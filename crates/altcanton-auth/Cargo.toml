@@ -35,7 +35,13 @@ tower-service = "0.3"
 # already builds, so this adds no second reqwest.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
+[features]
+# Test-only helpers: a verifier over one HMAC secret and the tokens it accepts.
+testing = []
+
 [dev-dependencies]
+# This crate's own `testing` feature, for its integration tests.
+altcanton-auth = { path = ".", features = ["testing"] }
 # Test certificates are made at test time, so no key is committed (the design, section 8).
 # `aws_lc_rs` generates the RSA key the `rs256-crt` test signs with; ring cannot.
 rcgen = { version = "0.14", features = ["aws_lc_rs"] }
