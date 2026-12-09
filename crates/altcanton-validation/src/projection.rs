@@ -236,6 +236,7 @@ mod tests {
                 target: ContractId("c0".into()), choice: "Archive".into(),
                 actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
                 consuming: true, consequences: vec![],
+                interface: None,
             }),
         ] };
         let inf = informees(&tx, &EmptyStore).unwrap();
@@ -257,6 +258,7 @@ mod tests {
                 target: ContractId("c0".into()), choice: "Touch".into(),
                 actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
                 consuming: false, consequences: vec![],
+                interface: None,
             }),
         ] };
         let inf = informees(&tx, &EmptyStore).unwrap();
@@ -277,6 +279,7 @@ mod tests {
                 consequences: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c2".into()),
                     code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p("carol")),
                     observers: vec![], arguments: fm!{} })],
+                    interface: None,
             })
         ] };
         // alice (root actor) witnesses index 0 and, by divulgence, its descendant index 1.
@@ -293,7 +296,7 @@ mod tests {
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()), code_ref: CodeRef::new("m", "T"),
                 signatories: NonEmpty::one(p("bob")), observers: vec![], arguments: fm!{} }),
-            Action::Fetch(Fetch { target: ContractId("c0".into()), actors: NonEmpty::one(p("alice")) }),
+            Action::Fetch(Fetch { target: ContractId("c0".into()), actors: NonEmpty::one(p("alice")), interface: None }),
         ] };
         let inf = informees(&tx, &EmptyStore).unwrap();
         // index 1 is the fetch; its informees are {bob (target sig), alice (actor)}.
@@ -316,7 +319,7 @@ mod tests {
                 actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
                 consuming: false,
                 consequences: vec![Action::Fetch(Fetch {
-                    target: ContractId("c0".into()), actors: NonEmpty::one(p("bob")) })] }),
+                    target: ContractId("c0".into()), actors: NonEmpty::one(p("bob")), interface: None })], interface: None }),
         ] };
         // Preorder: 0 = create, 1 = exercise, 2 = fetch (consequence of 1).
         // alice: not a stakeholder of create(0); informee of exercise(1); witnesses

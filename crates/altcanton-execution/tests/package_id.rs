@@ -214,7 +214,7 @@ async fn an_existing_contract_keeps_its_build_under_any_vetting() {
     let tx = two_builds().with_packages([("counter".to_string(), counter_package())].into())
         .with_reader(Arc::new(reader))
         .run_commands(vec![PartyId("alice".into())], Seed([3u8; 32]), &[
-            Command::Exercise { target: "c0".into(), code_ref: None, choice: "Increment".into(), arg: fm!{} }])
+            Command::Exercise { target: "c0".into(), code_ref: None, choice: "Increment".into(), arg: fm!{}, interface: None }])
         .await.unwrap();
     let Action::Exercise(ex) = &tx.roots[0] else { panic!("expected an exercise") };
     let created: Vec<PackageId> = ex.consequences.iter().filter_map(|a| match a {
@@ -238,7 +238,7 @@ async fn an_exercise_under_a_build_vetted_at_another_version_is_refused() {
             .with_reader(Arc::new(reader))
             .run_commands(vec![PartyId("alice".into())], Seed([3u8; 32]), &[Command::Exercise {
                 target: "c0".into(), code_ref: None, choice: "IncrementOther".into(),
-                arg: fm!{"other" => altcanton_model::Value::ContractId("c0".into())} }])
+                arg: fm!{"other" => altcanton_model::Value::ContractId("c0".into())}, interface: None }])
             .await
     };
     let err = run("2.0.0").await.unwrap_err();

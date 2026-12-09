@@ -990,6 +990,7 @@ mod tests {
             choice_observers: Vec::new(),
             argument: FieldMap::default(),
             consuming,
+            interface: None,
         })
     }
 

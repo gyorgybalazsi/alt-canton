@@ -15,7 +15,7 @@ fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn d(s: &str) -> DomainId { DomainId::new(s).unwrap() }
 
 fn fetch(target: &str) -> Action {
-    Action::Fetch(Fetch { target: ContractId(target.into()), actors: NonEmpty::one(p("alice")) })
+    Action::Fetch(Fetch { target: ContractId(target.into()), actors: NonEmpty::one(p("alice")), interface: None })
 }
 
 fn exercise(target: &str, consuming: bool, consequences: Vec<Action>) -> Action {
@@ -27,6 +27,7 @@ fn exercise(target: &str, consuming: bool, consequences: Vec<Action>) -> Action 
         argument: fm! {},
         consuming,
         consequences,
+        interface: None,
     })
 }
 

@@ -181,7 +181,7 @@ async fn double_archive_is_rejected_by_uniqueness_constraint() {
         roots: vec![Action::Exercise(altcanton_model::transaction::Exercise {
             target: cid,
             choice: "Archive".into(), actors: NonEmpty::one(PartyId("alice".into())),
-            choice_observers: vec![], argument: fm!{}, consuming: true, consequences: vec![] })],
+            choice_observers: vec![], argument: fm!{}, consuming: true, consequences: vec![], interface: None })],
     };
     store.commit(&archive(cid.clone())).await.unwrap();
     // Second archive of the same contract must fail, and roll back whole: the counter
@@ -234,7 +234,7 @@ async fn commit_rejects_non_consuming_exercise_on_archived_target() {
     let archive = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: cid.clone(), choice: "Archive".into(),
             actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: fm!{},
-            consuming: true, consequences: vec![] })
+            consuming: true, consequences: vec![], interface: None })
     ] };
     store.commit(&archive).await.unwrap();
 
@@ -242,13 +242,13 @@ async fn commit_rejects_non_consuming_exercise_on_archived_target() {
     let nonconsuming = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: cid.clone(), choice: "Peek".into(),
             actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: fm!{},
-            consuming: false, consequences: vec![] })
+            consuming: false, consequences: vec![], interface: None })
     ] };
     assert!(store.commit(&nonconsuming).await.is_err());
 
     // A fetch on the archived contract must likewise be rejected by commit().
     let fetch = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Fetch(Fetch { target: cid, actors: NonEmpty::one(PartyId("alice".into())) })
+        Action::Fetch(Fetch { target: cid, actors: NonEmpty::one(PartyId("alice".into())), interface: None })
     ] };
     assert!(store.commit(&fetch).await.is_err());
 }
@@ -276,7 +276,7 @@ async fn commit_nested_tree_wires_consequence_edges_in_preorder() {
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: c0, choice: "Do".into(),
             actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: fm!{},
-            consuming: false, consequences: vec![child(1), child(2)] })
+            consuming: false, consequences: vec![child(1), child(2)], interface: None })
     ] };
     let committed = store.commit(&tx).await.unwrap();
     let offset = committed.offset.0;
@@ -474,6 +474,7 @@ async fn a_committed_choice_argument_keeps_its_canonical_bytes() {
             target: ContractId("cid-ex".into()), choice: "Touch".into(),
             actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![],
             argument: arg.clone(), consuming: false, consequences: vec![],
+            interface: None,
         })] };
     store.commit(&tx).await.unwrap();
     let Value::Array(a) = q(&store, "SELECT VALUE choice_argument_canon FROM exercised").await else { panic!() };
@@ -587,7 +588,7 @@ async fn exercised_record_has_native_typed_argument() {
     let exercise = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Exercise(Exercise { target: cid, choice: "Transfer".into(),
             actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![],
-            argument: fm!{"to" => "bob", "qty" => 3i64}, consuming: false, consequences: vec![] })] };
+            argument: fm!{"to" => "bob", "qty" => 3i64}, consuming: false, consequences: vec![], interface: None })] };
     store.commit(&exercise).await.unwrap();
 
     // to/qty come back as native typed values inside the `choice_argument` object.
@@ -789,15 +790,15 @@ async fn a_contract_consumed_earlier_in_one_commit_cannot_be_used_later_in_it() 
     let alice = || NonEmpty::one(PartyId("alice".into()));
     let ex = |choice: &str, consuming: bool| Action::Exercise(Exercise { target: ContractId("c0".into()),
         choice: choice.into(), actors: alice(), choice_observers: vec![], argument: fm!{}, consuming,
-        consequences: vec![] });
+        consequences: vec![], interface: None });
     let tx = |roots| Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots };
 
     let err = store.commit(&tx(vec![ex("Archive", true), ex("Peek", false)])).await.unwrap_err();
     assert!(format!("{err:?}").contains("target contract c0 is absent or archived"), "{err:?}");
     let err = store.commit(&tx(vec![ex("Archive", true),
-        Action::Fetch(Fetch { target: ContractId("c0".into()), actors: alice() })])).await.unwrap_err();
+        Action::Fetch(Fetch { target: ContractId("c0".into()), actors: alice(), interface: None })])).await.unwrap_err();
     assert!(format!("{err:?}").contains("target contract c0 is absent or archived"), "{err:?}");
-    let err = store.commit(&tx(vec![Action::Fetch(Fetch { target: ContractId("zz".into()), actors: alice() })]))
+    let err = store.commit(&tx(vec![Action::Fetch(Fetch { target: ContractId("zz".into()), actors: alice(), interface: None })]))
         .await.unwrap_err();
     assert!(format!("{err:?}").contains("target contract zz is absent or archived"), "{err:?}");
 
@@ -822,8 +823,8 @@ async fn a_bulk_commit_writes_every_edge_and_leaves_no_lock() {
                 Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
                     contract_id: ContractId("c1".into()), code_ref: CodeRef::new("m", "T"),
                     signatories: NonEmpty::one(PartyId("alice".into())), observers: vec![PartyId("carol".into())], arguments: fm!{} }),
-                Action::Fetch(Fetch { target: ContractId("c1".into()), actors: NonEmpty::one(PartyId("alice".into())) }),
-            ] }),
+                Action::Fetch(Fetch { target: ContractId("c1".into()), actors: NonEmpty::one(PartyId("alice".into())), interface: None }),
+            ], interface: None }),
     ] };
     assert_eq!(store.commit(&tx).await.unwrap().offset.0, 2);
     let n = |sql: &str| { let sql = sql.to_string(); let store = &store; async move {
@@ -848,7 +849,7 @@ async fn a_contract_created_later_in_one_commit_cannot_be_used_before_it() {
     store.bootstrap().await.unwrap();
     let alice = || NonEmpty::one(PartyId("alice".into()));
     let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
-        Action::Fetch(Fetch { target: ContractId("c9".into()), actors: alice() }),
+        Action::Fetch(Fetch { target: ContractId("c9".into()), actors: alice(), interface: None }),
         Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("c9".into()), code_ref: CodeRef::new("m", "T"),
             signatories: alice(), observers: vec![], arguments: fm!{} }),
@@ -859,4 +860,45 @@ async fn a_contract_created_later_in_one_commit_cannot_be_used_before_it() {
     let mut ok = tx.clone();
     ok.roots.reverse();
     assert_eq!(store.commit(&ok).await.unwrap().offset.0, 1);
+}
+
+/// #264 I6: an exercise and a fetch through an interface project the interface's module,
+/// name and build beside `choice_name`, in alt-canton's flat shapes; an action by template
+/// projects none of the three. The two interfaces and builds differ, so a write that swapped
+/// them, or projected the exercise's onto the fetch, would not pass.
+#[tokio::test]
+async fn an_action_through_an_interface_projects_the_interface_and_its_build() {
+    use altcanton_model::transaction::InterfaceRef;
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    store.commit(&create_of("cid-if", fm!{})).await.unwrap();
+    let alice = || NonEmpty::one(PartyId("alice".into()));
+    let iface = |name: &str, b: u8| Some(InterfaceRef { code_ref: CodeRef::new("asset", name),
+        package: altcanton_model::PackageId([b; 32]) });
+    let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
+        Action::Exercise(Exercise { target: ContractId("cid-if".into()), choice: "Give".into(), actors: alice(),
+            choice_observers: vec![], argument: fm!{}, consuming: false, consequences: vec![
+                Action::Fetch(Fetch { target: ContractId("cid-if".into()), actors: alice(),
+                    interface: iface("Holding", 0xbb) }),
+            ], interface: iface("Asset", 0xaa) }),
+        Action::Exercise(Exercise { target: ContractId("cid-if".into()), choice: "Give".into(), actors: alice(),
+            choice_observers: vec![], argument: fm!{}, consuming: false, consequences: vec![], interface: None }),
+    ] };
+    let offset = store.commit(&tx).await.unwrap().offset.0;
+    let fields = "interface_module, interface_name, interface_package";
+    let ex = q(&store, &format!(
+        "SELECT {fields} FROM ONLY exercised:['local', {offset}, 0]")).await.into_json_value();
+    assert_eq!(ex, serde_json::json!({ "interface_module": "asset", "interface_name": "Asset",
+        "interface_package": "aa".repeat(32) }));
+    let fetch = q(&store, &format!(
+        "SELECT {fields} FROM ONLY fetched:['local', {offset}, 1]")).await.into_json_value();
+    assert_eq!(fetch, serde_json::json!({ "interface_module": "asset", "interface_name": "Holding",
+        "interface_package": "bb".repeat(32) }));
+    // A template choice of the same name on the same contract stays a different record, and
+    // carries none of the three fields: absent, not written as null.
+    let plain = q(&store, &format!(
+        "SELECT VALUE object::keys($this) FROM ONLY exercised:['local', {offset}, 2]")).await.into_json_value();
+    let keys: Vec<String> = serde_json::from_value(plain).unwrap();
+    assert!(keys.contains(&"choice_name".to_string()), "{keys:?}");
+    assert!(!keys.iter().any(|k| k.starts_with("interface_")), "{keys:?}");
 }

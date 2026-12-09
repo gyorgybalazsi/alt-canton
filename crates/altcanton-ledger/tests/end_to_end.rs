@@ -18,7 +18,7 @@ async fn create_then_archive_end_to_end() {
     let archive = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: cid.clone(), choice: "Archive".into(),
             actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: fm!{},
-            consuming: true, consequences: vec![] })
+            consuming: true, consequences: vec![], interface: None })
     ] };
     validate_and_commit(&store, &archive).await.unwrap();
 
@@ -39,7 +39,7 @@ async fn fetch_active_then_archived_end_to_end() {
     // Fetching the active contract succeeds and leaves it active (a fetch never archives).
     let fetch = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Fetch(Fetch { target: cid.clone(),
-            actors: NonEmpty::one(PartyId("alice".into())) })
+            actors: NonEmpty::one(PartyId("alice".into())), interface: None })
     ] };
     validate_and_commit(&store, &fetch).await.unwrap();
     assert_eq!(
@@ -51,7 +51,7 @@ async fn fetch_active_then_archived_end_to_end() {
     let archive = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![PartyId("alice".into())], roots: vec![
         Action::Exercise(Exercise { target: cid.clone(), choice: "Archive".into(),
             actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![], argument: fm!{},
-            consuming: true, consequences: vec![] })
+            consuming: true, consequences: vec![], interface: None })
     ] };
     validate_and_commit(&store, &archive).await.unwrap();
     let err = validate_and_commit(&store, &fetch).await.unwrap_err();

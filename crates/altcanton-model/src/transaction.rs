@@ -19,6 +19,23 @@ pub struct Create {
     pub arguments: FieldMap,
 }
 
+/// The interface an action reached its target through, and the build of the interface's
+/// module that ran (#264, I6). Canton's `Node.Exercise` and `Node.Fetch` carry an
+/// `interfaceId`, a `TypeConId` with its package id, which is the same pair.
+///
+/// The choice an `Exercise` names is qualified by this interface, as Canton's
+/// `QualifiedChoiceId` qualifies it: a choice `Give` through `asset:Asset` and a template
+/// choice `Give` on the same contract are different choices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InterfaceRef {
+    /// The interface's name in its module.
+    pub code_ref: CodeRef,
+    /// The build of the interface's module whose code ran. A `Fetch` runs no interface
+    /// code, but records the build all the same, as Canton's does, so the vetting check
+    /// covers it.
+    pub package: PackageId,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Exercise {
     pub target: ContractId,
@@ -28,12 +45,16 @@ pub struct Exercise {
     pub argument: FieldMap,
     pub consuming: bool,
     pub consequences: Vec<Action>,
+    /// `None` for a template choice; the interface, for a choice exercised through one.
+    pub interface: Option<InterfaceRef>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fetch {
     pub target: ContractId,
     pub actors: NonEmpty<PartyId>,
+    /// `None` for a fetch by template; the interface, for a fetch through one.
+    pub interface: Option<InterfaceRef>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -137,6 +158,7 @@ mod tests {
                     argument: fm!{},
                     consuming: false,
                     consequences: vec![create(1), create(2)],
+                    interface: None,
                 }),
                 create(3),
             ],
@@ -160,6 +182,7 @@ mod tests {
                     argument: fm!{},
                     consuming: false,
                     consequences: vec![create(1), create(2)],
+                    interface: None,
                 }),
                 create(3),
             ],

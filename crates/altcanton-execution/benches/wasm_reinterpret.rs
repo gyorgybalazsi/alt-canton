@@ -78,7 +78,7 @@ async fn counters() {
         let own = Arc::new(own);
         let interp = || base().with_reader(own.clone());
         let commands: Vec<Command> = (0..n).map(|i| Command::Exercise { target: format!("c{i}"),
-            code_ref: None, choice: "Increment".into(), arg: fm!{} }).collect();
+            code_ref: None, choice: "Increment".into(), arg: fm!{}, interface: None }).collect();
         let interpret = median(|| async {
             interp().run_commands(vec![p("alice")], Seed([7; 32]), &commands).await.unwrap();
         }).await;
@@ -123,7 +123,7 @@ async fn order_books() {
         let own = Arc::new(own);
         let interp = || base().with_reader(own.clone());
         let cmd = [Command::Exercise { target: "book".into(), code_ref: None, choice: "Place".into(),
-            arg: fm!{"order" => order(k)} }];
+            arg: fm!{"order" => order(k)}, interface: None }];
         // A book past some size cannot be updated at all: the call spends its fuel copying it.
         if let Err(e) = interp().run_commands(vec![p("olga")], Seed([7; 32]), &cmd).await {
             let e = format!("{e:?}");

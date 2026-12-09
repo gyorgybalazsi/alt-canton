@@ -74,7 +74,7 @@ async fn conformance_and_commit_surfaces_layer1_rejection() {
         .await.unwrap();
     let Action::Create(c) = &first.roots[0] else { panic!("expected a create") };
     let consume = Command::Exercise { target: c.contract_id.0.clone(), code_ref: None,
-        choice: "Increment".into(), arg: altcanton_model::fm!{} };
+        choice: "Increment".into(), arg: altcanton_model::fm!{}, interface: None };
     let tx = interp.run_commands(vec![PartyId("alice".into())], Seed::ZERO,
         &[create, consume.clone(), consume]).await.unwrap();
 

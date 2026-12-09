@@ -75,6 +75,7 @@ async fn run_one_thread() {
         code_ref: Some(CodeRef::new("iou", "Iou")),
         choice: "FetchAndFlag".into(),
         arg: fm!{"other" => altcanton_model::Value::ContractId("i1".into())},
+        interface: None,
     }];
     let run = interp.run_commands(vec![PartyId("alice".into())], Seed::ZERO, &commands);
     // Runs on the same thread, and only once the guest's fetch has handed it back.

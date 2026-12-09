@@ -20,7 +20,7 @@ fn create(cid: &str) -> Action {
 fn archive(cid: &str) -> Action {
     Action::Exercise(Exercise { target: ContractId(cid.into()), choice: "Archive".into(),
         actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm! {}, consuming: true,
-        consequences: vec![] })
+        consequences: vec![], interface: None })
 }
 
 fn format(shape: Shape) -> UpdateFormat {

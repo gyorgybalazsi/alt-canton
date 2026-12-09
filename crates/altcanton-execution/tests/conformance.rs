@@ -161,6 +161,7 @@ async fn unresolvable_target_is_interp_error() {
             target: ContractId("ghost".into()), choice: "Increment".into(),
             actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![],
             argument: fm!{}, consuming: true, consequences: vec![],
+            interface: None,
         })],
     };
     // Assert the text, not only the variant. `interp::resolve` builds this message and
@@ -183,6 +184,7 @@ async fn faithful_fetch_root_is_conformant() {
         seed: Seed::ZERO, submitters: vec![PartyId("alice".into())],
         roots: vec![Action::Fetch(Fetch {
             target: ContractId("fc".into()), actors: NonEmpty::one(PartyId("alice".into())),
+            interface: None,
         })],
     };
     assert!(check_conformance(&interp, &tx).await.is_ok(), "faithful fetch re-interprets identically");

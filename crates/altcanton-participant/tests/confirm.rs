@@ -813,6 +813,7 @@ async fn two_tops_consuming(targets: &[&str]) -> (ViewEnvelope, FakeStore) {
     own.insert(fixture_package("counter"), &six, CodeRef::new("counter", "Counter"), counter_args("alice", 7), &["alice"], &[]);
     let commands: Vec<Command> = targets.iter().map(|t| Command::Exercise {
         target: id_of(t), code_ref: None, choice: "Increment".into(), arg: fm!{},
+        interface: None,
     }).collect();
     let tx = interp().with_reader(Arc::new(own))
         .run_commands(vec![p("alice")], Seed([11u8; 32]), &commands).await.unwrap();

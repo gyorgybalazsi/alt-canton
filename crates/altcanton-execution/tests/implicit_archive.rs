@@ -35,6 +35,7 @@ fn archive(c: &Create, arg: altcanton_model::FieldMap) -> Command {
         code_ref: Some(c.code_ref.clone()),
         choice: "Archive".into(),
         arg,
+        interface: None,
     }
 }
 

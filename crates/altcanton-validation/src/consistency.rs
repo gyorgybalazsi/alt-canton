@@ -123,6 +123,7 @@ mod tests {
         Action::Exercise(Exercise {
             target, choice: "Archive".into(), actors: NonEmpty::one(PartyId("a".into())),
             choice_observers: vec![], argument: fm!{}, consuming: true, consequences: vec![],
+            interface: None,
         })
     }
     fn create(n: u32) -> Action {
@@ -132,7 +133,7 @@ mod tests {
         })
     }
     fn fetch(target: ContractId) -> Action {
-        Action::Fetch(Fetch { target, actors: NonEmpty::one(PartyId("a".into())) })
+        Action::Fetch(Fetch { target, actors: NonEmpty::one(PartyId("a".into())), interface: None })
     }
 
     #[test]

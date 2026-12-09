@@ -7,7 +7,7 @@
 
 use crate::store::{ContractInfo, ContractStatus, LedgerStore, StoreError};
 use altcanton_model::fieldmap::FieldMap;
-use altcanton_model::transaction::{Action, Create, Exercise, Fetch};
+use altcanton_model::transaction::{Action, Create, Exercise, Fetch, InterfaceRef};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use std::collections::BTreeMap;
 
@@ -31,6 +31,8 @@ pub struct CoreExercise {
     pub choice_observers: Vec<PartyId>,
     pub argument: FieldMap,
     pub consuming: bool,
+    /// As `Exercise::interface` (#264, I6).
+    pub interface: Option<InterfaceRef>,
 }
 
 /// `Create` and `Fetch` carry no consequences already, so they are reused whole.
@@ -51,7 +53,7 @@ impl CoreKind {
             CoreKind::Exercise(ex) => Action::Exercise(Exercise {
                 target: ex.target.clone(), choice: ex.choice.clone(), actors: ex.actors.clone(),
                 choice_observers: ex.choice_observers.clone(), argument: ex.argument.clone(),
-                consuming: ex.consuming, consequences: Vec::new(),
+                consuming: ex.consuming, consequences: Vec::new(), interface: ex.interface.clone(),
             }),
         }
     }
@@ -270,6 +272,7 @@ impl View {
                     target: ex.target.clone(), choice: ex.choice.clone(), actors: ex.actors.clone(),
                     choice_observers: ex.choice_observers.clone(), argument: ex.argument.clone(),
                     consuming: ex.consuming, consequences,
+                    interface: ex.interface.clone(),
                 })
             }
         })
@@ -318,6 +321,7 @@ mod tests {
             choice_observers: vec![],
             argument: fm!{},
             consuming: false,
+            interface: None,
         })
     }
 

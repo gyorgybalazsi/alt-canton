@@ -3,7 +3,7 @@ use crate::host::{fresh_store, refund, ComponentRegistry, Contract, HostState, M
 use crate::limits::Budget;
 use crate::reader::{ContractReader, InMemoryContracts, Layered, ReadError};
 use crate::wire::{check_agreement, parse_ref, payload_to_wit, to_wit, Claim};
-use altcanton_model::transaction::{Action, Transaction};
+use altcanton_model::transaction::{Action, InterfaceRef, Transaction};
 use altcanton_model::fieldmap::FieldMap;
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, Value};
 use altcanton_validation::view::InputContract;
@@ -608,13 +608,21 @@ async fn run_one(ctx: &InterpCtx, authorizers: &[PartyId], cmd: &Command) -> Res
         }
         Command::Fetch { .. } => {}
     }
+    // #264 I-1 records an action's interface and carries it through reinterpretation, but no
+    // host path runs one before I-2. A recorded interface is refused rather than run as a
+    // template action, which would re-derive a tree without it and fail only by comparison.
+    if let Command::Exercise { interface: Some(i), .. } | Command::Fetch { interface: Some(i), .. } = cmd {
+        return Err(ExErr::Reject(format!(
+            "an action through interface {} (package {}) cannot run: interface dispatch is not built yet",
+            i.code_ref, i.package)));
+    }
     match cmd {
         Command::Create { code_ref, args } => { do_create(ctx, authorizers, code_ref, args.clone()).await?; }
-        Command::Exercise { target, code_ref, choice, arg } => {
+        Command::Exercise { target, code_ref, choice, arg, interface: _ } => {
             let claim = Claim { code_ref: code_ref.clone(), choice: None };
             run_exercise(ctx, authorizers, target, &claim, choice, arg.clone()).await?;
         }
-        Command::Fetch { target } => { do_fetch(ctx, authorizers, target).await?; }
+        Command::Fetch { target, interface: _ } => { do_fetch(ctx, authorizers, target).await?; }
     }
     Ok(())
 }
@@ -631,9 +639,16 @@ pub enum Command {
     /// `code_ref` names the choice's **template**, which `exercise_args` supplies. It
     /// is optional because `reinterpret` rebuilds commands from a recorded tree, and
     /// an `Exercise` action does not record one. `None` asserts nothing.
-    Exercise { target: String, code_ref: Option<CodeRef>, choice: String, arg: FieldMap },
-    /// Names no actors: they are the root context's stakeholders of the target.
-    Fetch { target: String },
+    ///
+    /// `interface` names the interface the choice is exercised through, and the build of the
+    /// interface's module that runs it (#264, I6). `reinterpret` and a confirmer's core run copy
+    /// it from the recorded action, so the re-run dispatches as the submitter's did. Until
+    /// stage I-2 gives the host interface dispatch, `Some` is refused.
+    Exercise { target: String, code_ref: Option<CodeRef>, choice: String, arg: FieldMap,
+        interface: Option<InterfaceRef> },
+    /// Names no actors: they are the root context's stakeholders of the target. `interface`
+    /// is as `Exercise`'s.
+    Fetch { target: String, interface: Option<InterfaceRef> },
 }
 
 /// One per envelope on a validating participant: every `run_core` on it shares
@@ -754,7 +769,7 @@ impl Interpreter {
     /// Names no template, so the target's own code ref stands. A caller that knows
     /// the choice's template builds a `Command::Exercise` and gets the check.
     pub async fn run_exercise_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, target: &str, choice: &str, arg: FieldMap) -> Result<Transaction, ExErr> {
-        self.run_commands(submitters, seed, &[Command::Exercise { target: target.to_string(), code_ref: None, choice: choice.to_string(), arg }]).await
+        self.run_commands(submitters, seed, &[Command::Exercise { target: target.to_string(), code_ref: None, choice: choice.to_string(), arg, interface: None }]).await
     }
 
     /// Re-runs `tx`'s root actions from their **command inputs only** — `code_ref`/`args` for
@@ -773,8 +788,9 @@ impl Interpreter {
             // No code ref: an `Exercise` action does not record the target's template,
             // so replay has no independent source to claim one from. The original
             // command already passed that check when it ran.
-            Action::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(), code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone() },
-            Action::Fetch(f) => Command::Fetch { target: f.target.0.clone() },
+            Action::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(), code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone(),
+                interface: ex.interface.clone() },
+            Action::Fetch(f) => Command::Fetch { target: f.target.0.clone(), interface: f.interface.clone() },
         }).collect();
         self.run_commands(tx.submitters.clone(), tx.seed, &cmds).await
     }

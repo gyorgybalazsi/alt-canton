@@ -74,6 +74,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 observers: vec![],
                 arguments: fm!{"note" => "interest added"},
             })],
+            interface: None,
         })],
     };
     let c2 = validate_and_commit(&store, &tx2)
@@ -91,6 +92,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         roots: vec![Action::Fetch(Fetch {
             target: iou.clone(),
             actors: NonEmpty::one(party("alice")),
+            interface: None,
         })],
     };
     let c3 = validate_and_commit(&store, &tx3)
@@ -110,6 +112,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             argument: fm!{},
             consuming: true,
             consequences: vec![],
+            interface: None,
         })],
     };
     let c4 = validate_and_commit(&store, &tx4)

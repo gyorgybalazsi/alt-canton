@@ -29,6 +29,7 @@ fn exercise_on(cid: &str, actor: &str) -> Transaction {
             argument: altcanton_model::fm!{},
             consuming: true,
             consequences: vec![],
+            interface: None,
         })],
     }
 }
@@ -117,6 +118,7 @@ fn an_exercise_on_an_unknown_target_still_has_an_informee() {
             argument: altcanton_model::fm!{},
             consuming: false,
             consequences: vec![],
+            interface: None,
         })],
     };
     let store = FakeStore::new();   // answers Unknown with empty party sets
@@ -137,6 +139,7 @@ fn a_fetch_on_an_unknown_target_still_has_an_informee() {
         roots: vec![Action::Fetch(Fetch {
             target: ContractId("never-seen".into()),
             actors: NonEmpty::one(PartyId("alice".into())),
+            interface: None,
         })],
     };
     let store = FakeStore::new();

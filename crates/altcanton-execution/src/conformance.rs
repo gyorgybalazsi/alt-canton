@@ -127,8 +127,9 @@ pub async fn check_view_conformance_with_results(interp: &Interpreter, view: &Vi
         // No code ref: an exercise records no template, so replay has no
         // independent source to claim one from. `reinterpret` says the same.
         CoreKind::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(),
-            code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone() },
-        CoreKind::Fetch(f) => Command::Fetch { target: f.target.0.clone() },
+            code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone(),
+            interface: ex.interface.clone() },
+        CoreKind::Fetch(f) => Command::Fetch { target: f.target.0.clone(), interface: f.interface.clone() },
     };
     match interp.run_core_with_results(action.node_seed, &command, &authorizers, &view.inputs_deep()).await {
         Ok((produced, results)) if produced == expected => Ok(results),

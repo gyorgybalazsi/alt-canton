@@ -1,7 +1,7 @@
 //! §6.1's split, and the fold predicate that decides it.
 
 use altcanton_model::fm;
-use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
+use altcanton_model::transaction::{Action, Create, Exercise, Fetch, InterfaceRef, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed, derive_node_seed};
 use altcanton_validation::decompose::{decompose, DecomposeError};
 use altcanton_validation::view::{Anchor, ContractIndex, CoreKind, InputContract, Role};
@@ -42,6 +42,7 @@ fn exercise(target: &str, actors: &[&str], cobs: &[&str], consuming: bool,
         actors: NonEmpty::new(actors.iter().map(|s| p(s)).collect()).unwrap(),
         choice_observers: cobs.iter().map(|s| p(s)).collect(),
         argument: fm!{}, consuming, consequences,
+        interface: None,
     })
 }
 
@@ -112,7 +113,7 @@ fn the_threshold_counts_the_confirming_parties() {
 fn a_cores_inputs_exclude_what_the_subtree_creates() {
     let t = tx(vec![exercise("t", &["alice"], &[], false, vec![
         create("c0", &["alice"], &[]),
-        Action::Fetch(Fetch { target: ContractId("c0".into()), actors: NonEmpty::one(p("alice")) }),
+        Action::Fetch(Fetch { target: ContractId("c0".into()), actors: NonEmpty::one(p("alice")), interface: None }),
     ])]);
     let views = decompose(&t, &index(vec![input("t", &["alice"], &[])])).unwrap();
     let ids: Vec<String> = views[0].inputs.iter().map(|c| c.contract_id.0.clone()).collect();
@@ -179,6 +180,29 @@ fn decompose_then_reassemble_returns_the_original_roots() {
         create("c1", &["alice"], &[]),
     ])]);
     let views = decompose(&t, &index(vec![input("t", &["alice"], &["bob"])])).unwrap();
+    let rebuilt: Vec<Action> = views.iter().map(|v| v.subtree().unwrap()).collect();
+    assert_eq!(rebuilt, t.roots);
+}
+
+/// #264 I6: an action's interface survives the split and the reassembly, in a core action,
+/// in a folded one and in a subview's topmost one. `decompose` and `View::subtree` each
+/// rebuild an exercise field by field, so a field either forgets reads back as `None`.
+#[test]
+fn decompose_then_reassemble_keeps_every_interface() {
+    let iface = |name: &str, b: u8| Some(InterfaceRef { code_ref: CodeRef::new("asset", name),
+        package: altcanton_model::PackageId([b; 32]) });
+    let with = |a: Action, i: Option<InterfaceRef>| match a {
+        Action::Exercise(mut e) => { e.interface = i; Action::Exercise(e) }
+        other => other,
+    };
+    // Bob acts on `u`, so that exercise informs bob alone and becomes a subview; the fetch
+    // folds into the root's core.
+    let fetch = Action::Fetch(Fetch { target: ContractId("t".into()), actors: NonEmpty::one(p("alice")),
+        interface: iface("Holding", 10) });
+    let inner = with(exercise("u", &["bob"], &[], false, vec![]), iface("Asset", 11));
+    let t = tx(vec![with(exercise("t", &["alice"], &[], false, vec![fetch, inner]), iface("Asset", 9))]);
+    let views = decompose(&t, &index(vec![input("t", &["alice"], &[]), input("u", &["bob"], &[])])).unwrap();
+    assert!(views.iter().any(|v| !v.subviews.is_empty()), "the fixture must reach a subview");
     let rebuilt: Vec<Action> = views.iter().map(|v| v.subtree().unwrap()).collect();
     assert_eq!(rebuilt, t.roots);
 }

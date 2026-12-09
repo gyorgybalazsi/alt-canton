@@ -1,7 +1,7 @@
 use crate::script::{self, bytes, fieldmap_canon, fieldmap_to_value, int, object, record, string, Bulk, Script};
 use surrealdb::types::{Array, RecordId, Value};
 use crate::SurrealStore;
-use altcanton_model::transaction::{Action, Transaction};
+use altcanton_model::transaction::{Action, InterfaceRef, Transaction};
 use altcanton_model::{ContractId, Offset, PartyId};
 use altcanton_validation::StoreError;
 
@@ -231,6 +231,20 @@ impl Targets {
     }
 }
 
+/// An action's interface as three projection fields (#264, I6), in alt-canton's flat shapes
+/// beside `template_name`: `interface_module`, `interface_name` and `interface_package`.
+/// `None` writes none of them, since `object` leaves a `NONE` field out. Nothing reads them
+/// back: the projection serves queries and the explorer. `altcanton-view` writes the same three.
+pub fn interface_fields(i: &Option<InterfaceRef>) -> [(&'static str, Value); 3] {
+    match i {
+        None => [("interface_module", Value::None), ("interface_name", Value::None),
+            ("interface_package", Value::None)],
+        Some(i) => [("interface_module", string(i.code_ref.module.clone())),
+            ("interface_name", string(i.code_ref.name.clone())),
+            ("interface_package", string(i.package.to_hex()))],
+    }
+}
+
 /// Adds one action's row and its edges to `bulk`, and returns the action's record.
 fn write_action(
     bulk: &mut Bulk,
@@ -277,7 +291,7 @@ fn write_action(
                 ("id", Value::RecordId(n.clone())), ("choice_name", string(ex.choice.clone())),
                 ("domain", dom.clone()), ("offset", int(offset)),
                 ("choice_argument", arg), ("choice_argument_canon", canon),
-            ]));
+            ].into_iter().chain(interface_fields(&ex.interface))));
             let c = targets.add(&ex.target.0, ex.consuming);
             bulk.edge("target", &n, &c, []);
             // Single-archival guard (§9): the target check above refuses a consumed contract,
@@ -294,7 +308,7 @@ fn write_action(
             let n = event("fetched");
             bulk.record("fetched", object([
                 ("id", Value::RecordId(n.clone())), ("domain", dom.clone()), ("offset", int(offset)),
-            ]));
+            ].into_iter().chain(interface_fields(&f.interface))));
             let c = targets.add(&f.target.0, false);
             bulk.edge("target", &n, &c, []);
             wire_parties(bulk, &n, "acted", &f.actors);

@@ -59,7 +59,7 @@ async fn an_exercise_without_its_controllers_authority_never_runs_the_body() {
     own.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"),
         fm!{"owner" => altcanton_model::Value::Party("alice".into()), "seq" => 0i64}, &["alice"], &[]);
     let r = interp(own).run_commands(vec![p("bob")], Seed::ZERO, &[Command::Exercise {
-        target: "t0".into(), code_ref: None, choice: "Malformed".into(), arg: fm!{"which" => 0i64} }]).await;
+        target: "t0".into(), code_ref: None, choice: "Malformed".into(), arg: fm!{"which" => 0i64}, interface: None }]).await;
     let m = reject_text(r);
     assert!(m.contains("Exercise of Malformed on probes#Ticker is not authorized"), "{m}");
     assert!(!m.contains("owner"), "the body's own fault must not surface: {m}");
@@ -73,7 +73,7 @@ async fn the_same_exercise_by_its_controller_runs_the_body() {
     own.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"),
         fm!{"owner" => altcanton_model::Value::Party("alice".into()), "seq" => 0i64}, &["alice"], &[]);
     let r = interp(own).run_commands(vec![p("alice")], Seed::ZERO, &[Command::Exercise {
-        target: "t0".into(), code_ref: None, choice: "Malformed".into(), arg: fm!{"which" => 0i64} }]).await;
+        target: "t0".into(), code_ref: None, choice: "Malformed".into(), arg: fm!{"which" => 0i64}, interface: None }]).await;
     assert!(r.is_err(), "the duplicate leaf is still rejected");
     let text = format!("{:?}", r.unwrap_err());
     assert!(!text.contains("not authorized"), "{text}");
@@ -88,7 +88,7 @@ async fn a_create_inside_a_body_without_the_authority_is_rejected() {
     own.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"),
         fm!{"owner" => altcanton_model::Value::Party("bob".into()), "seq" => 0i64}, &["bob"], &[]);
     let r = interp(own).run_commands(vec![p("bob")], Seed::ZERO, &[Command::Exercise {
-        target: "t0".into(), code_ref: None, choice: "Malformed".into(), arg: fm!{"which" => 4i64} }]).await;
+        target: "t0".into(), code_ref: None, choice: "Malformed".into(), arg: fm!{"which" => 4i64}, interface: None }]).await;
     let m = reject_text(r);
     assert!(m.contains("Create of probes#Ticker is not authorized"), "{m}");
 }
@@ -103,7 +103,7 @@ async fn a_nested_exercise_without_its_controllers_authority_is_rejected() {
     own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"),
         fm!{"owner" => altcanton_model::Value::Party("carol".into()), "count" => 0i64}, &["carol"], &[]);
     let r = interp(own).run_commands(vec![p("alice")], Seed::ZERO, &[Command::Exercise {
-        target: "5#0".into(), code_ref: None, choice: "IncrementOther".into(), arg: fm!{"other" => altcanton_model::Value::ContractId("6#0".into())} }]).await;
+        target: "5#0".into(), code_ref: None, choice: "IncrementOther".into(), arg: fm!{"other" => altcanton_model::Value::ContractId("6#0".into())}, interface: None }]).await;
     let m = reject_text(r);
     assert!(m.contains("Exercise of Increment on counter#Counter is not authorized"), "{m}");
 }
@@ -121,7 +121,7 @@ async fn a_submitters_authority_does_not_reach_a_nested_action() {
     own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"),
         fm!{"owner" => altcanton_model::Value::Party("bob".into()), "count" => 0i64}, &["bob"], &[]);
     let r = interp(own).run_commands(vec![p("alice"), p("bob")], Seed::ZERO, &[Command::Exercise {
-        target: "5#0".into(), code_ref: None, choice: "IncrementOther".into(), arg: fm!{"other" => altcanton_model::Value::ContractId("6#0".into())} }]).await;
+        target: "5#0".into(), code_ref: None, choice: "IncrementOther".into(), arg: fm!{"other" => altcanton_model::Value::ContractId("6#0".into())}, interface: None }]).await;
     let m = reject_text(r);
     assert!(m.contains("Exercise of Increment on counter#Counter is not authorized"), "{m}");
     assert!(m.contains("bob"), "the message names the missing party: {m}");
@@ -140,7 +140,7 @@ fn ious(other_owner: &str, other_observer: Option<&str>) -> InMemoryContracts {
 async fn fetch_and_flag(own: InMemoryContracts) -> Result<altcanton_model::transaction::Transaction, ExErr> {
     interp(own).run_commands(vec![p("alice")], Seed::ZERO, &[Command::Exercise {
         target: "i0".into(), code_ref: Some(CodeRef::new("iou", "Iou")),
-        choice: "FetchAndFlag".into(), arg: fm!{"other" => altcanton_model::Value::ContractId("i1".into())} }]).await
+        choice: "FetchAndFlag".into(), arg: fm!{"other" => altcanton_model::Value::ContractId("i1".into())}, interface: None }]).await
 }
 
 /// A body cannot read a contract none of whose stakeholders is in its context.
@@ -164,7 +164,7 @@ async fn a_fetch_records_the_contexts_stakeholders_as_its_actors() {
 #[tokio::test]
 async fn a_root_fetch_records_only_the_submitters_who_are_stakeholders() {
     let tx = interp(ious("carol", None)).run_commands(vec![p("bob"), p("carol"), p("alice")], Seed::ZERO,
-        &[Command::Fetch { target: "i1".into() }]).await.unwrap();
+        &[Command::Fetch { target: "i1".into(), interface: None }]).await.unwrap();
     let Action::Fetch(f) = &tx.roots[0] else { panic!("expected the fetch") };
     assert_eq!(f.actors.to_vec(), vec![p("carol")]);
 }
@@ -175,7 +175,7 @@ async fn a_root_fetch_records_only_the_submitters_who_are_stakeholders() {
 #[tokio::test]
 async fn a_fetchs_actors_are_sorted_whatever_the_contexts_order() {
     let tx = interp(ious("carol", Some("alice"))).run_commands(vec![p("carol"), p("bob"), p("alice")],
-        Seed::ZERO, &[Command::Fetch { target: "i1".into() }]).await.unwrap();
+        Seed::ZERO, &[Command::Fetch { target: "i1".into(), interface: None }]).await.unwrap();
     let Action::Fetch(f) = &tx.roots[0] else { panic!("expected the fetch") };
     assert_eq!(f.actors.to_vec(), vec![p("alice"), p("carol")]);
 }
@@ -195,7 +195,7 @@ fn swallow_ledger() -> InMemoryContracts {
 async fn swallow(other: &str, how: i64) -> Result<altcanton_model::transaction::Transaction, ExErr> {
     interp(swallow_ledger()).run_commands(vec![p("alice")], Seed::ZERO, &[Command::Exercise {
         target: "t0".into(), code_ref: None, choice: "Swallow".into(),
-        arg: fm!{"other" => altcanton_model::Value::ContractId(other.into()), "how" => how} }]).await
+        arg: fm!{"other" => altcanton_model::Value::ContractId(other.into()), "how" => how}, interface: None }]).await
 }
 
 /// `Swallow` ignores what its `fetch` answers. An unauthorized fetch still aborts the

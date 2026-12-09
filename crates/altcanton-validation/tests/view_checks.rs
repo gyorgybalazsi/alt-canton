@@ -19,6 +19,7 @@ fn exercise_action(target: &str, actor: &str) -> Action {
         target: ContractId(target.into()), choice: "Do".into(),
         actors: NonEmpty::one(p(actor)), choice_observers: vec![], argument: fm!{},
         consuming: true, consequences: vec![],
+        interface: None,
     })
 }
 
@@ -144,7 +145,7 @@ fn one_exercise_view() -> View {
             kind: CoreKind::Exercise(CoreExercise {
                 target: ContractId("t".into()), choice: "Do".into(),
                 actors: NonEmpty::one(p("bob")), choice_observers: vec![p("carol")], argument: fm!{},
-                consuming: true }) }],
+                consuming: true, interface: None }) }],
         inputs: vec![InputContract { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]),
             contract_id: ContractId("t".into()), code_ref: CodeRef::new("m", "T"),
             signatories: vec![p("alice")], observers: vec![], arguments: fm!{"n" => 1i64} }],
@@ -248,7 +249,7 @@ fn a_store_error_while_recomputing_roles_is_a_store_error_and_not_an_informees()
             kind: CoreKind::Exercise(CoreExercise {
                 target: ContractId("u".into()), choice: "Do".into(),
                 actors: NonEmpty::one(p("bob")), choice_observers: vec![], argument: fm!{},
-                consuming: true }) }],
+                consuming: true, interface: None }) }],
         inputs: vec![],
         informees: vec![],
         threshold: 0,

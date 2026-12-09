@@ -18,7 +18,7 @@ async fn increment(fixture: &str, count: i64) -> Result<altcanton_model::transac
         .with_reader(Arc::new(r));
     interp.run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[Command::Exercise {
         target: "c0".into(), code_ref: Some(CodeRef::new("counter", "Counter")),
-        choice: "Increment".into(), arg: fm!{} }]).await
+        choice: "Increment".into(), arg: fm!{}, interface: None }]).await
 }
 
 /// `Increment` computes `count + 1`. At `i64::MAX` a wrapping add gives `i64::MIN`, and `Counter`'s

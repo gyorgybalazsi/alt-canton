@@ -16,7 +16,7 @@
 //! roots — see the tree-wiring step below.
 
 use crate::store::ParticipantStore;
-use altcanton_store::commit::RESERVED_CREATED;
+use altcanton_store::commit::{interface_fields, RESERVED_CREATED};
 use altcanton_store::script::{bytes, creation_values, fieldmap_canon, fieldmap_to_value, int, object, opt, record,
     string, strings, value_canon, value_to_projection, Bulk, Script};
 use surrealdb::types::{Array, RecordId, Value};
@@ -724,7 +724,7 @@ async fn write_projection(
                     ("last_descendant_node_id", int(last_descendant(&nodes, n.index) as i64)),
                     ("target_stakeholders", strings(target_stakeholders[n.index].iter().map(|p| p.0.clone()))),
                     ("exercise_result", result), ("exercise_result_canon", result_canon),
-                ]));
+                ].into_iter().chain(interface_fields(&e.interface))));
                 wire_parties(&mut bulk, &id, "acted", &e.actors);
                 wire_parties(&mut bulk, &id, "choice_observer", &e.choice_observers);
                 link_target_if_held(&mut bulk, &id, &e.target, e.consuming, snapshot, &created_here)?;
@@ -734,7 +734,7 @@ async fn write_projection(
                 let id = event("fetched", n.index);
                 bulk.record("fetched", object([
                     ("id", Value::RecordId(id.clone())), ("domain", dv.clone()), ("offset", int(seq as i64)),
-                ]));
+                ].into_iter().chain(interface_fields(&f.interface))));
                 wire_parties(&mut bulk, &id, "acted", &f.actors);
                 link_target_if_held(&mut bulk, &id, &f.target, false, snapshot, &created_here)?;
                 id

@@ -20,7 +20,7 @@ fn exercising(target: &str, consuming: bool) -> View {
         core: vec![CoreAction { node_seed: Seed::ZERO, parent: None, kind: CoreKind::Exercise(
             CoreExercise { target: cid(target), choice: "Do".into(),
                 actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
-                consuming }) }],
+                consuming, interface: None }) }],
         inputs: vec![],
         informees: vec![Informee { party: p("alice"), role: Role::Confirming }],
         threshold: 1,
