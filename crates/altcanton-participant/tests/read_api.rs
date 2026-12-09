@@ -141,7 +141,7 @@ async fn start_hooked(nodes: &[&str], map_b: &str, hook: Option<altcanton_partic
 
 fn request(party: &str, domain: Option<&str>, seed: u8, commands: Vec<Command>) -> SubmitCommandsRequest {
     SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
-        domain: domain.map(String::from), act_as: vec![party.into()], seed: vec![seed; 32], commands }
+        domain: domain.map(String::from), act_as: vec![party.into()], seed: vec![seed; 32], commands, user_id: String::new() }
 }
 
 /// Submits and waits for the transaction, under `format`.
@@ -286,7 +286,7 @@ async fn offsets_have_no_holes_across_domains_and_the_acs_reads_back_in_time() {
     assert_eq!(first.len(), 1);
     let moved = first[0].created_event.as_ref().unwrap().contract_id.clone();
     let r = alice.submit.reassign(ReassignRequest { submitter: "alice".into(), contract_id: moved.clone(),
-        target: "b".into(), seed: vec![4; 32] }).await.unwrap().into_inner();
+        target: "b".into(), seed: vec![4; 32], user_id: String::new() }).await.unwrap().into_inner();
     let (un, assign) = (r.unassign.unwrap(), r.assign.unwrap());
     assert_eq!((Outcome::try_from(un.outcome).unwrap(), Outcome::try_from(assign.outcome).unwrap()),
         (Outcome::Applied, Outcome::Applied), "{} {}", un.reason, assign.reason);
@@ -436,7 +436,7 @@ async fn a_rejected_request_takes_no_offset() {
     let (_, t) = submit_tx(alice, "alice", Some("a"), 1, lc::create_command(&shared(1)), None).await;
     let id = lc::created::<Shared>(&t.unwrap()).unwrap()[0].0.clone();
     let r = alice.submit.reassign(ReassignRequest { submitter: "alice".into(), contract_id: id.as_str().into(),
-        target: "b".into(), seed: vec![2; 32] }).await.unwrap().into_inner();
+        target: "b".into(), seed: vec![2; 32], user_id: String::new() }).await.unwrap().into_inner();
     let un = r.unassign.unwrap();
     assert_eq!(Outcome::try_from(un.outcome).unwrap(), Outcome::Rejected, "{}", un.reason);
     assert_eq!(ledger_end(alice).await, 1);
@@ -616,7 +616,7 @@ async fn a_created_event_carries_its_blob_only_when_a_filter_asks() {
     // Reassigned to `b`: the ACS entry there, and the assignment's created event, carry the
     // same blob, still authentic, because a contract's id never changes when it moves.
     let r = alice.submit.reassign(ReassignRequest { submitter: "alice".into(), contract_id: shared_id.clone(),
-        target: "b".into(), seed: vec![4; 32] }).await.unwrap().into_inner();
+        target: "b".into(), seed: vec![4; 32], user_id: String::new() }).await.unwrap().into_inner();
     let assign = r.assign.unwrap();
     assert_eq!(Outcome::try_from(assign.outcome).unwrap(), Outcome::Applied, "{}", assign.reason);
     let moved = acs(alice, assign.ledger_offset, lc::with_blobs(wildcard_for(["alice"]))).await;

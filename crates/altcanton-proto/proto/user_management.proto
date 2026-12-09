@@ -1,0 +1,83 @@
+syntax = "proto3";
+package altcanton.users;
+
+// Issue #317's design (stage A2, D4 and section 5): a participant's users and their rights, with
+// Canton's service, call and field names (`ledger-api-proto/.../v2/admin/user_management_service.proto`,
+// read 2026-12-08 at digital-asset/canton 3694e3f). The messages are ours. Identity providers,
+// metadata and the traffic rights are left out (Q3).
+//
+// Every call needs ParticipantAdmin, except that a user may read itself and its own rights with
+// GetUser and ListUserRights. The service is served on the participant's --listen only when --auth
+// is on: with it off, users mean nothing, and an open door here would let anyone grant themselves
+// rights before authentication is turned on.
+service UserManagementService {
+  rpc CreateUser(CreateUserRequest) returns (CreateUserResponse);
+  rpc GetUser(GetUserRequest) returns (GetUserResponse);
+  rpc UpdateUser(UpdateUserRequest) returns (UpdateUserResponse);
+  rpc DeleteUser(DeleteUserRequest) returns (DeleteUserResponse);
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);
+  rpc GrantUserRights(GrantUserRightsRequest) returns (GrantUserRightsResponse);
+  rpc RevokeUserRights(RevokeUserRightsRequest) returns (RevokeUserRightsResponse);
+  rpc ListUserRights(ListUserRightsRequest) returns (ListUserRightsResponse);
+}
+
+// A user id is 1 to 128 characters of [a-zA-Z0-9@^$.!`\-#+'~_|:()], as Canton's. A token's
+// `sub` names one.
+message User {
+  string id = 1;
+  string primary_party = 2;   // empty for none
+  bool is_deactivated = 3;    // a deactivated user is refused every call
+}
+
+// Tag 4 is Canton's IdentityProviderAdmin, left out (Q3), so the other tags keep Canton's numbers.
+message Right {
+  message ParticipantAdmin {}
+  message CanActAs { string party = 1; }
+  message CanReadAs { string party = 1; }
+  message CanExecuteAs { string party = 1; }
+  message CanReadAsAnyParty {}
+  message CanExecuteAsAnyParty {}
+  message CanActAsAnyParty {}
+  reserved 4;
+  oneof kind {
+    ParticipantAdmin participant_admin = 1;
+    CanActAs can_act_as = 2;
+    CanReadAs can_read_as = 3;
+    CanReadAsAnyParty can_read_as_any_party = 5;
+    CanExecuteAs can_execute_as = 6;
+    CanExecuteAsAnyParty can_execute_as_any_party = 7;
+    CanActAsAnyParty can_act_as_any_party = 8;
+  }
+}
+
+message CreateUserRequest { User user = 1; repeated Right rights = 2; }
+message CreateUserResponse { User user = 1; }
+
+// An empty user_id means the caller, as in Canton.
+message GetUserRequest { string user_id = 1; }
+message GetUserResponse { User user = 1; }
+
+// update_mask names the fields to change: "primary_party" and "is_deactivated". Any other path is
+// refused with INVALID_ARGUMENT, and an empty mask changes nothing.
+message UpdateUserRequest { User user = 1; FieldMask update_mask = 2; }
+
+// google.protobuf.FieldMask's wire shape, declared here so the crate needs no well-known types.
+message FieldMask { repeated string paths = 1; }
+message UpdateUserResponse { User user = 1; }
+
+message DeleteUserRequest { string user_id = 1; }
+message DeleteUserResponse {}
+
+// Users in id order. page_size 0 means the most, 1000; an empty next_page_token means the last page.
+message ListUsersRequest { string page_token = 2; int32 page_size = 3; }
+message ListUsersResponse { repeated User users = 1; string next_page_token = 2; }
+
+// Grant and Revoke answer the rights that actually changed, as Canton's do.
+message GrantUserRightsRequest { string user_id = 1; repeated Right rights = 2; }
+message GrantUserRightsResponse { repeated Right newly_granted_rights = 1; }
+message RevokeUserRightsRequest { string user_id = 1; repeated Right rights = 2; }
+message RevokeUserRightsResponse { repeated Right newly_revoked_rights = 1; }
+
+// An empty user_id means the caller, as in Canton.
+message ListUserRightsRequest { string user_id = 1; }
+message ListUserRightsResponse { repeated Right rights = 1; }

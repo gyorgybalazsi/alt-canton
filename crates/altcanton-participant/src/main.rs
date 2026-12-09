@@ -160,6 +160,21 @@ async fn open(id: &str, store: &ParticipantStore, domain: &DomainConfig, topolog
     })
 }
 
+/// Canton's startup users (D4): `participant_admin` and every `--admin-user`, each created with
+/// `ParticipantAdmin` when absent and left exactly as it is when present.
+async fn ensure_admins(cfg: &ParticipantConfig, store: &SurrealStore) -> Result<(), BoxError> {
+    let mut admins = vec![altcanton_auth::rights::PARTICIPANT_ADMIN.to_string()];
+    admins.extend(cfg.admin_users.iter().cloned());
+    for admin in admins {
+        let created = altcanton_view::users::ensure_admin(store, &admin).await
+            .map_err(|e| format!("node {}: creating user {admin}: {e:?}", cfg.id))?;
+        if created {
+            tracing::info!(node = %cfg.id, user = %admin, "created an administrator user");
+        }
+    }
+    Ok(())
+}
+
 async fn connect_store(cfg: &ParticipantConfig, uri: &str) -> Result<ParticipantStore, BoxError> {
     let store_cfg = altcanton_store::StoreConfig {
         url: uri.to_string(),
@@ -180,6 +195,15 @@ async fn connect_store(cfg: &ParticipantConfig, uri: &str) -> Result<Participant
 async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     let uri = cfg.store_uri.clone().expect("serve runs with a store");
     let store = connect_store(&cfg, &uri).await?;
+    ensure_admins(&cfg, &store.inner).await?;
+    // Issue #317, stage A2: the verifier, loaded before anything listens, so a bad key file or an
+    // unreachable JWKS URL stops the node at startup.
+    let verifier = cfg.auth.load(altcanton_auth::jwt::participant_audience(&cfg.id)).await
+        .map_err(|e| format!("node {}: {e}", cfg.id))?;
+    let guard = Arc::new(match &verifier {
+        Some(v) => altcanton_participant::auth::Guard::users(store.inner.clone(), v.leeway()),
+        None => altcanton_participant::auth::Guard::wildcard(),
+    });
     let mut streams = Vec::new();
     let mut routes = BTreeMap::new();
     let mut submit_routes = BTreeMap::new();
@@ -286,11 +310,18 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
             outcomes.subscribe(),
             topologies.clone(),
         )
-        .with_priorities(&priorities)));
+        .with_priorities(&priorities)
+        .with_guard(guard.clone())));
     // #260's read services, on the same address. Their receiver only wakes a stream with
     // no end; built only when something serves them.
     let ledger_api = cfg.listen.is_some().then(|| Arc::new(altcanton_participant::ledger_api::LedgerApi::new(
-        ParticipantStore { inner: store.inner.clone(), node: store.node.clone() }, outcomes.subscribe())));
+        ParticipantStore { inner: store.inner.clone(), node: store.node.clone() }, outcomes.subscribe())
+        .with_guard(guard.clone())));
+    // Issue #317: users mean something only with tokens on, and an open door here would let
+    // anyone grant themselves rights before authentication is turned on.
+    let user_management = verifier.is_some().then(|| altcanton_proto::user_management::user_management_service_server
+        ::UserManagementServiceServer::new(altcanton_participant::users::UserManagement::new(
+            store.inner.clone(), guard.clone())));
     let assigner = match (&svc, cfg.auto_assign_delay) {
         (Some(svc), Some(delay)) => {
             tracing::info!(node = %cfg.id, delay_ms = delay.as_millis() as u64, "automatic assignment on");
@@ -321,9 +352,20 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     // the flag's name. Issue #317 needed the listener in hand to wrap it in TLS.
     let listener = tokio::net::TcpListener::bind(addr).await
         .map_err(|e| format!("--listen {listen}: {e}"))?;
-    tracing::info!(node = %cfg.id, listen = %listen, tls = cfg.tls.is_some(), "submission service starting");
+    tracing::info!(node = %cfg.id, listen = %listen, tls = cfg.tls.is_some(), auth = verifier.is_some(),
+        "submission service starting");
+    // D1: tokens over plaintext can be read off the wire by anyone between client and node.
+    if verifier.is_some() && cfg.tls.is_none() && !addr.ip().is_loopback() {
+        tracing::warn!(node = %cfg.id, listen = %listen,
+            "--auth is on and --listen is plaintext on a non-loopback address: tokens cross the network in clear; \
+             give --tls-cert and --tls-key");
+    }
     let ledger_api = ledger_api.expect("--listen was Some");
+    // D8: the layer verifies every call's token before any service sees it, so a service added
+    // here later is behind it too.
     let router = Server::builder()
+        .layer(altcanton_auth::layer::AuthLayer::new(verifier.clone()))
+        .add_optional_service(user_management)
         .add_service(SubmissionServer::from_arc(svc))
         .add_service(altcanton_proto::ledger::state_service_server::StateServiceServer::from_arc(ledger_api.clone()))
         .add_service(altcanton_proto::ledger::update_service_server::UpdateServiceServer::from_arc(ledger_api));

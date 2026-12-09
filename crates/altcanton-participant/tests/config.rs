@@ -707,3 +707,34 @@ fn a_tls_flag_for_the_other_ordering_path_is_refused() {
         .unwrap_err();
     assert!(e.starts_with("--synchronizer-ca is not supported with --ordering solana"), "{e}");
 }
+
+/// Issue #317, A2: `--auth` and its tuning flags parse, and each refuses what it cannot guard.
+#[test]
+fn the_auth_flags_parse_and_refuse_what_they_cannot_guard() {
+    use altcanton_auth::jwt::AuthKind;
+    let base = ["--id", "p1", "--synchronizer", "http://x", "--store-uri", "ws://x", "--component", "counter=c.wasm",
+        "--signing-keypair", "k.json", "--topology-key", KEY, "--store-pass", "pw"];
+    let with = |extra: &[&str]| ParticipantConfig::parse(args(&[&base[..], extra].concat()));
+    let cfg = with(&["--listen", "127.0.0.1:0", "--auth", "unsafe-hmac256=s.txt", "--auth-leeway", "5",
+        "--auth-max-token-lifetime", "600", "--auth-target-audience", "aud", "--admin-user", "ops",
+        "--admin-user", "ops"]).unwrap();
+    assert_eq!(cfg.auth.kind, AuthKind::UnsafeHmac256("s.txt".into()));
+    assert_eq!((cfg.auth.leeway, cfg.auth.max_token_lifetime, cfg.auth.target_audience.as_deref()),
+        (5, Some(600), Some("aud")));
+    assert_eq!(cfg.admin_users, vec!["ops".to_string()], "a repeated admin is one admin");
+    assert_eq!(with(&[]).unwrap().auth.kind, AuthKind::None, "auth is off by default");
+
+    let e = with(&["--auth", "jwks=https://idp/certs"]).unwrap_err();
+    assert!(e.starts_with("--auth needs --listen"), "{e}");
+    let e = with(&["--listen", "127.0.0.1:0", "--auth-leeway", "5"]).unwrap_err();
+    assert!(e.contains("need --auth"), "{e}");
+    let e = with(&["--listen", "127.0.0.1:0", "--auth", "hs256=s.txt"]).unwrap_err();
+    assert!(e.contains("hs256"), "{e}");
+    let e = with(&["--listen", "127.0.0.1:0", "--auth", "none", "--auth-max-token-lifetime", "0"]).unwrap_err();
+    assert!(e.contains("above 0"), "{e}");
+    let e = with(&["--admin-user", "not a user"]).unwrap_err();
+    assert!(e.starts_with("--admin-user: "), "{e}");
+    let e = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x", "--admin-user", "ops"]))
+        .unwrap_err();
+    assert!(e.contains("--admin-user") && e.contains("--store-uri"), "{e}");
+}

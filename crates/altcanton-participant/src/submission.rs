@@ -82,6 +82,7 @@ use std::sync::Arc;
 use altcanton_validation::topology::SigningKey;
 use tonic::{Request, Response};
 use tracing::Instrument;
+use altcanton_auth::rights::{Caller, Need};
 
 /// Six faults, five statuses. Collapsing them tells a client its request was wrong
 /// when the participant is misconfigured, or when a contract trapped.
@@ -136,13 +137,14 @@ fn command_of(c: ProtoCommand) -> Result<Command, Status> {
     }
 }
 
-/// The change a request makes: its command id and the parties it acts as.
-/// An empty command id is refused, as Canton refuses one.
+/// The change a request makes: its user, its command id and the parties it acts as
+/// (Canton's `ChangeId`). The handler has already set `user_id` to the caller's user
+/// (issue #317, D7). An empty command id is refused, as Canton refuses one.
 pub fn change_of(req: &SubmitCommandsRequest) -> Result<crate::dedup::ChangeId, Status> {
     if req.command_id.is_empty() {
         return Err(Status::invalid_argument("command_id is empty: name the change this request makes"));
     }
-    Ok(crate::dedup::ChangeId::new(&req.command_id, &req.act_as))
+    Ok(crate::dedup::ChangeId::new(&req.user_id, &req.command_id, &req.act_as))
 }
 
 /// Everything checkable before the interpreter runs. `hosted` is every party
@@ -334,13 +336,16 @@ pub struct SubmissionService<O> {
     /// them (piece 5-3, K5).
     prepared: std::sync::Mutex<BTreeMap<(DomainId, Hash), Prepared>>,
     /// `PrepareReassign`'s unassignments, by source and root hash, until
-    /// `ExecuteReassign` orders them (K13). `PREPARED_CAPACITY` bounds each map.
-    prepared_reassign: std::sync::Mutex<BTreeMap<(DomainId, Hash), ReassignmentEnvelope>>,
+    /// `ExecuteReassign` orders them (K13), each with the user that prepared it
+    /// (#317, D7). `PREPARED_CAPACITY` bounds each map.
+    prepared_reassign: std::sync::Mutex<BTreeMap<(DomainId, Hash), (ReassignmentEnvelope, String)>>,
     /// Command deduplication over `SubmitCommands` and `Execute`.
     dedup: crate::dedup::Dedup,
     /// Each domain's routing priority (G2): higher wins, and it ranks before
     /// the number of reassignments. Every route is here, at 0 by default.
     priorities: BTreeMap<DomainId, i32>,
+    /// Who may submit what (#317, D6). Wildcard unless [`Self::with_guard`] says otherwise.
+    guard: Arc<crate::auth::Guard>,
 }
 
 impl<O> SubmissionService<O> {
@@ -358,7 +363,14 @@ impl<O> SubmissionService<O> {
         let dedup = crate::dedup::Dedup::new(crate::dedup::DEFAULT_WINDOW, store.clone());
         let priorities = routes.keys().map(|d| (d.clone(), 0)).collect();
         Self { id, topologies, routes, store, components, outcomes, prepared: Default::default(),
-            prepared_reassign: Default::default(), dedup, priorities }
+            prepared_reassign: Default::default(), dedup, priorities,
+            guard: Arc::new(crate::auth::Guard::wildcard()) }
+    }
+
+    /// The same service, checking every caller through `guard` (#317, D6).
+    pub fn with_guard(mut self, guard: Arc<crate::auth::Guard>) -> Self {
+        self.guard = guard;
+        self
     }
 
     /// The same service, ranking each named domain at its priority (G2,
@@ -612,7 +624,7 @@ where
     }
 
     /// `PrepareReassign` (K13): the unassignment kept, and what its wallet signs over.
-    async fn prepare_reassign_inner(&self, req: ReassignRequest) -> Result<PrepareReassignResponse, Status> {
+    async fn prepare_reassign_inner(&self, req: ReassignRequest, user: String) -> Result<PrepareReassignResponse, Status> {
         let env = self.unassignment(req).await?;
         let root = altcanton_validation::reassignment::root_hash_of(&env);
         let source = env.view.source.clone();
@@ -625,7 +637,7 @@ where
         }
         tracing::info!(node = %self.id, domain = %source, root_hash = %root,
             contract = %env.view.contract.contract_id.0, "prepared a reassignment");
-        prepared.insert((source, root), env);
+        prepared.insert((source, root), (env, user));
         Ok(response)
     }
 
@@ -648,7 +660,7 @@ where
             .map(altcanton_proto::confirmation::decode_party_signature)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| Status::invalid_argument(format!("bad party signature: {e:?}")))?;
-        let mut env = self.prepared_reassign.lock().expect("not poisoned").remove(&(domain.clone(), root_hash))
+        let (mut env, user) = self.prepared_reassign.lock().expect("not poisoned").remove(&(domain.clone(), root_hash))
             .ok_or_else(|| Status::not_found(format!(
                 "no prepared reassignment with root hash {root_hash} on domain {domain}")))?;
         let topology = self.topologies.snapshot(&domain);
@@ -675,7 +687,7 @@ where
                 Ok(env)
             }
             Err(why) => {
-                self.prepared_reassign.lock().expect("not poisoned").insert((domain, root_hash), env);
+                self.prepared_reassign.lock().expect("not poisoned").insert((domain, root_hash), (env, user));
                 Err(Status::invalid_argument(why))
             }
         }
@@ -919,7 +931,9 @@ where
                 let mut seed = [0u8; 32];
                 getrandom::fill(&mut seed).map_err(|e| format!("no randomness for a reassignment seed: {e}"))?;
                 let req = ReassignRequest { submitter: m.reader.0.clone(), contract_id: m.contract_id.0.clone(),
-                    target: target.as_str().to_string(), seed: seed.to_vec() };
+                    // The router's own move, for a request whose caller was checked already, so it
+                    // names no user: a reassignment's user only matters to a caller's match (D7).
+                    target: target.as_str().to_string(), seed: seed.to_vec(), user_id: String::new() };
                 let what = |half: &str, why: &str| format!("contract {}: the {half} from {} to {target} {why}",
                     m.contract_id.0, m.source);
                 let env = self.unassignment(req).await
@@ -1599,6 +1613,88 @@ where
     }
 }
 
+/// Issue #317's per-call requirements (D6, D7, Q5, Q7). Each runs before the call does
+/// anything, and leaves the request's `user_id` set to the user it runs under.
+impl<O> SubmissionService<O>
+where
+    O: Orderer + Send + Sync + 'static,
+{
+    /// The caller, its user matched against the request's (D7).
+    async fn caller_as(&self, ext: &tonic::Extensions, user_id: &mut String, needs: &[Need])
+        -> Result<Caller, Status>
+    {
+        let caller = self.guard.authorize(ext, needs).await?;
+        *user_id = caller.user_for(user_id)?;
+        Ok(caller)
+    }
+
+    /// `Execute`'s requirement, read from the prepared request **without taking it**, so a
+    /// caller without the right cannot discard another user's preparation (D6): the user that
+    /// prepared it, and per submitter `CanExecuteAs` when the submitter is external on the
+    /// domain now, `CanActAs` when it is local (Q7). `None` when nothing is prepared there,
+    /// which `Execute` itself then refuses.
+    fn execute_requirement(&self, request: &ExecuteRequest) -> Option<(String, Vec<Need>)> {
+        let domain = DomainId::new(&request.domain).ok()?;
+        let root = Hash(request.root_hash.as_slice().try_into().ok()?);
+        let prepared = self.prepared.lock().expect("not poisoned");
+        let p = prepared.get(&(domain, root))?;
+        let external = self.external(p);
+        Some((p.change.user_id.clone(), p.submitters.iter().map(|s| {
+            if external.iter().any(|(e, _)| e == s) { Need::ExecuteAs(s.0.clone()) } else { Need::ActAs(s.0.clone()) }
+        }).collect()))
+    }
+
+    /// `ExecuteReassign`'s, as [`Self::execute_requirement`]: the submitter is external when it
+    /// holds keys on the source now.
+    fn execute_reassign_requirement(&self, request: &ExecuteRequest) -> Option<(String, Vec<Need>)> {
+        let domain = DomainId::new(&request.domain).ok()?;
+        let root = Hash(request.root_hash.as_slice().try_into().ok()?);
+        let prepared = self.prepared_reassign.lock().expect("not poisoned");
+        let (env, user) = prepared.get(&(domain.clone(), root))?;
+        let p = env.submitter.0.clone();
+        let external = self.topologies.snapshot(&domain).party_keys(&env.submitter, LATEST).is_some();
+        Some((user.clone(), vec![if external { Need::ExecuteAs(p) } else { Need::ActAs(p) }]))
+    }
+
+    /// The check both `Execute` calls run, plus `extra` (a format's reads).
+    async fn check_execute(&self, ext: &tonic::Extensions, request: &mut ExecuteRequest,
+        requirement: Option<(String, Vec<Need>)>, extra: &[Need]) -> Result<(), Status>
+    {
+        let caller = self.caller_as(ext, &mut request.user_id, &[]).await?;
+        let mut needs = extra.to_vec();
+        if let Some((preparer, prepared_needs)) = requirement {
+            if preparer != request.user_id {
+                return Err(Status::permission_denied(format!(
+                    "this request was prepared by another user than {:?}", request.user_id)));
+            }
+            needs.extend(prepared_needs);
+        }
+        altcanton_auth::rights::authorize(&caller, &needs)
+    }
+
+    /// `Assign`'s submitter under a token (Q5): the one named, which the caller must act as,
+    /// or the first stakeholder in party-id order that this node may submit for on the target
+    /// and the caller holds `CanActAs` for.
+    async fn assign_submitter(&self, ext: &tonic::Extensions, request: &mut AssignRequest) -> Result<(), Status> {
+        let named = (!request.submitter.is_empty()).then(|| Need::ActAs(request.submitter.clone()));
+        let caller = self.caller_as(ext, &mut request.user_id, named.as_slice()).await?;
+        if named.is_some() || caller == Caller::Wildcard {
+            return Ok(());
+        }
+        let cid = ContractId(request.contract_id.clone());
+        let Transit::InTransit(u, contract) = self.transit(&cid).await? else { return Ok(()) };
+        let stakeholders: BTreeSet<&PartyId> = contract.signatories.iter().chain(&contract.observers).collect();
+        let chosen = stakeholders.into_iter().find(|p| self.topologies.may_submit(&u.target, p, &self.id, LATEST)
+            && caller.holds(&Need::ActAs(p.0.clone())));
+        match chosen {
+            Some(p) => { request.submitter = p.0.clone(); Ok(()) }
+            None => Err(Status::permission_denied(format!(
+                "user {:?} may act as no stakeholder of contract {} that this participant submits for on domain {}",
+                caller.user_id(), cid.0, u.target))),
+        }
+    }
+}
+
 #[tonic::async_trait]
 impl<O> Submission for SubmissionService<O>
 where
@@ -1607,7 +1703,9 @@ where
     async fn reassign(&self, request: Request<ReassignRequest>)
         -> Result<Response<ReassignResponse>, Status>
     {
-        let request = request.into_inner();
+        let need = [Need::ActAs(request.get_ref().submitter.clone())];
+        let (_, ext, mut request) = request.into_parts();
+        self.caller_as(&ext, &mut request.user_id, &need).await?;
         let span = tracing::error_span!("reassign", node = %self.id, act_as = %request.submitter);
         let result = self.reassign_inner(request).instrument(span).await;
         if let Err(status) = &result {
@@ -1620,9 +1718,12 @@ where
     async fn prepare_reassign(&self, request: Request<ReassignRequest>)
         -> Result<Response<PrepareReassignResponse>, Status>
     {
-        let request = request.into_inner();
+        let need = [Need::ReadAs(request.get_ref().submitter.clone())];
+        let (_, ext, mut request) = request.into_parts();
+        self.caller_as(&ext, &mut request.user_id, &need).await?;
+        let user = request.user_id.clone();
         let span = tracing::error_span!("prepare_reassign", node = %self.id, act_as = %request.submitter);
-        let result = self.prepare_reassign_inner(request).instrument(span).await;
+        let result = self.prepare_reassign_inner(request, user).instrument(span).await;
         if let Err(status) = &result {
             tracing::warn!(node = %self.id, code = ?status.code(), detail = %status.message(),
                 "prepare reassign failed");
@@ -1633,7 +1734,9 @@ where
     async fn execute_reassign(&self, request: Request<ExecuteRequest>)
         -> Result<Response<ReassignResponse>, Status>
     {
-        let request = request.into_inner();
+        let requirement = self.execute_reassign_requirement(request.get_ref());
+        let (_, ext, mut request) = request.into_parts();
+        self.check_execute(&ext, &mut request, requirement, &[]).await?;
         let span = tracing::error_span!("execute_reassign", node = %self.id, domain = %request.domain);
         let result = self.execute_reassign_inner(request).instrument(span).await;
         if let Err(status) = &result {
@@ -1646,7 +1749,8 @@ where
     async fn assign(&self, request: Request<AssignRequest>)
         -> Result<Response<ReassignResponse>, Status>
     {
-        let request = request.into_inner();
+        let (_, ext, mut request) = request.into_parts();
+        self.assign_submitter(&ext, &mut request).await?;
         let span = tracing::error_span!("assign", node = %self.id, contract = %request.contract_id);
         let result = self.assign_inner(request).instrument(span).await;
         if let Err(status) = &result {
@@ -1659,7 +1763,10 @@ where
     async fn prepare(&self, request: Request<SubmitCommandsRequest>)
         -> Result<Response<PrepareResponse>, Status>
     {
-        let request = request.into_inner();
+        // Canton: "at preparation time the executeAs parties are only reading".
+        let needs: Vec<Need> = request.get_ref().act_as.iter().map(|p| Need::ReadAs(p.clone())).collect();
+        let (_, ext, mut request) = request.into_parts();
+        self.caller_as(&ext, &mut request.user_id, &needs).await?;
         let span = tracing::error_span!("prepare", node = %self.id, act_as = %request.act_as.join(","));
         let result = self.prepare_inner(request).instrument(span).await;
         if let Err(status) = &result {
@@ -1672,7 +1779,63 @@ where
     async fn execute(&self, request: Request<ExecuteRequest>)
         -> Result<Response<SubmitCommandsResponse>, Status>
     {
-        let request = request.into_inner();
+        let requirement = self.execute_requirement(request.get_ref());
+        let (_, ext, mut request) = request.into_parts();
+        self.check_execute(&ext, &mut request, requirement, &[]).await?;
+        self.execute_checked(request).await
+    }
+
+    async fn submit_and_wait_for_transaction(&self,
+        request: Request<altcanton_proto::participant::SubmitAndWaitForTransactionRequest>)
+        -> Result<Response<altcanton_proto::participant::SubmitAndWaitForTransactionResponse>, Status>
+    {
+        let (_, ext, r) = request.into_parts();
+        let mut commands = r.commands.ok_or_else(|| Status::invalid_argument("commands is not set"))?;
+        let format = crate::ledger_api::submission_format(r.transaction_format.as_ref(), &commands.act_as)?;
+        let mut needs: Vec<Need> = commands.act_as.iter().map(|p| Need::ActAs(p.clone())).collect();
+        needs.extend(crate::auth::event_format_needs(&format.event_format));
+        self.caller_as(&ext, &mut commands.user_id, &needs).await?;
+        let result = self.submit_checked(commands).await?.into_inner();
+        self.and_transaction(result, &format).await
+    }
+
+    async fn execute_and_wait_for_transaction(&self,
+        request: Request<altcanton_proto::participant::ExecuteAndWaitForTransactionRequest>)
+        -> Result<Response<altcanton_proto::participant::SubmitAndWaitForTransactionResponse>, Status>
+    {
+        let (_, ext, r) = request.into_parts();
+        let mut execute = r.execute.ok_or_else(|| Status::invalid_argument("execute is not set"))?;
+        let domain = DomainId::new(&execute.domain)
+            .map_err(|e| Status::invalid_argument(format!("domain: {e}")))?;
+        let root = Hash(execute.root_hash.as_slice().try_into().map_err(|_| Status::invalid_argument(
+            format!("root_hash must be 32 bytes, got {}", execute.root_hash.len())))?);
+        // The submitters, read before Execute takes the prepared request away.
+        let act_as: Vec<String> = self.prepared.lock().expect("not poisoned").get(&(domain, root))
+            .map(|p| p.submitters.iter().map(|s| s.0.clone()).collect()).unwrap_or_default();
+        let format = crate::ledger_api::submission_format(r.transaction_format.as_ref(), &act_as)?;
+        let requirement = self.execute_requirement(&execute);
+        self.check_execute(&ext, &mut execute, requirement, &crate::auth::event_format_needs(&format.event_format)).await?;
+        let result = self.execute_checked(execute).await?.into_inner();
+        self.and_transaction(result, &format).await
+    }
+
+    async fn submit_commands(
+        &self,
+        request: Request<SubmitCommandsRequest>,
+    ) -> Result<Response<SubmitCommandsResponse>, Status> {
+        let needs: Vec<Need> = request.get_ref().act_as.iter().map(|p| Need::ActAs(p.clone())).collect();
+        let (_, ext, mut request) = request.into_parts();
+        self.caller_as(&ext, &mut request.user_id, &needs).await?;
+        self.submit_checked(request).await
+    }
+}
+
+impl<O> SubmissionService<O>
+where
+    O: Orderer + Send + Sync + 'static,
+{
+    /// `Execute` once its caller is checked.
+    async fn execute_checked(&self, request: ExecuteRequest) -> Result<Response<SubmitCommandsResponse>, Status> {
         let span = tracing::error_span!("execute", node = %self.id, domain = %request.domain,
             seq = tracing::field::Empty);
         let result = self.execute_inner(request).instrument(span).await;
@@ -1683,40 +1846,10 @@ where
         result.map(Response::new)
     }
 
-    async fn submit_and_wait_for_transaction(&self,
-        request: Request<altcanton_proto::participant::SubmitAndWaitForTransactionRequest>)
-        -> Result<Response<altcanton_proto::participant::SubmitAndWaitForTransactionResponse>, Status>
+    /// `SubmitCommands` once its caller is checked and its `user_id` set.
+    async fn submit_checked(&self, request: SubmitCommandsRequest)
+        -> Result<Response<SubmitCommandsResponse>, Status>
     {
-        let r = request.into_inner();
-        let commands = r.commands.ok_or_else(|| Status::invalid_argument("commands is not set"))?;
-        let format = crate::ledger_api::submission_format(r.transaction_format.as_ref(), &commands.act_as)?;
-        let result = self.submit_commands(Request::new(commands)).await?.into_inner();
-        self.and_transaction(result, &format).await
-    }
-
-    async fn execute_and_wait_for_transaction(&self,
-        request: Request<altcanton_proto::participant::ExecuteAndWaitForTransactionRequest>)
-        -> Result<Response<altcanton_proto::participant::SubmitAndWaitForTransactionResponse>, Status>
-    {
-        let r = request.into_inner();
-        let execute = r.execute.ok_or_else(|| Status::invalid_argument("execute is not set"))?;
-        let domain = DomainId::new(&execute.domain)
-            .map_err(|e| Status::invalid_argument(format!("domain: {e}")))?;
-        let root = Hash(execute.root_hash.as_slice().try_into().map_err(|_| Status::invalid_argument(
-            format!("root_hash must be 32 bytes, got {}", execute.root_hash.len())))?);
-        // The submitters, read before Execute takes the prepared request away.
-        let act_as: Vec<String> = self.prepared.lock().expect("not poisoned").get(&(domain, root))
-            .map(|p| p.submitters.iter().map(|s| s.0.clone()).collect()).unwrap_or_default();
-        let format = crate::ledger_api::submission_format(r.transaction_format.as_ref(), &act_as)?;
-        let result = self.execute(Request::new(execute)).await?.into_inner();
-        self.and_transaction(result, &format).await
-    }
-
-    async fn submit_commands(
-        &self,
-        request: Request<SubmitCommandsRequest>,
-    ) -> Result<Response<SubmitCommandsResponse>, Status> {
-        let request = request.into_inner();
         // The span is built from the request's own `act_as`, before validation can
         // reject it: a rejected request is exactly the one whose parties a reader
         // wants to see. The failure event below repeats them anyway, so that it

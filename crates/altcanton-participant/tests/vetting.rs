@@ -77,6 +77,7 @@ fn create(module: &str, name: &str, fields: Vec<tx::FieldEntry>) -> SubmitComman
             code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
             arguments: Some(Arguments { fields }),
         })) }],
+        user_id: String::new(),
     }
 }
 

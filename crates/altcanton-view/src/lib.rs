@@ -10,6 +10,7 @@ pub mod reads;
 pub mod reassign;
 pub mod store;
 pub mod topology;
+pub mod users;
 
 pub use pipeline::{apply_sequenced, apply_views, apply_views_with, ApplyMeta, Evidence, record_skipped, snapshot_for_subtrees,
     ApplyOutcome};

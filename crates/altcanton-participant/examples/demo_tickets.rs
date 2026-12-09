@@ -216,6 +216,7 @@ async fn submit(api: &mut Api, act_as: &PartyId, command: Command)
             act_as: vec![act_as.0.clone()],
             seed: rand_seed(),
             commands: vec![command],
+            user_id: String::new(),
         }),
         transaction_format: Some(ledger_effects_for([act_as.0.as_str()])),
     }).await?.into_inner();

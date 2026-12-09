@@ -30,6 +30,11 @@ pub mod commitment_proto {
     tonic::include_proto!("altcanton.commitment");
 }
 
+/// Issue #317's `UserManagementService` (stage A2).
+pub mod user_management {
+    tonic::include_proto!("altcanton.users");
+}
+
 // A transaction is much larger than a reassignment, and prost writes the oneof as an enum by
 // value. Boxing it would mean hand-editing generated code, so the lint is allowed here.
 #[allow(clippy::large_enum_variant)]

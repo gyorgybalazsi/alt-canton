@@ -15,7 +15,7 @@ async fn dedup() -> (TestServer, Dedup) {
 }
 
 fn change(id: &str, act_as: &[&str]) -> ChangeId {
-    ChangeId::new(id, &act_as.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    ChangeId::new("", id, &act_as.iter().map(|s| s.to_string()).collect::<Vec<_>>())
 }
 
 fn dom() -> altcanton_model::DomainId { altcanton_model::DomainId::default_domain() }

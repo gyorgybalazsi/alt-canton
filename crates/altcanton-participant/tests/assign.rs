@@ -6,6 +6,7 @@
 use altcanton_chain::Delivery;
 use altcanton_model::topology::{Mapping, Permission};
 use altcanton_model::{ContractId, DomainId, PartyId, Topology};
+use altcanton_participant::auth::Guard;
 use altcanton_participant::auto_assign::{self, Policy};
 use altcanton_participant::client;
 use altcanton_participant::run::{self, Route};
@@ -93,6 +94,13 @@ impl Node {
 }
 
 async fn start_node(node: &str, uri: &StoreConfig, domains: &Domains, auto: Option<Policy>) -> Node {
+    start_guarded(node, uri, domains, auto, |_| Guard::wildcard()).await
+}
+
+/// [`start_node`], its service under the guard `guard` builds over the node's store.
+async fn start_guarded(node: &str, uri: &StoreConfig, domains: &Domains, auto: Option<Policy>,
+    guard: impl FnOnce(&ParticipantStore) -> Guard) -> Node
+{
     let store = ParticipantStore::connect(node, uri).await.unwrap();
     store.bootstrap().await.unwrap();
     let reader = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
@@ -116,7 +124,7 @@ async fn start_node(node: &str, uri: &StoreConfig, domains: &Domains, auto: Opti
         ("disclosure".to_string(), DISCLOSURE_WASM.into())];
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let svc = Arc::new(SubmissionService::new(node.to_string(), submit_routes, reader.inner.clone(),
-        components.clone(), outcomes.subscribe(), topologies.clone()));
+        components.clone(), outcomes.subscribe(), topologies.clone()).with_guard(Arc::new(guard(&reader))));
     let feed = auto.map(|policy| auto_assign::spawn(svc.clone(), policy));
     let id = node.to_string();
     let apply = tokio::spawn(async move {
@@ -168,6 +176,7 @@ async fn submit(client: &mut SubmissionClient<Channel>, act_as: &str, seed: u8, 
         act_as: vec![act_as.into()],
         seed: vec![seed; 32],
         commands: vec![command],
+        user_id: String::new(),
     }).await.unwrap().into_inner()
 }
 
@@ -183,7 +192,7 @@ async fn alices_counter(node: &mut Node) -> ContractId {
 /// Order `cid`'s unassignment to `b` as `submitter`, and nothing more.
 async fn leave_in_transit(node: &Node, submitter: &str, cid: &ContractId) {
     let half = node.svc.unassign_only(ReassignRequest { submitter: submitter.into(),
-        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32] }).await.unwrap();
+        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32], user_id: String::new() }).await.unwrap();
     assert_eq!(Outcome::try_from(half.outcome).unwrap(), Outcome::Applied, "{}", half.reason);
 }
 
@@ -245,7 +254,7 @@ async fn assign_finishes_a_contract_left_in_transit_on_every_host() {
         assert_eq!(state(store, &cid).await, in_transit(), "{}", store.node);
     }
 
-    let r = alice.client.assign(AssignRequest { contract_id: cid.0.clone(), submitter: String::new() })
+    let r = alice.client.assign(AssignRequest { contract_id: cid.0.clone(), submitter: String::new(), user_id: String::new() })
         .await.unwrap().into_inner();
     assert!(r.unassign.is_none());
     let assign = r.assign.expect("an assignment outcome");
@@ -262,6 +271,7 @@ async fn assign_finishes_a_contract_left_in_transit_on_every_host() {
         commands: vec![Command { kind: Some(Kind::Exercise(ExerciseCommand {
             target: cid.0.clone(), choice: "Archive".into(),
             argument: Some(Arguments { fields: vec![] }), code_ref: None })) }],
+        user_id: String::new(),
     }).await.unwrap().into_inner();
     assert_eq!((Outcome::try_from(r.outcome).unwrap(), r.domain.as_str()), (Outcome::Applied, "b"),
         "{}", r.reason);
@@ -274,7 +284,7 @@ async fn assign_refuses_what_is_not_in_transit_and_answers_ok_once_arrived() {
     let (_c, uri) = surreal().await;
     let domains = start_domains(alice_alone(), alice_alone()).await;
     let mut node = start_node(NODE, &uri, &domains, None).await;
-    let assign = |cid: &str| AssignRequest { contract_id: cid.into(), submitter: String::new() };
+    let assign = |cid: &str| AssignRequest { contract_id: cid.into(), submitter: String::new(), user_id: String::new() };
 
     let unknown = node.client.assign(assign("nope")).await.unwrap_err();
     assert_eq!(unknown.code(), tonic::Code::NotFound, "{}", unknown.message());
@@ -293,7 +303,7 @@ async fn assign_refuses_what_is_not_in_transit_and_answers_ok_once_arrived() {
     assert_ne!(altcanton_validation::reassignment::root_hash_of(&one),
         altcanton_validation::reassignment::root_hash_of(&two));
     // A submitter that is no stakeholder is the client's error.
-    let stranger = node.client.assign(AssignRequest { contract_id: cid.0.clone(), submitter: "bob".into() })
+    let stranger = node.client.assign(AssignRequest { contract_id: cid.0.clone(), submitter: "bob".into(), user_id: String::new() })
         .await.unwrap_err();
     assert_eq!(stranger.code(), tonic::Code::InvalidArgument, "{}", stranger.message());
 
@@ -312,6 +322,7 @@ async fn assign_refuses_what_is_not_in_transit_and_answers_ok_once_arrived() {
         commands: vec![Command { kind: Some(Kind::Exercise(ExerciseCommand {
             target: cid.0.clone(), choice: "Increment".into(),
             argument: Some(Arguments { fields: vec![] }), code_ref: None })) }],
+        user_id: String::new(),
     }).await.unwrap().into_inner();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let archived = node.client.assign(assign(&cid.0)).await.unwrap_err();
@@ -351,12 +362,13 @@ async fn an_external_stakeholders_contract_is_assigned_with_no_wallet() {
         let r = node.client.submit_commands(SubmitCommandsRequest {
             command_id: altcanton_participant::dedup::fresh_command_id(), domain: Some(d.into()),
             act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![counter_of("alice")],
+            user_id: String::new(),
         }).await.unwrap().into_inner();
         assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     }
     let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
-        commands: vec![counter_of(&carol().0)] };
+        commands: vec![counter_of(&carol().0)], user_id: String::new() };
     let (reviewed, r) = wallet::submit(&mut node.client, request, &carol(), &[&carol_key()]).await.unwrap();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let altcanton_validation::CoreKind::Create(created) = &reviewed.views[0].core[0].kind else {
@@ -364,14 +376,14 @@ async fn an_external_stakeholders_contract_is_assigned_with_no_wallet() {
     };
     let cid = created.contract_id.clone();
     let prepared = node.client.prepare_reassign(ReassignRequest { submitter: carol().0,
-        contract_id: cid.0.clone(), target: "b".into(), seed: vec![3; 32] }).await.unwrap().into_inner();
+        contract_id: cid.0.clone(), target: "b".into(), seed: vec![3; 32], user_id: String::new() }).await.unwrap().into_inner();
     let reviewed = wallet::review_reassign(&prepared).unwrap();
     let half = node.svc.execute_unassign_only(
         wallet::execute_reassign_request(&reviewed, &carol(), &[&carol_key()]).unwrap()).await.unwrap();
     assert_eq!(Outcome::try_from(half.outcome).unwrap(), Outcome::Applied, "{}", half.reason);
     assert_eq!(state(&node.store, &cid).await, in_transit());
 
-    let r = node.client.assign(AssignRequest { contract_id: cid.0.clone(), submitter: carol().0 })
+    let r = node.client.assign(AssignRequest { contract_id: cid.0.clone(), submitter: carol().0, user_id: String::new() })
         .await.unwrap().into_inner();
     let assign = r.assign.expect("an assignment outcome");
     assert_eq!(Outcome::try_from(assign.outcome).unwrap(), Outcome::Applied, "{}", assign.reason);
@@ -479,7 +491,7 @@ async fn assign_refuses_a_target_that_no_longer_vets_the_package() {
     leave_in_transit(&node, "alice", &cid).await;
     unvet_counter(&node, "b", &domains.b.0).await;
 
-    let refused = node.client.assign(AssignRequest { contract_id: cid.0.clone(), submitter: String::new() })
+    let refused = node.client.assign(AssignRequest { contract_id: cid.0.clone(), submitter: String::new(), user_id: String::new() })
         .await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{}", refused.message());
     assert!(refused.message().contains("has not vetted"), "{}", refused.message());
@@ -500,7 +512,7 @@ async fn reassign_to_a_target_that_no_longer_vets_the_package_moves_nothing() {
     let cid = alices_counter(&mut node).await;
     unvet_counter(&node, "b", &domains.b.0).await;
     let refused = node.client.reassign(ReassignRequest { submitter: "alice".into(),
-        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32] }).await.unwrap_err();
+        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32], user_id: String::new() }).await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{}", refused.message());
     assert!(refused.message().contains("has not vetted"), "{}", refused.message());
     assert_eq!(state(&node.store, &cid).await, (ContractStatus::Active, Some(named("a")), 0));
@@ -517,8 +529,56 @@ async fn reassign_off_a_source_that_no_longer_vets_the_package_moves_nothing() {
     let cid = alices_counter(&mut node).await;
     unvet_counter(&node, "a", &domains.a.0).await;
     let refused = node.client.reassign(ReassignRequest { submitter: "alice".into(),
-        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32] }).await.unwrap_err();
+        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32], user_id: String::new() }).await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{}", refused.message());
     assert!(refused.message().contains("on domain a has not vetted"), "{}", refused.message());
     assert_eq!(state(&node.store, &cid).await, (ContractStatus::Active, Some(named("a")), 0));
+}
+
+/// Issue #317's Q5: under a token, `Assign` with no submitter picks the first stakeholder, in
+/// party-id order, that this node submits for on the target and the caller holds `CanActAs`
+/// for. alice and bob are both on alice-node; bob's user acts as bob only, so bob assigns,
+/// although alice sorts first. A user acting as neither is refused, and the contract stays
+/// in transit.
+#[tokio::test(flavor = "multi_thread")]
+async fn assign_under_a_token_picks_a_stakeholder_the_user_acts_as() {
+    use altcanton_auth::jwt::Claims;
+    use altcanton_auth::layer::Authenticated;
+    use altcanton_proto::participant::submission_server::Submission;
+    let (_server, uri) = surreal().await;
+    let domains = start_domains(alice_alone(), alice_alone()).await;
+    let node = start_guarded(NODE, &uri, &domains, None, |s| Guard::users(s.inner.clone(), 0)).await;
+    for (id, party) in [("alice-user", "alice"), ("bob-user", "bob"), ("carol-user", "carol")] {
+        altcanton_view::users::create(&node.store.inner, &altcanton_view::users::User {
+            id: id.into(), primary_party: String::new(), is_deactivated: false },
+            &[("can_act_as".into(), party.into())]).await.unwrap();
+    }
+    fn as_user<T>(user: &str, mut r: tonic::Request<T>) -> tonic::Request<T> {
+        r.extensions_mut().insert(Authenticated::Token(Claims { user: user.into(), exp: None }));
+        r
+    }
+    let r = node.svc.submit_commands(as_user("alice-user", tonic::Request::new(SubmitCommandsRequest {
+        command_id: altcanton_participant::dedup::fresh_command_id(), domain: Some("a".into()),
+        act_as: vec!["alice".into()], seed: vec![1; 32], user_id: String::new(),
+        commands: vec![create("disclosure", "Shared", vec![
+            entry("owner", altcanton_model::Value::Party("alice".into())),
+            entry("watcher", altcanton_model::Value::Party("bob".into())),
+            entry("amount", altcanton_model::Value::Int64(5))])] }))).await.unwrap().into_inner();
+    assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    let cid = ContractId(strings(&node.store.inner, "SELECT VALUE contract_id FROM created").await[0].clone());
+    leave_in_transit(&node, "alice", &cid).await;
+    let assign = |user: &str| as_user(user, tonic::Request::new(AssignRequest { contract_id: cid.0.clone(),
+        submitter: String::new(), user_id: String::new() }));
+
+    let refused = node.svc.assign(assign("carol-user")).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::PermissionDenied, "{refused}");
+    assert_eq!(state(&node.store, &cid).await, in_transit());
+
+    let r = node.svc.assign(assign("bob-user")).await.unwrap().into_inner();
+    let done = r.assign.expect("an assignment outcome");
+    assert_eq!(Outcome::try_from(done.outcome).unwrap(), Outcome::Applied, "{}", done.reason);
+    assert!(arrives(&node.store, &cid, Duration::from_secs(5)).await);
+    let submitter = strings(&node.store.inner,
+        "SELECT VALUE submitter FROM reassignment WHERE kind = 'assign'").await;
+    assert_eq!(submitter, vec!["bob".to_string()], "bob assigned, not alice");
 }

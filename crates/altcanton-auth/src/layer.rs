@@ -94,3 +94,46 @@ where
         })
     }
 }
+
+/// A client's bearer token (D2), put on every call as `authorization: Bearer <token>`. It is an
+/// interceptor too, for a client built with `with_interceptor`.
+#[derive(Clone)]
+pub struct Bearer(tonic::metadata::MetadataValue<tonic::metadata::Ascii>);
+
+impl std::fmt::Debug for Bearer {
+    // Never print the token itself.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Bearer(..)") }
+}
+
+impl Bearer {
+    pub fn new(token: &str) -> Result<Bearer, String> {
+        let token = token.trim();
+        if token.is_empty() { return Err("the token is empty".into()); }
+        format!("Bearer {token}").parse().map(Bearer).map_err(|_| "the token is not printable ASCII".to_string())
+    }
+
+    /// The token in `path`, as `--token-file` names it; surrounding whitespace is ignored.
+    pub fn from_file(path: &std::path::Path) -> Result<Bearer, String> {
+        let raw = std::fs::read_to_string(path).map_err(|e| format!("--token-file {}: {e}", path.display()))?;
+        Bearer::new(&raw).map_err(|e| format!("--token-file {}: {e}", path.display()))
+    }
+
+    /// Put the token on one request.
+    pub fn apply<T>(&self, request: &mut tonic::Request<T>) {
+        request.metadata_mut().insert("authorization", self.0.clone());
+    }
+
+    /// `message` as a request carrying the token, or none.
+    pub fn request<T>(token: Option<&Bearer>, message: T) -> tonic::Request<T> {
+        let mut r = tonic::Request::new(message);
+        if let Some(t) = token { t.apply(&mut r); }
+        r
+    }
+}
+
+impl tonic::service::Interceptor for Bearer {
+    fn call(&mut self, mut request: tonic::Request<()>) -> Result<tonic::Request<()>, Status> {
+        self.apply(&mut request);
+        Ok(request)
+    }
+}

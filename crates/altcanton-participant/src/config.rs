@@ -46,7 +46,18 @@
 //! `--synchronizer` is checked by, with an optional `--synchronizer-client-cert` and
 //! `--synchronizer-client-key`; `--relay-ca` does the same for a chain domain's `--relay`.
 //! Without them every connection is plaintext, as before.
+//!
+//! **Authentication** (issue #317's design, D2 to D4, stage A2). `--auth <verifier>` turns on
+//! bearer tokens on `--listen`: `none` (the default, Canton's `Wildcard`),
+//! `unsafe-hmac256=<secret file>`, `rs256-crt=<pem>`, `es256-crt=<pem>` or `jwks=<url>`.
+//! `--auth-target-audience <aud>` replaces the default audience,
+//! `https://daml.com/jwt/aud/participant/<id>`; `--auth-max-token-lifetime <seconds>` makes `exp`
+//! required and bounds it; `--auth-leeway <seconds>` tolerates clock skew. With `--auth` on, the
+//! node also serves `UserManagementService` on `--listen`. `--admin-user <id>`, repeatable,
+//! creates one more user with `ParticipantAdmin` at startup beside `participant_admin`, when
+//! absent (Canton's `additional-admin-user-id`).
 
+use altcanton_auth::jwt::{AuthFlags, AuthKind};
 use altcanton_auth::tls::{ClientCertificates, ClientTls, ClientTlsFlags, ServerTls, ServerTlsFlags,
     SYNCHRONIZER_FLAGS};
 use altcanton_chain::config::{ChainConfig, ChainOptions, Ordering};
@@ -89,6 +100,11 @@ pub struct ParticipantConfig {
     /// `--ack-interval-ms`: how often this node acknowledges its watermark to each chain domain's
     /// relay (issue #128's design, D4).
     pub ack_interval: std::time::Duration,
+    /// `--auth*` (issue #317, stage A2): the verifier, loaded at startup. `--auth none` by default.
+    pub auth: AuthFlags,
+    /// `--admin-user`: users created with `ParticipantAdmin` at startup when absent, beside
+    /// `participant_admin`.
+    pub admin_users: Vec<String>,
 }
 
 /// One `--domain` block: one ordering authority and what this node needs to use it.
@@ -264,11 +280,14 @@ impl ParticipantConfig {
         let mut auto_assign_delay = Some(crate::auto_assign::DEFAULT_DELAY);
         let mut no_auto_assign = false;
         let mut ack_interval = crate::acknowledge::DEFAULT_ACK_INTERVAL;
+        let mut auth = AuthFlags::default();
+        let mut admin_users: Vec<String> = Vec::new();
         let mut blocks = vec![Block::new(None)];
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
-            // The node's own listener's TLS, before the domain flags: none of these is per domain.
-            if tls.parse_arg(&a, &mut it)? {
+            // The node's own listener's TLS and auth, before the domain flags: none of these is
+            // per domain.
+            if tls.parse_arg(&a, &mut it)? || auth.parse_arg(&a, &mut it)? {
                 continue;
             }
             match a.as_str() {
@@ -290,6 +309,11 @@ impl ParticipantConfig {
                         .map_err(|e| format!("--auto-assign-delay: {e}"))?);
                 }
                 "--no-auto-assign" => no_auto_assign = true,
+                "--admin-user" => {
+                    let raw = it.next().ok_or("--admin-user needs a value")?;
+                    altcanton_auth::rights::check_user_id(&raw).map_err(|e| format!("--admin-user: {e}"))?;
+                    if !admin_users.contains(&raw) { admin_users.push(raw); }
+                }
                 "--ack-interval-ms" => {
                     let raw = it.next().ok_or("--ack-interval-ms needs a value")?;
                     let ms: u64 = raw.parse().map_err(|_| format!("--ack-interval-ms: not a number: {raw}"))?;
@@ -349,6 +373,15 @@ impl ParticipantConfig {
         let tls_given = tls.cert.is_some() || tls.key.is_some() || tls.client_ca.is_some();
         if tls_given && listen.is_none() {
             return Err("--tls-cert, --tls-key and --tls-client-ca need --listen: they configure its TLS".into());
+        }
+        if auth.kind != AuthKind::None && listen.is_none() {
+            return Err("--auth needs --listen: it guards the services served there".into());
+        }
+        if auth.tuning_without_verifier() {
+            return Err("--auth-target-audience, --auth-max-token-lifetime and --auth-leeway need --auth".into());
+        }
+        if !admin_users.is_empty() && store_uri.is_none() {
+            return Err("--admin-user needs --store-uri: users live in the participant's store".into());
         }
         if listen.is_some() {
             if store_uri.is_none() {
@@ -415,6 +448,8 @@ impl ParticipantConfig {
             signing_keypair,
             auto_assign_delay: if no_auto_assign { None } else { auto_assign_delay },
             ack_interval,
+            auth,
+            admin_users,
         })
     }
 }

@@ -247,6 +247,7 @@ async fn submit(client: &mut SubmissionClient<Channel>, alice: &PartyId, domain:
         act_as: vec![alice.0.clone()],
         seed: vec![seed; 32],
         commands: vec![command],
+        user_id: String::new(),
     }).await.map(|r| r.into_inner())
 }
 
@@ -307,7 +308,7 @@ async fn two_chain_domains_route_reassign_and_resume() {
     // 4. Reassign domain-a's counter to domain-b, and exercise it where it arrived.
     let moving = net.active_id("domain-a", None).await;
     let r = node.client.reassign(ReassignRequest { submitter: alice.0.clone(), contract_id: moving.clone(),
-        target: "domain-b".into(), seed: vec![5; 32] }).await.unwrap().into_inner();
+        target: "domain-b".into(), seed: vec![5; 32], user_id: String::new() }).await.unwrap().into_inner();
     assert_half_applied(&r.unassign, "domain-a");
     assert_half_applied(&r.assign, "domain-b");
     let r = submit(&mut node.client, &alice, None, 6, increment(&moving)).await.unwrap();

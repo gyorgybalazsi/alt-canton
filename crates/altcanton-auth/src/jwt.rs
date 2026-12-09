@@ -223,6 +223,21 @@ impl Verifier {
             audience: audience.to_string(), max_token_lifetime: None, leeway: 0 }
     }
 
+    /// A token [`Verifier::hmac_for_tests`] over the same `secret` accepts: HS256, `sub` = `user`,
+    /// `aud` = `audience`, and `exp` when given.
+    pub fn hmac_token_for_tests(secret: &[u8], user: &str, audience: &str, exp: Option<i64>) -> String {
+        #[derive(serde::Serialize)]
+        struct Minted<'a> {
+            sub: &'a str,
+            aud: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            exp: Option<i64>,
+        }
+        jsonwebtoken::encode(&jsonwebtoken::Header::new(Algorithm::HS256), &Minted { sub: user, aud: audience, exp },
+            &jsonwebtoken::EncodingKey::from_secret(secret).expect("a test secret is not empty"))
+            .expect("a test token encodes")
+    }
+
     /// The leeway a stream's expiry check applies (D9).
     pub fn leeway(&self) -> i64 { self.leeway }
 
