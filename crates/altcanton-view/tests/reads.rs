@@ -190,7 +190,7 @@ async fn a_contract_seen_only_as_a_witness_opens_no_record() {
     bobs.signatories = NonEmpty::one(p("bob"));
     let exercise = Action::Exercise(Exercise { target: ContractId("t0".into()), choice: "Make".into(),
         actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm! {}, consuming: false,
-        consequences: vec![Action::Create(bobs)] });
+        consequences: vec![Action::Create(bobs)], interface: None });
     let tops = vec![create("t0"), exercise];
     let mut meta = ApplyMeta { ledger_time: Some(0), hosted: Some([p("alice")].into()), ..Default::default() };
     meta.push_top(&tops[0], vec![None], vec![]);
