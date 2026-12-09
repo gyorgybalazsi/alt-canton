@@ -6,6 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# Issue #317: TLS on `--listen` and on the synchronizer client.
+altcanton-auth = { path = "../altcanton-auth" }
 # The `Orderer` trait. Every submit this node makes goes through it: a client's
 # request, a confirmation response, and the 3a path's payload.
 altcanton-chain = { path = "../altcanton-chain" }
@@ -42,6 +44,8 @@ tracing-subscriber = { workspace = true }
 tracing-appender = { workspace = true }
 
 [dev-dependencies]
+# Issue #317: the TLS flag tests make a CA and a certificate at test time.
+rcgen = "0.14"
 # Issue #245: this crate's own `testing` feature, for its integration tests.
 altcanton-participant = { path = ".", features = ["testing"] }
 # A fake `LedgerStore` for `tests/confirm.rs`, the way `altcanton-validation`'s

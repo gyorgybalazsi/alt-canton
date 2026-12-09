@@ -1,0 +1,32 @@
+[package]
+name = "altcanton-auth"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# Issue #317's design, stage A1: the TLS half. A2 adds the token verifier and the rights.
+# Both binaries need it and neither may depend on the other, which is why it is a crate.
+
+[dependencies]
+# **The provider is named, never defaulted.** `rustls` resolves with both `ring` (through
+# surrealdb) and `aws-lc-rs` here, and its process default then refuses to pick one.
+# aws-lc-rs is the backend canton-event-graph-syncer chose (its PR #43).
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "logging"] }
+# PEM parsing for certificates and keys.
+rustls-pki-types = { version = "1", features = ["std"] }
+tokio = { workspace = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+tokio-stream = { workspace = true }
+# `tls-aws-lc` brings the client's TLS and tonic's `Connected` for a rustls server stream, which
+# is what lets a handler read the peer's certificates.
+tonic = { workspace = true, features = ["tls-aws-lc"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+# Test certificates are made at test time, so no key is committed (the design, section 8).
+rcgen = "0.14"
+altcanton-proto = { path = "../altcanton-proto" }
+tokio = { workspace = true, features = ["io-util"] }
+# The TLS 1.2 refusal test builds a client that offers 1.2 alone.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
