@@ -87,3 +87,8 @@ path = "src/main.rs"
 [[bin]]
 name = "altcanton-wallet"
 path = "src/bin/wallet.rs"
+
+# Issue #315: a client for a participant's party management service.
+[[bin]]
+name = "altcanton-parties"
+path = "src/bin/parties.rs"

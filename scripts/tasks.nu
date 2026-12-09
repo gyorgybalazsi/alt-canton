@@ -524,6 +524,14 @@ def --wrapped "main party" [...args] {
     }
 }
 
+# Issue #315: a participant's party management service, on its `--admin-listen` address. Every
+# argument goes to the client as is.
+@category admin
+def --wrapped "main parties" [...args] {
+    cd $root
+    ^cargo run -q -p altcanton-participant --bin altcanton-parties -- ...$args
+}
+
 # --- Builds, tests and lints ---
 
 # The guests are root workspace members, so `cargo test --workspace` runs these tests too. Each

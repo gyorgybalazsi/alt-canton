@@ -11,9 +11,11 @@
 //! stale read is a race the mediator settles, never a fault (the topology
 //! ledger design, section 5).
 
+use altcanton_model::topology::TopologyTransaction;
 use altcanton_model::{DomainId, PartyId, Topology};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::Duration;
 
 /// The sequence that reads the latest state: every entry folded so far has
 /// taken effect by then.
@@ -24,10 +26,45 @@ pub const LATEST: u64 = u64::MAX;
 /// **`seen` is each domain's last sequence the worker has read**, folded or not. A chain reader
 /// waits on it before it attributes an order (piece 3, T8), because the state at `s` is final
 /// once every sequence before `s` has been read.
+///
+/// **`outcomes` is what the worker did with each topology transaction it read** (#315 R3), kept
+/// so that a caller that ordered one learns whether it folded. A broadcast channel would not do:
+/// on the gRPC path the worker can fold a sequence before the caller's `Orderer::submit` returns,
+/// and a channel drops what nobody was listening for. It keeps the last [`OUTCOMES_KEPT`]
+/// sequences that carried topology, per domain.
 #[derive(Clone, Debug, Default)]
 pub struct Topologies {
     states: Arc<RwLock<BTreeMap<DomainId, Topology>>>,
     seen: Arc<RwLock<BTreeMap<DomainId, u64>>>,
+    outcomes: Arc<Mutex<BTreeMap<DomainId, BTreeMap<u64, Vec<(TopologyTransaction, TopologyOutcome)>>>>>,
+    recorded: Arc<tokio::sync::Notify>,
+}
+
+/// How many sequences' topology outcomes each domain keeps (#315 R3). A caller reads its own
+/// outcome right after its order returns, so only a backlog of this many topology messages
+/// between the two could push it out, and the caller then reads the state instead
+/// ([`Awaited::Gone`]).
+pub const OUTCOMES_KEPT: usize = 4096;
+
+/// What this node's apply loop did with one topology transaction it read (#315 R3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TopologyOutcome {
+    /// Folded and stored: it takes effect from the next sequence (T2).
+    Folded,
+    /// Refused, with the fold's reason (T11): stored nowhere.
+    Refused(String),
+}
+
+/// The answer [`Topologies::await_outcome`] gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Awaited {
+    Outcome(TopologyOutcome),
+    /// The sequence was read and its outcomes recorded, but the transaction is not among them.
+    NotDelivered,
+    /// The sequence's outcomes were recorded and have since been dropped ([`OUTCOMES_KEPT`]).
+    Gone,
+    /// Nothing recorded for the sequence within the wait.
+    TimedOut,
 }
 
 impl Topologies {
@@ -35,7 +72,7 @@ impl Topologies {
     /// of it before it reads a delivery, so a restarted node starts where it
     /// stopped. A domain named nowhere here starts from an empty genesis.
     pub fn from_genesis(domains: impl IntoIterator<Item = (DomainId, Topology)>) -> Topologies {
-        Topologies { states: Arc::new(RwLock::new(domains.into_iter().collect())), seen: Arc::default() }
+        Topologies { states: Arc::new(RwLock::new(domains.into_iter().collect())), ..Topologies::default() }
     }
 
     pub fn read(&self) -> RwLockReadGuard<'_, BTreeMap<DomainId, Topology>> {
@@ -50,6 +87,51 @@ impl Topologies {
     /// topology is folded, and once after a rebuild with the store's watermark.
     pub(crate) fn mark_seen(&self, domain: &DomainId, seq: u64) {
         self.seen.write().unwrap_or_else(|e| e.into_inner()).insert(domain.clone(), seq);
+    }
+
+    /// Record what the worker did with the topology transactions of `domain`'s sequence `seq`,
+    /// and wake every caller waiting on one (#315 R3). Called once per such sequence, after
+    /// the accepted ones are stored.
+    pub(crate) fn record_outcomes(&self, domain: &DomainId, seq: u64,
+        outcomes: Vec<(TopologyTransaction, TopologyOutcome)>)
+    {
+        {
+            let mut all = self.outcomes.lock().unwrap_or_else(|e| e.into_inner());
+            let kept = all.entry(domain.clone()).or_default();
+            kept.insert(seq, outcomes);
+            while kept.len() > OUTCOMES_KEPT { kept.pop_first(); }
+        }
+        self.recorded.notify_waiters();
+    }
+
+    /// What the worker did with `tx`, ordered on `domain` at `seq`, waiting up to `within` for
+    /// it to read that sequence (#315 R3).
+    pub async fn await_outcome(&self, domain: &DomainId, seq: u64, tx: &TopologyTransaction,
+        within: Duration) -> Awaited
+    {
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            // Registered before the map is read, so a record between the read and the wait
+            // still wakes this caller.
+            let notified = self.recorded.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let all = self.outcomes.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(kept) = all.get(domain) {
+                    if let Some(outcomes) = kept.get(&seq) {
+                        return outcomes.iter().find(|(t, _)| t == tx)
+                            .map_or(Awaited::NotDelivered, |(_, o)| Awaited::Outcome(o.clone()));
+                    }
+                    if kept.len() >= OUTCOMES_KEPT && kept.first_key_value().is_some_and(|(first, _)| *first > seq) {
+                        return Awaited::Gone;
+                    }
+                }
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return Awaited::TimedOut;
+            }
+        }
     }
 
     /// The last sequence the worker has read on `domain`.

@@ -813,6 +813,33 @@ impl Topology {
             .collect()
     }
 
+    /// The parties with an active hosting as of `seq`, in id order, each with its hosts: those
+    /// after `after` whose id starts with `prefix`, at most `limit` of them (#315 R8, a
+    /// participant's `ListKnownParties` page). **A key-range read**: it starts at the first
+    /// hosting key past `after` and the prefix, and stops at the first key outside the prefix,
+    /// so a page costs its own entries and the removed parties between them, never the domain.
+    pub fn hosted_parties(&self, after: Option<&PartyId>, prefix: &str, seq: u64, limit: usize)
+        -> Vec<(PartyId, BTreeMap<String, Permission>)>
+    {
+        use std::ops::Bound;
+        let from_prefix = MappingKey::Hosting(PartyId(prefix.to_string()));
+        let start = match after {
+            Some(a) if a.0.as_str() >= prefix => Bound::Excluded(MappingKey::Hosting(a.clone())),
+            _ => Bound::Included(from_prefix),
+        };
+        self.history.range((start, Bound::Unbounded))
+            .map_while(|(k, _)| match k {
+                MappingKey::Hosting(p) if p.0.starts_with(prefix) => Some(k),
+                _ => None,
+            })
+            .filter_map(|k| match &self.active_at(k, seq)?.mapping {
+                Mapping::Hosting { party, hosts, .. } => Some((party.clone(), hosts.clone())),
+                _ => None,
+            })
+            .take(limit)
+            .collect()
+    }
+
     /// Every active member and its key, as of `seq`. The chain reader
     /// attributes an order by it, and the batch commitment's member list is its
     /// keys.

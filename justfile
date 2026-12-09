@@ -87,6 +87,12 @@ party *args:
     #!/bin/sh
     exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" party "$@"
 
+# A participant's party management (issue #315), on its `--admin-listen` address: `parties allocate <admin-url> [<hint>] [--domain <id>]`, `parties list <admin-url> [--filter <prefix>]`, `parties get <admin-url> <party>...` or `parties id <admin-url>`
+[positional-arguments]
+parties *args:
+    #!/bin/sh
+    exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" parties "$@"
+
 # --- The Solana validator ---
 
 # Start a local solana-test-validator for the Solana ordering demo (RPC: http://127.0.0.1:8899)
