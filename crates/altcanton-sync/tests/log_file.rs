@@ -323,3 +323,31 @@ fn the_stderr_variable_sets_the_level_without_flags() {
     assert_eq!(LogOptions::with_stderr_env(Some("info")).unwrap().stderr_level, LevelFilter::INFO);
     assert!(LogOptions::with_stderr_env(Some("loud")).unwrap_err().contains("LOG_LEVEL_STDERR takes"));
 }
+
+/// **A failed reopen after a roll puts the file back**, so the open handle keeps
+/// writing under the active name, and no housekeeping gzips or deletes a file
+/// still being written. Rolling resumes at the next period, under that period's
+/// name, holding the lines of both.
+#[test]
+fn a_failed_reopen_after_a_roll_puts_the_file_back() {
+    let d = dir("reopen");
+    let path = d.join("node.log");
+    let (now, clock) = clock(DEC_9_10H);
+    let mut f = RollingFile::open_with_clock(&path, Rolling::Daily, 12, true, clock).unwrap();
+    f.write_all(b"9th\n").unwrap();
+    f.set_reopen(|_| Err(std::io::Error::other("no file descriptors left")));
+    now.store(DEC_9_10H + DAY, Ordering::SeqCst);
+    f.write_all(b"10th\n").unwrap();
+    f.settle();
+    assert_eq!(names(&d), ["node.log"], "nothing rolled, nothing left under a rolled name");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "9th\n10th\n");
+
+    f.set_reopen(|p| std::fs::OpenOptions::new().create(true).append(true).open(p));
+    now.store(DEC_9_10H + 2 * DAY, Ordering::SeqCst);
+    f.write_all(b"11th\n").unwrap();
+    f.settle();
+    assert_eq!(names(&d), ["node.log", "node.log.2026-12-10.gz"]);
+    assert_eq!(gunzip(&d.join("node.log.2026-12-10.gz")), "9th\n10th\n");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "11th\n");
+    let _ = std::fs::remove_dir_all(&d);
+}

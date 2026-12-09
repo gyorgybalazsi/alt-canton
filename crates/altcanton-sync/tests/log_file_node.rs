@@ -30,21 +30,31 @@ fn events(path: &Path) -> Vec<serde_json::Value> {
 /// `None`), orders [`SUBMITS`] broadcasts, waits for them in the file, stops it,
 /// and returns the file's events and stderr's text.
 async fn run(name: &str, stderr_level: Option<&str>) -> (Vec<serde_json::Value>, String) {
+    run_with(name, stderr_level, true).await
+}
+
+/// [`run`], and with `flag` false, no `--log-file`: the node runs in the test's
+/// folder and writes its default, `log/synchronizer.log` there.
+async fn run_with(name: &str, stderr_level: Option<&str>, flag: bool) -> (Vec<serde_json::Value>, String) {
     let dir = std::env::temp_dir().join(format!("altcanton-log-file-node-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let keypair = dir.join("topology.json");
     solana_keypair::write_keypair_file(&Keypair::new(), &keypair).unwrap();
-    // A folder that does not exist yet: the node creates it.
+    // A folder that does not exist yet: the node creates it. With the flag it is
+    // named explicitly; without it, it is the default under the working folder.
     let log = dir.join("log/synchronizer.log");
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_altcanton-sync"));
-    cmd.args(["--listen", &format!("127.0.0.1:{port}"), "--topology-keypair", keypair.to_str().unwrap(),
-        "--log-file", log.to_str().unwrap()])
+    cmd.args(["--listen", &format!("127.0.0.1:{port}"), "--topology-keypair", keypair.to_str().unwrap()])
+        .current_dir(&dir)
         .env_remove("RUST_LOG")
         .env_remove("LOG_LEVEL_STDERR")
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    if flag {
+        cmd.args(["--log-file", log.to_str().unwrap()]);
+    }
     if let Some(level) = stderr_level {
         cmd.env("LOG_LEVEL_STDERR", level);
     }
@@ -104,4 +114,13 @@ async fn log_level_stderr_lowers_stderr_to_info() {
     let (events, stderr) = run("info", Some("info")).await;
     assert!(stderr.lines().any(|l| l.contains(r#""message":"sequencer listening""#)), "{stderr}");
     assert!(events.iter().any(|e| e["fields"]["message"] == "sequencer listening"));
+}
+
+/// **Without `--log-file` the node writes `log/synchronizer.log` under its
+/// working folder**, creating the folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_file_is_log_synchronizer_log() {
+    let (events, _) = run_with("default-path", None, false).await;
+    assert!(events.iter().any(|e| e["fields"]["message"] == "sequencer listening"), "{events:?}");
+    assert_eq!(events.iter().filter(|e| e["fields"]["message"] == "sequenced").count() as u64, SUBMITS);
 }

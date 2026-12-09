@@ -430,6 +430,7 @@ pub struct RollingFile {
     compress: bool,
     clock: Clock,
     file: File,
+    reopen: fn(&Path) -> io::Result<File>,
     period: Option<String>,
     housekeeping: Arc<Mutex<()>>,
     workers: Vec<std::thread::JoinHandle<()>>,
@@ -469,12 +470,18 @@ impl RollingFile {
         let meta = file.metadata()?;
         let written = if meta.len() > 0 { meta.modified().unwrap_or_else(|_| clock()) } else { clock() };
         let period = rolling.period(written);
-        let mut this = RollingFile { _lock: lock, path, rolling, keep, compress, clock, file, period,
+        let mut this = RollingFile { _lock: lock, path, rolling, keep, compress, clock, file, reopen: append, period,
             housekeeping: Arc::new(Mutex::new(())), workers: Vec::new() };
         if !this.roll_if_due() {
             this.housekeep();
         }
         Ok(this)
+    }
+
+    /// Replaces how the active file is reopened after a roll. Tests pass one that
+    /// fails, to reach the path that renames the file back; a node never calls it.
+    pub fn set_reopen(&mut self, reopen: fn(&Path) -> io::Result<File>) {
+        self.reopen = reopen;
     }
 
     /// Waits for every housekeeping run started so far. Tests call it; a node
@@ -505,7 +512,7 @@ impl RollingFile {
         if self.file.flush().is_err() || fs::rename(&self.path, &rolled).is_err() {
             return false;
         }
-        match append(&self.path) {
+        match (self.reopen)(&self.path) {
             Ok(file) => self.file = file,
             // Put the file back, so the old handle writes under the active name
             // again and no housekeeping gzips a file still being written.
