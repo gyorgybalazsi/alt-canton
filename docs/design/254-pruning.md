@@ -520,7 +520,7 @@ mark would let a read cross a pruned range on one domain and an intact one on an
 **Q13. Leave the relay alone. Recommended: yes.** The 2026-12-04 comment said to decide #128 in the
 same piece; the #128 design's Q6 (2026-12-07) reversed that, and its R1 to R4 are merged.
 
-**Q14. Keep an archiving exercise as a stub while its target contract stays. Recommended: yes.**
+**Q14. Keep an archiving exercise as a stub while its target contract stays. Decided: yes** (György, 2026-12-09).
 It keeps archived status where the four readers read it today, with no schema change and no
 update of any event, and it does not chain. The alternatives were an `archived_at` field on
 `created` (changes an event after the fact) and an `archival` record (duplicates the `consumes`
