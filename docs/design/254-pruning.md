@@ -397,8 +397,10 @@ other participant call, which the PR says (Q6). A `just prune <participant-url> 
   the periods, with an apply landing between them (§4.3); the test that a new outstanding period
   blocks must redden.
 - **Archival on the record (P0):** a store written before P0 is backfilled and every contract's
-  status reads as before; a second archival of one contract fails at the store. **Sabotage row:**
-  read archived status from the `consumes` edge again; the prune test below must redden.
+  status reads as before; a second archival of one contract fails at the store; a start before the
+  backfill's mark serves nothing. **Sabotage rows:** switch each of the four readers back to the
+  edge or the `exercised` records, one at a time; the prune test below (status, commitment rebuild
+  and an ACS read at `o`) must redden for each.
 - **Removable trees:** the review's case: T1 creates C1 (active) and C2, T2 consumes C2 and creates
   nothing; T2 goes, T1 stays, and C2 still reads as archived. The chain case: T1 creates a
   long-lived C1 and an asset, T2 and T3 each transfer the asset; after a prune past T3 only T1 and
