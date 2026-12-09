@@ -16,10 +16,10 @@ Before it, a client learned only an outcome and a sequence number from a submiss
 
 **A result is the confirmer's own.** Every participant that receives a view re-interprets it (check 3), so each keeps the results its own interpretation produced, as Canton indexes its own re-interpretation. A witness therefore reads the same result the submitter got back, without trusting the submitter for it.
 
-**The active contracts at any offset.** The store keeps immutable facts: a create or an assignment activates a contract on a domain, a consuming exercise or an unassignment deactivates it there. The ACS at an offset is every contract whose latest activation at or before it has no later deactivation. A contract in transit is not returned yet; asking for one is refused as `UNIMPLEMENTED`.
+**The active contracts at any offset.** The store keeps immutable facts: a create or an assignment activates a contract on a domain, a consuming exercise or an unassignment deactivates it there. The ACS at an offset is every contract whose latest activation at or before it has no later deactivation. Each activation is one record, kept in `active` while it is open and moved to `deactivation` when it closes, so the read walks the contracts active at the ledger end and the ones closed after the offset, never the archived history before it (issue #338). This is Canton's head snapshot of active contracts, kept up to date by the write itself. The stream returns the open activations first, then the closed ones, so it is not sorted by contract id. A contract in transit is not returned yet; asking for one is refused as `UNIMPLEMENTED`.
 
 **A stream with no end follows the ledger.** `GetUpdates` without `end_inclusive` reads up to the ledger end, then waits for the apply loop's next outcome and reads again.
 
 **Typed clients.** `altcanton_participant::ledger_client` builds commands from a contract's own types and decodes created events and exercise results back into them, so a contract and its client share one type definition. The ticket demo reads every id it needs this way.
 
-A store written before offsets existed is refused at startup: start such a participant from an empty database.
+A store written before offsets existed, or before the activation records, is refused at startup: start such a participant from an empty database.

@@ -30,3 +30,8 @@ altcanton-testkit = { path = "../altcanton-testkit" }
 [[bench]]
 name = "store_throughput"
 harness = false
+
+# The ACS read on a store of mostly archived contracts (issue #338). Needs `surreal` too.
+[[bench]]
+name = "acs_read"
+harness = false
