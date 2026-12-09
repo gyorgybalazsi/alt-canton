@@ -88,8 +88,8 @@ Change a field, and every client that builds it stops compiling. The contract co
   - **Command deduplication.** A resent command cannot commit twice.
   - **Ledger time.** Each transaction carries a ledger time that contracts can read and the confirmers check against the record time.
   - **ACS commitments.** Participants periodically compare digests of the contracts they share and report a mismatch.
-  - **Crypto agility, first stages.** Every key and signature names its scheme, a domain lists the schemes it accepts, and the domain's topology key can rotate.
-- **A read API** in the shapes of Canton's Ledger API v2: a participant serves its parties' transactions and active contracts, and a submission returns its transaction with each exercise's result.
+  - **A read API** in the shapes of Canton's Ledger API v2. A participant serves its parties' transactions and active contracts, and a submit-and-wait call returns its transaction with each exercise's result.
+  - **Crypto agility, first stages.** Every key and signature names its scheme, a domain lists the signing schemes it accepts, the domain's topology key can rotate, and an external party can hold a key set with a threshold.
 - **Pluggable ordering.** The synchronizer's sequencer can be the built-in gRPC service or an Anchor program on Solana.
 
 ## What's next
