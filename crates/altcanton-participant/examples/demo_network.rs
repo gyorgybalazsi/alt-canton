@@ -903,7 +903,7 @@ async fn main() -> Result<(), BoxError> {
     // the binaries' (issues #62 and #363): in full in `.demo/log/demo-network.log`,
     // at the repository root whatever the working folder, and on stderr from WARN
     // up, so the terminal reads as a story with only what went wrong beside it.
-    let logging = altcanton_participant::logging::init(&altcanton_participant::logging::LogOptions::new(),
+    let logging = altcanton_participant::logging::init(&altcanton_participant::logging::LogOptions::from_env()?,
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../.demo/log/demo-network.log"))?;
     logging.report_drops("demo-network");
 

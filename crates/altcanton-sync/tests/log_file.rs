@@ -30,9 +30,10 @@ fn clock(at: u64) -> (Arc<AtomicU64>, Box<dyn Fn() -> SystemTime + Send>) {
     (now, Box::new(move || UNIX_EPOCH + Duration::from_secs(read.load(Ordering::SeqCst))))
 }
 
+/// The folder's names, but the writer's `.lock`, which every test has.
 fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir).unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        .map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| !n.ends_with(".lock")).collect();
     names.sort();
     names
 }
@@ -276,4 +277,49 @@ fn split_refuses_bad_values() {
         let err = split(args).unwrap_err();
         assert!(err.contains(wanted), "{args:?}: {err}");
     }
+}
+
+/// **One process per log file.** A second writer on the same file is refused at
+/// open, naming the fix, because at a roll it would rename the file under the
+/// first one's handle. The lock goes with the writer.
+#[test]
+fn a_second_writer_on_one_file_is_refused() {
+    let d = dir("lock");
+    let path = d.join("node.log");
+    let first = RollingFile::open(&path, Rolling::Daily, 12, true).unwrap();
+    assert!(d.join("node.log.lock").exists());
+    let err = RollingFile::open(&path, Rolling::Daily, 12, true).err().expect("the second writer is refused");
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    assert!(err.to_string().contains("give this one its own --log-file"), "{err}");
+    drop(first);
+    RollingFile::open(&path, Rolling::Daily, 12, true).expect("free again once the first is gone");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **A gzip that fails does not stop retention**, which is what frees space on a
+/// full disk. The oldest rolled "file" here is a folder, so reading it fails;
+/// its half-written `.gz.tmp` is removed, and the prune still runs.
+#[test]
+fn a_failed_gzip_still_lets_retention_run() {
+    let d = dir("gzip-fails");
+    let path = d.join("node.log");
+    std::fs::create_dir(d.join("node.log.2026-12-01")).unwrap();
+    std::fs::write(d.join("node.log.2026-12-05.gz"), "old").unwrap();
+    std::fs::write(d.join("node.log.2026-12-06.gz"), "newest").unwrap();
+    let (_now, clock) = clock(DEC_9_10H);
+    let mut f = RollingFile::open_with_clock(&path, Rolling::Daily, 1, true, clock).unwrap();
+    f.settle();
+    // 12-01 is pruned too, but a folder survives `remove_file`; 12-05 is gone.
+    assert_eq!(names(&d), ["node.log", "node.log.2026-12-01", "node.log.2026-12-06.gz"]);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// **`LOG_LEVEL_STDERR` reaches a process that takes no logging flags**, such as
+/// a demo, through `from_env`; blank means unset, and a typo is refused.
+#[test]
+fn the_stderr_variable_sets_the_level_without_flags() {
+    assert_eq!(LogOptions::with_stderr_env(None).unwrap().stderr_level, LevelFilter::WARN);
+    assert_eq!(LogOptions::with_stderr_env(Some(" ")).unwrap().stderr_level, LevelFilter::WARN);
+    assert_eq!(LogOptions::with_stderr_env(Some("info")).unwrap().stderr_level, LevelFilter::INFO);
+    assert!(LogOptions::with_stderr_env(Some("loud")).unwrap_err().contains("LOG_LEVEL_STDERR takes"));
 }

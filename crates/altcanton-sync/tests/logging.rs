@@ -274,6 +274,45 @@ fn stderr_carries_warn_and_up_while_the_file_carries_everything() {
     }
 }
 
+/// A writer whose every write fails, as on a full disk.
+struct Full;
+
+impl Write for Full {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("no space left on device"))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// **A failed file write is counted and reported**, on stderr, rather than lost
+/// without a trace as the queue's worker would leave it.
+#[tokio::test(start_paused = true)]
+async fn a_failed_file_write_is_counted_and_reported() {
+    let stderr = kept();
+    let (subscriber, logging) = logging::subscriber(stderr.clone(), LevelFilter::WARN, Full, filter);
+    let dispatch = Dispatch::new(subscriber);
+    emit(&dispatch, 10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while logging.file_errors() < 10 {
+        assert!(std::time::Instant::now() < deadline, "counted {}", logging.file_errors());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _installed = tracing::dispatcher::set_default(&dispatch);
+    let reporter = logging.report_drops("sync");
+    tokio::time::sleep(DROP_REPORT_EVERY).await;
+    while stderr.lines() == 0 {
+        assert!(std::time::Instant::now() < deadline, "no report reached stderr");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    reporter.abort();
+    let events = stderr.events();
+    let report = events.iter().find(|e| e["fields"]["message"] == logging::FILE_ERRORS).expect("reported");
+    assert_eq!(report["level"], "WARN");
+    assert!(report["fields"]["lost_total"].as_u64().unwrap() >= 10, "{report}");
+}
+
 /// **The participant's copy is this one.** Neither crate may depend on the other,
 /// so each holds `logging.rs`, and only the line naming the other copy differs.
 #[test]

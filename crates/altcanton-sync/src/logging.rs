@@ -16,6 +16,12 @@
 //! its name, so `tail -f log/<node>.log` follows it, and a rolled file is
 //! `<node>.log.<period>.gz`. See [`RollingFile`].
 //!
+//! **Two more departures from logback.** A period is a UTC day or hour, where
+//! logback's `%d{yyyy-MM-dd}` follows the JVM's local zone. And `keep` counts the
+//! newest rolled periods present, where `maxHistory` counts periods back in time
+//! from now, so after a node was down for a week this keeps 12 files and logback
+//! keeps those of the last 12 days.
+//!
 //! **Why not write synchronously.** A synchronous write blocks the task that
 //! emits the event while the reader is not draining. The sequencer's ordering
 //! actor emits `sequenced` at INFO, the default, so a consumer that stopped
@@ -47,9 +53,11 @@
 //! the exit waits; no node is running by then. Neither line is an event, so
 //! neither is in the file.
 //!
-//! **A write error is not counted.** A worker discards an error from its sink,
-//! such as `EPIPE` after the reader closed or `ENOSPC` on a full disk, so those
-//! lines are lost without a report.
+//! **A file write error is counted; a stderr one is not.** A failed write to the
+//! file, such as `ENOSPC` on a full disk, loses its line and is reported as
+//! [`FILE_ERRORS`], on stderr too. The stderr worker discards its own errors,
+//! such as `EPIPE` after the reader closed, so those lines are lost without a
+//! report.
 //!
 //! `altcanton-participant` holds an identical copy of this module in its own
 //! `logging.rs`, because neither crate may depend on the other.
@@ -58,6 +66,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing_appender::non_blocking::{ErrorCounter, NonBlockingBuilder, WorkerGuard};
@@ -85,6 +94,10 @@ pub const STDERR_DROPS: &str = "events dropped: the stderr reader fell behind";
 
 /// The message of the WARN reporting events the log file dropped.
 pub const FILE_DROPS: &str = "events dropped: the log file writer fell behind";
+
+/// The message of the WARN reporting lines the log file failed to write, such
+/// as on a full disk.
+pub const FILE_ERRORS: &str = "events lost: writing the log file failed";
 
 /// When the log file rolls over to a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,10 +163,26 @@ impl Default for LogOptions {
 }
 
 impl LogOptions {
-    /// The defaults, writing to the node's default file.
+    /// The defaults, writing to the node's default file. Reads no environment:
+    /// [`LogOptions::from_env`] is what a process starts from.
     pub fn new() -> Self {
         LogOptions { file: None, rolling: Rolling::Daily, keep: DEFAULT_KEEP, compress: true,
             stderr_level: DEFAULT_STDERR_LEVEL }
+    }
+
+    /// The defaults, with stderr's level from `LOG_LEVEL_STDERR` when it is set
+    /// and not blank. A demo, which takes no logging flags, starts here.
+    pub fn from_env() -> Result<Self, String> {
+        Self::with_stderr_env(std::env::var("LOG_LEVEL_STDERR").ok().as_deref())
+    }
+
+    /// [`LogOptions::from_env`] with the variable's value given, for tests.
+    pub fn with_stderr_env(value: Option<&str>) -> Result<Self, String> {
+        let mut opts = LogOptions::new();
+        if let Some(v) = value.filter(|v| !v.trim().is_empty()) {
+            opts.stderr_level = parse_level("LOG_LEVEL_STDERR", v)?;
+        }
+        Ok(opts)
     }
 
     /// Takes the logging flags out of `args` and returns them with every other
@@ -161,7 +190,7 @@ impl LogOptions {
     /// when the flag does not, and an unparseable value is refused, so a typo
     /// cannot silently hide or flood stderr.
     pub fn split<I: IntoIterator<Item = String>>(args: I) -> Result<(LogOptions, Vec<String>), String> {
-        let mut opts = LogOptions::new();
+        let mut opts = LogOptions::from_env()?;
         let mut stderr_level = None;
         let mut rest = Vec::new();
         let mut it = args.into_iter();
@@ -192,13 +221,9 @@ impl LogOptions {
                 _ => rest.push(a),
             }
         }
-        opts.stderr_level = match stderr_level {
-            Some(level) => level,
-            None => match std::env::var("LOG_LEVEL_STDERR") {
-                Ok(v) if !v.trim().is_empty() => parse_level("LOG_LEVEL_STDERR", &v)?,
-                _ => DEFAULT_STDERR_LEVEL,
-            },
-        };
+        if let Some(level) = stderr_level {
+            opts.stderr_level = level;
+        }
         Ok((opts, rest))
     }
 }
@@ -214,6 +239,7 @@ pub struct Logging {
     _guards: [WorkerGuard; 2],
     stderr_dropped: ErrorCounter,
     file_dropped: ErrorCounter,
+    file_errors: Arc<AtomicUsize>,
 }
 
 impl Logging {
@@ -227,17 +253,25 @@ impl Logging {
         self.file_dropped.dropped_lines()
     }
 
-    /// Spawns a task that writes a drop report at WARN, for `node`, whenever a
-    /// sink's drop count has grown since its last report: [`STDERR_DROPS`] or
-    /// [`FILE_DROPS`]. A report dropped itself raises the count again, so the
-    /// next check reports anew: the total reaches the stream as soon as the
-    /// queue has room.
+    /// Writes to the log file that failed so far, such as on a full disk. Each
+    /// is one event lost.
+    pub fn file_errors(&self) -> usize {
+        self.file_errors.load(AtomicOrdering::Relaxed)
+    }
+
+    /// Spawns a task that writes a report at WARN, for `node`, whenever a
+    /// count has grown since its last report: [`STDERR_DROPS`], [`FILE_DROPS`]
+    /// or [`FILE_ERRORS`]. A report dropped itself raises the count again, so
+    /// the next check reports anew: the total reaches the stream as soon as the
+    /// queue has room. While the file stays stalled, its report reaches stderr
+    /// once a second, each one counting the lost reports before it.
     pub fn report_drops(&self, node: impl Into<String>) -> tokio::task::JoinHandle<()> {
         let stderr = self.stderr_dropped.clone();
         let file = self.file_dropped.clone();
+        let errors = self.file_errors.clone();
         let node = node.into();
         tokio::spawn(async move {
-            let (mut stderr_reported, mut file_reported) = (0, 0);
+            let (mut stderr_reported, mut file_reported, mut errors_reported) = (0, 0, 0);
             let mut tick = tokio::time::interval(DROP_REPORT_EVERY);
             loop {
                 tick.tick().await;
@@ -252,6 +286,12 @@ impl Logging {
                     tracing::warn!(node = %node, dropped_total = total, dropped_since_last = total - file_reported,
                         "{}", FILE_DROPS);
                     file_reported = total;
+                }
+                let total = errors.load(AtomicOrdering::Relaxed);
+                if total > errors_reported {
+                    tracing::warn!(node = %node, lost_total = total, lost_since_last = total - errors_reported,
+                        "{}", FILE_ERRORS);
+                    errors_reported = total;
                 }
             }
         })
@@ -306,10 +346,11 @@ where
     E: Write + Send + 'static,
     F: Write + Send + 'static,
 {
+    let file_errors = Arc::new(AtomicUsize::new(0));
     let (stderr, stderr_guard) = queue(stderr, "altcanton-log");
-    let (file, file_guard) = queue(file, "altcanton-log-file");
+    let (file, file_guard) = queue(CountErrors { inner: file, errors: file_errors.clone() }, "altcanton-log-file");
     let logging = Logging { stderr_dropped: stderr.error_counter(), file_dropped: file.error_counter(),
-        _guards: [stderr_guard, file_guard] };
+        file_errors, _guards: [stderr_guard, file_guard] };
     // Written out twice rather than shared: each layer is typed by the stack below it.
     let subscriber = tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().json().with_current_span(true).with_span_list(true)
@@ -317,6 +358,24 @@ where
         .with(tracing_subscriber::fmt::layer().json().with_current_span(true).with_span_list(true)
             .with_writer(stderr).with_filter(filter().and(stderr_level)));
     (subscriber, logging)
+}
+
+/// The file sink's writer: counts each failed write, which the queue's worker
+/// would otherwise discard without a trace. A write is one event's line.
+struct CountErrors<W> {
+    inner: W,
+    errors: Arc<AtomicUsize>,
+}
+
+impl<W: Write> Write for CountErrors<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.inner.write(bytes).inspect_err(|_| {
+            self.errors.fetch_add(1, AtomicOrdering::Relaxed);
+        })
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 /// Installs the process's subscriber, with [`default_filter`]: the stream to
@@ -364,6 +423,7 @@ type Clock = Box<dyn Fn() -> SystemTime + Send>;
 /// **A failed rename keeps writing to the active file**, and tries again at the
 /// next period, so a rolling fault costs rotation, never events.
 pub struct RollingFile {
+    _lock: File,
     path: PathBuf,
     rolling: Rolling,
     keep: usize,
@@ -392,12 +452,24 @@ impl RollingFile {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             fs::create_dir_all(dir)?;
         }
+        // One writer per file. A second process on it would rename the file under
+        // the first one's handle at a roll, and housekeeping would then delete
+        // what that handle still writes to. The lock is on `<file>.lock`, which
+        // stays put across rolls, and the OS releases it when the process ends.
+        let lock = OpenOptions::new().create(true).truncate(false).write(true).open(with_suffix(&path, "lock"))?;
+        if let Err(e) = lock.try_lock() {
+            return Err(match e {
+                fs::TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock,
+                    format!("another process writes the log file {}; give this one its own --log-file", path.display())),
+                fs::TryLockError::Error(e) => e,
+            });
+        }
         let file = append(&path)?;
         // A file holding an earlier run's lines belongs to the period of its last write.
         let meta = file.metadata()?;
         let written = if meta.len() > 0 { meta.modified().unwrap_or_else(|_| clock()) } else { clock() };
         let period = rolling.period(written);
-        let mut this = RollingFile { path, rolling, keep, compress, clock, file, period,
+        let mut this = RollingFile { _lock: lock, path, rolling, keep, compress, clock, file, period,
             housekeeping: Arc::new(Mutex::new(())), workers: Vec::new() };
         if !this.roll_if_due() {
             this.housekeep();
@@ -424,8 +496,9 @@ impl RollingFile {
             return false;
         };
         let rolled = with_suffix(&self.path, &old);
-        // A rolled name already taken means a clock that went back, or a second
-        // process on one file: append to the active file rather than overwrite it.
+        // A rolled name already taken means a clock that went back: append to the
+        // active file rather than overwrite it. (A second process cannot be the
+        // cause: the lock refuses it at open.)
         if rolled.exists() || with_suffix(&rolled, "gz").exists() {
             return false;
         }
@@ -434,9 +507,12 @@ impl RollingFile {
         }
         match append(&self.path) {
             Ok(file) => self.file = file,
-            // The old handle still points at the rolled file; writing on keeps
-            // the events, under the rolled name, until the next period.
-            Err(_) => return false,
+            // Put the file back, so the old handle writes under the active name
+            // again and no housekeeping gzips a file still being written.
+            Err(_) => {
+                let _ = fs::rename(&rolled, &self.path);
+                return false;
+            }
         }
         self.housekeep();
         true
@@ -505,8 +581,10 @@ fn housekeep(path: &Path, keep: usize, compress: bool) -> io::Result<()> {
     let mut periods: Vec<String> = Vec::new();
     for name in names()? {
         let Some((period, gz)) = rolled_period(&name[prefix.len()..]) else { continue };
-        if !gz && compress {
-            gzip(&dir.join(&name))?;
+        // A failed gzip, likeliest on a full disk, leaves the plain file for the
+        // next run and must not stop the retention below, which frees space.
+        if !gz && compress && gzip(&dir.join(&name)).is_err() {
+            let _ = fs::remove_file(dir.join(format!("{name}.gz.tmp")));
         }
         periods.push(period.to_string());
     }
@@ -515,6 +593,7 @@ fn housekeep(path: &Path, keep: usize, compress: bool) -> io::Result<()> {
     if keep > 0 && periods.len() > keep {
         for period in &periods[..periods.len() - keep] {
             let rolled = dir.join(format!("{prefix}{period}"));
+            let _ = fs::remove_file(with_suffix(&rolled, "gz.tmp"));
             let _ = fs::remove_file(with_suffix(&rolled, "gz"));
             let _ = fs::remove_file(rolled);
         }

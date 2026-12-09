@@ -165,7 +165,7 @@ async fn main() -> Result<(), BoxError> {
     // The same subscriber as the binaries; the story stays on stdout.
     // The full stream goes to `.demo/log/demo-multihost.log` (issue #363), at the repository
     // root whatever the working folder, and stderr carries WARN and above.
-    let logging = altcanton_participant::logging::init(&altcanton_participant::logging::LogOptions::new(),
+    let logging = altcanton_participant::logging::init(&altcanton_participant::logging::LogOptions::from_env()?,
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../.demo/log/demo-multihost.log"))?;
     logging.report_drops("demo-multihost");
 
