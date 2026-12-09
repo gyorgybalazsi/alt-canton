@@ -1553,6 +1553,28 @@ mod tests {
         assert_eq!(topo().hosts(&PartyId("alice".into()), 0), Some("participant-a"));
     }
 
+    /// #315 R8: a page of hosted parties is a key range, after a party and within a prefix, read
+    /// as of a sequence, and a removed party is skipped.
+    #[test]
+    fn hosted_parties_page_by_id_within_a_prefix() {
+        let p = |s: &str| PartyId(s.into());
+        let mut t = Topology::from_pairs(["a1", "a2", "a3", "b1", "c1"].map(|n| (p(n), "x".to_string())));
+        t.fold(5, TopologyTransaction { op: Op::Remove, serial: 2,
+            mapping: Mapping::single_host(p("a2"), "x") }).unwrap();
+        let names = |v: Vec<(PartyId, BTreeMap<String, Permission>)>| v.into_iter().map(|(p, _)| p.0).collect::<Vec<_>>();
+        assert_eq!(names(t.hosted_parties(None, "", 0, 10)), ["a1", "a2", "a3", "b1", "c1"]);
+        assert_eq!(names(t.hosted_parties(None, "", 6, 10)), ["a1", "a3", "b1", "c1"], "a2 removed from 6");
+        assert_eq!(names(t.hosted_parties(None, "", 6, 2)), ["a1", "a3"]);
+        assert_eq!(names(t.hosted_parties(Some(&p("a3")), "", 6, 10)), ["b1", "c1"]);
+        assert_eq!(names(t.hosted_parties(None, "a", 0, 10)), ["a1", "a2", "a3"]);
+        assert_eq!(names(t.hosted_parties(Some(&p("a1")), "a", 0, 10)), ["a2", "a3"]);
+        // A cursor before the prefix starts at the prefix; one after it reads nothing.
+        assert_eq!(names(t.hosted_parties(Some(&p("0")), "b", 0, 10)), ["b1"]);
+        assert!(t.hosted_parties(Some(&p("z")), "b", 0, 10).is_empty());
+        let (_, hosts) = &t.hosted_parties(None, "c", 0, 1)[0];
+        assert_eq!(hosts, &BTreeMap::from([("x".to_string(), Permission::Submission)]));
+    }
+
     #[test]
     fn a_party_the_map_does_not_name_has_no_host() {
         assert_eq!(topo().hosts(&PartyId("carol".into()), 0), None);
