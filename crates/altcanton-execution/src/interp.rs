@@ -19,7 +19,12 @@ pub const MAX_DEPTH: u32 = 100;
 /// transaction, so it must not become a rejection: §19's eighth point says a store
 /// failure stops the node (safety report, finding 10).
 #[derive(Debug)]
-pub enum ExErr { Reject(String), Trap(anyhow::Error), NotFound(String), MissingModule(String), Store(String) }
+///
+/// `Upgrade` is a contract that cannot run under the build chosen for it (the smart contract
+/// upgrading design, U4 and U5): its argument does not translate, or the build gives it other
+/// stakeholders or a failing precondition. Like an authorization failure it aborts the whole
+/// transaction, and a confirmer reports it as `upgrade_validation`.
+pub enum ExErr { Reject(String), Trap(anyhow::Error), NotFound(String), MissingModule(String), Store(String), Upgrade(String) }
 
 // wasmtime 45 made `wasmtime::Error` a distinct type from `anyhow::Error` (no longer a type
 // alias), so bindgen-generated call results (`wasmtime::Result<T>`) need an explicit conversion
@@ -186,6 +191,19 @@ pub struct InterpCtx {
     /// recover from it. The host traps on it, and the top level reports this message as
     /// `ExErr::Reject` whatever the guest made of the trap.
     pub auth_failure: Arc<Mutex<Option<String>>>,
+    /// The build each module's existing contracts run under, when it is not their creation
+    /// build (the smart contract upgrading design, U4). `None`, or a module absent from it,
+    /// runs every contract under the build it was created under.
+    pub targets: Option<Arc<BTreeMap<String, PackageId>>>,
+    /// Each contract's argument, translated to a target build and checked there (U4, U5), so a
+    /// contract the transaction reaches twice is checked once. One per transaction at the
+    /// submitter, and one per envelope at a confirmer, shared by its cores as `core_budget` is,
+    /// so a confirmer never spends more fuel on the checks than the submitter did.
+    pub upgraded: Arc<Mutex<BTreeMap<(ContractId, PackageId), FieldMap>>>,
+    /// Set by the first upgrade failure under any call of this transaction. Like
+    /// `auth_failure`, it is what the top level reports, as `ExErr::Upgrade`, whatever the
+    /// guest made of the trap.
+    pub upgrade_failure: Arc<Mutex<Option<String>>>,
 }
 
 impl InterpCtx {
@@ -201,14 +219,19 @@ impl InterpCtx {
         builder: Arc<Mutex<PartialTx>>, budget: Arc<Budget>) -> Self
     {
         Self { registry, reader, builder, packages: None, versions: None, depth: Arc::new(AtomicU32::new(0)),
-            budget, store_failure: Arc::default(), ledger_time: None, auth_failure: Arc::default() }
+            budget, store_failure: Arc::default(), ledger_time: None, auth_failure: Arc::default(),
+            targets: None, upgraded: Arc::default(), upgrade_failure: Arc::default() }
     }
 
-    /// `r`, or `ExErr::Store` when the store failed anywhere under it, or else `ExErr::Reject`
-    /// when an authorization check failed anywhere under it.
+    /// `r`, or `ExErr::Store` when the store failed anywhere under it, or else `ExErr::Upgrade`
+    /// when a contract could not run under its target build, or else `ExErr::Reject` when an
+    /// authorization check failed anywhere under it.
     fn surface_store_failure<T>(&self, r: Result<T, ExErr>) -> Result<T, ExErr> {
         if let Some(m) = self.store_failure.lock().expect("store failure lock poisoned").take() {
             return Err(ExErr::Store(m));
+        }
+        if let Some(m) = self.upgrade_failure.lock().expect("upgrade failure lock poisoned").take() {
+            return Err(ExErr::Upgrade(m));
         }
         match self.auth_failure.lock().expect("auth failure lock poisoned").take() {
             Some(m) => Err(ExErr::Reject(m)),
@@ -220,6 +243,12 @@ impl InterpCtx {
     fn unauthorized(&self, m: String) -> ExErr {
         self.auth_failure.lock().expect("auth failure lock poisoned").get_or_insert_with(|| m.clone());
         ExErr::Reject(m)
+    }
+
+    /// Records an upgrade failure, the first one only, and returns it.
+    fn upgrade_failed(&self, m: String) -> ExErr {
+        self.upgrade_failure.lock().expect("upgrade failure lock poisoned").get_or_insert_with(|| m.clone());
+        ExErr::Upgrade(m)
     }
 
     /// Whether an authorization check has failed under this transaction.
@@ -410,12 +439,68 @@ pub async fn do_create(ctx: &InterpCtx, authorizers: &[PartyId], code_ref: &Code
 pub async fn do_fetch(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str) -> Result<(CodeRef, FieldMap), ExErr> {
     ctx.count_node()?;
     let r = resolve(ctx, cid).await?;
+    // Before the authorization check, as Canton imports the contract before `insertFetch`.
+    let (_, arguments) = under_target(ctx, &r).await?;
     let actors = fetch_actors(authorizers, &r.signatories, &r.observers);
     let actors = NonEmpty::new(actors).map_err(|_| ctx.unauthorized(format!(
         "Fetch of {cid} is not authorized: none of {} is a stakeholder of it",
         names(authorizers))))?;
     ctx.builder().record_fetch(r.target, actors);
-    Ok((r.code_ref, r.arguments))
+    Ok((r.code_ref, arguments))
+}
+
+/// The build `r` runs under, and its argument in that build's shape (the smart contract
+/// upgrading design, U4 and U5). Without a target for its module, or when the target is its
+/// creation build, that is the creation build and the stored argument, as before U4.
+///
+/// Otherwise the argument is translated from the creation build's schema to the target's (U4),
+/// and the target recomputes the contract's precondition, signatories and observers (U5):
+/// Canton's `checkContractUpgradable`, without keys. Any failure is `ExErr::Upgrade`, which
+/// aborts the transaction. The contract id was authenticated against the creation build and
+/// the stored argument before this runs (T3), so the translation never touches what the id
+/// commits to: a deliberate departure from Canton, whose typed-normal-form hash authenticates
+/// after the translation. Both builds must be loaded; a missing one is `MissingModule`.
+async fn under_target(ctx: &InterpCtx, r: &Resolved) -> Result<(PackageId, FieldMap), ExErr> {
+    let Some(target) = ctx.targets.as_ref().and_then(|t| t.get(&r.code_ref.module)).copied() else {
+        return Ok((r.package, r.arguments.clone()));
+    };
+    if target == r.package {
+        return Ok((r.package, r.arguments.clone()));
+    }
+    let key = (r.target.clone(), target);
+    if let Some(a) = ctx.upgraded.lock().expect("upgrade cache lock poisoned").get(&key) {
+        return Ok((target, a.clone()));
+    }
+    let module = &r.code_ref.module;
+    for p in [r.package, target] {
+        if ctx.registry.component(&p).is_none() {
+            return Err(ExErr::MissingModule(format!("{module} (package {p})")));
+        }
+    }
+    let from = identity_of(&ctx.registry, r.package).map_err(ExErr::Trap)?;
+    let to = identity_of(&ctx.registry, target).map_err(ExErr::Trap)?;
+    if &to.module != module {
+        return Err(ExErr::MissingModule(format!("{module} (package {target} serves module {})", to.module)));
+    }
+    let fail = |m: String| ctx.upgrade_failed(format!(
+        "Contract {} of {} cannot run under {module} {} (package {target}): {m}", r.target.0, r.code_ref, to.version));
+    let args = crate::upgrade::translate(&r.arguments, &r.code_ref.name, &from.schema, &to.schema).map_err(fail)?;
+    // Appended `None`s can take a value past a payload's size limits, and the guest gets it next.
+    altcanton_model::value::validate(&args.0).map_err(|e| fail(format!("the translated argument: {e}")))?;
+    // A guest's refusal is the verdict here; a trap or a store failure stays what it is. Canton
+    // reports any failure while it evaluates the target's metadata as a failed upgrade; a trap
+    // here stays a trap, a named departure, because fuel exhaustion is a trap too and must not
+    // read as a verdict on the contract.
+    let verdict = |e: ExErr| match e { ExErr::Reject(m) => fail(m), e => e };
+    precond(ctx, &target, &r.code_ref, &args).await.map_err(verdict)?;
+    let empty = FieldMap::default();
+    let sigs = party_list_export(ctx, &target, &r.code_ref, PartyExport::Signatories, &args, "", &empty).await
+        .map_err(verdict)?;
+    let obs = party_list_export(ctx, &target, &r.code_ref, PartyExport::Observers, &args, "", &empty).await
+        .map_err(verdict)?;
+    crate::upgrade::same_stakeholders(&r.signatories, &r.observers, &sigs, &obs).map_err(fail)?;
+    ctx.upgraded.lock().expect("upgrade cache lock poisoned").insert(key, args.clone());
+    Ok((target, args))
 }
 
 /// The authorizers that are stakeholders of a contract with these signatories and
@@ -447,10 +532,11 @@ pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, c
         // Before any wasm call, so a wrong-target command never reaches contract code.
         check_agreement(&code_ref, claim.code_ref.as_ref(), choice, claim.choice.as_deref())
             .map_err(ExErr::Reject)?;
-        let contract_args = r.arguments.clone();
         // An existing contract runs the build it was created under, never whatever the
-        // module's newest component is (design C4: no contract changes code under its holders).
-        let package = r.package;
+        // module's newest component is (design C4: no contract changes code under its holders),
+        // unless a target build is set for its module, which it is translated to and checked
+        // against first (U4, U5).
+        let (package, contract_args) = under_target(ctx, &r).await?;
         let consuming = consuming_of(ctx, &package, &code_ref, choice).await?;
         let actors = required_parties(ctx, &package, &code_ref, PartyExport::Controllers, &contract_args, choice, &arg).await?;
         let cobs = party_list_export(ctx, &package, &code_ref, PartyExport::ChoiceObservers, &contract_args, choice, &arg).await?;
@@ -557,14 +643,18 @@ pub struct Interpreter {
     reader: Arc<dyn ContractReader>,
     packages: Option<Arc<BTreeMap<String, PackageId>>>,
     versions: Option<Arc<BTreeMap<PackageId, Version>>>,
+    targets: Option<Arc<BTreeMap<String, PackageId>>>,
     core_budget: Arc<Budget>,
+    /// The upgrade cache every `run_core` on this interpreter shares, as it shares `core_budget`.
+    core_upgraded: Arc<Mutex<BTreeMap<(ContractId, PackageId), FieldMap>>>,
     ledger_time: Option<i64>,
 }
 
 impl Interpreter {
     pub fn new(components: Vec<(String, std::path::PathBuf)>) -> anyhow::Result<Self> {
         Ok(Self { registry: Arc::new(ComponentRegistry::new(components)?), reader: Arc::new(EmptyReader),
-            packages: None, versions: None, core_budget: Arc::new(Budget::new()), ledger_time: None })
+            packages: None, versions: None, targets: None, core_budget: Arc::new(Budget::new()),
+            core_upgraded: Arc::default(), ledger_time: None })
     }
     pub fn with_reader(mut self, reader: Arc<dyn ContractReader>) -> Self { self.reader = reader; self }
 
@@ -594,6 +684,22 @@ impl Interpreter {
         self
     }
 
+    /// Existing contracts of each module in `targets` run under that build rather than their
+    /// creation build, translated and checked first (the smart contract upgrading design, U4 and
+    /// U5). Until U6 carries the build each module runs in the request, only tests set this, and
+    /// every node runs each contract under its creation build.
+    pub fn with_targets(mut self, targets: BTreeMap<String, PackageId>) -> Self {
+        self.targets = Some(Arc::new(targets));
+        self
+    }
+
+    /// How many (contract, target) pairs the cores run on this interpreter have translated and
+    /// checked: one per pair, however many cores reach it.
+    #[cfg(feature = "testing")]
+    pub fn core_upgrades_checked(&self) -> usize {
+        self.core_upgraded.lock().expect("upgrade cache lock poisoned").len()
+    }
+
     /// Every transaction this interpreter runs sees `micros` as its ledger time (the
     /// ledger time design, L2 and L6): the submitter's choice when it submits, and the
     /// envelope's when a confirmer re-runs a view. Without it, a guest that asks for the
@@ -609,6 +715,7 @@ impl Interpreter {
         let mut ctx = InterpCtx::new(self.registry.clone(), self.reader.clone(), builder.clone());
         ctx.packages = self.packages.clone();
         ctx.versions = self.versions.clone();
+        ctx.targets = self.targets.clone();
         ctx.ledger_time = self.ledger_time;
         ctx.builder().push_frame(); // root frame
         (ctx, builder)
@@ -709,8 +816,10 @@ impl Interpreter {
         });
         let mut ctx = InterpCtx::with_budget(self.registry.clone(), reader, builder.clone(),
             self.core_budget.clone());
+        ctx.upgraded = self.core_upgraded.clone();
         ctx.packages = self.packages.clone();
         ctx.versions = self.versions.clone();
+        ctx.targets = self.targets.clone();
         ctx.ledger_time = self.ledger_time;
         ctx.builder().push_frame();
         let r = run_one(&ctx, authorizers, command).await;

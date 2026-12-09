@@ -239,7 +239,7 @@ impl ApplyState {
             return Ok(refusal(node, env, &hosted.confirming, &r));
         }
 
-        let (verdicts, mut results) = validate_envelope_with_results(env, domain, interp, own, &hosted.all,
+        let (verdicts, mut results) = validate_envelope_with_results(env, domain, interp, own, &hosted,
             &self.locks, store, declared, ordered).await?;
 
         // The tops every one of whose views passed, reassembled, and the

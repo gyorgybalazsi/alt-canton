@@ -83,7 +83,7 @@ use altcanton_validation::topology::SigningKey;
 use tonic::{Request, Response};
 use tracing::Instrument;
 
-/// Five faults, five statuses. Collapsing them tells a client its request was wrong
+/// Six faults, five statuses. Collapsing them tells a client its request was wrong
 /// when the participant is misconfigured, or when a contract trapped.
 pub fn status_of(e: ExErr) -> Status {
     match e {
@@ -94,6 +94,9 @@ pub fn status_of(e: ExErr) -> Status {
         }
         ExErr::Trap(e) => Status::internal(format!("{e:#}")),
         ExErr::Store(m) => Status::unavailable(format!("the contract store failed: {m}")),
+        // Canton's `UpgradeValidationFailed` is `InvalidGivenCurrentSystemStateOther`, which
+        // its error codes map to FAILED_PRECONDITION: the command may succeed under other builds.
+        ExErr::Upgrade(m) => Status::failed_precondition(format!("upgrade validation failed: {m}")),
     }
 }
 

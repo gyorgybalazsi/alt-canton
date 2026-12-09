@@ -337,6 +337,7 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
 }
 
 /// The 3a transport path: submit once if asked, then report what arrives. No store, no apply.
+/// It never returns `Ok`: a stream that ends is [`run::SubscriptionEnded`].
 ///
 /// Every event below is INFO, and so is the default filter. This path's whole
 /// output is one event per delivered message, and it printing nothing on an
@@ -374,5 +375,8 @@ where
             "delivered"
         );
     }
-    Ok(())
+    // As in the apply loop (issue #61): a clean end is how a reaped subscriber's
+    // stream ends, so it is no orderly stop, and the process exits non-zero.
+    tracing::error!(node = %cfg.id, %domain, "subscription ended");
+    Err(Box::new(run::SubscriptionEnded { domain: domain.clone() }))
 }

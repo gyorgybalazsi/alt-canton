@@ -136,7 +136,7 @@ impl Net {
             match run::apply_stream(streams, store, NODE.to_string(), routes, components, outcomes,
                 reader::DEFAULT_FETCH_TIMEOUT, loop_topologies).await
             {
-                Ok(()) => "the apply loop ended cleanly".to_string(),
+                Ok(()) => "the apply loop returned Ok, which it never does since issue #61".to_string(),
                 Err(e) => e.to_string(),
             }
         });
