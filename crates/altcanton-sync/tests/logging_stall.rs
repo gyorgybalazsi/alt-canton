@@ -1,8 +1,8 @@
 //! Issue #62, end to end: the synchronizer binary keeps ordering while nothing
 //! reads its stderr.
 //!
-//! The pipe is created and never drained, at the default filter, where
-//! `sequenced` is written on every submit. A pipe holds 64 KiB on Linux and on
+//! The pipe is created and never drained, at the default filter with stderr
+//! lowered to INFO, where `sequenced` is written on every submit. A pipe holds 64 KiB on Linux and on
 //! macOS, so a synchronous writer stalls the ordering actor within a few hundred
 //! submits, and the next submit never answers.
 
@@ -35,7 +35,11 @@ async fn the_synchronizer_orders_while_nobody_reads_its_stderr() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let sync = Command::new(env!("CARGO_BIN_EXE_altcanton-sync"))
         .args(["--listen", &format!("127.0.0.1:{port}"), "--topology-keypair", keypair.to_str().unwrap()])
+        // stderr at INFO, so `sequenced` reaches the pipe: at its WARN default
+        // (issue #363) the pipe would never fill.
+        .args(["--log-level-stderr", "info", "--log-file", dir.join("sync.log").to_str().unwrap()])
         .env_remove("RUST_LOG")
+        .env_remove("LOG_LEVEL_STDERR")
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()

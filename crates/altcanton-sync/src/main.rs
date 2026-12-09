@@ -14,14 +14,16 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // Newline-delimited JSON on stderr, through a background writer (issue #62),
-    // so a reader that stops draining a pipe drops events rather than stalling
+    // Newline-delimited JSON to `log/synchronizer.log` in full and to stderr from
+    // WARN up (issue #363, Canton's layout), each through a background writer
+    // (issue #62), so a stalled reader or disk drops events rather than stalling
     // the ordering actor. `logging` says what that trades, and why the guard
     // lives as long as `main`.
-    let logging = altcanton_sync::logging::init();
+    let (log, args) = altcanton_sync::logging::LogOptions::split(std::env::args().skip(1))?;
+    let logging = altcanton_sync::logging::init(&log, format!("log/{SYNCHRONIZER}.log"))?;
     logging.report_drops(SYNCHRONIZER);
 
-    let mut cfg = SyncConfig::parse(std::env::args().skip(1))?;
+    let mut cfg = SyncConfig::parse(args)?;
     match cfg.ordering {
         Ordering::Grpc => on_grpc(cfg).await,
         Ordering::Solana => {

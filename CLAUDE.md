@@ -405,19 +405,27 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **Every store call is bounded by `CALL_TIMEOUT`, 30 s.** A killed server refuses the connection
   and the call fails at once, but a frozen one leaves it waiting forever without the bound.
   `with_timeout` shortens it for a test, and `a_call_to_a_frozen_store_fails_at_its_bound` pins it.
-- **Logging is `tracing`, and the stream is JSON on stderr.** `RUST_LOG` selects the level and
-  the default is `info`, so an unconfigured run reports what each node did as well as what went
-  wrong. A node that says nothing did nothing. The two node binaries and the four participant demos call
-  `logging::init()` and hold what it returns for the whole of `main`. `altcanton-sync` and `altcanton-participant` each
+- **Logging is `tracing`, and the stream is JSON in a log file, as Canton's is** (issue #363).
+  `RUST_LOG` selects the file's level and the default is `info`, so an unconfigured run reports
+  what each node did as well as what went wrong. A node that says nothing did nothing. stderr
+  carries WARN and up (`--log-level-stderr`, or `LOG_LEVEL_STDERR`, Canton's `LOG_LEVEL_STDOUT`).
+  The file is `log/synchronizer.log` or `log/<id>.log` under the working folder (`--log-file`),
+  and a demo's is `.demo/log/<demo>.log`; it rolls daily, gzips the rolled file and keeps 12
+  (`--log-rolling`, `--log-compress`, `--log-keep`). The two node binaries and the four participant
+  demos call `logging::init` and hold what it returns for the whole of `main`. A test that starts
+  a node binary passes `--log-file` into a temporary folder, or the run leaves `log/` in the
+  crate's folder. `altcanton-sync` and `altcanton-participant` each
   hold a copy of `logging.rs`, because neither may depend on the other, and
   `the_two_copies_of_the_logging_module_agree` keeps them identical.
-- **A node never waits on its stderr reader** (issue #62). `logging` writes through a lossy
-  background queue of 16,384 lines: a reader that stops draining a pipe loses events, never
-  ordering, applies or requests, and a WARN `events dropped: the stderr reader fell behind`
-  reports the running total once there is room. A test that installs its own synchronous writer
+- **A node never waits on its stderr reader or its disk** (issues #62 and #363). `logging` writes
+  each sink through its own lossy background queue of 16,384 lines: a reader that stops draining
+  a pipe, or a disk that stalls, loses events, never ordering, applies or requests, and a WARN
+  `events dropped: the stderr reader fell behind` or `... the log file writer fell behind`
+  reports the sink's running total once there is room. Canton never drops; this does. A test that installs its own synchronous writer
   brings the stall back, which is fine for a test and wrong for a binary.
-- **The demo's narration is stdout; the events are stderr.** In a terminal the two interleave.
-  `just demo-network-up 2>/dev/null` reads the story alone; `1>/dev/null` reads the events alone.
+- **The demo's narration is stdout; the events are in `.demo/log/<demo>.log`.** stderr carries
+  only WARN and up beside the story. `LOG_LEVEL_STDERR=info just demo-network-up` puts the whole
+  stream back in the terminal.
 - **A span is a convenience, not a guarantee of identity. The field is the guarantee.** Every
   event that has a node in scope carries `node` as a field of its own — at every level, not
   only WARN and ERROR — `altcanton-view`'s included, which is why `ParticipantStore` holds the node it belongs to. A filter that names

@@ -214,6 +214,8 @@ async fn the_admin_client_orders_through_the_synchronizer_binary() {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut sync = std::process::Command::new(env!("CARGO_BIN_EXE_altcanton-sync"))
         .args(["--listen", &format!("127.0.0.1:{port}"), "--topology-keypair", keypair.to_str().unwrap()])
+        // Its log beside its keypair, not in this crate's folder.
+        .args(["--log-file", keypair.with_file_name("sync.log").to_str().unwrap()])
         .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
         .spawn().unwrap();
     let url = format!("http://127.0.0.1:{port}");

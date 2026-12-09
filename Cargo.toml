@@ -44,3 +44,5 @@ tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 # Issue #62: the event stream's background writer, so a stalled stderr reader drops
 # events instead of stalling a node.
 tracing-appender = "0.2"
+# Issue #363: gzips each rolled log file, as Canton's rolling mode does.
+flate2 = "1"

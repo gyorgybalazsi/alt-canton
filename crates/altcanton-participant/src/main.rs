@@ -21,13 +21,16 @@ type BoxError = Box<dyn std::error::Error>;
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // Newline-delimited JSON on stderr, through a background writer (issue #62),
-    // so a reader that stops draining a pipe drops events rather than stalling the
+    // Newline-delimited JSON to `log/<id>.log` in full and to stderr from WARN up
+    // (issue #363, Canton's layout), each through a background writer (issue
+    // #62), so a stalled reader or disk drops events rather than stalling the
     // apply loop or a request. `logging` says what that trades, and why the guard
-    // lives as long as `main`.
-    let logging = altcanton_participant::logging::init();
+    // lives as long as `main`. The configuration is parsed first, for the id that
+    // names the file; a parse error has no event to write anyway.
+    let (log, args) = altcanton_participant::logging::LogOptions::split(std::env::args().skip(1))?;
+    let mut cfg = ParticipantConfig::parse(args)?;
+    let logging = altcanton_participant::logging::init(&log, format!("log/{}.log", cfg.id))?;
 
-    let mut cfg = ParticipantConfig::parse(std::env::args().skip(1))?;
     // Joined rather than recorded with `?`, for the reason submission.rs gives:
     // `Debug` on a `Vec<String>` puts escaped Rust syntax into the JSON.
     tracing::info!(

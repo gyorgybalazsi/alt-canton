@@ -42,6 +42,7 @@ tonic = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 tracing-appender = { workspace = true }
+flate2 = { workspace = true }
 
 [dev-dependencies]
 # Issue #317: the TLS flag tests make a CA and a certificate at test time.
