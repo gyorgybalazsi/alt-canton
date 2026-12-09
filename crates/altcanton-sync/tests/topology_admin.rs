@@ -285,8 +285,8 @@ async fn the_admin_call_answers_a_participants_lineage_of_a_module() {
 async fn the_admin_call_orders_an_owners_mapping_without_the_topology_key() {
     let d = start().await;
     let mut watch = d.handle.subscribe("observer".into()).await;
-    order_remote(&d.url, Op::Replace, &member("p1"), &[&own("p1")]).await.unwrap();
-    order_remote(&d.url, Op::Replace, &hosting("alice", "p1"), &[&own("p1")]).await.unwrap();
+    order_remote(&d.url, None, Op::Replace, &member("p1"), &[&own("p1")]).await.unwrap();
+    order_remote(&d.url, None, Op::Replace, &hosting("alice", "p1"), &[&own("p1")]).await.unwrap();
     let mut signed = Vec::new();
     for _ in 0..2 {
         let m = watch.recv().await.unwrap();
