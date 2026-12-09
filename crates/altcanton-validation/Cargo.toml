@@ -17,7 +17,13 @@ blake3 = "1.8"
 # Piece 3: a topology transaction is signed by its domain's ed25519 topology key. The version is
 # the one `solana-signature` already resolves, so the lock gains no second copy.
 ed25519-dalek = "2.2"
+# #285 stage B: ML-DSA-65 (FIPS 204), used only in `signature.rs`. `getrandom` gives the
+# hedged mode its randomness, and `zeroize` wipes a dropped key, as `ed25519-dalek` does by
+# default; PKCS#8 is left out, because a key file holds the seed.
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "getrandom", "zeroize"] }
 serde = { workspace = true }
+# #285 stage B: an ML-DSA-65 seed and a key file's bytes are wiped when dropped.
+zeroize = "1.8"
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 

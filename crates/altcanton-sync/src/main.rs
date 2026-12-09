@@ -37,8 +37,10 @@ async fn main() -> Result<(), BoxError> {
 async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
     let addr = cfg.listen.parse()?;
     let path = cfg.topology_keypair.as_ref().expect("--ordering grpc requires it");
-    let topology_keypair = Arc::new(solana_keypair::read_keypair_file(path)
-        .map_err(|e| format!("--topology-keypair {}: {e}", path.display()))?);
+    // #285 stage B: a Solana keypair file for an Ed25519 key, or an `ml-dsa-65:` file.
+    let genesis_key = SigningKey::read_key_file(path).map_err(|e| format!("--topology-keypair {e}"))?;
+    altcanton_model::topology::check_genesis_key(genesis_key.public_key())
+        .map_err(|e| format!("--topology-keypair {}: {e}", path.display()))?;
     // Piece 3: the domain starts empty, and every member and hosting arrives as a
     // topology transaction this process orders and folds.
     let topology = SharedTopology::new(Topology::genesis());
@@ -53,11 +55,9 @@ async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
     // #306 A4a: every key the topology key may rotate to, beside the genesis key.
     let mut next = Vec::new();
     for path in &cfg.next_topology_keypairs {
-        let k = solana_keypair::read_keypair_file(path)
-            .map_err(|e| format!("--next-topology-keypair {}: {e}", path.display()))?;
-        next.push(SigningKey::from_bytes(k.secret_bytes()));
+        next.push(SigningKey::read_key_file(path).map_err(|e| format!("--next-topology-keypair {e}"))?);
     }
-    let signers = TopologySigners::new(SigningKey::from_bytes(topology_keypair.secret_bytes()), next);
+    let signers = TopologySigners::new(genesis_key, next);
     let mediator_cfg = cfg.mediator_config(topology.clone(), signers.clone());
     let inbox = handle.subscribe(mediator_cfg.mediator.clone()).await;
     tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, "mediator subscribed");
