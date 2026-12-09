@@ -826,12 +826,13 @@ where
                     // sender vetted last for the module, as of the request's sequence, so
                     // this node re-derives the same package the sender recorded.
                     let topology = topologies.snapshot(domain);
+                    let (sender_builds, own_versions) = confirmer_vettings(&topology, &id, &msg.sender, msg.sequence);
                     let interp = Interpreter::new(components.clone())
                         .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?
-                        .with_vetted(topology.vetted_builds(&msg.sender, msg.sequence))
+                        .with_vetted(sender_builds)
                         // U1: an input's package, too, runs only at the version this node
                         // vetted it at (#315 R16: the pin is each participant's own).
-                        .with_package_versions(topology.package_versions(&id, msg.sequence))
+                        .with_package_versions(own_versions)
                         // The ledger time design, L2: every view re-runs at the time the
                         // submitter chose, which the root hash binds and check 1 verifies.
                         .with_ledger_time(decoded.ledger_time);
@@ -1038,4 +1039,18 @@ where
         // a clean end.
         None => Err("the apply loop stopped with no stream ended and no worker error".into()),
     }
+}
+
+/// What a confirmer re-runs a request from `sender` with: the builds the sender vetted last for
+/// each module (C4(b): a create runs the sender's choice), and the version each package runs at,
+/// from this node's **own** vettings, never the sender's or another member's (#315 R16). The
+/// fold pins a package's module and version per participant since P1, so another member's claim
+/// binds only that member; the interpreter applies these versions after the sender's
+/// (`Interpreter::with_package_versions` after `with_vetted`), so this node's claim wins
+/// wherever the two differ.
+pub fn confirmer_vettings(topology: &altcanton_model::Topology, node: &str, sender: &str, seq: u64)
+    -> (BTreeMap<String, (altcanton_model::PackageId, altcanton_model::schema::Version)>,
+        BTreeMap<altcanton_model::PackageId, altcanton_model::schema::Version>)
+{
+    (topology.vetted_builds(sender, seq), topology.package_versions(node, seq))
 }

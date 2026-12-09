@@ -209,7 +209,11 @@ impl Mapping {
     /// domain's own mappings, `Member`, `DomainParameters` and `DomainKey`. A `Hosting`, a
     /// `PartyKey` and a `VettedPackage` belong to their owners, whose consent
     /// [`Topology::consent`] computes, and need no topology key, as Canton's
-    /// `PartyToParticipant` and `VettedPackages` need no synchronizer key.
+    /// `PartyToParticipant.requiredAuthInternal` and `VettedPackages.requiredAuth`
+    /// (`community/base/src/main/scala/com/digitalasset/canton/topology/transaction/TopologyMapping.scala`
+    /// in `digital-asset/canton` at `3694e3f`, read 2026-12-08) ask no synchronizer key.
+    /// **`DomainKey` is the domain's too**, though R1 names only the other two: the key in force
+    /// signs its own rotation, and without it the new key's holder could rotate alone.
     pub fn domain_owned(&self) -> bool {
         matches!(self, Mapping::Member { .. } | Mapping::DomainParameters { .. } | Mapping::DomainKey { .. })
     }
@@ -990,6 +994,13 @@ impl Topology {
     /// The next one for that key must carry this plus one.
     pub fn last_serial(&self, key: &MappingKey) -> Option<u32> {
         self.history.get(key)?.last().map(|e| e.tx.serial)
+    }
+
+    /// The last transaction folded for `key`, active or removed, and the sequence it took effect
+    /// from. The admin call reads it to learn whether the transaction it ordered is the one that
+    /// folded, and not another at the same serial (#315 P1).
+    pub fn last_entry(&self, key: &MappingKey) -> Option<(u64, &TopologyTransaction)> {
+        self.history.get(key)?.last().map(|e| (e.from, &e.tx))
     }
 
     /// The highest sequence folded, or `None` when only genesis is held.
@@ -2131,6 +2142,11 @@ mod tests {
         assert_eq!(t.member_holding(&k("p5").unwrap()).as_deref(), Some("p2"));
         let g = Topology::from_pairs([(p("alice"), "p1".to_string())]).with_member_keys(|id| k(id).unwrap());
         assert_eq!(g.member_holding(&k("p1").unwrap()).as_deref(), Some("p1"));
+        // A chain domain's genesis admits its mediator under the topology key, without the fold.
+        let mut g = Topology::genesis_with_members([("mediator".to_string(), k("p1"))]);
+        assert_eq!(g.member_holding(&k("p1").unwrap()).as_deref(), Some("mediator"));
+        assert_eq!(g.fold(1, member(1, "p2", k("p1"))),
+            Err(TopologyRejection::DuplicateKey { member: "p2".into(), holder: "mediator".into() }));
     }
 
     #[test]

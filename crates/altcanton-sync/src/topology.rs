@@ -324,7 +324,7 @@ where
             {
                 let state = self.state.read();
                 if state.seen.is_some_and(|s| s >= seq) {
-                    return if state.topology.last_serial(&key) == Some(serial) {
+                    return if folded_as_ordered(&state.topology, &key, seq, &signed.tx) {
                         Ok((seq, serial))
                     } else {
                         Err(Status::aborted(format!(
@@ -392,6 +392,16 @@ where
             TopologyAdminService::order(self, op, mapping, req.serial, co_signatures).await?;
         Ok(Response::new(OrderTopologyResponse { sequence, serial }))
     }
+}
+
+/// Whether `tx`, ordered at `seq`, is what folded for `key`: the key's last entry is exactly it,
+/// taking effect from `seq + 1`. **The serial alone does not say so** (#315 P1): an owner may now
+/// order its own mapping directly, so another transaction can take the same serial first, and
+/// this one is then refused as `BadSerial` while the serial still matches.
+pub fn folded_as_ordered(topology: &Topology, key: &altcanton_model::MappingKey, seq: u64,
+    tx: &TopologyTransaction) -> bool
+{
+    topology.last_entry(key) == Some((seq.saturating_add(1), tx))
 }
 
 /// The admin call's client half: order `mapping` under `op` through the
@@ -504,5 +514,29 @@ mod tests {
         assert_eq!(hosted("erin"), None);
         assert_eq!(hosted("frank").as_deref(), Some("p1"));
         assert_eq!(s.seen, Some(3), "a refused message still moves what the mediator has read");
+    }
+
+    /// #315 P1: the admin call answers Ok only for the transaction it ordered. Here an owner
+    /// ordered its own hosting of dave at serial 1, sequence 1, and the admin call's own hosting
+    /// of dave at the same serial, ordered at 2, was refused: the serial matches, the answer
+    /// must still be no.
+    #[test]
+    fn the_admin_call_knows_its_own_transaction_from_another_at_the_same_serial() {
+        let p1 = altcanton_validation::signature::public_key(&member_key("p1"));
+        let dave = PartyId::with_fingerprint("dave", &p1);
+        let mut t = Topology::genesis();
+        t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1,
+            mapping: Mapping::Member { id: "p1".into(), key: Some(p1.clone()) } }).unwrap();
+        let theirs = TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::single_host(dave.clone(), "p1") };
+        let ours = TopologyTransaction { op: Op::Replace, serial: 1,
+            mapping: Mapping::Hosting { party: dave, threshold: 1,
+                hosts: [("p1".to_string(), altcanton_model::Permission::Confirmation)].into() } };
+        t.fold(1, theirs.clone()).unwrap();
+        assert!(t.fold(2, ours.clone()).is_err());
+        let key = ours.mapping.key();
+        assert_eq!(t.last_serial(&key), Some(ours.serial), "the serial alone would say yes");
+        assert!(!folded_as_ordered(&t, &key, 2, &ours));
+        assert!(folded_as_ordered(&t, &key, 1, &theirs));
+        assert!(!folded_as_ordered(&t, &key, 2, &theirs), "folded, but not at the sequence asked about");
     }
 }

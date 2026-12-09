@@ -14,7 +14,9 @@
 //! asks for. The topology key's own signature still runs first.
 //!
 //! **Since #315 P1 the topology key signs only the domain's own mappings** (R1, Canton's
-//! rule): `Member`, `DomainParameters` and `DomainKey`. On an owner's mapping, a `Hosting`,
+//! rule, `TopologyMapping.scala`'s `PartyToParticipant.requiredAuthInternal` and
+//! `VettedPackages.requiredAuth` in `digital-asset/canton` at `3694e3f`, read 2026-12-08):
+//! `Member`, `DomainParameters` and `DomainKey`. On an owner's mapping, a `Hosting`,
 //! a `PartyKey` or a `VettedPackage`, its signature is optional: verified when present and
 //! the transaction refused when it does not verify, so nothing unchecked is stored (K8).
 //! It cannot be refused outright, because every owner mapping ordered before P1 carries it

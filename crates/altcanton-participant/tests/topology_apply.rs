@@ -211,3 +211,20 @@ async fn an_owners_hosting_folds_unsigned_and_topology_travels_alone() {
         || restarted.hosts(&dom(), &party("dave"), LATEST).is_some()).await;
     assert_eq!(restarted.hosts(&dom(), &party("frank"), LATEST).as_deref(), Some("p1"));
 }
+
+/// **#315 R16 at the confirmer.** p2 vets the counter package at a version it is not, and sends a
+/// request: p1 re-runs it with p2's choice of build but at p1's own version of it, so p2's wrong
+/// claim binds only p2, and a third member's claim reaches nobody.
+#[test]
+fn a_confirmer_runs_each_package_at_its_own_vettings_version() {
+    use altcanton_execution::testing::{fixture_package, fixture_source, fixture_version};
+    let v = |s: &str| altcanton_model::schema::Version::parse(s).unwrap();
+    let package = fixture_package("counter");
+    let t = altcanton_validation::testing::keyed(Topology::parse("alice=p1,bob=p2,carol=p3").unwrap())
+        .with_vetting("p1", "counter", package, fixture_version("counter"), fixture_source("counter"))
+        .with_vetting("p2", "counter", package, v("9.0.0"), fixture_source("counter"))
+        .with_vetting("p3", "counter", package, v("7.0.0"), fixture_source("counter"));
+    let (builds, versions) = run::confirmer_vettings(&t, "p1", "p2", 1);
+    assert_eq!(builds["counter"], (package, v("9.0.0")), "the sender's build, as it claims it");
+    assert_eq!(versions[&package], fixture_version("counter"), "run at this node's own version");
+}

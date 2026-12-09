@@ -41,6 +41,13 @@ async fn p1_on(server: &TestServer, domains: &[DomainId], components: &[(&str, &
     for (node, vets) in [("p1", p1_vets), ("p2", p2_vets)] {
         for (module, build) in vets { t = t.with_vetting(node, module, fixture_package(build), altcanton_execution::testing::fixture_version(build), fixture_source(build)); }
     }
+    serve(server, domains, components, t).await
+}
+
+/// p1's submission service over `t` on each of `domains`, loading the given builds.
+async fn serve(server: &TestServer, domains: &[DomainId], components: &[(&str, &str)], t: Topology)
+    -> SubmissionClient<Channel>
+{
     let store = ParticipantStore::connect("p1", &server.database("p1").await).await.unwrap();
     store.bootstrap().await.unwrap();
     let routes = domains.iter().map(|d| (d.clone(), SubmitRoute { orderer: SequencerHandle::spawn(16),
@@ -142,4 +149,20 @@ async fn an_unnamed_request_on_several_domains_resolves_through_a_domains_vettin
     let view = altcanton_proto::confirmation::decode_full_view(&prepared.views[0]).unwrap();
     let altcanton_validation::CoreKind::Create(c) = &view.core[0].kind else { panic!("expected a create") };
     assert_eq!(c.package, fixture_package("counter_unchecked"));
+}
+
+/// **#315 R16 at the submitter.** Another member, p2, vets the counter package at a version it
+/// is not. p1 vets it as it is, and its create still prepares: p1 runs each package at its own
+/// vetting's version, so p2's wrong claim binds only p2.
+#[tokio::test]
+async fn another_members_wrong_version_does_not_reach_this_submitter() {
+    let server = TestServer::start().await;
+    let package = fixture_package("counter");
+    let t = keyed(Topology::parse("alice=p1,bob=p2").unwrap())
+        .with_vetting("p1", "counter", package, altcanton_execution::testing::fixture_version("counter"),
+            fixture_source("counter"))
+        .with_vetting("p2", "counter", package, altcanton_model::schema::Version::parse("9.0.0").unwrap(),
+            fixture_source("counter"));
+    let mut client = serve(&server, &[dom()], &[("counter", "counter")], t).await;
+    client.prepare(counter()).await.expect("p1 runs counter at its own vetting's version");
 }
