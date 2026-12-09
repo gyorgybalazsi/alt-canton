@@ -171,7 +171,8 @@ which a view exercises or fetches (an input contract), created in no received vi
 view (`consistency`) when a stakeholder of it is a confirming party of the view hosted here with
 confirming permission. The view carries a copy of each such contract, written by the submitter, and
 the copy's id proves only that the copy is intact, since anyone can pick a
-fresh salt; this check is what proves the contract exists, because a stakeholder's confirming host
+fresh salt (a recipient never sees the transaction that created the contract, so it cannot tell
+a real salt from an invented one); this check is what proves the contract exists, because a stakeholder's confirming host
 stored it from its creation on.
 
 ### Why these checks are enough

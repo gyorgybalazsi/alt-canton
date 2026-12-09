@@ -204,7 +204,9 @@ pub fn check_envelope_consistency(subtrees: &[Action], store: &dyn LedgerStore)
 /// confirming permission (`confirming`, never every hosted party), rejects **that view**
 /// as `consistency`. The answer is `(index into views, rejection)` for each rejected view.
 ///
-/// **The copy a view carries of a used contract proves integrity, not existence.** The salt is free, so a
+/// **The copy a view carries of a used contract proves integrity, not existence.** The salt
+/// is free (the submitter can pick any salt, and a recipient of a copy never sees the
+/// transaction that created it, so it cannot tell a real salt from an invented one), so a
 /// submitter can compute a self-consistent copy of a contract nobody created, naming
 /// any party as signatory, and [`check_input_contracts`] passes it. Check 4 and
 /// [`check_view_domain`] both concede a contract the store does not hold, so before
