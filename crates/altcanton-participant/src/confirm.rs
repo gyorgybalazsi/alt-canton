@@ -336,7 +336,7 @@ async fn whole_subtree_checks(
     *results = match check_view_conformance_with_results(interp, v).await {
         Ok(results) => results,
         Err(ConformanceError::Store(e)) => return Err(e),
-        Err(e) => return Ok(Err(ViewRejection::new(ReasonCode::Conformance, format!("{e:?}")))),
+        Err(e) => return Ok(Err(conformance_rejection(e))),
     };
     // 4. Consistency, against this participant's own store.
     //
@@ -361,6 +361,16 @@ async fn whole_subtree_checks(
 
 /// Every view of this subtree, parent before its own subviews — `push_view`'s
 /// order in `informee.rs`, which is what makes the two lists line up.
+/// Check 3's verdict on a failed re-interpretation that is not a store failure. A contract that
+/// cannot run under the build the view runs it with is `upgrade_validation` (the smart contract
+/// upgrading design, U4 and U5); every other failure is `conformance`.
+pub fn conformance_rejection(e: ConformanceError) -> ViewRejection {
+    match e {
+        ConformanceError::Upgrade(m) => ViewRejection::new(ReasonCode::UpgradeValidation, m),
+        e => ViewRejection::new(ReasonCode::Conformance, format!("{e:?}")),
+    }
+}
+
 pub fn views_in_order(v: &View) -> Vec<&View> {
     let mut out = vec![v];
     for s in &v.subviews { out.extend(views_in_order(&s.view)); }

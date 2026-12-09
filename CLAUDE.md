@@ -10,12 +10,12 @@ The graph database choice is central: Canton's data (contracts, their creation/a
 
 ## Key Decisions
 
-- **Multi-crate Cargo workspace** — fourteen focused crates under `crates/` rather than one, plus the ten guest crates as members. See Architecture Notes for what each owns.
+- **Multi-crate Cargo workspace** — fourteen focused crates under `crates/` rather than one, plus the eleven guest crates as members. See Architecture Notes for what each owns.
 - **The `surrealdb` client with a typed query layer** — store access goes through the `surrealdb` crate over WebSocket, wrapped in a typed query layer (`altcanton_store::script`) so callers work with domain types rather than raw SurrealQL strings and untyped rows. SurrealQL is confined to `altcanton-store` and `altcanton-view`, and every value in it is a bound parameter.
 
 ## Status
 
-**Layers 1, 2 and 3 are built and merged.** The repo holds fourteen crates under `crates/`, ten
+**Layers 1, 2 and 3 are built and merged.** The repo holds fourteen crates under `crates/`, eleven
 guest crates, and a Layer 3 demo. The demo runs two participant processes against a real gRPC
 synchronizer. The Solana ordering program and its test probe sit under `solana-programs/ordering/`, in a Cargo workspace of its own.
 
@@ -136,9 +136,9 @@ repository, and without a `cd`, run `just --justfile <repo>/justfile <task>`. Ev
 from the repository root.
 
 - Build: `cargo build --workspace`
-- Lint: `just lint` — clippy at `-D warnings` over the workspace, which includes the ten guest
+- Lint: `just lint` — clippy at `-D warnings` over the workspace, which includes the eleven guest
   crates, and over the Anchor programs.
-- Guest fixtures: `just build-contracts` — builds the seven `no_std` WASM components for
+- Guest fixtures: `just build-contracts` — builds the eight `no_std` WASM components for
   `wasm32-unknown-unknown` with plain `cargo build` (no `cargo component`), with the toolchain's
   `wasm-component-ld` as the linker and `overflow-checks` on, and copies them into
   `crates/altcanton-execution/tests/fixtures/`. It builds `counter` once more with
@@ -184,7 +184,7 @@ from the repository root.
   `altcanton-contract`, `altcanton-contract-macros` or WIT differs from the files the tool's
   `build.rs` recorded, another crate that takes their names, a file outside every member crate,
   and any build script or proc macro that `cargo metadata` finds in the publisher's crates. So a tool
-  verifies only bundles packed at the same `Cargo.lock`, pin and platform crates. CI's `fixtures` job packs and verifies all seven components. A pack
+  verifies only bundles packed at the same `Cargo.lock`, pin and platform crates. CI's `fixtures` job packs and verifies all eight components. A pack
   vendors the registry sources, about 55 MB, and takes about 20 s.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
@@ -228,7 +228,7 @@ Ctrl-C does not stop it first. Cleanup can take 20 s after a SIGINT to the whole
 after a killed run, wait 30 s and check `pgrep -fl solana-test-validator`; the watchdog's own command
 line also matches that pattern.
 
-**The workspace group runs the ten guest crates' tests too.** `just test-contracts` runs them
+**The workspace group runs the eleven guest crates' tests too.** `just test-contracts` runs them
 alone, and it is not a suite group.
 
 **The store tests need the `surreal` program, not Docker.** `altcanton_store::testing::TestServer`,
@@ -481,7 +481,17 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `schema::check_lineage`): each an upgrade of the one below it, and two at one version only
   with equal schemas, as `counter` and `counter_unchecked` are. A test that needs another build
   of a module patches `counter.wasm`'s data at equal length (`package_id.rs`'s `patched`) rather
-  than adding a guest.
+  than adding a guest. `token-1-1` (fixture `token_1_1`) is the one exception: `token` 1.1.0,
+  with an optional `memo` appended to `Token` and an `Annotate` choice, which
+  `tests/upgrade.rs` needs as a real upgrade.
+- **An existing contract can run under another build of its module** (#332 U4 and U5,
+  `altcanton_execution::upgrade`). `Interpreter::with_targets` names the build; the host
+  translates the stored argument from the creation build's schema to the target's (an absent
+  optional field reads as `None`; a field the target lacks is dropped only when `None`), then
+  reruns the target's precondition, signatories and observers against the recorded ones. A
+  failure is `ExErr::Upgrade`, which aborts the transaction and which a confirmer reports as
+  `upgrade_validation`. The id is authenticated before the translation (T3). Until U6 carries
+  the target in the request, only tests set one.
 - **A vetting names the source bundle its package was rebuilt from** (the overflow guarantee
   design, O2). `VettedPackage` carries `source`, a `SourceId`, which the topology key and the
   participant sign, the wire requires at 32 bytes, and the store keeps. The fold refuses an
@@ -595,7 +605,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 ## Architecture Notes
 
-**Workspace layout.** Fourteen crates under `crates/`, roughly by layer. The ten guest crates are workspace members too, and this table does not list them:
+**Workspace layout.** Fourteen crates under `crates/`, roughly by layer. The eleven guest crates are workspace members too, and this table does not list them:
 
 | Crate | Owns |
 |---|---|

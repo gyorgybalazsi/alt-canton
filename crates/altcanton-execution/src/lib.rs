@@ -13,4 +13,5 @@ pub mod store_reader;
 pub mod reader;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod upgrade;
 pub mod wire;
