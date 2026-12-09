@@ -104,7 +104,9 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   not.
 
 **At the end of each shift**, write György a short summary:
-- what is done, with PR links and each PR's review findings and CI status;
+- what is done, organised by thread: one bullet per working thread, led by a link to that
+  thread, then its PRs with links, each PR's review findings and its CI status, so he can ask
+  that thread about its work;
 - what was descoped, and why;
 - anything you were unsure about;
 - the next shift's scope proposal;
