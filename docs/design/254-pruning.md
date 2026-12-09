@@ -192,8 +192,13 @@ with it, and the contract would read as active again: a confirmer would pass it 
 commitment rebuild would count it, and an ACS read would list it. So **a prune keeps an archiving
 exercise as a stub while its target's `created` record stays.** When a removable tree holds an
 `exercised` node with a `consumes` edge to a contract that this prune does not remove, the prune
-deletes the rest of the tree and keeps that one node, with its own fields and its `consumes` and
-`target` edges. The stub goes in the batch that removes its target's `created` record.
+deletes the rest of the tree and keeps that one node, with its own fields and only its `consumes`
+and `target` edges; its `acted` and `choice_observer` edges go with the tree, and a deletion done
+edge by edge must spare the two it keeps. The stub goes in the batch that removes its target's
+`created` record, **found by its fields, not its edge**: `consuming = true AND contract_id IN <the
+ids this batch removes>` (the `exercised_contract` index), deleted in the same script and before
+the `created` records. If SurrealDB deletes a relation when an endpoint goes, deleting `created`
+first would drop the stub's edge and leave it unfindable through the edge.
 
 This changes no schema and no reader: the edge and the `exercised` record are exactly what the four
 readers read today, and no event is updated after the fact. A stub sits below `pruned_up_to`, where
@@ -201,6 +206,11 @@ no read is served, and keeps only itself: not its transaction, not its siblings,
 its transaction created. (We first considered an `archived_at` field on `created`, which changes a
 created event after the fact, and then an `archival` record, which duplicates the `consumes` edge;
 György ruled out both on 2026-12-09.)
+
+The fourth reader is the one on main. PR 369 moves the read API's ACS onto its `active` and
+`deactivation` tables; a read at `X >= pruned_up_to` then needs no `deactivation` row at or before
+the prune, so deleting those rows (below) is safe, and the stub still serves the other three. P2
+re-checks this list against whatever has merged.
 
 A **removable contract** at `o` is a `created` record that is either:
 
@@ -380,8 +390,10 @@ other participant call, which the PR says (Q6). A `just prune <participant-url> 
   blocks must redden.
 - **Removable trees:** the review's case: T1 creates C1 (active) and C2, T2 consumes C2 and creates
   nothing; T2 goes except its stub, T1 stays, and C2 still reads as archived to all four readers
-  (status, commitment rebuild, an ACS read at `o`). **Sabotage row:** delete the stub with its tree;
-  this test must redden. The chain case: T1 creates a long-lived C1 and an asset, T2 and T3 each
+  (status, commitment rebuild, an ACS read at `o`). **Sabotage rows:** delete the stub with its
+  tree, and, separately, keep the stub but delete its `consumes` edge; each must redden (the ACS
+  read depends on the stub's fields, the other three on its edge). A target pruned in a later prune
+  takes its stub with it, and no `exercised` node is left whose target is gone. The chain case: T1 creates a long-lived C1 and an asset, T2 and T3 each
   transfer the asset; after a prune past T3, T1, the asset's live copy, and one stub for the
   archive of T1's asset remain. When C1 is archived and pruned later, T1 and that stub go too. A tree with one consumed and one active contract stays; a tree whose last
   contract was consumed at `o + 1` stays; a witness-only tree goes; a contract in transit keeps its
