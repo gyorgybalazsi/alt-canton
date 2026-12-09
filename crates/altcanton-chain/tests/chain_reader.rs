@@ -93,7 +93,7 @@ async fn orderer(net: &Net, id: &str, key: &Keypair) -> SolanaOrderer {
 
 fn config(net: &Net, id: &str, key: &Keypair, relay_url: &str) -> ReaderConfig {
     ReaderConfig { id: id.into(), keypair: key.insecure_clone(), relay_key: net.relay.pubkey(),
-        members: MemberView::fixed(net.keys.clone()), relay_uri: relay_url.into(), rpc_url: String::new(),
+        members: MemberView::fixed(net.keys.clone()), relay_uri: relay_url.into(), relay_tls: None, rpc_url: String::new(),
         poll_interval: POLL, fetch_timeout: FETCH_TIMEOUT, domain: "domain-a".into(), own_leaves_from: 0 }
 }
 
