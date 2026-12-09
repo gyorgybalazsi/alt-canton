@@ -25,7 +25,7 @@ use altcanton_store::testing::TestServer;
 use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_view::ParticipantStore;
-use disclosure_lib::{Private, Reveal, Revealed, Shared};
+use disclosure_lib::{Joint, Nudge, Private, Reveal, Revealed, Shared};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -631,6 +631,40 @@ async fn a_created_event_carries_its_blob_only_when_a_filter_asks() {
         let Some(pb::get_updates_response::Update::Reassignment(re)) = ups.last() else { panic!("{ups:?}") };
         let Some(pb::reassignment::Event::Assigned(a)) = &re.event else { panic!("the assignment: {re:?}") };
         assert_eq!(a.created_event.as_ref().unwrap().created_event_blob, want, "blobs {blobs}");
+    }
+}
+
+/// #382: a contract whose stakeholder lists name a party twice is exercised from another
+/// participant, and its blob authenticates. `Joint`'s issuer is also its owner (alice) and its
+/// watcher list names bob twice. Each store writes one edge per party, so every copy read back
+/// carries `[alice]` and `[bob]`; before the fix the id was derived over the lists as the guest
+/// returned them, and alice's participant refused bob's exercise because its input did not
+/// derive its id (`contract_id`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_party_named_twice_is_one_stakeholder_across_participants() {
+    let (_s, mut nodes) = start(&["alice-node", "bob-node"]).await;
+    let (alice, rest) = nodes.split_first_mut().unwrap();
+    let bob = &mut rest[0];
+    let joint = Joint { issuer: "alice".into(), owner: "alice".into(), watchers: vec!["bob".into(), "bob".into()],
+        amount: altcanton_contract::Int::new(1) };
+    let (_, t) = submit_tx(alice, "alice", Some("a"), 1, lc::create_command(&joint), Some(pb::TransactionFormat {
+        event_format: Some(wildcard_for(["alice"])), transaction_shape: pb::TransactionShape::AcsDelta as i32 })).await;
+    let cid = lc::created::<Joint>(t.as_ref().unwrap()).unwrap().remove(0).0;
+    wait_end(bob, 1).await;
+
+    // bob's participant reads the input from its own store; alice's, a signatory's host,
+    // confirms it only if the copy's id recomputes.
+    let (r, _) = submit_tx(bob, "bob", Some("a"), 2, lc::exercise_command(&cid, &Nudge), None).await;
+    wait_end(alice, 2).await;
+
+    // The successor's blob authenticates on both participants, and names each party once.
+    for (n, party, at) in [(&mut *alice, "alice", 2), (&mut *bob, "bob", r.ledger_offset)] {
+        let held = acs(n, at, lc::with_blobs(wildcard_for([party]))).await;
+        assert_eq!(held.len(), 1, "{party}: the nudged contract replaced the first one");
+        let c = lc::blob_contract(held[0].created_event.as_ref().unwrap()).unwrap();
+        assert_eq!((c.signatories, c.observers), (vec![altcanton_model::PartyId("alice".into())],
+            vec![altcanton_model::PartyId("bob".into())]), "{party}");
+        assert_eq!(c.arguments.0.get("amount"), Some(&altcanton_model::Value::Int64(2)), "{party}");
     }
 }
 
