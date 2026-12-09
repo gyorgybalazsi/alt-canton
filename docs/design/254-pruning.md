@@ -110,7 +110,7 @@ Three things follow:
 | D2 | `o` is safe only if, on every domain, it is below that domain's **first unsafe offset**, the earliest of four bounds (§4). | `FirstUnsafeOffsetComputation` |
 | D3 | The commitment bound: every period of every counter-participant not on the no-wait list that starts before `t` must be matched, and `t` is at most the last checkpoint closed. | `noOutstandingCommitments`, `latestCleanPeriod` |
 | D4 | A no-wait list per domain, set and read at run time, stored. | `SetNoWaitCommitmentsFrom` |
-| D5 | Archival is written on the contract's record (`archived_at`) before anything is pruned. A prune removes whole transaction trees whose every created contract is archived at or before `o` or has no hosted stakeholder; never an active contract, never topology, never a contract in transit (§5). | "never removes active contracts", divulged contracts; contract status kept per contract |
+| D5 | Archival is written as an append-only `archival` record, never as a change to the `created` event, before anything is pruned. A prune removes whole transaction trees whose every created contract is archived at or before `o` or has no hosted stakeholder; never an active contract, never topology, never a contract in transit (§5). | "never removes active contracts", divulged contracts; contract status kept per contract |
 | D6 | It removes received commitments and periods that end at or before the domain's pruned record time. | "prunes all commitments for timestamps before" |
 | D7 | One `pruned_up_to` mark per store, in participant offsets, written before a batch's deletion and again after it; every read below it fails `pruned`, checked in the same snapshot as the read. | `markPruningStarted`/`Done`, `PARTICIPANT_PRUNED_DATA_ACCESSED` |
 | D8 | A manual `Prune` and `GetSafePruningOffset` first; the schedule later, on the same code path. | `prune`, `find_safe_offset`, `set_schedule` |
@@ -179,7 +179,7 @@ without the outstanding period that came with it, and pass an unsafe time. A sab
 
 ## 5. What a prune removes
 
-**Archival moves onto the contract's own record first (P0).** Today archived status is derived
+**Archival becomes a fact of its own first (P0).** Today archived status is derived
 from the archiving exercise, in four readers:
 
 - `altcanton-store::reads::contract_fields` and `commit::check_and_lock` (`array::len(<-consumes)`);
@@ -190,22 +190,25 @@ from the archiving exercise, in four readers:
 Deleting the tree that archived a contract would delete that evidence, and the contract would read
 as active again: a confirmer would pass it as an input, the commitment rebuild would count it, and
 an ACS read would list it. So before anything is pruned, **every write of a `consumes` edge also
-writes `archived_at`** on the `created` record: the archiving exercise's `ledger_offset` (the
-script's `lo`) in a participant store, and its `offset` on domain `local` in a Layer 1 store, which
-has no ledger offset. It is written in exactly the cases the edge is: `link_target_if_held` writes
-both only for a held target, and a divulged target has no record to mark. The `UPDATE` runs after
-the batch insert of the same script, so a contract created and consumed in one transaction exists
-when it is marked. It is `UPDATE … SET archived_at = … WHERE archived_at = NONE` with a `THROW` when
-it changed nothing, so the store still refuses a second archival, and keeps refusing it once a
-prune has removed the edge. The unique index on `consumes` stays as well. **All four readers switch
-to the field**; the read API's ACS reads `created.archived_at <= x` on the record's `domain` (an
-archived contract is never reassigned later, so that is the archive's domain).
-`archived_at` joins `RESERVED_CREATED`, as `ledger_offset` did.
+creates an `archival:⟨contract id⟩` record** holding `offset` (the archiving exercise's
+`ledger_offset`, the script's `lo`, in a participant store; its `offset` on domain `local` in a
+Layer 1 store, which has no ledger offset) and `domain`. **The `created` record is not touched**:
+an archival is an appended fact, never an update of the created event, so the ledger's events stay
+immutable (György, 2026-12-09). This is Canton's split too: its events are immutable, and contract
+status lives in a store of its own, the active contract store of status changes. The record is
+written in exactly the cases the edge is: `link_target_if_held` writes both only for a held target,
+and a divulged target has no record to archive. It is a plain `CREATE`, and its id is the contract
+id, so a second archival of one contract fails at the store, as the unique index on `consumes` makes
+it fail today, and keeps failing once a prune has removed the edge. The index stays as well.
+**All four readers switch to it**: "archived at or before `x`" is "an `archival` record exists for
+the contract with `offset <= x`", and the read API's ACS reads it on the record's `domain` (an
+archived contract is never reassigned later, so that is the archive's domain). A prune deletes an
+`archival` record only together with its contract's `created` record.
 
 **The backfill.** A store written before P0, participant or Layer 1, is backfilled once at start
-from its `consumes` edges, in batches, before the apply loop, the confirmers or the read API start,
+by creating the `archival` records from its `consumes` edges, in batches, before the apply loop, the confirmers or the read API start,
 because a half-backfilled store reads archived contracts as active. The mark
-(`counter:['archived_at']`) is written in the same script as the last batch. An edge whose
+(`counter:['archival']`) is written in the same script as the last batch. An edge whose
 `exercised` node has no `ledger_offset` (a store from before #260) fails the start loudly rather
 than being skipped.
 
@@ -215,7 +218,7 @@ as active would show a contract whose archive was pruned as active:
 `guide/getting-started.md`, `crates/altcanton-participant/examples/guide/contracts_held.surql`, the
 demos' narration queries (`demo_network.rs`, `demo_multidomain.rs`,
 `altcanton-ledger/examples/demo.rs`) and the test helpers that count active contracts. P0 switches
-them all to `archived_at`. SurrealDB Explorer's Canton view, in its own repository, needs the same
+them all to the `archival` records. SurrealDB Explorer's Canton view, in its own repository, needs the same
 change (§11).
 
 With archival on the record, deleting an archiving tree can never revive a contract, and a tree's
@@ -223,7 +226,7 @@ removal depends only on the contracts it creates.
 
 A **removable contract** at `o` is a `created` record that is either:
 
-- **archived** at or before `o`: its `archived_at <= o`; or
+- **archived** at or before `o`: its `archival` record's `offset <= o`; or
 - **witness-only**: no stakeholder of it is hosted here, so this participant saw it only as a
   witness and may never see its archive (PR 369 records no activation for it), created at or
   before `o`. Canton prunes these "divulged" contracts by creation offset (Q3).
@@ -246,7 +249,7 @@ itself that is still active, so these are exactly the trees holding a live contr
 **Why not "keep the archiving tree while the contract stays".** The independent review's first fix
 did that, and it chains: if T1 creates a long-lived contract and an asset, T2 transfers the asset,
 T3 transfers it again, and so on, then T1 pins T2, T2 pins T3, and one long-lived contract keeps an
-unbounded history. `archived_at` cuts the chain.
+unbounded history. The `archival` record cuts the chain.
 
 A contract that is active, unassigned and waiting for its assignment (in transit, #245), or
 assigned to another domain, is never consumed here, so its records stay. That is Canton's "never
@@ -258,6 +261,7 @@ A prune at `o` deletes, in batches of offsets (§6):
 |---|---|
 | `transaction`, `created`, `exercised`, `fetched` and their edges | every removable tree |
 | `created` without a tree, `reassignment`, `assigns`, `unassigns` | a removable contract reached by assignment, and its reassignment records |
+| `archival` | the record of every `created` record removed above, in the same batch |
 | `deactivation` (PR 369) | rows whose deactivation offset is at or before `o` |
 | `acs_received` | rows whose `to_inclusive <= T_d(o)` |
 | `acs_period` | each peer's periods whose `to_inclusive <= T_d(o)`, through the apply worker (§6.3) |
@@ -364,14 +368,14 @@ other participant call, which the PR says (Q6). A `just prune <participant-url> 
 | Crate | Change |
 |---|---|
 | `altcanton-validation` | `commitment::latest_clean(e, periods, accepted)`: §4.2 (1), pure. |
-| `altcanton-view` | P0: the participant archival write, `commitment::active_contracts` and `reads::active_contracts` read `archived_at`. `prune` module: the four bounds, removable trees, batch deletion, the marks; reads check `started`; `acs_no_wait`. |
+| `altcanton-view` | P0: the participant archival write, `commitment::active_contracts` and `reads::active_contracts` read the `archival` records. `prune` module: the four bounds, removable trees, batch deletion, the marks; reads check `started`; `acs_no_wait`. |
 | `altcanton-participant` | `PruningService`; the worker's `prune_commitments` hook; `--pruning-batch-size`. |
 | `altcanton-proto` | `pruning.proto`. |
-| `altcanton-store` | Schema: `acs_no_wait`, an index on `created.archived_at`; `contract_fields` and `check_and_lock` read `archived_at`; the Layer 1 archival write and its `THROW`; the backfill and its mark; `RESERVED_CREATED`. |
+| `altcanton-store` | Schema: `acs_no_wait`, the `archival` table; `contract_fields` and `check_and_lock` read it; the Layer 1 archival write; the backfill and its mark. |
 | `docs/book` | A `pruning.md` chapter. |
 
-0. **P0, archival on the record:** `archived_at`, written with every `consumes` edge and read by
-   every status read, the second-archival `THROW`, the backfill. Nothing is deleted. It changes the
+0. **P0, archival as a fact:** the `archival` record, written with every `consumes` edge and read
+   by every status read, and the backfill. Nothing is deleted. It changes the
    on-disk format, so it is high risk on its own and gets two reviewers. The guide, example and
    demo queries switch with it.
 1. **P1, the gate:** `latest_clean`, the four bounds, `GetSafePruningOffset`, the no-wait calls.
@@ -463,10 +467,10 @@ active contracts, and counting every domain the store has used.
   `2 × tolerance` before the pruned domain's head; a domain whose clock lags by more than that could
   accept it. It holds today because the demos' domains share one clock; the build files an issue.
 - SurrealDB Explorer's Canton view (its own repository, pinned by `explorer_tag`) reads active from
-  the `consumes` edge. Until it reads `archived_at`, it shows a contract whose archive was pruned as
+  the `consumes` edge. Until it reads the `archival` records, it shows a contract whose archive was pruned as
   active. The build files an issue there.
 - A second archival of a contract whose record was pruned is refused only by the confirmers'
-  check (#364), as in Canton; while the record stays, `archived_at` refuses it at the store too.
+  check (#364), as in Canton; while the contract's records stay, its `archival` record refuses it at the store too.
 - Non-repudiation evidence older than `T_d` is deleted. Canton does the same.
 
 ## 12. Questions for György
@@ -529,13 +533,17 @@ mark would let a read cross a pruned range on one domain and an intact one on an
 **Q13. Leave the relay alone. Recommended: yes.** The 2026-12-04 comment said to decide #128 in the
 same piece; the #128 design's Q6 (2026-12-07) reversed that, and its R1 to R4 are merged.
 
-**Q14. Move archival onto the contract's record (`archived_at`, P0) before building pruning.
+**Q14. Record archival as its own append-only `archival` record (P0) before building pruning.
 Recommended: yes.** Without it, a prune must keep every tree that archives a contract whose record
 stays, and that chains: one long-lived contract can keep an unbounded history (§5). It is an
 on-disk format change with a one-time backfill, and status reads stop depending on edges, which a
-prune deletes.
+prune deletes. An `archived_at` field on `created` would do the same with one table fewer, but it
+changes a created event after the fact, which breaks the immutable-ledger rule (your concern,
+2026-12-09). Separately: reassignment already updates `domain`, `reassigned_to` and
+`reassignment_counter` on `created` today, outside this design; moving those into appended facts
+would be its own issue.
 
-**Q15. Keep the `consumes` edge as a navigation link once `archived_at` exists. Recommended:
+**Q15. Keep the `consumes` edge as a navigation link once `archival` records exist. Recommended:
 keep.** Nothing reads status from it any more, but SurrealDB Explorer draws it, the guide queries
 walk it, canton-event-graph-syncer writes the same shape, and its unique index is a second guard
 against a second archival. Dropping it changes every guide query and the explorer.
@@ -546,7 +554,7 @@ against a second archival. Dropping it changes every guide query and the explore
   offset fails naming the domain, the bound and the largest safe offset, and deletes nothing.
 - The commitment bound follows §4.2 (1), the no-wait list is stored and honoured, and the three
   safe states behave as Canton's; tests and a sabotage row pin the boundary.
-- Archival is read from `archived_at` everywhere, a store from before it is backfilled, and a second
+- Archival is read from the `archival` records everywhere, no `created` record is updated by it, a store from before it is backfilled, and a second
   archival still fails at the store.
 - A prune deletes exactly §5's removable trees and rows, in batches, with `started` and `done`
   marks; a killed prune resumes; active contracts, contracts in transit, topology and dedup rows
