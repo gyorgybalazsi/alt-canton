@@ -181,7 +181,7 @@ async fn the_mediator_folds_nothing_another_key_signed_or_that_was_addressed() {
     let hash = signing_hash(&DomainId::default_domain(), &tx);
     // p1's consent is present and right either way, so only the topology signature differs.
     let sign = |key: &Keypair| encode_topology_transaction_bytes(&SignedTopologyTransaction {
-        signature: altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(key.secret_bytes()), &hash), tx: tx.clone(),
+        signature: Some(altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(key.secret_bytes()), &hash)), tx: tx.clone(),
         co_signatures: vec![altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(own("p1").secret_bytes()), &hash)] });
     // Otherwise valid: the right serial, a member that exists. Only the signer is wrong.
     d.handle.submit("p1".into(), vec![Envelope::broadcast(sign(&Keypair::new()))]).await.unwrap();
@@ -277,4 +277,23 @@ async fn the_admin_call_answers_a_participants_lineage_of_a_module() {
     order_remote(&d.url, None, Op::Remove, &vet("p1", "counter", 1, "1.0.0"), &[&own("p1")]).await.unwrap();
     assert_eq!(lineage("p1").await, vec![(PackageId([2; 32]), v("1.1.0"))]);
     assert_eq!(lineage("p3").await, vec![]);
+}
+
+/// **#315 R1: the admin call signs only the domain's own mappings.** A member it orders carries
+/// the topology key's signature; a hosting carries only its owner's co-signature, and folds.
+#[tokio::test]
+async fn the_admin_call_orders_an_owners_mapping_without_the_topology_key() {
+    let d = start().await;
+    let mut watch = d.handle.subscribe("observer".into()).await;
+    order_remote(&d.url, None, Op::Replace, &member("p1"), &[&own("p1")]).await.unwrap();
+    order_remote(&d.url, None, Op::Replace, &hosting("alice", "p1"), &[&own("p1")]).await.unwrap();
+    let mut signed = Vec::new();
+    for _ in 0..2 {
+        let m = watch.recv().await.unwrap();
+        signed.push(altcanton_proto::topology::decode_topology_transaction_bytes(&m.envelopes[0].payload).unwrap());
+    }
+    assert!(matches!(signed[0].tx.mapping, Mapping::Member { .. }) && signed[0].signature.is_some());
+    assert!(matches!(signed[1].tx.mapping, Mapping::Hosting { .. }) && signed[1].signature.is_none());
+    assert_eq!(signed[1].co_signatures.len(), 1);
+    assert!(d.state.read().topology.hosts(&party("alice", "p1"), u64::MAX).is_some());
 }

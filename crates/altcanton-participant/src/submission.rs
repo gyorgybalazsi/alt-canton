@@ -1113,10 +1113,11 @@ where
         // The interpreter awaits: a guest's `fetch` reads the store through
         // `StoreReader`, and this worker serves other requests while it waits.
         let reader = Arc::new(StoreReader::new(Arc::new(self.store.clone())));
-        // U1: every package that runs, an input's included, at the version its vetting names. A
-        // version is a property of a package's bytes, so every domain's vettings agree on it.
+        // U1: every package that runs, an input's included, at the version this participant's own
+        // vetting names (#315 R16: another member's claim binds only that member). A version is a
+        // property of a package's bytes, so this participant's vettings agree on it on every domain.
         let mut versions = BTreeMap::new();
-        for d in self.routes.keys() { versions.extend(self.topologies.snapshot(d).package_versions(LATEST)); }
+        for d in self.routes.keys() { versions.extend(self.topologies.snapshot(d).package_versions(&self.id, LATEST)); }
         let interp = Interpreter::new(self.components.clone())
             .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
             .with_reader(reader)

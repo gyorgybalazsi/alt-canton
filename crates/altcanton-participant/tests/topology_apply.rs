@@ -44,7 +44,7 @@ fn signed(key: &Keypair, co: &[&Keypair], op: Op, serial: u32, mapping: Mapping)
     let hash = signing_hash(&dom(), &tx);
     let signature = altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(key.secret_bytes()), &hash);
     let co_signatures = co.iter().map(|k| altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(k.secret_bytes()), &hash)).collect();
-    encode_topology_transaction_bytes(&SignedTopologyTransaction { tx, signature, co_signatures })
+    encode_topology_transaction_bytes(&SignedTopologyTransaction { tx, signature: Some(signature), co_signatures })
 }
 
 fn delivery(sequence: u64, envelope: Envelope) -> Result<Delivery, tonic::Status> {
@@ -146,4 +146,99 @@ async fn a_node_folds_stores_and_rebuilds_its_topology() {
     assert_eq!(restarted.hosts(&dom(), &alice(), 2).as_deref(), Some("p1"));
     // The rebuild resumes the watermark, so a resumed reader waits for nothing.
     wait_until("the restarted node resumes its watermark", || restarted.seen(&dom()) == Some(5)).await;
+}
+
+/// One topology transaction for the default domain, co-signed by `co` and not signed by the
+/// topology key: an owner's mapping its owners order themselves (#315 R1).
+fn owners_only(co: &[&Keypair], op: Op, serial: u32, mapping: Mapping) -> Vec<u8> {
+    let tx = TopologyTransaction { op, serial, mapping };
+    let hash = signing_hash(&dom(), &tx);
+    let co_signatures = co.iter().map(|k| altcanton_validation::signature::sign(&altcanton_validation::topology::SigningKey::from_bytes(k.secret_bytes()), &hash)).collect();
+    encode_topology_transaction_bytes(&SignedTopologyTransaction { tx, signature: None, co_signatures })
+}
+
+fn delivery_of(sequence: u64, envelopes: Vec<Envelope>) -> Result<Delivery, tonic::Status> {
+    Ok(Delivery {
+        message: SequencedMessage { sequence, sender: "p1".into(), envelopes, domain: "default".into(),
+            nullifiers: vec![], release: None, record_time: 0 },
+        cursor: None, root: None,
+    })
+}
+
+/// **#315 R1 through the apply loop.** A hosting with no topology signature folds on its owner's
+/// consent, is stored without one and rebuilt after a restart; a member without one is refused;
+/// and a topology transaction broadcast beside anything else is refused (it must travel alone),
+/// while one beside an envelope addressed elsewhere still folds, because only broadcast
+/// envelopes reach every node alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owners_hosting_folds_unsigned_and_topology_travels_alone() {
+    let (_container, uri) = start_store().await;
+    let key = Keypair::new();
+    let p1_key = p1_key();
+    let p2_key = Keypair::new();
+    let member = |id: &str, k: &Keypair| Mapping::Member { id: id.into(),
+        key: Some(altcanton_model::PublicKey::ed25519(k.pubkey().to_bytes())) };
+    let hosting = |name: &str| Mapping::single_host(party(name), "p1");
+    let topologies = Topologies::from_genesis([(dom(), Topology::genesis())]);
+    let feed = start_loop(&uri, altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes()), topologies.clone()).await;
+    for d in [
+        delivery(0, Envelope::broadcast(signed(&key, &[&p1_key], Op::Replace, 1, member("p1", &p1_key)))),
+        delivery_of(1, vec![Envelope::broadcast(owners_only(&[&p1_key], Op::Replace, 1, hosting("dave")))]),
+        delivery_of(2, vec![Envelope::broadcast(owners_only(&[&p1_key], Op::Replace, 1, hosting("erin"))),
+            Envelope::broadcast(b"not topology".to_vec())]),
+        delivery_of(3, vec![Envelope::broadcast(owners_only(&[&p1_key], Op::Replace, 1, hosting("frank"))),
+            Envelope::to(vec!["p1".into()], b"not topology either".to_vec())]),
+        delivery_of(4, vec![Envelope::broadcast(owners_only(&[&p2_key], Op::Replace, 1, member("p2", &p2_key)))]),
+    ] {
+        feed.send(d).await.unwrap();
+    }
+    wait_until("the node reads sequence 4", || topologies.seen(&dom()) == Some(4)).await;
+    assert_eq!(topologies.hosts(&dom(), &party("dave"), LATEST).as_deref(), Some("p1"), "its owner's consent is enough");
+    assert_eq!(topologies.hosts(&dom(), &party("erin"), LATEST), None, "broadcast beside another envelope");
+    assert_eq!(topologies.hosts(&dom(), &party("frank"), LATEST).as_deref(), Some("p1"),
+        "an addressed envelope does not count");
+    assert!(!topologies.read()[&dom()].members(LATEST).contains_key("p2"), "a member needs the topology key");
+
+    let reader = ParticipantStore::connect("p1", &uri).await.unwrap();
+    let stored = stored_topology(&reader, &dom()).await.unwrap();
+    assert_eq!(stored.len(), 3, "p1, dave and frank: {stored:?}");
+    assert!(stored[0].1.signature.is_some() && stored[1].1.signature.is_none());
+
+    drop(feed);
+    let restarted = Topologies::from_genesis([(dom(), Topology::genesis())]);
+    let _feed = start_loop(&uri, altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes()), restarted.clone()).await;
+    wait_until("the restarted node rebuilds dave's hosting",
+        || restarted.hosts(&dom(), &party("dave"), LATEST).is_some()).await;
+    assert_eq!(restarted.hosts(&dom(), &party("frank"), LATEST).as_deref(), Some("p1"));
+}
+
+/// **#315 R16 at the confirmer.** p2 vets the counter package at a version it is not, and sends a
+/// request: p1 re-runs it with p2's choice of build but at p1's own version of it, so p2's wrong
+/// claim binds only p2, and a third member's claim reaches nobody. The interpreter is the one the
+/// apply loop builds (`run::confirmer_interpreter`), so a create through it shows which version won.
+#[tokio::test]
+async fn a_confirmer_runs_each_package_at_its_own_vettings_version() {
+    use altcanton_execution::testing::{fixture_package, fixture_source, fixture_version};
+    let v = |s: &str| altcanton_model::schema::Version::parse(s).unwrap();
+    let package = fixture_package("counter");
+    let t = altcanton_validation::testing::keyed(Topology::parse("alice=p1,bob=p2,carol=p3").unwrap())
+        .with_vetting("p1", "counter", package, fixture_version("counter"), fixture_source("counter"))
+        .with_vetting("p2", "counter", package, v("9.0.0"), fixture_source("counter"))
+        .with_vetting("p3", "counter", package, v("7.0.0"), fixture_source("counter"));
+    let components = vec![("counter".to_string(), std::path::PathBuf::from(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../altcanton-execution/tests/fixtures/counter.wasm")))];
+    let create = |node: &'static str, t: Topology| {
+        let components = components.clone();
+        async move {
+            run::confirmer_interpreter(components, &t, node, "p2", 1, 0).unwrap()
+                .run_create_command(vec![PartyId("bob".into())], altcanton_model::Seed([7; 32]),
+                    &altcanton_model::CodeRef::new("counter", "Counter"),
+                    altcanton_model::fm!{"owner" => altcanton_model::Value::Party("bob".into()), "count" => 0i64})
+                .await
+        }
+    };
+    create("p1", t.clone()).await.expect("p1 runs p2's build at p1's own version");
+    // The control: the same request at p2's own claim fails, so the line above measures the pin.
+    assert!(create("p2", t.clone()).await.is_err(), "p2's wrong version binds p2");
+    assert!(create("p3", t).await.is_err(), "and p3's binds p3");
 }

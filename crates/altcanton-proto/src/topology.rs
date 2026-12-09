@@ -10,7 +10,7 @@ use altcanton_model::{PackageId, PartyId, SourceId};
 use altcanton_model::schema::Version;
 use altcanton_validation::topology::{CoSignature, SignedTopologyTransaction};
 use altcanton_model::{PublicKey, SigningScheme};
-use crate::crypto::{decode_key, decode_present_key, decode_present_signature, decode_signature, encode_key, encode_signature};
+use crate::crypto::{decode_key, decode_present_key, decode_present_signature, encode_key, encode_signature};
 
 /// Field 1 of every topology payload. The decoder refuses anything else, which
 /// is what keeps a topology transaction and every other payload apart.
@@ -177,7 +177,7 @@ pub fn encode_topology_transaction_bytes(s: &SignedTopologyTransaction) -> Vec<u
         op: op_to_wire(s.tx.op),
         serial: s.tx.serial,
         mapping: Some(mapping),
-        signature: Some(encode_signature(&s.signature)),
+        signature: s.signature.as_ref().map(encode_signature),
         co_signatures: co_signatures_to_wire(&s.co_signatures),
     }
     .encode_to_vec()
@@ -198,8 +198,29 @@ pub fn decode_topology_transaction_bytes(b: &[u8]) -> Result<SignedTopologyTrans
         topo::topology_transaction::Mapping::DomainParameters(p) => domain_parameters_from_wire(p)?,
         topo::topology_transaction::Mapping::DomainKey(k) => domain_key_from_wire(k)?,
     };
-    let signature = decode_signature(t.signature.as_ref(), "TopologyTransaction.signature")?;
+    // #315 R1: absent on an owner's mapping its owners ordered themselves. The fold, not the
+    // codec, refuses a domain-owned mapping without one; a present one must still decode.
+    let signature = t.signature.as_ref()
+        .map(|s| decode_present_signature(s, "TopologyTransaction.signature")).transpose()?;
     let co_signatures = co_signatures_from_wire(t.co_signatures)?;
     Ok(SignedTopologyTransaction { tx: TopologyTransaction { op, serial: t.serial, mapping }, signature,
         co_signatures })
+}
+
+/// Whether a message's broadcast envelopes carry a topology transaction beside anything else
+/// (#315 R1). **A topology transaction must travel alone**: the mediator and every participant
+/// refuse every topology transaction of such a message, and fold the same. Any member may order
+/// an owner's mapping since P1, and a participant reads nothing else of a delivery that carries
+/// topology.
+///
+/// **Only broadcast envelopes count**, because every node receives exactly those. An addressed
+/// envelope reaches its recipients alone (§7.1), so a rule that counted it would fold on one node
+/// and refuse on another. A topology transaction in an addressed envelope is refused anyway, as
+/// not a broadcast.
+pub fn mixes_topology(envelopes: &[crate::Envelope]) -> bool {
+    let (mut topology, mut other) = (false, false);
+    for e in envelopes.iter().filter(|e| e.recipients.is_empty()) {
+        if decode_topology_transaction_bytes(&e.payload).is_ok() { topology = true } else { other = true }
+    }
+    topology && other
 }

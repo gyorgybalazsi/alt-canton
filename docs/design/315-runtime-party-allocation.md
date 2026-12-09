@@ -171,7 +171,9 @@ So it is György's to decide, with Q8 alongside.
 
 Each assumes Q1 is (A). Under (B), R1 and R3's ordering path change and the rest stands.
 
-- **R1. The topology key is required on `Member` and `DomainParameters` only.** `check_and_fold`
+- **R1. The topology key is required on `Member`, `DomainParameters` and `DomainKey` only.**
+  (`DomainKey`, the domain's own key mapping, was left out of this list until P1 built it; it is
+  the synchronizer's own mapping in Canton's sense too.) `check_and_fold`
   (`crates/altcanton-validation/src/topology.rs`) requires the topology key's signature on a
   domain-owned mapping. **On an owner's mapping it is optional: verified when present, and the
   transaction refused when it does not verify**, so nothing unchecked is stored (K8's aim). It
@@ -191,8 +193,11 @@ Each assumes Q1 is (A). Under (B), R1 and R3's ordering path change and the rest
   of a delivery that carries topology (`altcanton-participant/src/run.rs`, after the topology
   fold), on the premise that the synchronizer orders topology in a message of its own; the
   mediator processes them. Any member can now order topology, so both sides refuse a topology
-  transaction in a message that carries anything else, and R6's dispatcher sends topology-only
-  messages.
+  transaction in a message whose **broadcast** envelopes carry anything else, and R6's
+  dispatcher sends topology-only messages. The rule reads the broadcast envelopes only, because
+  a node sees the broadcast envelopes and the ones addressed to it, never another member's (§7.1):
+  a rule over every envelope would let two nodes judge one message differently, and their
+  topologies would part. (P1 found this; the first wording said "anything else".)
   **A synchronizer with no topology key still folds nothing**, as today. Only tests build one: the
   binary already refuses to start without `--topology-keypair` (`altcanton-sync/src/config.rs`).
 - **R2. A local party's id is `<hint>::<fingerprint of this participant's member key>`.** An empty
