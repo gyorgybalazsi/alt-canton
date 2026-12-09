@@ -70,6 +70,12 @@ pub enum CodecError {
     /// A version that is not dot-separated non-negative integers in their one spelling (the
     /// smart contract upgrading design, U1). A dropped field reads as empty and lands here.
     BadVersion { field: &'static str, value: String },
+    /// A `ContractBlob` of a version this build does not read (#316, D1). A dropped field
+    /// reads as 0 and lands here. Carries the version.
+    UnknownBlobVersion(u32),
+    /// A `ContractBlob` whose bytes are not the one encoding of what they decode to: an
+    /// unknown field, or a field repeated or out of order (#316).
+    NonCanonicalBlob,
 }
 
 impl std::fmt::Display for CodecError {
@@ -95,6 +101,8 @@ impl std::fmt::Display for CodecError {
             CodecError::UnknownScheme { field, tag } => write!(f, "{field} names scheme {tag}, which is no signing scheme"),
             CodecError::DuplicateScheme { tag } => write!(f, "the domain's signing schemes name scheme {tag} twice"),
             CodecError::BadVersion { field, value } => write!(f, "{field} is {value:?}, which is not a version"),
+            CodecError::UnknownBlobVersion(v) => write!(f, "contract blob version {v} is not 1"),
+            CodecError::NonCanonicalBlob => write!(f, "contract blob is not in its one encoding"),
         }
     }
 }
