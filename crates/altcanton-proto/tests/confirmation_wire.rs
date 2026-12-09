@@ -659,6 +659,8 @@ fn the_view_hash_binds_the_interface_and_its_build() {
         view_hash(&v)
     };
     assert_ne!(h, fetch(&|i| *i = None), "a fetch's dropped interface must change the hash");
+    assert_ne!(h, fetch(&|i| i.as_mut().unwrap().code_ref = CodeRef::new("asset", "Other")),
+        "a fetch's other interface must change the hash");
     assert_ne!(h, fetch(&|i| i.as_mut().unwrap().package = altcanton_model::PackageId([11; 32])),
         "a fetch's other build must change the hash");
 }

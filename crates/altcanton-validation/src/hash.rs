@@ -647,4 +647,25 @@ mod tests {
         assert_eq!(r, reassignment_root_hash_from_parts(&tops, submitters_hash(&subs)));
         for t in [0, T, i64::MIN, i64::MAX] { assert_ne!(r, root_hash(&tops, &subs, t)); }
     }
+
+    /// A known answer for the core hash (#264 I-1). It pins the separator, `altcanton-view-core-v2`,
+    /// and where an exercise's and a fetch's interface sit in the encoding, which no hash-moves
+    /// test can: putting `CORE_DS` back to v1 moves every hash alike and leaves those green.
+    /// A deliberate change to the core encoding changes this value with a new separator.
+    #[test]
+    fn the_core_hash_of_a_fixed_core_is_known() {
+        use altcanton_model::transaction::InterfaceRef;
+        let iface = |name: &str, b: u8| Some(InterfaceRef { code_ref: CodeRef::new("asset", name),
+            package: altcanton_model::PackageId([b; 32]) });
+        let mut ex = exercise("t");
+        if let CoreKind::Exercise(e) = &mut ex { e.interface = iface("Asset", 9); }
+        let core = vec![
+            CoreAction { node_seed: seed(1), parent: None, kind: ex },
+            CoreAction { node_seed: seed(2), parent: Some(Anchor { core_index: 0, position: 0 }),
+                kind: CoreKind::Fetch(Fetch { target: ContractId("t".into()), actors: NonEmpty::one(p("alice")),
+                    interface: iface("Holding", 10) }) },
+            CoreAction { node_seed: seed(3), parent: Some(Anchor { core_index: 0, position: 1 }), kind: exercise("u") },
+        ];
+        assert_eq!(core_hash(&core).to_string(), "6833ff49a8d97ed9771435774b0693627e45c0b5f69630008ef25d8e5678b59e");
+    }
 }

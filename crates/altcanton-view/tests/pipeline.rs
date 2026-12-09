@@ -1156,15 +1156,25 @@ async fn an_action_through_an_interface_projects_the_interface_and_its_build() {
             consequences: vec![Action::Fetch(Fetch { target: ContractId("c0".into()),
                 actors: NonEmpty::one(p("alice")), interface: iface("Holding", 0xbb) })],
             interface: iface("Asset", 0xaa),
+        }), Action::Exercise(Exercise {
+            // A template choice of the same name: it projects no interface field at all.
+            target: ContractId("c0".into()), choice: "Give".into(), actors: NonEmpty::one(p("alice")),
+            choice_observers: vec![], argument: fm!{}, consuming: false, consequences: vec![],
+            interface: None,
         })],
     };
     assert!(matches!(apply_sequenced(&store, &dom(), 1, &tx, &alice).await, Ok(ApplyOutcome::Applied)));
     let fields = "interface_module, interface_name, interface_package";
     for (table, name, pkg) in [("exercised", "Asset", "aa"), ("fetched", "Holding", "bb")] {
-        let mut r = store.inner.db.query(format!("SELECT {fields} FROM {table}")).await.unwrap();
+        let mut r = store.inner.db.query(format!(
+            "SELECT {fields} FROM {table} WHERE interface_name != NONE")).await.unwrap();
         let got: Vec<surrealdb::types::Value> = r.take(0).unwrap();
         let got: Vec<serde_json::Value> = got.into_iter().map(|v| v.into_json_value()).collect();
         assert_eq!(got, vec![serde_json::json!({ "interface_module": "asset", "interface_name": name,
             "interface_package": pkg.repeat(32) })], "{table}");
     }
+    let keys = strings(&store.inner,
+        "RETURN array::flatten((SELECT VALUE object::keys($this) FROM exercised WHERE interface_name = NONE))").await;
+    assert!(keys.contains(&"choice_name".to_string()), "{keys:?}");
+    assert!(!keys.iter().any(|k| k.starts_with("interface_")), "{keys:?}");
 }

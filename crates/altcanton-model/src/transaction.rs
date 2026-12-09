@@ -21,7 +21,9 @@ pub struct Create {
 
 /// The interface an action reached its target through, and the build of the interface's
 /// module that ran (#264, I6). Canton's `Node.Exercise` and `Node.Fetch` carry an
-/// `interfaceId`, a `TypeConId` with its package id, which is the same pair.
+/// `interfaceId`, a `TypeConId` with its package id, which is the same pair
+/// (`community/daml-lf/transaction/.../transaction/Node.scala`, `digital-asset/canton` at
+/// `3694e3f`, read 2026-12-08).
 ///
 /// The choice an `Exercise` names is qualified by this interface, as Canton's
 /// `QualifiedChoiceId` qualifies it: a choice `Give` through `asset:Asset` and a template
