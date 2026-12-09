@@ -319,7 +319,12 @@ pub async fn party_list_export(ctx: &InterpCtx, package: &PackageId, code_ref: &
 /// builds a `TreeSet`, read 2026-12-09), so `[alice, alice]` is the one stakeholder `alice`.
 /// Kept as a list, a repeat reached the contract id while the store, which writes one edge per
 /// party, gave every later reader `[alice]`, and no copy read back recomputed the id.
-pub fn party_set(raw: Vec<String>) -> Vec<PartyId> {
+///
+/// One departure stays, deliberately outside #382: a party that is both a signatory and an
+/// observer is kept in both lists, and the id hashes both. Canton's `UnicumGenerator` hashes
+/// the observers as `stakeholders -- signatories` instead. It round-trips here, because the
+/// store keeps the two edge tables apart, and changing it would move ids.
+pub(crate) fn party_set(raw: Vec<String>) -> Vec<PartyId> {
     let mut parties: Vec<PartyId> = raw.into_iter().map(PartyId).collect();
     parties.sort();
     parties.dedup();
