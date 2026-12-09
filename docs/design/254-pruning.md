@@ -197,8 +197,8 @@ and `target` edges; its `acted` and `choice_observer` edges go with the tree, an
 edge by edge must spare the two it keeps. The stub goes in the batch that removes its target's
 `created` record, **found by its fields, not its edge**: `consuming = true AND contract_id IN <the
 ids this batch removes>` (the `exercised_contract` index), deleted in the same script and before
-the `created` records. If SurrealDB deletes a relation when an endpoint goes, deleting `created`
-first would drop the stub's edge and leave it unfindable through the edge.
+the `created` records. SurrealDB deletes a relation when either end goes (measured below), so
+deleting `created` first would drop the stub's edge and leave it unfindable through the edge.
 
 This changes no schema and no reader: the edge and the `exercised` record are exactly what the four
 readers read today, and no event is updated after the fact. A stub sits below `pruned_up_to`, where
@@ -272,8 +272,10 @@ An `exercised` node in a kept tree may lose its `target` edge, when the contract
 removed. Below `pruned_up_to` no read is served. Above it, this happens only for a witness-only
 contract pruned while still active (Q3), and a read does not notice: an exercised event's template
 and stakeholders come from the `exercised` record's own fields (`altcanton-view::reads`,
-`EXERCISED_FIELDS`), not from the edge. SurrealDB deletes a relation when either end is deleted;
-the build measures this against 4.0.1 before relying on it, and deletes the edges explicitly if not.
+`EXERCISED_FIELDS`), not from the edge. SurrealDB 4.0.1 deletes a relation when either end is deleted, measured on 2026-12-09 (`DELETE` of
+the `in` record and of the `out` record each removed the `consumes` edge). It does let `RELATE`
+create an edge whose ends do not exist, which counts in `<-consumes` afterwards; the design does not
+rely on that.
 
 ## 6. Running a prune
 
