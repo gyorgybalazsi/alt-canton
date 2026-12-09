@@ -220,8 +220,10 @@ async fn read_inputs(store: &ParticipantStore, params: &GateParams)
     let st = s.stmt("SELECT domain, e_prev FROM acs_state");
     let pe = s.stmt("SELECT domain, peer, periods FROM acs_period");
     let nw = s.stmt("SELECT domain, participant FROM acs_no_wait");
+    // A record whose transaction no longer exists bounds nothing, and left in, it would make
+    // `math::min` over the group a float infinity (SurrealDB 4.0.1, found by review).
     let dd = s.stmt(format!("SELECT domain, math::min(transaction.ledger_offset) AS first FROM dedup \
-        WHERE state = 'accepted' AND at > {cutoff} AND transaction != NONE GROUP BY domain"));
+        WHERE state = 'accepted' AND at > {cutoff} AND transaction.ledger_offset != NONE GROUP BY domain"));
     let mut r = store.inner.run(s).await?;
     let ledger_end = match script::take(&mut r, end)? {
         surrealdb::types::Value::Number(surrealdb::types::Number::Int(n)) => n,

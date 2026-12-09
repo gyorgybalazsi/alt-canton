@@ -4,9 +4,22 @@
 //!
 //! **Served on `--listen`, beside the Ledger API, and as open as it** (design Q6). #315's
 //! separate admin address and #317's `ParticipantAdmin` right are not built yet. Until P2
-//! nothing here deletes anything: the worst an unauthenticated caller can do is put a
-//! counter-participant on the no-wait list, which only makes a later prune more permissive.
-//! P2 moves the service behind whichever of the two exists by then.
+//! nothing here deletes anything, but the no-wait list is stored: an entry any caller writes
+//! now still holds when P2 prunes, and gives up non-repudiation with that peer. P2 moves the
+//! service behind whichever of the two exists by then, and an operator should read the list
+//! (`GetNoWaitCommitmentsFrom`) before a first prune.
+//!
+//! **Departures from Canton's calls**, besides the times and offsets being microseconds and
+//! this participant's offsets: a duplicate id in a no-wait call is accepted (the write is
+//! idempotent) where Canton refuses it, and any non-empty participant id is taken as it is;
+//! `GetNoWaitCommitmentsFrom` reports as not ignored the peers this node keeps commitment
+//! periods for, plus every pair the request names on both sides, where Canton reports every
+//! counter-participant it knows; `GetSafePruningOffset` answers none for a `ledger_end` at or
+//! below 0 rather than refusing it.
+//!
+//! **Each call folds the stored topology of every domain no `--domain` names**, to read its
+//! tolerance. That is a store read per call, which a manual call can afford; P3's schedule may
+//! want it cached.
 
 use crate::topology::{Topologies, LATEST};
 use altcanton_model::{DomainId, Topology};
@@ -97,9 +110,14 @@ impl PruningApi {
         let dedup_cutoff = altcanton_view::dedup::now_micros().saturating_sub(window);
         let mut tolerances = BTreeMap::new();
         for d in prune::known_domains(&self.store).await.map_err(store_status)? {
-            let live = self.topologies.read().get(&d).map(|t| t.ledger_time_tolerance(LATEST));
+            // A configured domain's live topology holds only its genesis until the apply worker
+            // has rebuilt it from the store, and a tolerance raised since genesis would be read
+            // too small; until then the domain gets none, so nothing on it is safe (found by
+            // independent review). The worker marks a domain seen once it is rebuilt.
+            let live = self.topologies.read().get(&d)
+                .map(|t| self.topologies.seen(&d).map(|_| t.ledger_time_tolerance(LATEST)));
             let tolerance = match live {
-                Some(t) => Some(t),
+                Some(t) => t,
                 None => match altcanton_view::rebuild_topology(&self.store, &d, Topology::genesis()).await {
                     Ok(t) => Some(t.ledger_time_tolerance(LATEST)),
                     Err(e) => {

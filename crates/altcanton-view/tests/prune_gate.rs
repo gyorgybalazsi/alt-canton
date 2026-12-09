@@ -171,6 +171,38 @@ async fn the_ledger_time_bound_keeps_twice_the_tolerance() {
     assert_eq!(first_unsafe(&g, &d), Some((1, Bound::LedgerTime)));
 }
 
+/// A reassignment is an update too: an assignment stamped past the clean time is unsafe
+/// although no transaction there is (found by independent review: every other fixture
+/// writes transactions only).
+#[tokio::test]
+async fn a_reassignment_past_the_clean_time_is_unsafe() {
+    use altcanton_validation::reassignment::{reassignment_id, stakeholder_informees, ReassignmentEnvelope,
+        ReassignmentKind, ReassignmentView};
+    let server = TestServer::start().await;
+    let s = store(&server, "reassign").await;
+    let (a, b) = (dom("a"), dom("b"));
+    assert_eq!(apply(&s, &b, 0, 50).await, 1);
+    assert_eq!(apply(&s, &b, 1, 150).await, 2);
+    let c = altcanton_validation::InputContract { salt: altcanton_model::Salt([3; 32]), created_at: 1,
+        package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("moved".into()),
+        code_ref: CodeRef::new("m", "T"), signatories: vec![p("alice")], observers: vec![], arguments: fm! {"v" => 1i64} };
+    let (informees, threshold) = stakeholder_informees(&c);
+    let env = ReassignmentEnvelope { request_signature: altcanton_model::Signature::unsigned(),
+        party_signatures: Vec::new(), submitter: p("alice"),
+        view: ReassignmentView { seed: altcanton_model::Seed([2; 32]),
+            kind: ReassignmentKind::Assign { unassignment_seq: 1,
+                reassignment_id: reassignment_id(&a, &b, 1, &c.contract_id, 1) },
+            contract: c, counter: 1, source: a.clone(), target: b.clone(), informees, threshold } };
+    let (out, offset) = altcanton_view::apply_reassignment_with(&s, &b, 2, 2, Hash([9; 32]), &env, None,
+        Some(250), None).await.unwrap();
+    assert_eq!((out, offset), (ApplyOutcome::Applied, Some(3)));
+    assert_eq!(apply(&s, &b, 3, 350).await, 4);
+    // The clean time is 200: the assignment at 250 is the first update at or after it.
+    commitments(&s, &b, 200, &[]).await;
+    let g = prune::gate(&s, &params(&[(&b, 1)])).await.unwrap();
+    assert_eq!(first_unsafe(&g, &b), Some((3, Bound::AcsCommitments)));
+}
+
 /// An update stored without a record time (a store written before the ledger time design's
 /// T1) cannot be placed in time, so no threshold makes it safe.
 #[tokio::test]

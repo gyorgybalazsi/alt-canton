@@ -81,7 +81,14 @@ async fn the_pruning_service_gates_every_domain_and_honours_the_no_wait_list() {
     // each domain's updates within 120 s of its latest record time are unsafe.
     let topologies = Topologies::from_genesis([(a.clone(), Topology::genesis())]);
     let store_api = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
-    let mut client = serve(PruningApi::new(store_api, topologies)).await;
+    let mut client = serve(PruningApi::new(store_api, topologies.clone())).await;
+
+    // Until the apply worker has rebuilt domain-a's topology from the store, its live state is
+    // only its genesis, whose tolerance may be stale: nothing on domain-a is safe.
+    let early = client.prune(prune(1)).await.unwrap_err();
+    assert_eq!((meta(&early, "domain"), meta(&early, "bound"), meta(&early, "largest_safe_offset")),
+        ("domain-a".into(), "ledger_time".into(), "0".into()));
+    topologies.mark_seen_for_test(&a, 3);
 
     // domain-a's first unsafe update is offset 2, stamped 200 s, past p2's clean time 150 s.
     let refused = client.prune(prune(2)).await.unwrap_err();
@@ -136,6 +143,11 @@ async fn the_pruning_service_gates_every_domain_and_honours_the_no_wait_list() {
     let got = client.get_no_wait_commitments_from(pb::GetNoWaitCommitmentsFromRequest {
         synchronizer_ids: vec![], participant_uids: vec![] }).await.unwrap().into_inner();
     assert_eq!((got.ignored_participants, got.not_ignored_participants), (vec![], vec![setup("p2", &["domain-a"])]));
+
+    // An unknown safe state is refused.
+    let bad = client.prune(pb::PruneRequest { prune_up_to: 1, counter_participants_commitments_state: Some(9) })
+        .await.unwrap_err();
+    assert_eq!(bad.code(), Code::InvalidArgument);
 
     // A malformed domain id is refused.
     let bad = client.set_no_wait_commitments_from(pb::SetNoWaitCommitmentsFromRequest {
