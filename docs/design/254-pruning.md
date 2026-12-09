@@ -6,8 +6,8 @@ keeps its whole history.
 **Status:** design, 2026-12-09. **György accepted every recommendation on 2026-12-09**: Q1 to Q14
 in §12 are decided as recommended. No implementation starts until he has merged it. The scope
 decisions György made on 2026-12-04 (issue comment) are taken as given: what a prune removes, that
-offsets do not move, a `pruned` error, a manual command first. §12 lists what is still open, Q1 to
-Q14, each with a recommendation; Q12 and Q13 are where this design changes a decision of that day.
+offsets do not move, a `pruned` error, a manual command first. §12 lists the choices this design
+added, Q1 to Q14; Q12 and Q13 are where it changes a decision of that day.
 That comment also said to decide the relay's batch retention (#128) in the same piece. György
 reversed that on 2026-12-07 (Q6 of the #128 design: build it independently), and #128's R1 to R4
 are merged, so this design leaves the relay alone.
