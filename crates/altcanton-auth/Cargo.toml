@@ -5,7 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
-# Issue #317's design, stage A1: the TLS half. A2 adds the token verifier and the rights.
+# Issue #317's design: stage A1, the TLS half; stage A2, the token verifier, the auth layer and
+# the rights.
 # Both binaries need it and neither may depend on the other, which is why it is a crate.
 
 [dependencies]
@@ -22,10 +23,25 @@ tokio-stream = { workspace = true }
 # is what lets a handler read the peer's certificates.
 tonic = { workspace = true, features = ["tls-aws-lc"] }
 tracing = { workspace = true }
+# Stage A2 (D3): the JWT verifier, on the same aws-lc-rs backend as `rustls` here. `use_pem` reads
+# a `--auth rs256-crt` / `es256-crt` certificate.
+jsonwebtoken = { version = "12", default-features = false, features = ["use_pem", "aws_lc_rs"] }
+serde = { workspace = true }
+# The auth layer (D8) is a tower layer over tonic's http types.
+http = "1"
+tower-layer = "0.3"
+tower-service = "0.3"
+# `--auth jwks=<url>` (Q1) fetches the key set. The features match the copy solana-rpc-client
+# already builds, so this adds no second reqwest.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
 [dev-dependencies]
 # Test certificates are made at test time, so no key is committed (the design, section 8).
-rcgen = "0.14"
+# `aws_lc_rs` generates the RSA key the `rs256-crt` test signs with; ring cannot.
+rcgen = { version = "0.14", features = ["aws_lc_rs"] }
+# The JWT tests (stage A2) write a JWK's coordinates and the claims they sign.
+base64 = "0.22"
+serde_json = { workspace = true }
 altcanton-proto = { path = "../altcanton-proto" }
 tokio = { workspace = true, features = ["io-util"] }
 # The TLS 1.2 refusal test builds a client that offers 1.2 alone.
