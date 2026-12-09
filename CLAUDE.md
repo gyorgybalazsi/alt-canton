@@ -80,6 +80,18 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
 - A PR body is short: what changed and why, how it was tested, and what György should look at
   closely. No long change log, no restated code. The sabotage rows and the `CHANGELOG.md` entry
   that "Working in this repo" asks for still go in.
+- **A PR body answers the reviewer's questions before they are asked** (György, 2026-12-09, from
+  the review of PR 365). Before the findings and sabotage tables it has four short sections:
+  - **Problem.** What can go wrong today, and for whom, in plain terms. Lead with the problem,
+    not with the design or issue the work came from.
+  - **Idea.** How the change works, in one sentence, not only what it adds.
+  - **Risk and where to look.** Whether the change is high-impact and why; the one function to
+    read closely; the ways it could go wrong, and which test or sabotage row guards each.
+  - **Canton and limits.** What matches Canton, naming the Canton file, and every departure. What
+    the tests cannot catch, and why it holds today; file an issue where it does not.
+  Say exactly what each key word means, in the code's sense ("input contract (a contract the
+  transaction exercises or fetches)"). Jargon is fine, but explain it in brackets at first use
+  ("the salt is free (the submitter can pick any salt)").
 - A working thread is titled after its current work: `#<issue> <short name>`, such as
   `#42 Add retry to sync client`. A reused thread is renamed for its new work; where it cannot be
   renamed, start a new thread.
