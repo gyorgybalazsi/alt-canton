@@ -28,7 +28,14 @@
 //! **[`verify`] is the one entry point, and it dispatches on the scheme** (the
 //! crypto agility design, #285, A1). It refuses a signature whose scheme is not
 //! its key's, or whose `signed_by` is not its key's fingerprint, before any
-//! curve arithmetic runs. Only Ed25519 exists in this stage.
+//! curve arithmetic runs.
+//!
+//! **ML-DSA-65 lives in this file alone** (stage B, design §4.5 and Q2). It is
+//! RustCrypto's `ml-dsa`: `aws-lc-rs` 1.19 offers ML-DSA only behind its
+//! `unstable` feature, so it has no stable API yet. A node signs the 32-byte
+//! hash with the empty context string, in FIPS 204's hedged (randomized) mode;
+//! only tests build a deterministic key ([`SigningKey::ml_dsa_65_deterministic`]),
+//! and verification is the same for both.
 
 use crate::confirmation::{ConfirmationResponse, SettlementNotice, Verdict};
 use crate::commitment::AcsCommitment;
@@ -36,7 +43,10 @@ use crate::hash::{hash_with, Hash, ACS_COMMITMENT_SIG_DS, PARTY_SIG_DS, REQUEST_
 use crate::reason::ViewRejection;
 use altcanton_model::canon::{put_bool, put_bytes, put_parties, put_str, put_u32, put_u64};
 use altcanton_model::{DomainId, PublicKey, SigningScheme};
-use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signer, VerifyingKey};
+use altcanton_model::Fingerprint;
+use ml_dsa::{EncodedVerifyingKey, MlDsa65};
+use zeroize::Zeroizing;
 
 /// A scheme-tagged signature, from the model (#285 A1).
 pub use altcanton_model::Signature;
@@ -136,14 +146,168 @@ pub fn commitment_hash(c: &AcsCommitment) -> Hash {
     hash_with(ACS_COMMITMENT_SIG_DS, &out)
 }
 
+/// A node's private signing key, of any scheme the project knows (#285, stage B).
+///
+/// It holds its public half and that key's fingerprint, so signing does not
+/// re-encode a 1952-byte ML-DSA key and re-hash it for every signature. Its `Debug`
+/// prints the public key only. **Its secret is wiped on drop**: `ed25519-dalek`
+/// zeroizes by default, and `ml-dsa` is built with its `zeroize` feature.
+#[derive(Clone)]
+pub struct SigningKey {
+    secret: Secret,
+    public: PublicKey,
+    fingerprint: Fingerprint,
+}
+
+#[derive(Clone)]
+enum Secret {
+    Ed25519(Box<ed25519_dalek::SigningKey>),
+    /// The expanded key signs; the seed is kept only to write the key file. `hedged`
+    /// is false only for a key a test built, so its signatures are stable.
+    MlDsa65 { key: Box<ml_dsa::ExpandedSigningKey<MlDsa65>>, seed: Zeroizing<[u8; 32]>, hedged: bool },
+}
+
+impl SigningKey {
+    /// An **Ed25519** key from its 32-byte secret, as `ed25519_dalek` builds one. An
+    /// ML-DSA-65 seed is 32 bytes too, and goes to [`SigningKey::ml_dsa_65`] instead.
+    pub fn from_bytes(secret: &[u8; 32]) -> SigningKey {
+        SigningKey::ed25519(ed25519_dalek::SigningKey::from_bytes(secret))
+    }
+
+    /// An Ed25519 key.
+    pub fn ed25519(key: ed25519_dalek::SigningKey) -> SigningKey {
+        let public = PublicKey::ed25519(key.verifying_key().to_bytes());
+        let fingerprint = public.fingerprint();
+        SigningKey { secret: Secret::Ed25519(Box::new(key)), public, fingerprint }
+    }
+
+    /// An ML-DSA-65 key from its 32-byte FIPS 204 seed (ξ of `ML-DSA.KeyGen_internal`).
+    /// It signs in hedged mode, which every node uses.
+    pub fn ml_dsa_65(seed: &[u8; 32]) -> SigningKey { SigningKey::ml_dsa_65_with(seed, true) }
+
+    /// A fresh ML-DSA-65 key, from a seed the operating system's random number
+    /// generator draws.
+    pub fn generate_ml_dsa_65() -> Result<SigningKey, String> {
+        let mut seed = Zeroizing::new([0u8; 32]);
+        ml_dsa::common::getrandom::fill(seed.as_mut()).map_err(|e| format!("no randomness for a key: {e}"))?;
+        Ok(SigningKey::ml_dsa_65(&seed))
+    }
+
+    /// An ML-DSA-65 key that signs in FIPS 204's deterministic mode, so that a test's
+    /// signatures are stable. No binary builds one.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn ml_dsa_65_deterministic(seed: &[u8; 32]) -> SigningKey { SigningKey::ml_dsa_65_with(seed, false) }
+
+    fn ml_dsa_65_with(seed: &[u8; 32], hedged: bool) -> SigningKey {
+        let key = Box::new(ml_dsa::ExpandedSigningKey::<MlDsa65>::from_seed(&(*seed).into()));
+        let public = PublicKey::new(SigningScheme::MlDsa65, key.verifying_key().encode().to_vec())
+            .expect("ml-dsa encodes an ML-DSA-65 key at its FIPS 204 length");
+        let fingerprint = public.fingerprint();
+        SigningKey { secret: Secret::MlDsa65 { key, seed: Zeroizing::new(*seed), hedged }, public, fingerprint }
+    }
+
+    /// The scheme this key signs under.
+    pub fn scheme(&self) -> SigningScheme { self.public.scheme() }
+
+    /// This key's public half, tagged with its scheme.
+    pub fn public_key(&self) -> &PublicKey { &self.public }
+
+    /// Sign `hash`. The signature names this key's fingerprint.
+    ///
+    /// # Panics
+    ///
+    /// When the operating system's random number generator fails while a hedged
+    /// ML-DSA key signs. No signature is safer than one made without fresh randomness.
+    pub fn sign(&self, hash: &Hash) -> Signature {
+        let bytes = match &self.secret {
+            Secret::Ed25519(k) => k.sign(&hash.0).to_bytes().to_vec(),
+            Secret::MlDsa65 { key, hedged: true, .. } => key
+                .sign_randomized(&hash.0, &[], &mut ml_dsa::common::getrandom::SysRng)
+                .expect("the operating system's random number generator failed")
+                .encode().to_vec(),
+            Secret::MlDsa65 { key, hedged: false, .. } => key
+                .sign_deterministic(&hash.0, &[])
+                .expect("the empty context string is within FIPS 204's 255 bytes")
+                .encode().to_vec(),
+        };
+        Signature::new(self.scheme(), self.fingerprint, bytes)
+            .expect("each scheme's signature has its own fixed length")
+    }
+
+    /// The text of a key file for this key, if its scheme has one: ML-DSA-65 keys
+    /// are written as `ml-dsa-65:<seed hex>`. An Ed25519 key is a Solana keypair file,
+    /// which `solana-keygen` writes.
+    pub fn to_key_file(&self) -> Option<Zeroizing<String>> {
+        match &self.secret {
+            Secret::Ed25519(_) => None,
+            Secret::MlDsa65 { seed, .. } => Some(Zeroizing::new(format!("{ML_DSA_65_FILE_PREFIX}{}\n", hex(&seed[..])))),
+        }
+    }
+
+    /// Read a key file: a Solana keypair (a JSON array of 64 bytes, the secret then the
+    /// public key) is an Ed25519 key, and `ml-dsa-65:<64 hex digits>` an ML-DSA-65 seed.
+    /// An Ed25519 file whose public half is not its secret's is refused, as
+    /// `solana_keypair` refuses it.
+    pub fn parse_key_file(text: &str) -> Result<SigningKey, String> {
+        let text = text.trim();
+        if let Some(seed) = text.strip_prefix(ML_DSA_65_FILE_PREFIX) {
+            let seed = unhex(seed).and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok()).map(Zeroizing::new)
+                .ok_or("an ml-dsa-65 key file holds 64 hex digits after its prefix")?;
+            return Ok(SigningKey::ml_dsa_65(&seed));
+        }
+        let inner = text.strip_prefix('[').and_then(|t| t.strip_suffix(']'))
+            .ok_or("neither a Solana keypair file nor an ml-dsa-65 key file")?;
+        let bytes = Zeroizing::new(inner.split(',').map(|b| decimal_byte(b.trim()))
+            .collect::<Option<Vec<u8>>>().ok_or("a Solana keypair file holds decimal bytes")?);
+        if bytes.len() != 64 {
+            return Err(format!("a Solana keypair file holds 64 bytes, not {}", bytes.len()));
+        }
+        let secret: Zeroizing<[u8; 32]> = Zeroizing::new(bytes[..32].try_into().expect("32 of 64"));
+        let key = SigningKey::from_bytes(&secret);
+        if key.public.as_ed25519().map(|k| k.to_vec()) != Some(bytes[32..].to_vec()) {
+            return Err("a Solana keypair file whose public key is not its secret's".into());
+        }
+        Ok(key)
+    }
+
+    /// Read the key file at `path`, as [`SigningKey::parse_key_file`] reads it.
+    pub fn read_key_file(path: &std::path::Path) -> Result<SigningKey, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        SigningKey::parse_key_file(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+const ML_DSA_65_FILE_PREFIX: &str = "ml-dsa-65:";
+
+fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
+
+/// Hex digits only: `from_str_radix` would also take a sign.
+fn unhex(s: &str) -> Option<Zeroizing<Vec<u8>>> {
+    if !s.len().is_multiple_of(2) || !s.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect::<Option<Vec<u8>>>()
+        .map(Zeroizing::new)
+}
+
+/// Decimal digits only, as a Solana keypair file writes a byte.
+fn decimal_byte(s: &str) -> Option<u8> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    s.parse().ok()
+}
+
+impl std::fmt::Debug for SigningKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SigningKey").field("public", &self.public).finish_non_exhaustive()
+    }
+}
+
 /// `key`'s public half, tagged with its scheme.
 pub fn public_key(key: &SigningKey) -> PublicKey {
-    PublicKey::ed25519(key.verifying_key().to_bytes())
+    key.public_key().clone()
 }
 
 /// Sign `hash` with `key`. The signature names `key`'s fingerprint.
 pub fn sign(key: &SigningKey, hash: &Hash) -> Signature {
-    Signature::ed25519(public_key(key).fingerprint(), key.sign(&hash.0).to_bytes())
+    key.sign(hash)
 }
 
 /// Whether `signature` is `key`'s over `hash`: its scheme is the key's, it
@@ -161,23 +325,14 @@ pub fn verify(key: &PublicKey, hash: &Hash, signature: &Signature) -> bool {
             VerifyingKey::from_bytes(&k).is_ok_and(|k|
                 k.verify_strict(&hash.0, &ed25519_dalek::Signature::from_bytes(&s)).is_ok())
         }
-        // Stage B puts ML-DSA-65 here. Until then no such signature verifies.
-        SigningScheme::MlDsa65 => false,
-    }
-}
-
-#[cfg(test)]
-mod ml_dsa_fails_closed {
-    use super::*;
-
-    /// The crypto agility design, A3: an ML-DSA-65 key and signature are carried, and a
-    /// well-formed pair naming its key still never verifies before stage B.
-    #[test]
-    fn no_ml_dsa_65_signature_verifies_before_stage_b() {
-        let key = PublicKey::new(SigningScheme::MlDsa65, vec![7; SigningScheme::MlDsa65.key_len()]).unwrap();
-        let sig = Signature::new(SigningScheme::MlDsa65, key.fingerprint(),
-            vec![9; SigningScheme::MlDsa65.signature_len()]).unwrap();
-        assert!(!verify(&key, &Hash([1; 32]), &sig));
+        // FIPS 204's ML-DSA.Verify with the empty context string, which checks a
+        // hedged and a deterministic signature alike. A key of the wrong length, or a
+        // signature whose encoding is malformed, fails here.
+        SigningScheme::MlDsa65 => {
+            let Ok(k) = EncodedVerifyingKey::<MlDsa65>::try_from(key.bytes()) else { return false };
+            let Ok(s) = ml_dsa::Signature::<MlDsa65>::try_from(signature.bytes()) else { return false };
+            ml_dsa::VerifyingKey::<MlDsa65>::decode(&k).verify_with_context(&hash.0, &[], &s)
+        }
     }
 }
 
@@ -337,5 +492,125 @@ mod tests {
         assert!(verify(&public(3), &h, &s));
         let renamed = Signature::new(s.scheme(), public(4).fingerprint(), s.bytes().to_vec()).unwrap();
         assert!(!verify(&public(3), &h, &renamed));
+    }
+}
+
+#[cfg(test)]
+mod ml_dsa_65 {
+    use super::*;
+
+    fn hash(b: u8) -> Hash { Hash([b; 32]) }
+
+    /// FIPS 204's ML-DSA-65 sizes, design §5: a 1952-byte key and a 3309-byte signature.
+    #[test]
+    fn an_ml_dsa_65_key_signs_and_verifies_at_fips_204_sizes() {
+        let k = SigningKey::ml_dsa_65(&[5; 32]);
+        assert_eq!(k.scheme(), SigningScheme::MlDsa65);
+        assert_eq!(k.public_key().bytes().len(), 1952);
+        let s = k.sign(&hash(1));
+        assert_eq!((s.scheme(), s.bytes().len()), (SigningScheme::MlDsa65, 3309));
+        assert_eq!(s.signed_by(), k.public_key().fingerprint());
+        assert!(verify(k.public_key(), &hash(1), &s));
+        assert!(!verify(k.public_key(), &hash(2), &s), "another hash");
+        assert!(!verify(SigningKey::ml_dsa_65(&[6; 32]).public_key(), &hash(1), &s), "another key");
+    }
+
+    /// A node signs hedged, so two signatures over one hash differ and both verify; a test's
+    /// deterministic key signs the same bytes every time, from the same key pair.
+    #[test]
+    fn a_node_signs_hedged_and_only_a_test_key_deterministically() {
+        let hedged = SigningKey::ml_dsa_65(&[5; 32]);
+        let (a, b) = (hedged.sign(&hash(1)), hedged.sign(&hash(1)));
+        assert_ne!(a.bytes(), b.bytes(), "hedged signing draws fresh randomness");
+        assert!(verify(hedged.public_key(), &hash(1), &a) && verify(hedged.public_key(), &hash(1), &b));
+        let fixed = SigningKey::ml_dsa_65_deterministic(&[5; 32]);
+        assert_eq!(fixed.public_key(), hedged.public_key(), "one seed, one key pair");
+        assert_eq!(fixed.sign(&hash(1)).bytes(), fixed.sign(&hash(1)).bytes());
+        assert!(verify(hedged.public_key(), &hash(1), &fixed.sign(&hash(1))));
+    }
+
+    /// Every byte the verifier reads is load-bearing: one flipped bit in the signature, or in
+    /// the key, fails. The key's flipped copy has a fingerprint of its own, so the signature is
+    /// re-tagged with it to reach the lattice check.
+    #[test]
+    fn a_flipped_bit_in_the_signature_or_the_key_fails() {
+        let k = SigningKey::ml_dsa_65_deterministic(&[5; 32]);
+        let s = k.sign(&hash(1));
+        for at in [0, 1000, 3308] {
+            let mut bytes = s.bytes().to_vec();
+            bytes[at] ^= 1;
+            let forged = Signature::new(SigningScheme::MlDsa65, s.signed_by(), bytes).unwrap();
+            assert!(!verify(k.public_key(), &hash(1), &forged), "signature byte {at}");
+        }
+        for at in [0, 40, 1951] {
+            let mut bytes = k.public_key().bytes().to_vec();
+            bytes[at] ^= 1;
+            let other = PublicKey::new(SigningScheme::MlDsa65, bytes).unwrap();
+            let retagged = Signature::new(SigningScheme::MlDsa65, other.fingerprint(), s.bytes().to_vec()).unwrap();
+            assert!(!verify(&other, &hash(1), &retagged), "key byte {at}");
+        }
+    }
+
+    /// The dispatch reads the key's scheme: an Ed25519 signature never verifies under an
+    /// ML-DSA-65 key, or the other way round, even re-tagged with the other key's fingerprint.
+    #[test]
+    fn a_signature_verifies_only_under_its_own_scheme() {
+        let (ed, ml) = (SigningKey::from_bytes(&[5; 32]), SigningKey::ml_dsa_65_deterministic(&[5; 32]));
+        let (es, ms) = (ed.sign(&hash(1)), ml.sign(&hash(1)));
+        assert!(verify(ed.public_key(), &hash(1), &es) && verify(ml.public_key(), &hash(1), &ms));
+        assert!(!verify(ml.public_key(), &hash(1), &es));
+        assert!(!verify(ed.public_key(), &hash(1), &ms));
+        let es_as_ml = Signature::new(SigningScheme::Ed25519, ml.public_key().fingerprint(), es.bytes().to_vec()).unwrap();
+        assert!(!verify(ml.public_key(), &hash(1), &es_as_ml), "an Ed25519 signature naming the ML-DSA key");
+    }
+
+    /// A well-formed key and signature of the right lengths, but not a key pair's, fail
+    /// rather than panic: the verifier decodes untrusted bytes.
+    #[test]
+    fn garbage_of_the_right_lengths_fails_without_panicking() {
+        let key = PublicKey::new(SigningScheme::MlDsa65, vec![7; 1952]).unwrap();
+        for fill in [0u8, 9, 0xff] {
+            let sig = Signature::new(SigningScheme::MlDsa65, key.fingerprint(), vec![fill; 3309]).unwrap();
+            assert!(!verify(&key, &hash(1), &sig));
+        }
+    }
+
+    /// A key file: an ML-DSA-65 seed round-trips, a Solana keypair reads as Ed25519, and a
+    /// file whose halves disagree, a short seed or something else entirely is refused.
+    #[test]
+    fn a_key_file_reads_either_scheme_and_refuses_the_rest() {
+        let ml = SigningKey::ml_dsa_65(&[5; 32]);
+        let text = ml.to_key_file().unwrap();
+        assert!(text.starts_with("ml-dsa-65:"));
+        assert_eq!(SigningKey::parse_key_file(&text).unwrap().public_key(), ml.public_key());
+
+        let ed = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
+        let mut pair = ed.to_bytes().to_vec();
+        pair.extend(ed.verifying_key().to_bytes());
+        let json = format!("[{}]", pair.iter().map(u8::to_string).collect::<Vec<_>>().join(","));
+        assert_eq!(SigningKey::parse_key_file(&json).unwrap().public_key(), SigningKey::from_bytes(&[5; 32]).public_key());
+        assert_eq!(SigningKey::from_bytes(&[5; 32]).to_key_file(), None, "an Ed25519 key is a Solana file");
+
+        pair[40] ^= 1;
+        let json = format!("[{}]", pair.iter().map(u8::to_string).collect::<Vec<_>>().join(","));
+        assert!(SigningKey::parse_key_file(&json).unwrap_err().contains("public key"));
+        assert!(SigningKey::parse_key_file("ml-dsa-65:0011").is_err());
+        assert!(SigningKey::parse_key_file(&format!("ml-dsa-65:{}", "zz".repeat(32))).is_err());
+        assert!(SigningKey::parse_key_file("[1,2,3]").is_err());
+        assert!(SigningKey::parse_key_file(&format!("ml-dsa-65:+{}", "0".repeat(63))).is_err(), "a sign is no hex digit");
+        let plus = json.replacen('[', "[+", 1);
+        assert!(SigningKey::parse_key_file(&plus).unwrap_err().contains("decimal"), "a sign is no decimal digit");
+        assert!(SigningKey::parse_key_file("hello").is_err());
+    }
+
+    /// A key's `Debug` names its public half only.
+    #[test]
+    fn a_keys_debug_prints_no_secret() {
+        let k = SigningKey::ml_dsa_65(&[0xab; 32]);
+        let printed = format!("{k:?}");
+        assert!(printed.starts_with("SigningKey { public: PublicKey(ml-dsa-65:"), "{printed}");
+        assert!(!printed.contains(&"ab".repeat(32)), "{printed}");
+        assert!(!printed.contains("171, 171"), "the seed in decimal: {printed}");
+        assert!(!printed.contains("seed") && !printed.contains("secret"), "{printed}");
     }
 }

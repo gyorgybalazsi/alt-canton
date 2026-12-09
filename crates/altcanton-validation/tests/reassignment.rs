@@ -446,6 +446,36 @@ mod signatures {
         check_reassignment_signatures(&env, root, "p1", &a, &t, 9).unwrap();
     }
 
+    /// #285 stage B, AC4 with real keys of both schemes: carol as an Ed25519 + ML-DSA-65
+    /// hybrid at threshold 2, folded through the fold once the domain accepts both, cannot
+    /// unassign with either key's signature alone, and can with both.
+    #[test]
+    fn an_ed25519_and_ml_dsa_65_hybrids_unassignment_needs_both_keys() {
+        use altcanton_model::topology::{PartyKeys, DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
+            DEFAULT_RECONCILIATION_INTERVAL_SECS};
+        use altcanton_model::SigningScheme;
+        let a = dom("a");
+        let lattice = altcanton_validation::signature::SigningKey::ml_dsa_65(&[44; 32]);
+        let mut t = topo();
+        t.fold(1, TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::DomainParameters {
+            ledger_time_tolerance_micros: DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
+            reconciliation_interval_secs: DEFAULT_RECONCILIATION_INTERVAL_SECS,
+            signing_schemes: [SigningScheme::Ed25519, SigningScheme::MlDsa65].into() } }).unwrap();
+        t.fold(2, TopologyTransaction { op: Op::Replace, serial: 2, mapping: Mapping::PartyKey {
+            party: carol(), keys: PartyKeys { threshold: 2, keys: [carol_key().public_key().clone(),
+                lattice.public_key().clone()].into() } } }).unwrap();
+        let (mut env, root) = signed(unassign(1), carol(), &a, Some(&carol_key()));
+        let lattice_sig = sign(&lattice, &party_hash(&a, &root));
+        let r = check_reassignment_signatures(&env, root, "p1", &a, &t, 9).unwrap_err();
+        assert!(r.detail.contains("signed with 1 of its keys, and its threshold is 2"), "{r}");
+        let ed_sig = env.party_signatures.clone();
+        env.party_signatures = vec![lattice_sig.clone()];
+        let r = check_reassignment_signatures(&env, root, "p1", &a, &t, 9).unwrap_err();
+        assert!(r.detail.contains("signed with 1 of its keys, and its threshold is 2"), "{r}");
+        env.party_signatures = ed_sig.into_iter().chain([lattice_sig]).collect();
+        check_reassignment_signatures(&env, root, "p1", &a, &t, 9).unwrap();
+    }
+
     /// The crypto agility design, A3: an unassignment checks the external submitter's key,
     /// and the sender's, against the schemes the domain accepts at its sequence. Folded
     /// unchecked, because no domain whose keys can sign reaches these states before

@@ -736,6 +736,7 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         (Mapping::single_host(carol_id, "alice-node"),
             vec![keys["alice-node"].as_ref(), carol]),
     ] {
+        let consent: Vec<&dyn altcanton_sync::topology::CoSigner> = consent.into_iter().map(|k| k as _).collect();
         let (seq, serial) = order_remote(url, None, Op::Replace, &mapping, &consent).await?;
         println!("  {} at sequence {seq}, serial {serial}", topology_line(&mapping));
     }
