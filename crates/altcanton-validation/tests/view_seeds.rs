@@ -46,6 +46,7 @@ fn views() -> Vec<View> {
                 signatories: NonEmpty::new(vec![p("alice"), p("bob")]).unwrap(),
                 observers: vec![], arguments: fm!{"n" => 1i64},
             })],
+            interface: None,
         })],
     };
     let mut views = decompose(&tx, &index()).unwrap();
@@ -73,6 +74,7 @@ fn lone_view() -> View {
             target: ContractId("t".into()), choice: "Do".into(),
             actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
             consuming: false, consequences: vec![],
+            interface: None,
         })],
     };
     decompose(&tx, &index()).unwrap().remove(0)
@@ -95,6 +97,7 @@ fn folded_view() -> View {
                 signatories: NonEmpty::one(p("alice")),
                 observers: vec![], arguments: fm!{"n" => 1i64},
             })],
+            interface: None,
         })],
     };
     let mut v = decompose(&tx, &index()).unwrap().remove(0);
@@ -304,7 +307,9 @@ fn a_fault_two_subviews_deep_is_caught_from_the_outermost_view() {
                     signatories: NonEmpty::one(carol.clone()),
                     observers: vec![], arguments: fm!{"n" => 1i64},
                 })],
+                interface: None,
             })],
+            interface: None,
         })],
     };
     let mut views = decompose(&tx, &ix).unwrap();

@@ -58,6 +58,7 @@ fn reveal(target: &str, to: &str) -> Command {
         code_ref: None,
         choice: "Reveal".to_string(),
         arg: fm! {"to" => altcanton_model::Value::Party(to.into())},
+        interface: None,
     }
 }
 

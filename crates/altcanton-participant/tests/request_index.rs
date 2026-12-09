@@ -57,6 +57,7 @@ fn an_exercise_on(target: &str) -> Transaction {
             argument: fm! {},
             consuming: true,
             consequences: vec![],
+            interface: None,
         })],
     }
 }
@@ -126,6 +127,7 @@ async fn an_exercise_on_a_locally_created_contract_needs_no_store_row() {
             argument: fm! {},
             consuming: true,
             consequences: vec![],
+            interface: None,
         })],
     };
 

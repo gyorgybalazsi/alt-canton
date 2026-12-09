@@ -156,7 +156,7 @@ impl Gen {
             _ => {
                 self.nodes += 1;
                 let target = self.existing(vec![owner.clone()], vec![], key ^ 0xfe7c);
-                Action::Fetch(Fetch { target, actors: NonEmpty::one(owner.clone()) })
+                Action::Fetch(Fetch { target, actors: NonEmpty::one(owner.clone()), interface: None })
             }
         }
     }
@@ -213,7 +213,7 @@ impl Gen {
         }
         Action::Exercise(Exercise { target, choice: "Settle".to_string(),
             actors: NonEmpty::one(up.clone()), choice_observers: vec![],
-            argument: payload(up, key ^ 0xa5), consuming: true, consequences })
+            argument: payload(up, key ^ 0xa5), consuming: true, consequences, interface: None })
     }
 }
 

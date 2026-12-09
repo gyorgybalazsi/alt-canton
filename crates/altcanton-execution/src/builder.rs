@@ -115,7 +115,7 @@ impl PartialTx {
         cid
     }
     pub fn record_fetch(&mut self, target: ContractId, actors: NonEmpty<PartyId>) {
-        self.top().actions.push(Action::Fetch(Fetch { target, actors }));
+        self.top().actions.push(Action::Fetch(Fetch { target, actors, interface: None }));
     }
     /// `derived_at` is the position `pop_frame` returned beside `consequences`.
     /// `push_frame` fixed it before the body ran, so every id inside `consequences`
@@ -130,7 +130,7 @@ impl PartialTx {
         let position = self.top().actions.len() as u32;
         assert_eq!(derived_at, Some(position),
             "the exercise lands at {position}, and its body derived from {derived_at:?}");
-        self.top().actions.push(Action::Exercise(Exercise { target, choice, actors, choice_observers, argument, consuming, consequences }));
+        self.top().actions.push(Action::Exercise(Exercise { target, choice, actors, choice_observers, argument, consuming, consequences, interface: None }));
     }
     /// The result of the exercise `record_exercise` just recorded on the top frame.
     pub fn record_result(&mut self, result: altcanton_model::Value) {

@@ -34,10 +34,18 @@ message Exercise {
   bool consuming = 6;
   repeated Action consequences = 7;
   bytes argument = 8;                  // the payload's canonical bytes (altcanton-model::value)
+  InterfaceRef interface = 9;          // absent for a template choice (#264, I6)
 }
 message Fetch {
   string target = 1;
   repeated string actors = 2;
+  InterfaceRef interface = 3;          // absent for a fetch by template (#264, I6)
+}
+// The interface an exercise or a fetch reached its target through, and the build of the
+// interface's module that ran (#264, I6). Both fields are required when the message is present.
+message InterfaceRef {
+  CodeRef code_ref = 1;
+  bytes package = 2;                   // the interface module's package id: 32 bytes
 }
 // A payload, field by field. Only a client's command uses it now (participant.proto's
 // Arguments), because a client in another language can build it without implementing the

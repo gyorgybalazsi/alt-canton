@@ -89,6 +89,7 @@ async fn wasm_transfer(by: &str, to: &str) -> (Outcome, Option<String>) {
         code_ref: Some(CodeRef::new(module, name)),
         choice: choice.into(),
         arg: altcanton_model::FieldMap::from_guest(fields).unwrap(),
+        interface: None,
     });
     match interpreter().with_reader(Arc::new(facts()))
         .run_commands(vec![PartyId(by.into())], Seed::ZERO, &[cmd]).await
@@ -193,6 +194,7 @@ async fn a_nonconsuming_choice_archives_self_alike_both_ways() {
         code_ref: Some(CodeRef::new(module, name)),
         choice: choice.into(),
         arg: altcanton_model::FieldMap::from_guest(fields).unwrap(),
+        interface: None,
     });
     let tx = Interpreter::new(vec![("ticket".into(), "tests/fixtures/ticket.wasm".into())]).unwrap()
         .with_reader(Arc::new(facts()))

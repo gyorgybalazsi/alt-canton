@@ -26,7 +26,7 @@ async fn graph_integrity_after_commit() {
     let archive_a = Transaction { seed: altcanton_model::Seed::ZERO, submitters: sig("alice"), roots: vec![
         Action::Exercise(Exercise { target: cid_a, choice: "Archive".into(),
             actors: NonEmpty::new(sig("alice")).unwrap(), choice_observers: vec![], argument: fm!{},
-            consuming: true, consequences: vec![] })
+            consuming: true, consequences: vec![], interface: None })
     ] };
     validate_and_commit(&store, &archive_a).await.unwrap();
 
@@ -36,7 +36,7 @@ async fn graph_integrity_after_commit() {
             signatories: NonEmpty::new(sig("alice")).unwrap(), observers: vec![], arguments: fm!{} }),
         Action::Exercise(Exercise { target: ContractId("c1".into()), choice: "Archive".into(),
             actors: NonEmpty::new(sig("alice")).unwrap(), choice_observers: vec![], argument: fm!{},
-            consuming: true, consequences: vec![] })
+            consuming: true, consequences: vec![], interface: None })
     ] };
     validate_and_commit(&store, &create_then_consume).await.unwrap();
 
@@ -115,7 +115,7 @@ fn projection_round_trip_divulgence() {
             choice: "Do".into(), actors: NonEmpty::one(PartyId("alice".into())), choice_observers: vec![],
             argument: fm!{}, consuming: false,
             consequences: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c2".into()), code_ref: CodeRef::new("m", "T"),
-                signatories: NonEmpty::one(PartyId("carol".into())), observers: vec![], arguments: fm!{} })] })
+                signatories: NonEmpty::one(PartyId("carol".into())), observers: vec![], arguments: fm!{} })], interface: None })
     ] };
     // alice (root actor) witnesses root(0) and, by divulgence, its consequence(1);
     // carol is a stakeholder only of the consequence, so she witnesses index 1 alone.

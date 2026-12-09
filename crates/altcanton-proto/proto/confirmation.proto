@@ -87,7 +87,8 @@ message CoreExercise { string target = 1;
                        repeated string choice_observers = 4;
                        reserved 5;
                        bool consuming = 6;
-                       bytes argument = 7; }   // canonical bytes, as transaction.Exercise
+                       bytes argument = 7;     // canonical bytes, as transaction.Exercise
+                       altcanton.transaction.InterfaceRef interface = 8; }  // as transaction.Exercise (#264)
 
 message InputContract { string contract_id = 1; altcanton.transaction.CodeRef code_ref = 2;
                         repeated string signatories = 3; repeated string observers = 4;

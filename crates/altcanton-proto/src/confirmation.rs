@@ -101,6 +101,7 @@ fn core_exercise(e: &CoreExercise) -> conf::CoreExercise {
         choice_observers: ps(&e.choice_observers),
         argument: args_to_bytes(&e.argument),
         consuming: e.consuming,
+        interface: crate::codec::interface_to_proto(&e.interface),
     }
 }
 
@@ -112,6 +113,8 @@ fn core_exercise_of(p: &conf::CoreExercise) -> Result<CoreExercise, CodecError> 
         choice_observers: sp(&p.choice_observers),
         argument: args_from_bytes(&p.argument, "CoreExercise.argument")?,
         consuming: p.consuming,
+        interface: crate::codec::interface_of(&p.interface, "CoreExercise.interface.code_ref",
+            "CoreExercise.interface.package")?,
     })
 }
 
@@ -145,13 +148,16 @@ fn core_create_of(p: &tx::Create) -> Result<Create, CodecError> {
 }
 
 fn core_fetch(f: &Fetch) -> tx::Fetch {
-    tx::Fetch { target: f.target.0.clone(), actors: ps(&f.actors) }
+    tx::Fetch { target: f.target.0.clone(), actors: ps(&f.actors),
+        interface: crate::codec::interface_to_proto(&f.interface) }
 }
 
 fn core_fetch_of(p: &tx::Fetch) -> Result<Fetch, CodecError> {
     Ok(Fetch {
         target: ContractId(p.target.clone()),
         actors: sp_required(&p.actors, "Fetch.actors")?,
+        interface: crate::codec::interface_of(&p.interface, "Fetch.interface.code_ref",
+            "Fetch.interface.package")?,
     })
 }
 

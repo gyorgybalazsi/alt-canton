@@ -36,6 +36,7 @@ async fn fetch_from(target: &str) -> Result<altcanton_model::transaction::Transa
         code_ref: Some(CodeRef::new("iou", "Iou")),
         choice: "FetchAndFlag".into(),
         arg: fm!{"other" => altcanton_model::Value::ContractId(target.into())},
+        interface: None,
     }]).await
 }
 

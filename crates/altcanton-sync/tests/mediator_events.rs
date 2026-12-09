@@ -65,6 +65,7 @@ fn exercise(target: &str) -> CoreKind {
         target: ContractId(target.into()), choice: "Do".into(),
         actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
         consuming: false,
+        interface: None,
     })
 }
 

@@ -154,6 +154,7 @@ mod tests {
         CoreKind::Exercise(CoreExercise {
             target: cid(target), choice: "Do".into(), actors: NonEmpty::one(p("alice")),
             choice_observers: vec![], argument: fm!{}, consuming: true,
+            interface: None,
         })
     }
 
@@ -283,7 +284,7 @@ mod tests {
         let mut v = view_consuming("t");
         v.core[0].kind = CoreKind::Exercise(CoreExercise {
             target: cid("t"), choice: "Do".into(), actors: NonEmpty::one(p("alice")),
-            choice_observers: vec![], argument: fm!{}, consuming: false });
+            choice_observers: vec![], argument: fm!{}, consuming: false, interface: None });
         assert_eq!(consumed_and_held(&v, &store).unwrap(), Vec::new());
     }
 

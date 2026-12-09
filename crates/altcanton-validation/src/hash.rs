@@ -13,11 +13,14 @@
 use crate::view::{Anchor, CoreAction, CoreKind, Informee, InputContract, Role, Subview, View};
 use altcanton_model::canon::{put_bool, put_bytes, put_code_ref, put_field_map, put_i64, put_package, put_parties,
     put_salt, put_seed, put_str, put_u32};
+use altcanton_model::transaction::InterfaceRef;
 use altcanton_model::PartyId;
 use sha2::{Digest, Sha256};
 use std::fmt;
 
-const CORE_DS: &[u8] = b"altcanton-view-core-v1";
+// v2 since #264's I-1: an exercise's and a fetch's core encoding covers the interface it
+// reached its target through, and the interface build that ran.
+const CORE_DS: &[u8] = b"altcanton-view-core-v2";
 const INPUTS_DS: &[u8] = b"altcanton-view-inputs-v1";
 const INFORMEES_DS: &[u8] = b"altcanton-view-informees-v1";
 const ANCHORS_DS: &[u8] = b"altcanton-view-anchors-v1";
@@ -92,6 +95,16 @@ pub struct FieldHashes {
     pub anchors: Hash,
 }
 
+/// An action's interface (#264, I6): a presence flag, then the interface's code ref and the
+/// build of its module that ran. Both are hashed, so a dropped or altered interface, or a
+/// swapped build, changes the core hash and fails conformance.
+fn put_interface(out: &mut Vec<u8>, i: &Option<InterfaceRef>) {
+    match i {
+        None => put_bool(out, false),
+        Some(i) => { put_bool(out, true); put_code_ref(out, &i.code_ref); put_package(out, &i.package); }
+    }
+}
+
 fn put_anchor(out: &mut Vec<u8>, a: &Anchor) {
     put_u32(out, a.core_index as u32);
     put_u32(out, a.position);
@@ -126,11 +139,13 @@ fn put_core_action(out: &mut Vec<u8>, a: &CoreAction) {
             put_parties(out, &ex.choice_observers);
             put_field_map(out, &ex.argument);
             put_bool(out, ex.consuming);
+            put_interface(out, &ex.interface);
         }
         CoreKind::Fetch(f) => {
             out.push(0x03);
             put_str(out, &f.target.0);
             put_parties(out, &f.actors);
+            put_interface(out, &f.interface);
         }
     }
 }
@@ -310,6 +325,7 @@ mod tests {
             choice_observers: vec![],
             argument: fm!{},
             consuming: false,
+            interface: None,
         })
     }
 
@@ -510,10 +526,10 @@ mod tests {
     fn changing_a_fetch_target_moves_the_view_hash() {
         let mut before = two_children();
         before.core[1].kind = CoreKind::Fetch(Fetch {
-            target: ContractId("t".into()), actors: NonEmpty::one(p("alice")) });
+            target: ContractId("t".into()), actors: NonEmpty::one(p("alice")), interface: None });
         let mut after = before.clone();
         after.core[1].kind = CoreKind::Fetch(Fetch {
-            target: ContractId("u".into()), actors: NonEmpty::one(p("alice")) });
+            target: ContractId("u".into()), actors: NonEmpty::one(p("alice")), interface: None });
         assert_ne!(view_hash(&before), view_hash(&after));
     }
 
@@ -630,5 +646,26 @@ mod tests {
         let r = reassignment_root_hash(&tops, &subs);
         assert_eq!(r, reassignment_root_hash_from_parts(&tops, submitters_hash(&subs)));
         for t in [0, T, i64::MIN, i64::MAX] { assert_ne!(r, root_hash(&tops, &subs, t)); }
+    }
+
+    /// A known answer for the core hash (#264 I-1). It pins the separator, `altcanton-view-core-v2`,
+    /// and where an exercise's and a fetch's interface sit in the encoding, which no hash-moves
+    /// test can: putting `CORE_DS` back to v1 moves every hash alike and leaves those green.
+    /// A deliberate change to the core encoding changes this value with a new separator.
+    #[test]
+    fn the_core_hash_of_a_fixed_core_is_known() {
+        use altcanton_model::transaction::InterfaceRef;
+        let iface = |name: &str, b: u8| Some(InterfaceRef { code_ref: CodeRef::new("asset", name),
+            package: altcanton_model::PackageId([b; 32]) });
+        let mut ex = exercise("t");
+        if let CoreKind::Exercise(e) = &mut ex { e.interface = iface("Asset", 9); }
+        let core = vec![
+            CoreAction { node_seed: seed(1), parent: None, kind: ex },
+            CoreAction { node_seed: seed(2), parent: Some(Anchor { core_index: 0, position: 0 }),
+                kind: CoreKind::Fetch(Fetch { target: ContractId("t".into()), actors: NonEmpty::one(p("alice")),
+                    interface: iface("Holding", 10) }) },
+            CoreAction { node_seed: seed(3), parent: Some(Anchor { core_index: 0, position: 1 }), kind: exercise("u") },
+        ];
+        assert_eq!(core_hash(&core).to_string(), "6833ff49a8d97ed9771435774b0693627e45c0b5f69630008ef25d8e5678b59e");
     }
 }

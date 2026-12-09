@@ -48,7 +48,7 @@ fn create(cid: &str) -> Action {
 fn archive(cid: &str) -> Action {
     Action::Exercise(Exercise { target: ContractId(cid.into()), choice: "Archive".into(),
         actors: NonEmpty::one(alice()), choice_observers: vec![], argument: fm! {}, consuming: true,
-        consequences: vec![] })
+        consequences: vec![], interface: None })
 }
 
 /// Applies `tops` as the next sequence on the default domain and returns its offset.

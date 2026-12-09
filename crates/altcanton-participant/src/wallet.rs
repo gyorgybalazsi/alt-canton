@@ -104,6 +104,16 @@ fn signatures(domain: &DomainId, root_hash: &Hash, party: &PartyId, keys: &[&Sig
     keys.iter().map(|k| encode_party_signature(party, &sign(k, &hash))).collect()
 }
 
+/// An action's interface, for the summary (#264, I6): a choice exercised through an interface
+/// is another choice than the template's of the same name, so the signer sees which, and the
+/// interface build that runs it.
+fn through(i: &Option<altcanton_model::transaction::InterfaceRef>) -> String {
+    match i {
+        None => String::new(),
+        Some(i) => format!(" through {}:{} (build {})", i.code_ref.module, i.code_ref.name, i.package.to_hex()),
+    }
+}
+
 /// One line per root action, for a person deciding whether to sign.
 pub fn summary(reviewed: &Reviewed) -> Vec<String> {
     fn line(v: &View, depth: usize, out: &mut Vec<String>) {
@@ -111,9 +121,10 @@ pub fn summary(reviewed: &Reviewed) -> Vec<String> {
             let what = match &c.kind {
                 CoreKind::Create(cr) => format!("create {}:{} as {}", cr.code_ref.module, cr.code_ref.name,
                     cr.contract_id.0),
-                CoreKind::Exercise(ex) => format!("exercise {}{} on {}",
-                    if ex.consuming { "" } else { "non-consuming " }, ex.choice, ex.target.0),
-                CoreKind::Fetch(f) => format!("fetch {}", f.target.0),
+                CoreKind::Exercise(ex) => format!("exercise {}{} on {}{}",
+                    if ex.consuming { "" } else { "non-consuming " }, ex.choice, ex.target.0,
+                    through(&ex.interface)),
+                CoreKind::Fetch(f) => format!("fetch {}{}", f.target.0, through(&f.interface)),
             };
             out.push(format!("{}{what}", "  ".repeat(depth)));
         }
@@ -193,4 +204,34 @@ pub async fn reassign(client: &mut SubmissionClient<Channel>, request: ReassignR
     let execute = execute_reassign_request(&reviewed, party, keys)?;
     let response = client.execute_reassign(execute).await.map_err(WalletError::Refused)?.into_inner();
     Ok((reviewed, response))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use altcanton_model::transaction::{Fetch, InterfaceRef};
+    use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PackageId, Seed};
+    use altcanton_validation::view::{CoreAction, CoreExercise};
+
+    /// A signer must tell a template choice from an interface choice of the same name, and
+    /// see which interface build runs it (#264, I6).
+    #[test]
+    fn the_summary_names_an_actions_interface_and_its_build() {
+        let iface = |name: &str, b: u8| Some(InterfaceRef { code_ref: CodeRef::new("asset", name),
+            package: PackageId([b; 32]) });
+        let alice = || NonEmpty::one(PartyId("alice".into()));
+        let exercise = |interface| CoreKind::Exercise(CoreExercise { target: ContractId("t".into()),
+            choice: "Give".into(), actors: alice(), choice_observers: vec![], argument: fm!{},
+            consuming: true, interface });
+        let core = [exercise(iface("Asset", 0xaa)), exercise(None),
+            CoreKind::Fetch(Fetch { target: ContractId("t".into()), actors: alice(), interface: iface("Holding", 0xbb) })]
+            .into_iter().map(|kind| CoreAction { node_seed: Seed::ZERO, parent: None, kind }).collect();
+        let reviewed = Reviewed { domain: DomainId::default_domain(), root_hash: Hash([0; 32]), submitters: vec![],
+            ledger_time: 0, views: vec![View { core, inputs: vec![], informees: vec![], threshold: 1, subviews: vec![] }] };
+        assert_eq!(summary(&reviewed), [
+            format!("exercise Give on t through asset:Asset (build {})", "aa".repeat(32)),
+            "exercise Give on t".to_string(),
+            format!("fetch t through asset:Holding (build {})", "bb".repeat(32)),
+        ]);
+    }
 }

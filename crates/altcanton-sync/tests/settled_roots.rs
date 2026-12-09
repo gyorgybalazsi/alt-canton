@@ -37,6 +37,7 @@ fn view(node: u8) -> View {
                 target: ContractId("t".into()), choice: "Do".into(),
                 actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
                 consuming: false,
+                interface: None,
             }),
         }],
         inputs: vec![],

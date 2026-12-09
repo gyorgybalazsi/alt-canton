@@ -15,8 +15,8 @@ Every record's id is its **natural key**, so a lookup by key reads one record an
 | Table | Record id | Fields |
 |---|---|---|
 | `created` | the contract id | `contract_id`, `package` (the hex package id of the code that created it), `template_module`, `template_name`, `domain`, `offset`, and the payload twice: as one object, `create_arguments`, and as canonical bytes, `create_arguments_canon` |
-| `exercised` | `[domain, offset, index]` | `choice_name`, `domain`, `offset`, and the choice argument as `choice_argument` and `choice_argument_canon` |
-| `fetched` | `[domain, offset, index]` | `domain`, `offset` |
+| `exercised` | `[domain, offset, index]` | `choice_name`, `domain`, `offset`, and the choice argument as `choice_argument` and `choice_argument_canon`; for a choice exercised through an interface, also `interface_module`, `interface_name` and `interface_package` (the build of the interface's module that ran) |
+| `fetched` | `[domain, offset, index]` | `domain`, `offset`; for a fetch through an interface, the same three interface fields |
 | `transaction` | `[domain, offset]` | `domain`, `offset`, and either `seed` or, at a participant, `root_hash` with its signatures |
 | `party` | the party id | `party_id` |
 | `reassignment` | `[domain, offset]` | `kind` (unassign or assign), `source`, `target`, `counter`, ... |

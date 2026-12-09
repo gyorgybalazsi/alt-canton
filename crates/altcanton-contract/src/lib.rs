@@ -359,7 +359,7 @@ pub fn create_args<T: Template, R>(
 /// ```ignore
 /// let cmd = altcanton_contract::exercise_args(&Transfer { .. }, |module, name, choice, fields| {
 ///     Command::Exercise { target, code_ref: Some(CodeRef::new(module, name)),
-///                         choice: choice.into(), arg: FieldMap::from_guest(fields)? }
+///                         choice: choice.into(), arg: FieldMap::from_guest(fields)?, interface: None }
 /// });
 /// ```
 pub fn exercise_args<C: Choice, R>(

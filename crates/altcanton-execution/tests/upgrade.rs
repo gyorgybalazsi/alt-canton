@@ -110,7 +110,7 @@ async fn without_a_target_a_contract_runs_its_creation_build() {
 #[tokio::test]
 async fn a_1_0_0_token_is_fetched_under_1_1_0() {
     let i = interp(one_token(v1_0(), token_1_0(5))).running(v1_1());
-    let tx = i.run_commands(alice(), Seed([4; 32]), &[Command::Fetch { target: "t0".into() }]).await.unwrap();
+    let tx = i.run_commands(alice(), Seed([4; 32]), &[Command::Fetch { target: "t0".into(), interface: None }]).await.unwrap();
     assert!(matches!(&tx.roots[0], Action::Fetch(f) if f.target == ContractId("t0".into())), "{:?}", tx.roots);
 }
 
@@ -119,7 +119,7 @@ async fn a_1_0_0_token_is_fetched_under_1_1_0() {
 #[tokio::test]
 async fn a_fetch_under_the_target_runs_the_targets_checks() {
     let fetch = |i: Interpreter| async move {
-        i.run_commands(alice(), Seed([4; 32]), &[Command::Fetch { target: "t0".into() }]).await
+        i.run_commands(alice(), Seed([4; 32]), &[Command::Fetch { target: "t0".into(), interface: None }]).await
     };
     fetch(interp(one_token(v1_0(), token_1_0(2_000_000)))).await.expect("the creation build fetches it");
     let err = fetch(interp(one_token(v1_0(), token_1_0(2_000_000))).running(v1_1())).await.unwrap_err();
@@ -143,7 +143,7 @@ async fn a_1_1_0_token_with_a_memo_does_not_run_under_1_0_0() {
     let i = interp(one_token(v1_1(), token_1_1(Some("paid")))).running(v1_0());
     let err = exercise(&i, "Transfer", fm!{"to" => party("bob")}).await.unwrap_err();
     assert!(matches!(&err, ExErr::Upgrade(m) if m.contains("field memo holds a value")), "got {err:?}");
-    let err = i.run_commands(alice(), Seed([4; 32]), &[Command::Fetch { target: "t0".into() }]).await.unwrap_err();
+    let err = i.run_commands(alice(), Seed([4; 32]), &[Command::Fetch { target: "t0".into(), interface: None }]).await.unwrap_err();
     assert!(matches!(&err, ExErr::Upgrade(m) if m.contains("field memo holds a value")), "got {err:?}");
 }
 
@@ -237,7 +237,7 @@ async fn a_transaction_run_under_a_target_conforms_under_the_same_target() {
 #[tokio::test]
 async fn the_cores_of_one_envelope_check_a_contract_once() {
     let i = interp(one_token(v1_0(), token_1_0(5))).running(v1_1());
-    let fetch = Command::Fetch { target: "t0".into() };
+    let fetch = Command::Fetch { target: "t0".into(), interface: None };
     for seed in [5u8, 6] {
         i.run_core(Seed([seed; 32]), &fetch, &alice(), &[]).await.unwrap();
     }

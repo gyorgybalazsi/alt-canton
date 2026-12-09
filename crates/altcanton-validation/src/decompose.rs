@@ -218,6 +218,7 @@ fn core_kind(action: &Action) -> CoreKind {
             target: ex.target.clone(), choice: ex.choice.clone(), actors: ex.actors.clone(),
             choice_observers: ex.choice_observers.clone(), argument: ex.argument.clone(),
             consuming: ex.consuming,
+            interface: ex.interface.clone(),
         }),
     }
 }

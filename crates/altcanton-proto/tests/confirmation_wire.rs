@@ -29,7 +29,7 @@ fn the_confirmation_messages_have_seventy_twos_shape() {
     assert!(!counted.approve);
 }
 
-use altcanton_model::transaction::{Create, Fetch};
+use altcanton_model::transaction::{Create, Fetch, InterfaceRef};
 use altcanton_model::{fm, CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_proto::codec::CodecError;
 use altcanton_proto::confirmation::{
@@ -52,6 +52,12 @@ use std::collections::BTreeSet;
 
 fn p(s: &str) -> PartyId { PartyId(s.into()) }
 fn seed(b: u8) -> Seed { Seed([b; 32]) }
+
+/// An interface reference (#264, I6) with a package of no zero byte, so a dropped package
+/// cannot pass for it, and a module and name unlike any template's in the fixtures.
+fn iface(name: &str, b: u8) -> Option<InterfaceRef> {
+    Some(InterfaceRef { code_ref: CodeRef::new("asset", name), package: altcanton_model::PackageId([b; 32]) })
+}
 
 /// One input the core's exercise targets. A recipient is often an informee
 /// through `actors` alone and has never stored the target, so the view carries
@@ -81,6 +87,7 @@ fn nested_view() -> View {
                 choice_observers: vec![],
                 argument: fm!{"ok" => true},
                 consuming: false,
+                interface: None,
             }),
         }],
         inputs: vec![input("t2")],
@@ -113,6 +120,7 @@ fn folded_view() -> View {
                     choice_observers: vec![p("carol")],
                     argument: fm!{"n" => 3i64},
                     consuming: true,
+                    interface: None,
                 }),
             },
             CoreAction {
@@ -125,6 +133,9 @@ fn folded_view() -> View {
                     choice_observers: vec![],
                     argument: fm!{"n" => 7i64},
                     consuming: false,
+                    // Set, so a dropped `CoreExercise.interface` decodes to `None` and fails
+                    // the round trip; the other exercises keep `None` for the absent branch.
+                    interface: iface("Asset", 9),
                 }),
             },
             CoreAction {
@@ -149,6 +160,9 @@ fn folded_view() -> View {
                 kind: CoreKind::Fetch(Fetch {
                     target: ContractId("t0".into()),
                     actors: NonEmpty::one(p("bob")),
+                    // Another interface and build than the exercise's, so the two cannot be
+                    // swapped unnoticed.
+                    interface: iface("Holding", 10),
                 }),
             },
         ],
@@ -180,6 +194,7 @@ fn root_view() -> View {
                 choice_observers: vec![],
                 argument: fm!{},
                 consuming: false,
+                interface: None,
             }),
         }],
         inputs: vec![input("r0")],
@@ -571,4 +586,81 @@ fn a_trees_ledger_time_keeps_its_presence_across_the_wire() {
         let back = decode_informee_tree_bytes(&encode_informee_tree_bytes(&tree)).unwrap();
         assert_eq!(back.ledger_time, ledger_time);
     }
+}
+
+/// The fixture's interface exercise (`Inner`, core index 1 of bob's view) on the wire.
+fn wire_interface_exercise(wire: &mut conf::ViewEnvelope) -> &mut altcanton_proto::transaction::InterfaceRef {
+    let core = &mut wire.tops[0].view.as_mut().unwrap().core[1];
+    match core.kind.as_mut().unwrap() {
+        conf::core_action::Kind::Exercise(ex) => ex.interface.as_mut()
+            .expect("the fixture's second core action is exercised through an interface"),
+        other => panic!("the fixture's second core action is an exercise, got {other:?}"),
+    }
+}
+
+/// The fixture's interface fetch (core index 3 of bob's view) on the wire.
+fn wire_interface_fetch(wire: &mut conf::ViewEnvelope) -> &mut altcanton_proto::transaction::InterfaceRef {
+    let core = &mut wire.tops[0].view.as_mut().unwrap().core[3];
+    match core.kind.as_mut().unwrap() {
+        conf::core_action::Kind::Fetch(f) => f.interface.as_mut()
+            .expect("the fixture's fourth core action is a fetch through an interface"),
+        other => panic!("the fixture's fourth core action is a fetch, got {other:?}"),
+    }
+}
+
+// #264 I6: an interface's package is a build, 32 bytes, as a create's is. A dropped one
+// decodes to an empty `bytes` and must fail here, not decode to some default build.
+#[test]
+fn an_interface_without_its_package_is_rejected() {
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    wire_interface_exercise(&mut wire).package.clear();
+    assert!(matches!(decode_view_envelope(&wire),
+        Err(CodecError::BadLength { field: "CoreExercise.interface.package", len: 0 })));
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    wire_interface_fetch(&mut wire).package = vec![1; 31];
+    assert!(matches!(decode_view_envelope(&wire),
+        Err(CodecError::BadLength { field: "Fetch.interface.package", len: 31 })));
+}
+
+// An interface present on the wire names its interface: a present message with no code ref
+// is a shape the model has no value for, not an action by template.
+#[test]
+fn an_interface_without_its_code_ref_is_rejected() {
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    wire_interface_exercise(&mut wire).code_ref = None;
+    assert!(matches!(decode_view_envelope(&wire),
+        Err(CodecError::MissingField("CoreExercise.interface.code_ref"))));
+    let mut wire = encode_view_envelope(&envelope_fixture());
+    wire_interface_fetch(&mut wire).code_ref = None;
+    assert!(matches!(decode_view_envelope(&wire),
+        Err(CodecError::MissingField("Fetch.interface.code_ref"))));
+}
+
+// The interface is part of what the view hash binds (#264 I6, `CORE_DS` v2): a view whose
+// interface is dropped, renamed or names another build hashes differently, so §9's check 1
+// refuses it as a forged view would be.
+#[test]
+fn the_view_hash_binds_the_interface_and_its_build() {
+    let base = folded_view();
+    let h = view_hash(&base);
+    let with = |f: &dyn Fn(&mut Option<InterfaceRef>)| {
+        let mut v = folded_view();
+        match &mut v.core[1].kind { CoreKind::Exercise(ex) => f(&mut ex.interface), _ => unreachable!() }
+        view_hash(&v)
+    };
+    assert_ne!(h, with(&|i| *i = None), "a dropped interface must change the hash");
+    assert_ne!(h, with(&|i| i.as_mut().unwrap().code_ref = CodeRef::new("asset", "Other")),
+        "another interface must change the hash");
+    assert_ne!(h, with(&|i| i.as_mut().unwrap().package = altcanton_model::PackageId([11; 32])),
+        "another build of the interface must change the hash");
+    let fetch = |f: &dyn Fn(&mut Option<InterfaceRef>)| {
+        let mut v = folded_view();
+        match &mut v.core[3].kind { CoreKind::Fetch(x) => f(&mut x.interface), _ => unreachable!() }
+        view_hash(&v)
+    };
+    assert_ne!(h, fetch(&|i| *i = None), "a fetch's dropped interface must change the hash");
+    assert_ne!(h, fetch(&|i| i.as_mut().unwrap().code_ref = CodeRef::new("asset", "Other")),
+        "a fetch's other interface must change the hash");
+    assert_ne!(h, fetch(&|i| i.as_mut().unwrap().package = altcanton_model::PackageId([11; 32])),
+        "a fetch's other build must change the hash");
 }

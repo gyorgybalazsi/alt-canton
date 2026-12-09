@@ -132,6 +132,7 @@ pub mod generators {
                         argument: fm!{},
                         consuming: true,
                         consequences: vec![],
+                        interface: None,
                     }));
                 }
                 Step::CreateThenExerciseWithChild => {
@@ -147,6 +148,7 @@ pub mod generators {
                         argument: fm!{},
                         consuming: false,
                         consequences: vec![create(serial, child, &party)],
+                        interface: None,
                     }));
                 }
             }
@@ -254,7 +256,7 @@ pub mod fixtures {
     }
     fn consume(target: ContractId, actor: &str) -> Action {
         Action::Exercise(Exercise { target, choice: "Archive".into(), actors: NonEmpty::one(p(actor)),
-            choice_observers: vec![], argument: fm!{}, consuming: true, consequences: vec![] })
+            choice_observers: vec![], argument: fm!{}, consuming: true, consequences: vec![], interface: None })
     }
 
     /// (name, transaction, store) — each must be accepted by validate().

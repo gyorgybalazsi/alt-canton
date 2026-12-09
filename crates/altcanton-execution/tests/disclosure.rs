@@ -58,6 +58,7 @@ async fn archiving_a_shared_contract_is_consuming_and_has_no_consequence() {
             code_ref: Some(c.code_ref.clone()),
             choice: "Archive".into(),
             arg: fm!{},
+            interface: None,
         }]).await
         .unwrap();
 
@@ -89,6 +90,7 @@ async fn reveal_consumes_the_private_contract_and_creates_a_revealed_one() {
             code_ref: Some(c.code_ref.clone()),
             choice: "Reveal".into(),
             arg: altcanton_model::fm!{"to" => altcanton_model::Value::Party("bob".into())},
+            interface: None,
         }]).await
         .unwrap();
 

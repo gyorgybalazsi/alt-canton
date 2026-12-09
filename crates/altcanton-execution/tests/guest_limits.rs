@@ -23,7 +23,7 @@ fn interp() -> Interpreter {
 async fn ex(choice: &str, arg: FieldMap) -> Result<Transaction, ExErr> {
     interp().run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[Command::Exercise {
         target: "c0".into(), code_ref: Some(CodeRef::new("probes", "Ticker")),
-        choice: choice.into(), arg }]).await
+        choice: choice.into(), arg, interface: None }]).await
 }
 
 /// Finding 4. A create naming a field the template does not have is refused, by the
@@ -125,7 +125,7 @@ async fn the_cores_of_one_envelope_share_one_budget() {
         arguments: fm!{"owner" => altcanton_model::Value::Party("alice".into()), "seq" => 0i64},
     }];
     let cmd = Command::Exercise { target: "c0".into(), code_ref: None, choice: "Burn".into(),
-        arg: fm!{"n" => 10i64, "k" => 5_000_000i64} };
+        arg: fm!{"n" => 10i64, "k" => 5_000_000i64}, interface: None };
     let fresh = || Interpreter::new(vec![("probes".into(), "tests/fixtures/probes.wasm".into())]).unwrap();
     let alone = fresh().run_core(Seed::ZERO, &cmd, &[PartyId("alice".into())], &inputs).await;
     assert!(alone.is_ok(), "one core fits alone: {alone:?}");

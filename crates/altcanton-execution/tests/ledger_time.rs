@@ -28,7 +28,7 @@ async fn stamp(interp: Interpreter, deadline: i64) -> Result<Transaction, ExErr>
     let arg: FieldMap = fm!{"deadline" => deadline};
     interp.run_commands(vec![PartyId("alice".into())], Seed::ZERO, &[Command::Exercise {
         target: "c0".into(), code_ref: Some(CodeRef::new("probes", "Ticker")),
-        choice: "Stamp".into(), arg }]).await
+        choice: "Stamp".into(), arg, interface: None }]).await
 }
 
 /// The `seq` of the one contract the exercise created.
