@@ -13,8 +13,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .compile_protos(
             &["proto/sequencer.proto", "proto/transaction.proto", "proto/participant.proto",
               "proto/confirmation.proto", "proto/relay.proto", "proto/topology.proto",
-              "proto/commitment.proto", "proto/ledger.proto"],
+              "proto/commitment.proto"],
             &["proto"],
         )?;
+    // ledger.proto names confirmation.proto's InputContract (#316's ContractBlob). Generated
+    // with the rest, it would reach it as `super::confirmation`, which is the codec module
+    // here, not the wire types; so it is generated on its own and names both by path. The
+    // crypto mapping is needed too: confirmation.proto imports crypto.proto, and without it
+    // prost would generate the crypto types a second time.
+    tonic_prost_build::configure()
+        .extern_path(".altcanton.crypto", "crate::crypto_proto")
+        .extern_path(".altcanton.transaction", "crate::transaction")
+        .extern_path(".altcanton.confirmation", "crate::confirmation_proto")
+        .compile_protos(&["proto/ledger.proto"], &["proto"])?;
     Ok(())
 }

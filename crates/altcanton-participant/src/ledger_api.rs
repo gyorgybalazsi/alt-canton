@@ -34,11 +34,17 @@ fn filters_of(f: &pb::Filters) -> Result<Filters, Status> {
     let mut out = Filters::default();
     for c in &f.cumulative {
         match &c.identifier_filter {
-            Some(IdentifierFilter::WildcardFilter(_)) | None => out.wildcard = true,
+            None => out.wildcard = true,
+            Some(IdentifierFilter::WildcardFilter(w)) => {
+                out.wildcard = true;
+                out.wildcard_blob |= w.include_created_event_blob;
+            }
             Some(IdentifierFilter::TemplateFilter(t)) => {
                 let id = t.template_id.as_ref()
                     .ok_or_else(|| Status::invalid_argument("a template filter names no template"))?;
-                out.templates.push(CodeRef::new(&id.module, &id.name));
+                let id = CodeRef::new(&id.module, &id.name);
+                if t.include_created_event_blob && !out.template_blobs.contains(&id) { out.template_blobs.push(id.clone()); }
+                out.templates.push(id);
             }
         }
     }
@@ -108,6 +114,10 @@ pub fn created_event(e: &reads::CreatedEvent) -> pb::CreatedEvent {
         signatories: names(&e.signatories),
         observers: names(&e.observers),
         created_at: e.created_at,
+        // #316 (D2): only when a matching filter asked for it, as in Canton.
+        created_event_blob: if e.include_blob {
+            altcanton_proto::confirmation::encode_contract_blob(&e.disclosable())
+        } else { Vec::new() },
     }
 }
 
