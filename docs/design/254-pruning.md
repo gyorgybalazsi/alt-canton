@@ -209,7 +209,8 @@ records and `assigns`/`unassigns` edges that name it, once it is a removable con
 records that name it are at or before `o`. A contract created here and later reassigned is removed
 with its tree, together with its reassignment records, under the same condition.
 
-The conditions only look backwards: a tree's consumed contracts were created earlier, so a prune
+Contracts reached by assignment are decided in the same offset-ordered pass as trees, so
+condition 2 sees them. The conditions only look backwards: a tree's consumed contracts were created earlier, so a prune
 decides trees in offset order and condition 2 is settled before it is asked. A tree kept by a
 contract that is removed later becomes removable at a later prune, so each prune also reconsiders
 the trees still kept below its `o`. That costs a query over kept trees, which the book chapter
@@ -290,10 +291,13 @@ participant that prunes (Q7).
 
 ## 7. Reads after a prune
 
-- `GetUpdates` with `begin_exclusive < started`, `GetUpdateByOffset` below it, `GetUpdateById` of an
-  update below it, and `GetActiveContracts` at an offset below it all fail with gRPC
+- `GetUpdates` with `begin_exclusive < started`, `GetUpdateByOffset` below it, and
+  `GetActiveContracts` at an offset below it all fail with gRPC
   `FAILED_PRECONDITION`, reason `PARTICIPANT_PRUNED_DATA_ACCESSED`, and the earliest readable
   offset (`started + 1`) in the status details, as Canton does.
+- `GetUpdateById` of a pruned update answers `NOT_FOUND`: once its records are gone nothing maps
+  the id to an offset, so the read cannot tell pruned from never existing. Keeping an id-to-offset
+  tombstone for every pruned update would grow with the history pruning removes, so we do not.
 - **The check runs in the same read transaction as the data it guards.** Every read above, and
   every page of a `GetUpdates` or `GetActiveContracts` stream, is one script run as one
   transaction that reads `started` first and fails when the cursor or offset is below it. A check
