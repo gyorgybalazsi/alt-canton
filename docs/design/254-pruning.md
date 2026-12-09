@@ -3,7 +3,8 @@
 **Issue:** [#254](https://github.com/gyorgybalazsi/alt-canton/issues/254), a participant's store
 keeps its whole history.
 
-**Status:** design, 2026-12-09. No implementation starts until György has merged it. The scope
+**Status:** design, 2026-12-09. **György accepted every recommendation on 2026-12-09**: Q1 to Q14
+in §12 are decided as recommended. No implementation starts until he has merged it. The scope
 decisions György made on 2026-12-04 (issue comment) are taken as given: what a prune removes, that
 offsets do not move, a `pruned` error, a manual command first. §12 lists what is still open, Q1 to
 Q14, each with a recommendation; Q12 and Q13 are where this design changes a decision of that day.
@@ -460,64 +461,64 @@ active contracts, and counting every domain the store has used.
   it at the store too.
 - Non-repudiation evidence older than `T_d` is deleted. Canton does the same.
 
-## 12. Questions for György
+## 12. Questions for György, decided 2026-12-09 as recommended
 
 **Q1. Gate on matched commitments, as Canton documents and its legacy processor does, although its
-redesigned processor does not yet. Recommended: yes.** It is what the issue and the 2026-12-04
+redesigned processor does not yet. Decided: yes.** It is what the issue and the 2026-12-04
 decision ask, and it is the non-repudiation guarantee the documentation promises. Without it, a
 prune could delete the history behind an undetected fork.
 
-**Q2. Leave out the multi-host threshold optimization, and file it as an issue. Recommended: yes.**
+**Q2. Leave out the multi-host threshold optimization, and file it as an issue. Decided: yes.**
 Canton documents it but its code does not do it. The no-wait list already lets an operator stop a
 faulty host from blocking.
 
 **Q3. Prune witness-only contracts by their creation offset, as Canton prunes divulged contracts.
-Recommended: yes.** This adds to the 2026-12-04 rule: without it, a tree holding a contract this
+Decided: yes.** This adds to the 2026-12-04 rule: without it, a tree holding a contract this
 participant only witnessed is never pruned, because its archive never arrives here. Its costs, named
 in §11: a command this node submits that uses such a contract fails as unknown, as it does in
 Canton once a divulged contract is pruned (explicit disclosure, #316, is the way to use it), and a
 later witnessed exercise of it has no `target` edge here. The alternative keeps such trees for
 ever.
 
-**Q4. Keep the whole-tree rule. Recommended: yes, for now.** It is what was decided, and it keeps
+**Q4. Keep the whole-tree rule. Decided: yes, for now.** It is what was decided, and it keeps
 every stored tree whole. If a measurement shows long-lived contracts pin much of the history, a
 later issue can move to Canton's per-event pruning, keeping only an active contract's `created`
 node.
 
-**Q5. Offer Canton's three safe states, `MATCH` by default. Recommended: yes.** `ALL` lets an
+**Q5. Offer Canton's three safe states, `MATCH` by default. Decided: yes.** `ALL` lets an
 operator prune whatever the commitments say, which Canton allows on purpose, and the request names
 it explicitly.
 
 **Q6. One `PruningService` on #315's admin address, authorized by #317's `ParticipantAdmin` once
-that exists. Recommended: yes.** Canton splits `Prune` between the Ledger API admin service and the
+that exists. Decided: yes.** Canton splits `Prune` between the Ledger API admin service and the
 Admin API; one service is simpler and the call names stay Canton's.
 
-**Q7. Close #268 with P2. Recommended: yes.** Canton bounds its period store the same way, by
+**Q7. Close #268 with P2. Decided: yes.** Canton bounds its period store the same way, by
 pruning. A participant that never prunes keeps growing, in Canton as here.
 
-**Q8. Batches of 1,000 offsets, `--pruning-batch-size`. Recommended: 1,000**, measured in P2 and
+**Q8. Batches of 1,000 offsets, `--pruning-batch-size`. Decided: 1,000**, measured in P2 and
 changed there if one batch's script takes more than about a second.
 
 **Q9. Add the ledger time bound (§4.2, 3), as an explicit exception to the CLAUDE.md rule.
-Recommended: yes.** The rule adopts no decision whose reason is absent from Canton's code, and
+Decided: yes.** The rule adopts no decision whose reason is absent from Canton's code, and
 Canton's code names no such cause, so this needs your exception. It costs one comparison, and
 without it a submitter that picks its salt freely could create a pruned contract id a second time,
 which nothing in the store would refuse. The alternative is to accept that gap as Canton does.
 
-**Q10. The schedule as its own issue after P2. Recommended: yes**, following the 2026-12-04
+**Q10. The schedule as its own issue after P2. Decided: yes**, following the 2026-12-04
 decision (manual first).
 
-**Q11. Prune a reassignment record with its contract. Recommended: yes.** This departs from
+**Q11. Prune a reassignment record with its contract. Decided: yes.** This departs from
 Canton, which keeps all reassignment data for now. Without it, every contract that arrived by
 assignment stays for ever, archived or not, and the GDPR reason for pruning is unmet for it.
 In-transit contracts are never removed, because they are not consumed.
 
 **Q12. One `pruned_up_to` mark for the whole store, in participant offsets, instead of one per
-domain. Recommended: yes.** The 2026-12-04 comment said per domain, before #260 gave the read API
+domain. Decided: yes.** The 2026-12-04 comment said per domain, before #260 gave the read API
 one offset across every domain. Canton's participant also has one pruning offset. A per-domain
 mark would let a read cross a pruned range on one domain and an intact one on another.
 
-**Q13. Leave the relay alone. Recommended: yes.** The 2026-12-04 comment said to decide #128 in the
+**Q13. Leave the relay alone. Decided: yes.** The 2026-12-04 comment said to decide #128 in the
 same piece; the #128 design's Q6 (2026-12-07) reversed that, and its R1 to R4 are merged.
 
 **Q14. Keep an archiving exercise as a stub while its target contract stays. Decided: yes** (György, 2026-12-09).
