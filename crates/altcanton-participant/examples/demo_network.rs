@@ -899,14 +899,12 @@ async fn describe(
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // The demo's own narration stays on stdout as `println!`. This stream is
-    // separate and goes to stderr, so `just demo-network-up 2>/dev/null` reads as a
-    // story on its own. Left together in a terminal the two interleave, which is
-    // the price of the INFO default.
-    //
-    // The same subscriber as both binaries, through the same background writer
-    // (issue #62).
-    let logging = altcanton_participant::logging::init();
+    // The demo's own narration stays on stdout as `println!`. The event stream is
+    // the binaries' (issues #62 and #363): in full in `.demo/log/demo-network.log`,
+    // at the repository root whatever the working folder, and on stderr from WARN
+    // up, so the terminal reads as a story with only what went wrong beside it.
+    let logging = altcanton_participant::logging::init(&altcanton_participant::logging::LogOptions::new(),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.demo/log/demo-network.log"))?;
     logging.report_drops("demo-network");
 
     let url = std::env::var("SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into());

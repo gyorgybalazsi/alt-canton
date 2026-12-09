@@ -289,8 +289,11 @@ async fn purchases(api: &mut Api) -> Result<Vec<(i64, altcanton_contract::Contra
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // The same subscriber as the binaries: JSON events on stderr, the story on stdout.
-    let logging = altcanton_participant::logging::init();
+    // The same subscriber as the binaries; the story stays on stdout.
+    // The full stream goes to `.demo/log/demo-tickets.log` (issue #363), at the repository
+    // root whatever the working folder, and stderr carries WARN and above.
+    let logging = altcanton_participant::logging::init(&altcanton_participant::logging::LogOptions::new(),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.demo/log/demo-tickets.log"))?;
     logging.report_drops("demo-tickets");
 
     let url = std::env::var("SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into());

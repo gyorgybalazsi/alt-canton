@@ -555,13 +555,24 @@ fn the_signing_keypair_takes_the_value_its_flag_carries() {
 #[test]
 fn a_component_under_another_modules_name_stops_the_node_at_startup() {
     let counter = concat!(env!("CARGO_MANIFEST_DIR"), "/../altcanton-execution/tests/fixtures/counter.wasm");
+    let log = std::env::temp_dir().join(format!("altcanton-config-{}.log", std::process::id()));
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_altcanton-participant"))
         .args(["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--component", &format!("token={counter}")])
+        // The log goes to the temporary folder, not to `log/` in this crate's.
+        .args(["--log-file", log.to_str().unwrap()])
+        .env_remove("RUST_LOG")
+        .env_remove("LOG_LEVEL_STDERR")
         .output()
         .expect("the participant binary runs");
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("configured as module token, but the component serves module counter"), "{stderr}");
+    // Issue #363: the INFO events went to the file, and none to stderr.
+    let file = std::fs::read_to_string(&log).unwrap();
+    let _ = std::fs::remove_file(&log);
+    assert!(file.lines().any(|l| l.contains(r#""message":"participant starting""#) && l.contains(r#""node":"p1""#)),
+        "{file}");
+    assert!(!stderr.contains(r#""level":"INFO""#), "{stderr}");
 }
 
 /// Issue #245: automatic assignment is on at Canton's 60 s by default, `--auto-assign-delay`
