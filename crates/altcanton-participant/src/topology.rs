@@ -36,9 +36,12 @@ pub const LATEST: u64 = u64::MAX;
 pub struct Topologies {
     states: Arc<RwLock<BTreeMap<DomainId, Topology>>>,
     seen: Arc<RwLock<BTreeMap<DomainId, u64>>>,
-    outcomes: Arc<Mutex<BTreeMap<DomainId, BTreeMap<u64, Vec<(TopologyTransaction, TopologyOutcome)>>>>>,
+    outcomes: Arc<Mutex<BTreeMap<DomainId, BTreeMap<u64, Outcomes>>>>,
     recorded: Arc<tokio::sync::Notify>,
 }
+
+/// One sequence's topology transactions and what the worker did with each, in envelope order.
+type Outcomes = Vec<(TopologyTransaction, TopologyOutcome)>;
 
 /// How many sequences' topology outcomes each domain keeps (#315 R3). A caller reads its own
 /// outcome right after its order returns, so only a backlog of this many topology messages

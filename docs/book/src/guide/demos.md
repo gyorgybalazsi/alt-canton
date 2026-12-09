@@ -13,7 +13,7 @@ just demo-network-up solana     # Solana ordering
 
 Two participants, `alice-node` and `bob-node`, each own a database (`alice` and `bob`) on one SurrealDB server. Their submission services, apply loops, the synchronizer and the mediator share one process, but they talk over real gRPC on localhost and run the real contract interpreter, so only the process boundary is simulated.
 
-**Setup.** The domain starts empty. The demo orders each participant's admission, its vetting of the contract code it runs, and each party's hosting as topology transactions, each signed by the domain's topology key and co-signed by the participant it names. It also sets the domain's reconciliation interval to 5 s, so the ACS commitment check runs within seconds rather than once a minute. Party ids appear in full, as `name::fingerprint`. Then **carol**, an external party, is registered under her own key.
+**Setup.** The domain starts empty. The demo orders each participant's admission and its vetting of the contract code it runs as topology transactions, co-signed by the participant each names, and an admission signed by the domain's topology key too. Then each participant allocates its own party through its party management, with no synchronizer call ([Allocating parties at runtime](../pieces/party-allocation.md)). It also sets the domain's reconciliation interval to 5 s, so the ACS commitment check runs within seconds rather than once a minute. Party ids appear in full, as `name::fingerprint`. Then **carol**, an external party, is registered under her own key.
 
 Every command then runs through alice's submission service and the `disclosure` example contracts:
 

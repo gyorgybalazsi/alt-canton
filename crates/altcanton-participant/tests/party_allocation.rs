@@ -296,8 +296,8 @@ async fn known_parties_are_listed_from_one_snapshot() {
         token = next.next_page_token;
     }
     assert_eq!(seen, ["a1", "a2", "a3", "a4", "b1"], "z9 came after the first page's snapshot");
-    assert_eq!(locals["b1"], false, "p2 hosts b1");
-    assert_eq!(locals["a4"], true);
+    assert!(!locals["b1"], "p2 hosts b1");
+    assert!(locals["a4"]);
 
     let fresh = client.list_known_parties(page(String::new(), 0, "")).await.unwrap().into_inner();
     assert_eq!(names(&fresh.party_details), ["a1", "a2", "a3", "a4", "b1", "z9"]);

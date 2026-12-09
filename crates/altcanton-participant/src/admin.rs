@@ -118,6 +118,9 @@ struct Route {
     signer: Arc<SigningKey>,
 }
 
+/// One mapping key's lock (R5).
+type KeyLock = Arc<tokio::sync::Mutex<()>>;
+
 /// The party management service (R2 to R6, R8): allocation, lookup and listing.
 pub struct PartyAdmin {
     id: String,
@@ -125,7 +128,7 @@ pub struct PartyAdmin {
     topologies: Topologies,
     /// One lock per mapping key with a transaction in flight (R5). An entry is dropped once
     /// nobody holds or waits on it.
-    in_flight: Mutex<BTreeMap<(DomainId, MappingKey), Arc<tokio::sync::Mutex<()>>>>,
+    in_flight: Mutex<BTreeMap<(DomainId, MappingKey), KeyLock>>,
     wait: Duration,
 }
 
@@ -410,7 +413,7 @@ impl PageToken {
     }
 
     fn decode(s: &str) -> Option<PageToken> {
-        if s.len() % 2 != 0 { return None; }
+        if !s.len().is_multiple_of(2) { return None; }
         let b: Vec<u8> = (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
             .collect::<Option<_>>()?;
         let mut rest = b.as_slice();
