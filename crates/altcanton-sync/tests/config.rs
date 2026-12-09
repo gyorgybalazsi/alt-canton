@@ -393,3 +393,16 @@ fn a_counter_whose_lock_ttl_does_not_cover_the_timeout_is_refused() {
     check_counter_lock_ttl(30_000_001, 30_000).expect("one microsecond above passes");
     check_counter_lock_ttl(60_000_000, 30_000).expect("the defaults pass");
 }
+
+/// Issue #317, A1: `--listen` takes TLS on either ordering path; no flag is plaintext, and a
+/// half-given pair or a client CA without TLS is refused.
+#[test]
+fn the_listeners_tls_flags_pair_up() {
+    assert!(SyncConfig::parse(sync_args(&[])).unwrap().tls.is_none());
+    let e = SyncConfig::parse(sync_args(&["--tls-key", "k.pem"])).unwrap_err();
+    assert_eq!(e, "--tls-key needs --tls-cert");
+    let e = SyncConfig::parse(sync_args(&["--tls-client-ca", "ca.pem"])).unwrap_err();
+    assert!(e.starts_with("--tls-client-ca needs --tls-cert"), "{e}");
+    let e = SyncConfig::parse(sync_args(&["--tls-cert", "missing.pem", "--tls-key", "k.pem"])).unwrap_err();
+    assert!(e.starts_with("--tls-cert: ") && e.contains("missing.pem"), "{e}");
+}

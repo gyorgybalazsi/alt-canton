@@ -607,3 +607,88 @@ fn a_topology_key_names_its_scheme() {
         "--topology-key", &format!("ml-dsa-65:{}", "07".repeat(32))])).unwrap_err();
     assert!(err.contains("--topology-key"), "{err}");
 }
+
+/// Issue #317, A1: a directory holding a CA and a server certificate it signed, as PEM files.
+fn tls_files(tag: &str) -> std::path::PathBuf {
+    use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+    let dir = std::env::temp_dir().join(format!("altcanton-config-tls-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
+    std::fs::write(dir.join("ca.pem"), ca.pem()).unwrap();
+    let key = KeyPair::generate().unwrap();
+    let cert = CertificateParams::new(vec!["localhost".to_string()]).unwrap().signed_by(&key, &ca).unwrap();
+    std::fs::write(dir.join("cert.pem"), cert.pem()).unwrap();
+    std::fs::write(dir.join("key.pem"), key.serialize_pem()).unwrap();
+    dir
+}
+
+/// Issue #317, A1: no TLS flag leaves every connection plaintext, as before.
+#[test]
+fn without_tls_flags_every_connection_is_plaintext() {
+    let cfg = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x"])).unwrap();
+    assert!(cfg.tls.is_none());
+    assert!(cfg.domains[0].synchronizer_tls.is_none());
+}
+
+/// Issue #317, A1: the listener's TLS needs `--listen`, and loads its files at parse time.
+#[test]
+fn the_listeners_tls_needs_listen_and_loads_its_files() {
+    let dir = tls_files("listen");
+    let f = |n: &str| dir.join(n).to_str().unwrap().to_string();
+    let e = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x",
+        "--tls-cert", &f("cert.pem"), "--tls-key", &f("key.pem")])).unwrap_err();
+    assert!(e.contains("need --listen"), "{e}");
+    let serving = |extra: &[&str]| {
+        let mut v = args(&["--id", "p1", "--synchronizer", "http://x", "--store-uri", "ws://s",
+            "--store-pass", "pw", "--component", "counter=c.wasm", "--topology-key", KEY,
+            "--signing-keypair", "k.json", "--listen", "127.0.0.1:0"]);
+        v.extend(args(extra));
+        ParticipantConfig::parse(v)
+    };
+    let cfg = serving(&["--tls-cert", &f("cert.pem"), "--tls-key", &f("key.pem"),
+        "--tls-client-ca", &f("ca.pem")]).unwrap();
+    assert!(cfg.tls.is_some());
+    // A node flag after a `--domain` is still the node's.
+    let cfg = ParticipantConfig::parse(args(&["--id", "p1", "--store-uri", "ws://s", "--store-pass", "pw",
+        "--component", "counter=c.wasm", "--signing-keypair", "k.json", "--listen", "127.0.0.1:0",
+        "--domain", "d1", "--synchronizer", "http://y", "--topology-key", KEY,
+        "--tls-cert", &f("cert.pem"), "--tls-key", &f("key.pem")]));
+    assert!(cfg.unwrap().tls.is_some());
+    let e = serving(&["--tls-cert", &f("cert.pem")]).unwrap_err();
+    assert_eq!(e, "--tls-cert needs --tls-key");
+    let e = serving(&["--tls-cert", &f("missing.pem"), "--tls-key", &f("key.pem")]).unwrap_err();
+    assert!(e.starts_with("--tls-cert: ") && e.contains("missing.pem"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Issue #317, A1: the synchronizer client's TLS follows its URL's scheme, per domain.
+#[test]
+fn the_synchronizers_tls_follows_its_scheme() {
+    let dir = tls_files("client");
+    let ca = dir.join("ca.pem").to_str().unwrap().to_string();
+    let cfg = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "https://x:1",
+        "--synchronizer-ca", &ca])).unwrap();
+    assert!(cfg.domains[0].synchronizer_tls.is_some());
+    let e = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "https://x:1"])).unwrap_err();
+    assert!(e.starts_with("--synchronizer: ") && e.contains("needs a CA certificate"), "{e}");
+    let e = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x:1",
+        "--synchronizer-ca", &ca])).unwrap_err();
+    assert!(e.contains("not https://"), "{e}");
+    let e = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "https://x:1",
+        "--synchronizer-ca", &ca, "--synchronizer-client-key", &ca])).unwrap_err();
+    assert_eq!(e, "--synchronizer-client-key needs --synchronizer-client-cert");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Issue #317, A1: each ordering path refuses the other's TLS flag rather than ignoring it.
+#[test]
+fn a_tls_flag_for_the_other_ordering_path_is_refused() {
+    let e = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x", "--relay-ca", "ca.pem"]))
+        .unwrap_err();
+    assert_eq!(e, "--relay-ca needs --ordering solana; under grpc it is ignored");
+    let e = ParticipantConfig::parse(args(&["--id", "p1", "--ordering", "solana", "--synchronizer-ca", "ca.pem"]))
+        .unwrap_err();
+    assert!(e.starts_with("--synchronizer-ca is not supported with --ordering solana"), "{e}");
+}

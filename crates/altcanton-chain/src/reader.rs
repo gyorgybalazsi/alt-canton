@@ -39,7 +39,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_stream::wrappers::ReceiverStream;
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::Channel;
 
 /// How often the reader pages the signature history, when `--poll-interval-ms` is not given: one
 /// slot at the default tick rate.
@@ -214,6 +214,8 @@ pub struct ReaderConfig {
     pub members: MemberView,
     /// The relay's gRPC endpoint. The reader names it in every error it blames on the relay.
     pub relay_uri: String,
+    /// The relay's TLS, for an `https://` `relay_uri` (issue #317's design, D1).
+    pub relay_tls: Option<altcanton_auth::tls::ClientTls>,
     pub rpc_url: String,
     pub poll_interval: Duration,
     pub fetch_timeout: Duration,
@@ -233,8 +235,8 @@ pub struct ReaderConfig {
 pub async fn read(config: ReaderConfig, start: Start)
     -> Result<ReceiverStream<Result<Delivery, ReadError>>, ReadError>
 {
-    let channel = Endpoint::from_shared(config.relay_uri.clone())
-        .map_err(|e| ReadError::Config(format!("--relay {}: {e}", config.relay_uri)))?
+    let channel = altcanton_auth::tls::endpoint(&config.relay_uri, config.relay_tls.as_ref())
+        .map_err(|e| ReadError::Config(format!("--relay {e}")))?
         .connect_lazy();
     let reader = Reader {
         counter: counter_address(&config.relay_key),

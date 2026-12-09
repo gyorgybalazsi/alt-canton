@@ -4,18 +4,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Goal
 
-`alt-canton` is an **alternative implementation of the Canton ledger model** built in **Rust**, using **SurrealDB** as the underlying store. The Canton ledger model describes a multi-party, privacy-aware distributed ledger: contracts, parties, sub-transactions, and the causality/authorization rules that govern how transactions commit across participants. This project re-implements that model. From Layer 3 onward it runs as **independent OS processes** — participant nodes and a synchronizer — communicating over a **real gRPC transport**; that transport is deliberately minimal and local (plaintext localhost, no TLS/auth/service-discovery/production hardening). The focus remains the Canton **ledger model**, not a production networking stack.
+`alt-canton` is an **alternative implementation of the Canton ledger model** built in **Rust**, using **SurrealDB** as the underlying store. The Canton ledger model describes a multi-party, privacy-aware distributed ledger: contracts, parties, sub-transactions, and the causality/authorization rules that govern how transactions commit across participants. This project re-implements that model. From Layer 3 onward it runs as **independent OS processes** — participant nodes and a synchronizer — communicating over a **real gRPC transport**; that transport is deliberately minimal and local (plaintext localhost by default, with optional TLS since #317 A1; no token auth yet, no service discovery or production hardening). The focus remains the Canton **ledger model**, not a production networking stack.
 
 The graph database choice is central: Canton's data (contracts, their creation/archival, exercise trees, and the causal ordering between them) is naturally a directed graph, and SurrealDB's graph edges make that structure explicit rather than encoding it in relational tables. The store was Neo4j until the migration to SurrealDB, which followed `canton-event-graph-syncer`'s.
 
 ## Key Decisions
 
-- **Multi-crate Cargo workspace** — fourteen focused crates under `crates/` rather than one, plus the eleven guest crates as members. See Architecture Notes for what each owns.
+- **Multi-crate Cargo workspace** — fifteen focused crates under `crates/` rather than one, plus the eleven guest crates as members. See Architecture Notes for what each owns.
 - **The `surrealdb` client with a typed query layer** — store access goes through the `surrealdb` crate over WebSocket, wrapped in a typed query layer (`altcanton_store::script`) so callers work with domain types rather than raw SurrealQL strings and untyped rows. SurrealQL is confined to `altcanton-store` and `altcanton-view`, and every value in it is a bound parameter.
 
 ## Status
 
-**Layers 1, 2 and 3 are built and merged.** The repo holds fourteen crates under `crates/`, eleven
+**Layers 1, 2 and 3 are built and merged.** The repo holds fifteen crates under `crates/`, eleven
 guest crates, and a Layer 3 demo. The demo runs two participant processes against a real gRPC
 synchronizer. The Solana ordering program and its test probe sit under `solana-programs/ordering/`, in a Cargo workspace of its own.
 
@@ -619,7 +619,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 ## Architecture Notes
 
-**Workspace layout.** Fourteen crates under `crates/`, roughly by layer. The eleven guest crates are workspace members too, and this table does not list them:
+**Workspace layout.** Fifteen crates under `crates/`, roughly by layer. The eleven guest crates are workspace members too, and this table does not list them:
 
 | Crate | Owns |
 |---|---|
@@ -634,6 +634,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 | `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It holds the ordering program's address and the program's LiteSVM tests, which load the committed `.so`. `altcanton_chain::relay` holds what the Solana ordering design's relay and its members agree on: the bytes each one signs, the member-key map, and the wire's conversions to the batch commitment. `altcanton_chain::solana` holds the Solana submitter, `SolanaOrderer`, and `initialize`. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
 | `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-participant::wallet` and the `altcanton-wallet` binary are an external party's wallet: it recomputes the root hash `Prepare` answers with and signs it for `Execute`. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, serves a member its own leaf and the broadcast leaf, keeps the members' acknowledgements, deletes orphans and compacts ordered batches behind the prune point (#128). `altcanton-sync::on_chain::start` starts a chain domain: the counter, the mediator reading the chain, and the relay. The binary's `--ordering solana` and `altcanton_sync::testing::ChainDomain` both call it. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
+| `altcanton-auth` | Issue #317's API authentication. Stage A1 holds TLS: the listener's config (TLS 1.3 only, the client CA required on every call or only by `AdminGate` on the admin service), the handshake loop `tls::serve` runs, and the client's `endpoint`, where TLS follows the URL's scheme. Its `rustls` provider is named, never the process default, because `ring` and `aws-lc-rs` both resolve here. |
 | `altcanton-bundle` | The overflow guarantee design's O2: a guest's source bundle (its path crates, the WIT, a pruned lockfile, vendored registry sources, the toolchain pin), its `SourceId`, and the offline rebuild that must reproduce the published component byte for byte. The `altcanton-bundle` binary packs, builds and verifies one. |
 
 **Confirmation's three modules.** `altcanton_validation::confirmation` holds the model types,

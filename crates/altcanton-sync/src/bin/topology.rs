@@ -47,6 +47,10 @@
 //! and the vetting ordered by another, so a vetting of the module ordered in between is not
 //! checked here; the participant's check at load still catches it.
 //!
+//! **Issue #317: `--ca <pem>` checks an `https://` synchronizer's certificate**, and
+//! `--client-cert <pem>` with `--client-key <pem>` answer its `--tls-client-ca`, which the admin
+//! call requires when the synchronizer sets it.
+//!
 //! `just topology` runs it with the same arguments. The synchronizer fills the serial and
 //! signs with the domain's topology key, so this client holds no topology key of its own.
 //!
@@ -64,6 +68,7 @@
 //! agree, 1 if absent. A host without a permission submits under threshold 1 and confirms above
 //! it, since no host submits above 1 (H5). One plain host is the single-host hosting of piece 3.
 
+use altcanton_auth::tls::{ClientTls, TOOL_FLAGS};
 use altcanton_model::topology::{Mapping, Op, Permission};
 use altcanton_model::{PackageId, PartyId, SourceId};
 use altcanton_model::schema::{Schema, Version};
@@ -87,7 +92,9 @@ const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove mem
     when left out. A scheme taken out of the set is retired, and the domain never accepts it again.\n\
     A ledger time tolerance must cover how far a domain's record time trails the time its\n\
     participants read: on Solana a finalized block time trails the cluster by seconds, and\n\
-    its record times are whole seconds, so keep it well above 10 s there. 60 s is the default.";
+    its record times are whole seconds, so keep it well above 10 s there. 60 s is the default.\n\n\
+    Over TLS, give an https:// url and --ca <pem>, and --client-cert <pem> --client-key <pem> when\n\
+    the synchronizer requires a client certificate for its admin call.";
 
 /// A key: `<scheme>:<hex>` (#285 A1), or a Solana address, which is an
 /// Ed25519 key in base58. `altcanton_participant::config::parse_public_key`
@@ -250,7 +257,7 @@ fn tolerance(secs: &str) -> Result<i64, String> {
 /// O2: rebuild a bundle under the pinned recipe, check it serves `module`, and refuse a package
 /// other than the one expected. U3: an `add` then checks the new build against the participant's
 /// lineage, which it asks the synchronizer at `url` for. Nothing is ordered when either fails.
-async fn resolve(url: &str, op: Op, target: Target) -> Result<Mapping, BoxError> {
+async fn resolve(url: &str, tls: Option<&ClientTls>, op: Op, target: Target) -> Result<Mapping, BoxError> {
     let lineage = match &target {
         Target::Bundle { lineage, .. } => lineage.clone(),
         Target::Ready(_) => None,
@@ -258,7 +265,7 @@ async fn resolve(url: &str, op: Op, target: Target) -> Result<Mapping, BoxError>
     let (mapping, schema) = resolve_with(target, |dir, module| altcanton_bundle::vetting(dir, module, &std::env::temp_dir())
         .map_err(|e| format!("vet: {e:#}")))?;
     if let (Op::Replace, Some(schema), Mapping::VettedPackage { participant, module, package, .. }) = (op, schema, &mapping) {
-        let vetted = altcanton_sync::topology::lineage_remote(url, participant, module).await?;
+        let vetted = altcanton_sync::topology::lineage_remote(url, tls, participant, module).await?;
         let n = check_lineage(module, *package, &schema, &vetted, lineage.as_deref(), load)?;
         eprintln!("{participant}'s lineage of {module}, {n} other build(s), takes it as an upgrade");
     }
@@ -357,16 +364,18 @@ fn expected(dir: &std::path::Path, v: &altcanton_bundle::Vetting, expect: Option
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (args, tls) = altcanton_auth::tls::take_client_flags(std::env::args().skip(1), TOOL_FLAGS)?;
     let (url, op, target, paths) = parse(&args)?;
+    // Issue #317: TLS follows the URL's scheme, checked before anything is read or rebuilt.
+    altcanton_auth::tls::endpoint(&url, tls.as_ref())?;
     // The keypair files are read before a bundle rebuilds, so a wrong path fails in a moment.
     let signers = paths.iter()
         .map(|p| solana_keypair::read_keypair_file(p).map_err(|e| format!("--sign {}: {e}", p.display())))
         .collect::<Result<Vec<Keypair>, String>>()?;
-    let mapping = resolve(&url, op, target).await?;
+    let mapping = resolve(&url, tls.as_ref(), op, target).await?;
     let signers: Vec<&Keypair> = signers.iter().collect();
     let mapping = complete(mapping, signers.first().map(|k| PublicKey::ed25519(k.pubkey().to_bytes())));
-    let (sequence, serial) = altcanton_sync::topology::order_remote(&url, op, &mapping, &signers).await?;
+    let (sequence, serial) = altcanton_sync::topology::order_remote(&url, tls.as_ref(), op, &mapping, &signers).await?;
     println!("{} {}: sequence {sequence}, serial {serial}", op.as_str(),
         altcanton_sync::topology::describe(&mapping));
     Ok(())
@@ -547,7 +556,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let hex = PackageId([0xab; 32]).to_hex();
         let (_, _, target, _) = parse(&args(&format!("http://x add vet p1 token {} {hex}", dir.display()))).unwrap();
-        let err = resolve("http://x", Op::Replace, target).await.unwrap_err().to_string();
+        let err = resolve("http://x", None, Op::Replace, target).await.unwrap_err().to_string();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(err.starts_with("vet: ") && err.contains("BUNDLE"), "{err}");
     }
