@@ -93,3 +93,17 @@ fn decoding_does_not_authenticate_but_a_forged_blob_fails_its_id() {
     let back = decode_contract_blob(&encode_contract_blob(&forged)).unwrap();
     assert_ne!(back.derived_id(), back.contract_id);
 }
+
+/// One contract has one blob: bytes that decode to it but are not its one encoding, an
+/// unknown field appended or a field repeated, are refused, so blobs compare by bytes.
+#[test]
+fn a_blob_in_any_other_encoding_is_refused() {
+    let good = encode_contract_blob(&authentic());
+    assert!(decode_contract_blob(&good).is_ok());
+    let mut unknown = good.clone();
+    unknown.extend_from_slice(&[0x18, 0x01]);   // field 3, varint 1
+    assert!(matches!(decode_contract_blob(&unknown), Err(CodecError::NonCanonicalBlob)));
+    let mut repeated = good.clone();
+    repeated.extend_from_slice(&[0x08, 0x01]);  // field 1 (version) again
+    assert!(matches!(decode_contract_blob(&repeated), Err(CodecError::NonCanonicalBlob)));
+}

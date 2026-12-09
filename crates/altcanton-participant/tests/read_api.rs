@@ -494,7 +494,7 @@ async fn an_update_applied_between_the_read_and_the_wait_is_delivered() {
     assert_eq!(offset_of(&got), r.ledger_offset);
 }
 
-/// `fmt` for `parties`, each with one template filter per entry, each asking for the blob
+/// A format for `parties`, each with one template filter per entry, each asking for the blob
 /// as its flag says.
 fn templates_for(parties: &[&str], filters: &[(&str, bool)]) -> pb::EventFormat {
     let f = pb::Filters { cumulative: filters.iter().map(|(name, blob)| pb::CumulativeFilter { identifier_filter: Some(
@@ -543,19 +543,19 @@ async fn a_created_event_carries_its_blob_only_when_a_filter_asks() {
     let plain = acs(alice, 2, wildcard_for(["alice"])).await;
     assert_eq!(plain.len(), 2);
     assert!(plain.iter().all(|c| c.created_event.as_ref().unwrap().created_event_blob.is_empty()));
-    let err = lc::disclosed(plain[0].created_event.as_ref().unwrap()).unwrap_err();
+    let err = lc::blob_contract(plain[0].created_event.as_ref().unwrap()).unwrap_err();
     assert!(err.contains("without its blob"), "{err}");
 
     // With it, the blob is the contract as created.
     let asked = acs(alice, 2, lc::with_blobs(wildcard_for(["alice"]))).await;
     let ev = asked.iter().map(|c| c.created_event.as_ref().unwrap())
         .find(|e| e.contract_id == shared_id).unwrap();
-    let c = lc::disclosed(ev).unwrap();
+    let c = lc::blob_contract(ev).unwrap();
     assert_eq!(c.contract_id.0, shared_id);
     assert_eq!((c.code_ref.module.as_str(), c.code_ref.name.as_str()), ("disclosure", "Shared"));
     assert_eq!(c.signatories, vec![altcanton_model::PartyId("alice".into())]);
     assert_eq!(c.observers, vec![altcanton_model::PartyId("bob".into())]);
-    assert_eq!(c.created_at, ev.created_at);
+    assert_eq!(c.created_at, t1.as_ref().unwrap().effective_at, "created at the creating transaction's ledger time");
     assert_eq!(c.package.0.to_vec(), ev.package);
     assert_eq!(c.arguments.0.get("amount"), Some(&altcanton_model::Value::Int64(41)));
     assert_eq!(from_submit, ev.created_event_blob, "the read-back and the ACS give one blob");
@@ -623,7 +623,7 @@ async fn a_created_event_carries_its_blob_only_when_a_filter_asks() {
     let entry = moved.iter().find(|c| c.created_event.as_ref().unwrap().contract_id == shared_id).unwrap();
     assert_eq!((entry.domain.as_str(), entry.reassignment_counter), ("b", 1));
     assert_eq!(entry.created_event.as_ref().unwrap().created_event_blob, ev.created_event_blob);
-    lc::disclosed(entry.created_event.as_ref().unwrap()).unwrap();
+    lc::blob_contract(entry.created_event.as_ref().unwrap()).unwrap();
     let reassignments = |blobs: bool| pb::UpdateFormat { include_transactions: None,
         include_reassignments: Some(if blobs { lc::with_blobs(wildcard_for(["alice"])) } else { wildcard_for(["alice"]) }) };
     for (blobs, want) in [(true, ev.created_event_blob.clone()), (false, Vec::new())] {
@@ -638,4 +638,29 @@ async fn a_created_event_carries_its_blob_only_when_a_filter_asks() {
 async fn r2_private_id(alice: &mut Node, r2: &SubmitCommandsResponse) -> String {
     let at = r2.ledger_offset;
     acs(alice, at, lc::template_for::<Private>(["alice"])).await[0].created_event.as_ref().unwrap().contract_id.clone()
+}
+
+/// `blob_contract`'s two refusals beyond a missing blob: a blob whose fields do not derive
+/// its id, and an authentic blob of another contract under this event's id.
+#[test]
+fn blob_contract_refuses_a_forged_blob_and_another_contracts_blob() {
+    use altcanton_proto::confirmation::encode_contract_blob;
+    let mut c = altcanton_validation::InputContract {
+        contract_id: altcanton_model::ContractId(String::new()),
+        salt: altcanton_model::Salt([5; 32]), created_at: 1_764_000_000_000_001,
+        package: altcanton_model::PackageId([9; 32]), code_ref: altcanton_model::CodeRef::new("disclosure", "Shared"),
+        signatories: vec![altcanton_model::PartyId("alice".into())],
+        observers: vec![altcanton_model::PartyId("bob".into())],
+        arguments: altcanton_model::fm!{"amount" => 3i64},
+    };
+    c.contract_id = c.derived_id();
+    let event = |id: &str, blob: Vec<u8>| pb::CreatedEvent { contract_id: id.into(), created_event_blob: blob,
+        ..Default::default() };
+    assert_eq!(lc::blob_contract(&event(&c.contract_id.0, encode_contract_blob(&c))).unwrap(), c);
+    let mut forged = c.clone();
+    forged.arguments = altcanton_model::fm!{"amount" => 300i64};
+    let err = lc::blob_contract(&event(&c.contract_id.0, encode_contract_blob(&forged))).unwrap_err();
+    assert!(err.contains("do not derive its id"), "{err}");
+    let err = lc::blob_contract(&event("someone-else", encode_contract_blob(&c))).unwrap_err();
+    assert!(err.contains("the blob is of contract"), "{err}");
 }

@@ -100,8 +100,9 @@ pub fn with_blobs(mut format: pb::EventFormat) -> pb::EventFormat {
 
 /// The contract a created event's `created_event_blob` discloses (#316, D14's read half):
 /// decoded strictly, and authenticated, so its id must recompute and must be the event's.
-/// Fails on an event read without the blob, naming the contract.
-pub fn disclosed(c: &pb::CreatedEvent) -> Result<altcanton_validation::InputContract, String> {
+/// Fails on an event read without the blob, naming the contract. Stage 2 adds the design's
+/// `disclose`, which wraps a blob for a command with its domain and reassignment counter.
+pub fn blob_contract(c: &pb::CreatedEvent) -> Result<altcanton_validation::InputContract, String> {
     if c.created_event_blob.is_empty() {
         return Err(format!("contract {} was read without its blob: ask with include_created_event_blob",
             c.contract_id));
