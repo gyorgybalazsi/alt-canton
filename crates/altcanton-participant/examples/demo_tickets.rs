@@ -143,7 +143,7 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, nodes
                 version: altcanton_execution::testing::fixture_version(Cash::MODULE), source },
             Mapping::single_host(party.clone(), node),
         ] {
-            let (seq, _) = order_remote(url, Op::Replace, &m, &[key]).await?;
+            let (seq, _) = order_remote(url, None, Op::Replace, &m, &[key]).await?;
             println!("  {} at sequence {seq}", topology_line(&m));
         }
         parties.insert(node, party);

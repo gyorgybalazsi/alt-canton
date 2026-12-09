@@ -7,6 +7,7 @@
 //! configuration fault nothing reports.
 
 use crate::relay::{MemberKeys, MemberView};
+use altcanton_auth::tls::{ClientTls, ClientTlsFlags, RELAY_FLAGS};
 use solana_address::Address;
 use solana_keypair::Keypair;
 use std::path::PathBuf;
@@ -36,6 +37,9 @@ pub struct ChainOptions {
     pub fetch_timeout: Duration,
     pub finality_timeout: Duration,
     pub poll_interval: Duration,
+    /// `--relay-ca` (issue #317's design, D1): the CA the relay's certificate is checked by, for
+    /// an `https://` `--relay`.
+    pub relay_tls: ClientTlsFlags,
 }
 
 impl Default for ChainOptions {
@@ -49,6 +53,7 @@ impl Default for ChainOptions {
             fetch_timeout: crate::reader::DEFAULT_FETCH_TIMEOUT,
             finality_timeout: DEFAULT_FINALITY_TIMEOUT,
             poll_interval: crate::reader::DEFAULT_POLL_INTERVAL,
+            relay_tls: ClientTlsFlags::new(RELAY_FLAGS),
         }
     }
 }
@@ -85,7 +90,7 @@ impl ChainOptions {
             "--fetch-timeout-ms" => self.fetch_timeout = millis(flag, &value(flag)?)?,
             "--finality-timeout-ms" => self.finality_timeout = millis(flag, &value(flag)?)?,
             "--poll-interval-ms" => self.poll_interval = millis(flag, &value(flag)?)?,
-            _ => return Ok(false),
+            _ => return self.relay_tls.parse_arg(flag, it),
         }
         Ok(true)
     }
@@ -102,6 +107,7 @@ impl ChainOptions {
             ("--relay", self.relay.is_some()),
             ("--relay-key", self.relay_key.is_some()),
             ("--keypair", self.keypair.is_some()),
+            ("--relay-ca", self.relay_tls.given().is_some()),
         ]
         .into_iter()
         .find_map(|(flag, given)| given.then_some(flag))
@@ -118,9 +124,16 @@ impl ChainOptions {
         let path = self.keypair.ok_or("--ordering solana requires --keypair")?;
         let keypair = solana_keypair::read_keypair_file(&path)
             .map_err(|e| format!("--keypair {}: {e}", path.display()))?;
+        let rpc_url = self.rpc_url.ok_or("--ordering solana requires --rpc-url")?;
+        let relay = self.relay.ok_or("--ordering solana requires --relay")?;
+        let relay_tls = self.relay_tls.resolve()?;
+        // Checked here rather than at the first fetch, where a scheme mismatch would read as a
+        // relay fault.
+        altcanton_auth::tls::endpoint(&relay, relay_tls.as_ref()).map_err(|e| format!("--relay {e}"))?;
         Ok(Some(ChainConfig {
-            rpc_url: self.rpc_url.ok_or("--ordering solana requires --rpc-url")?,
-            relay: self.relay.ok_or("--ordering solana requires --relay")?,
+            rpc_url,
+            relay,
+            relay_tls,
             relay_key: self.relay_key.ok_or("--ordering solana requires --relay-key")?,
             keypair,
             fetch_timeout: self.fetch_timeout,
@@ -139,6 +152,8 @@ impl ChainOptions {
 pub struct ChainConfig {
     pub rpc_url: String,
     pub relay: String,
+    /// The relay's TLS, for an `https://` `relay` (issue #317's design, D1). `None` dials plaintext.
+    pub relay_tls: Option<ClientTls>,
     pub relay_key: Address,
     pub keypair: Keypair,
     pub fetch_timeout: Duration,
@@ -172,8 +187,8 @@ impl ChainConfig {
     pub fn relay_client(&self)
         -> Result<altcanton_proto::relay_proto::relay_client::RelayClient<tonic::transport::Channel>, String>
     {
-        let channel = tonic::transport::Endpoint::from_shared(self.relay.clone())
-            .map_err(|e| format!("--relay {}: {e}", self.relay))?
+        let channel = altcanton_auth::tls::endpoint(&self.relay, self.relay_tls.as_ref())
+            .map_err(|e| format!("--relay {e}"))?
             .connect_lazy();
         Ok(altcanton_proto::relay_proto::relay_client::RelayClient::new(channel))
     }
@@ -194,6 +209,7 @@ impl ChainConfig {
             relay_key: self.relay_key,
             members: members.clone(),
             relay_uri: self.relay.clone(),
+            relay_tls: self.relay_tls.clone(),
             rpc_url: self.rpc_url.clone(),
             poll_interval: self.poll_interval,
             fetch_timeout: self.fetch_timeout,

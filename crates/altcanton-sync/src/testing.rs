@@ -100,7 +100,8 @@ impl ChainDomain {
             confirmation_timeout_ms: DEFAULT_CONFIRMATION_TIMEOUT_MS, deadline_backstop_ms: DEFAULT_DEADLINE_BACKSTOP_MS,
             limits: crate::config::MediatorLimits::default(),
             receipt_ttl: retention.receipt_ttl, pruning_interval: retention.pruning_interval,
-            retention: crate::relay::Retention { period: retention.period, min_sequences: retention.min_sequences } };
+            retention: crate::relay::Retention { period: retention.period, min_sequences: retention.min_sequences },
+            tls: None };
         let Running { serving, reading, mediator: mediating } = on_chain::start(&chain, cfg, listener).await?;
         this.tasks = vec![serving.abort_handle(), reading.abort_handle(), mediating.abort_handle()];
         // The binary stops when any of the three ends. Here nothing else would say the domain
@@ -126,6 +127,7 @@ impl ChainDomain {
         ChainConfig {
             rpc_url: self.rpc_url.clone(),
             relay: self.relay_url.clone(),
+            relay_tls: None,
             relay_key: self.relay_key,
             keypair,
             fetch_timeout: reader::DEFAULT_FETCH_TIMEOUT,

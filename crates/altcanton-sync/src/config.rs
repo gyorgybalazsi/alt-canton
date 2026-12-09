@@ -13,6 +13,10 @@
 //! `http://host:port` URI (a tonic client endpoint).
 //! `--domain <id>` names the one domain this process orders (piece 2a, D1),
 //! defaulting to `default`. The sequencer stamps it on every message.
+//! `--tls-cert <pem>` and `--tls-key <pem>` put TLS on `--listen` (issue #317's design, D1), on
+//! either ordering path. `--tls-client-ca <pem>` then requires a client certificate that CA
+//! signed for the `TopologyAdmin` service only: the sequencer and the relay on the same port take
+//! none, as Canton's public sequencer API takes none, because members authenticate otherwise.
 
 use crate::sequencer::SYNCHRONIZER;
 use altcanton_chain::config::{ChainConfig, ChainOptions, Ordering};
@@ -29,6 +33,8 @@ use std::path::PathBuf;
 #[derive(Debug)]
 pub struct SyncConfig {
     pub listen: String,
+    /// `--listen`'s TLS (issue #317's design, D1). `None` serves plaintext.
+    pub tls: Option<altcanton_auth::tls::ServerTls>,
     /// The topology key's keypair file under `--ordering grpc`. `None` under
     /// `--ordering solana`, where the chain `--keypair` is the topology key.
     pub topology_keypair: Option<PathBuf>,
@@ -187,6 +193,7 @@ impl SyncConfig {
     /// Parse args (excluding argv[0]). Returns a human-readable error string.
     pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<SyncConfig, String> {
         let mut listen = None;
+        let mut tls = altcanton_auth::tls::ServerTlsFlags::default();
         let mut topology_keypair: Option<PathBuf> = None;
         let mut next_topology_keypairs = Vec::new();
         let mut confirmation_timeout_ms = DEFAULT_CONFIRMATION_TIMEOUT_MS;
@@ -212,6 +219,9 @@ impl SyncConfig {
         }
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
+            if tls.parse_arg(&a, &mut it)? {
+                continue;
+            }
             match a.as_str() {
                 "--listen" => listen = Some(it.next().ok_or("--listen needs a value")?),
                 "--topology-keypair" => {
@@ -372,7 +382,9 @@ impl SyncConfig {
         let retention_min_sequences = retention_min_sequences
             .unwrap_or(crate::relay::DEFAULT_RETENTION_MIN_SEQUENCES);
         let chain = chain.resolve()?;
-        Ok(SyncConfig { listen, topology_keypair, next_topology_keypairs, confirmation_timeout_ms, deadline_backstop_ms,
+        // Read last, so a bad flag elsewhere is reported without reading a file.
+        let tls = tls.resolve(altcanton_auth::tls::ClientCertificates::AdminOnly)?;
+        Ok(SyncConfig { listen, tls, topology_keypair, next_topology_keypairs, confirmation_timeout_ms, deadline_backstop_ms,
             lock_ttl_ms, mediator, ordering, chain, relay_keypair, batch_dir, receipt_ttl_ms, pruning_interval_ms, retention_ms,
             retention_min_sequences, domain, limits })
     }

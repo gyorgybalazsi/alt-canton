@@ -39,7 +39,16 @@
 //! G2, Canton's per-connection `priority`).
 //! Every other flag is the node's own. **A command line with no `--domain` is one domain named
 //! `default`**, so every command line written before 2a behaves as it did.
+//!
+//! **TLS** (issue #317's design, D1, stage A1). `--tls-cert <pem>` and `--tls-key <pem>` put TLS
+//! on `--listen`, and `--tls-client-ca <pem>` then requires every client to present a certificate
+//! that CA signed. Inside a `--domain` block, `--synchronizer-ca <pem>` is the CA an `https://`
+//! `--synchronizer` is checked by, with an optional `--synchronizer-client-cert` and
+//! `--synchronizer-client-key`; `--relay-ca` does the same for a chain domain's `--relay`.
+//! Without them every connection is plaintext, as before.
 
+use altcanton_auth::tls::{ClientCertificates, ClientTls, ClientTlsFlags, ServerTls, ServerTlsFlags,
+    SYNCHRONIZER_FLAGS};
 use altcanton_chain::config::{ChainConfig, ChainOptions, Ordering};
 use altcanton_model::DomainId;
 use solana_address::Address;
@@ -65,6 +74,8 @@ pub struct ParticipantConfig {
     /// The address the submission service binds (3c). A bare `host:port`, matching
     /// the synchronizer's `--listen` rather than `--synchronizer`, which is a URI.
     pub listen: Option<String>,
+    /// `--listen`'s TLS (issue #317's design, D1). `None` serves plaintext.
+    pub tls: Option<ServerTls>,
     /// One package and the wasm component that serves it, repeatable (3c). Feeds
     /// `Interpreter::new` directly.
     pub components: Vec<(String, std::path::PathBuf)>,
@@ -87,6 +98,8 @@ pub struct DomainConfig {
     /// The synchronizer's gRPC endpoint. **`None` under `--ordering solana`**, where this node
     /// talks to the relay and the chain instead and the synchronizer runs no sequencer.
     pub synchronizer: Option<String>,
+    /// The synchronizer's TLS, for an `https://` `synchronizer` (issue #317's design, D1).
+    pub synchronizer_tls: Option<ClientTls>,
     /// Which ordering path this domain runs. `grpc` is the default.
     pub ordering: Ordering,
     /// Everything `--ordering solana` needs, and `None` under `--ordering grpc`.
@@ -109,6 +122,7 @@ struct Block {
     /// `None` for the implicit block a command line with no `--domain` fills.
     id: Option<DomainId>,
     synchronizer: Option<String>,
+    synchronizer_tls: ClientTlsFlags,
     topology_key: Option<altcanton_model::PublicKey>,
     mediator: String,
     priority: i32,
@@ -122,6 +136,7 @@ impl Block {
         Block {
             id,
             synchronizer: None,
+            synchronizer_tls: ClientTlsFlags::new(SYNCHRONIZER_FLAGS),
             topology_key: None,
             mediator: "mediator".to_string(),
             priority: 0,
@@ -147,7 +162,7 @@ impl Block {
             // The Solana ordering design's nine shared flags. `altcanton-sync` hands its own
             // unrecognised flags to the same parser, so the two binaries cannot drift.
             other => {
-                if !self.chain.parse_arg(other, it)? {
+                if !self.synchronizer_tls.parse_arg(other, it)? && !self.chain.parse_arg(other, it)? {
                     return Ok(false);
                 }
             }
@@ -184,13 +199,24 @@ impl Block {
         // Under `--ordering solana` the synchronizer starts no sequencer, so there is nothing to
         // dial. Refused rather than ignored: a node given both would look connected to a process
         // it never talks to.
-        let synchronizer = match ordering {
-            Ordering::Grpc => Some(self.synchronizer.ok_or("--synchronizer is required")?),
+        let (synchronizer, synchronizer_tls) = match ordering {
+            Ordering::Grpc => {
+                let synchronizer = self.synchronizer.ok_or("--synchronizer is required")?;
+                let tls = self.synchronizer_tls.resolve()?;
+                // Issue #317: TLS follows the URL's scheme, checked here so a CA given for an
+                // `http://` synchronizer fails at startup rather than going unused.
+                altcanton_auth::tls::endpoint(&synchronizer, tls.as_ref())
+                    .map_err(|e| format!("--synchronizer: {e}"))?;
+                (Some(synchronizer), tls)
+            }
             Ordering::Solana => {
                 if self.synchronizer.is_some() {
                     return Err("--synchronizer is not supported with --ordering solana: this node reads the chain and fetches from the relay".into());
                 }
-                None
+                if let Some(flag) = self.synchronizer_tls.given() {
+                    return Err(format!("{flag} is not supported with --ordering solana: this node dials no synchronizer"));
+                }
+                (None, None)
             }
         };
         // The same silent drop as `SyncConfig::parse` refuses. `--synchronizer is required`
@@ -211,6 +237,7 @@ impl Block {
         Ok(DomainConfig {
             id: self.id.unwrap_or_else(DomainId::default_domain),
             synchronizer,
+            synchronizer_tls,
             ordering,
             chain,
             topology_key: self.topology_key,
@@ -231,6 +258,7 @@ impl ParticipantConfig {
         let mut store_ns = None;
         let mut store_db = None;
         let mut listen = None;
+        let mut tls = ServerTlsFlags::default();
         let mut components: Vec<(String, std::path::PathBuf)> = Vec::new();
         let mut signing_keypair = None;
         let mut auto_assign_delay = Some(crate::auto_assign::DEFAULT_DELAY);
@@ -239,6 +267,10 @@ impl ParticipantConfig {
         let mut blocks = vec![Block::new(None)];
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
+            // The node's own listener's TLS, before the domain flags: none of these is per domain.
+            if tls.parse_arg(&a, &mut it)? {
+                continue;
+            }
             match a.as_str() {
                 "--id" => id = Some(it.next().ok_or("--id needs a value")?),
                 "--submit" => submit = Some(it.next().ok_or("--submit needs a value")?),
@@ -314,6 +346,10 @@ impl ParticipantConfig {
         }
         // The submission service interprets against the participant's own store, and a
         // participant with no component can interpret nothing.
+        let tls_given = tls.cert.is_some() || tls.key.is_some() || tls.client_ca.is_some();
+        if tls_given && listen.is_none() {
+            return Err("--tls-cert, --tls-key and --tls-client-ca need --listen: they configure its TLS".into());
+        }
         if listen.is_some() {
             if store_uri.is_none() {
                 return Err("--listen requires --store-uri: the service interprets against this participant's store".into());
@@ -362,6 +398,8 @@ impl ParticipantConfig {
             return Err("--store-uri requires --signing-keypair on a gRPC domain: every request and \
                 response this node sends is signed by its member key".into());
         }
+        // Read last, so a node with a bad flag elsewhere reports that one without reading a file.
+        let tls = tls.resolve(ClientCertificates::Required)?;
         Ok(ParticipantConfig {
             id,
             submit,
@@ -371,6 +409,7 @@ impl ParticipantConfig {
             store_ns,
             store_db,
             listen,
+            tls,
             components,
             domains,
             signing_keypair,

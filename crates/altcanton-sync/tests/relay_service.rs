@@ -766,7 +766,7 @@ fn read_as(net: &Net, id: &str, key: &Keypair, root: Hash, sequence: u64, own_le
     -> Result<Vec<Envelope>, altcanton_chain::reader::Refused>
 {
     let config = altcanton_chain::reader::ReaderConfig { id: id.into(), keypair: key.insecure_clone(),
-        relay_key: net.relay.pubkey(), members: MemberView::fixed(net.keys.clone()), relay_uri: String::new(),
+        relay_key: net.relay.pubkey(), members: MemberView::fixed(net.keys.clone()), relay_uri: String::new(), relay_tls: None,
         rpc_url: String::new(), poll_interval: std::time::Duration::from_millis(5),
         fetch_timeout: std::time::Duration::from_millis(5), domain: "default".into(), own_leaves_from };
     let order = altcanton_chain::reader::Ordered { sequence, root, submitter: net.bob.pubkey(), nullifiers: vec![],

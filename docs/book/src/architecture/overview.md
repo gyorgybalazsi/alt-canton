@@ -14,7 +14,7 @@ Layer 3 came in four steps: **3a** the processes and a total-order sequencer; **
 
 ## The processes
 
-Every binary is its own OS process. The transport is plaintext gRPC on localhost.
+Every binary is its own OS process. The transport is gRPC, plaintext by default. With `--tls-cert` and `--tls-key`, a participant's or a synchronizer's listener serves TLS 1.3, and a client dials it with an `https://` URL and the CA that signed its certificate (`--synchronizer-ca`, `--relay-ca`, or the tools' `--ca`). `--tls-client-ca` asks for a client certificate too: on every call to a participant, and only for the `TopologyAdmin` call on a synchronizer, whose sequencer and relay take none. Tokens, users and rights come next (issue [#317](https://github.com/gyorgybalazsi/alt-canton/issues/317)).
 
 | Binary | Role |
 |---|---|
