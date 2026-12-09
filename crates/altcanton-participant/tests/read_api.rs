@@ -493,3 +493,149 @@ async fn an_update_applied_between_the_read_and_the_wait_is_delivered() {
         .expect("the update applied in the gap is delivered").unwrap().unwrap().update.unwrap();
     assert_eq!(offset_of(&got), r.ledger_offset);
 }
+
+/// `fmt` for `parties`, each with one template filter per entry, each asking for the blob
+/// as its flag says.
+fn templates_for(parties: &[&str], filters: &[(&str, bool)]) -> pb::EventFormat {
+    let f = pb::Filters { cumulative: filters.iter().map(|(name, blob)| pb::CumulativeFilter { identifier_filter: Some(
+        pb::cumulative_filter::IdentifierFilter::TemplateFilter(pb::TemplateFilter {
+            template_id: Some(altcanton_proto::transaction::CodeRef { module: "disclosure".into(), name: (*name).into() }),
+            include_created_event_blob: *blob })) }).collect() };
+    pb::EventFormat { filters_by_party: parties.iter().map(|p| (p.to_string(), f.clone())).collect(),
+        filters_for_any_party: None, verbose: false }
+}
+
+/// The blob on the created event of contract `id` in `t`.
+fn blob_in(t: &pb::Transaction, id: &str) -> Vec<u8> {
+    t.events.iter().find_map(|e| match &e.event {
+        Some(Event::Created(c)) if c.contract_id == id => Some(c.created_event_blob.clone()),
+        _ => None,
+    }).unwrap_or_else(|| panic!("{id} is not created in {t:?}"))
+}
+
+fn blob_of<'a>(acs: &'a [pb::ActiveContract], id: &str) -> &'a [u8] {
+    &acs.iter().find(|c| c.created_event.as_ref().unwrap().contract_id == id)
+        .unwrap_or_else(|| panic!("{id} is not in the ACS")).created_event.as_ref().unwrap().created_event_blob
+}
+
+/// #316 (D1, D2, D14's read half). A created event carries the contract's disclosable form
+/// exactly when a matching filter asks for it, on `GetActiveContracts`, `GetUpdates` under
+/// either shape, the by-offset and by-id reads and an assignment's event. The blob is the
+/// contract as created: it decodes, its id recomputes, and both stakeholders' participants
+/// hand out the same bytes. A reassignment, which rewrites the stored row, leaves it
+/// authentic.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_created_event_carries_its_blob_only_when_a_filter_asks() {
+    let (_s, mut nodes) = start(&["alice-node", "bob-node"]).await;
+    let (alice, rest) = nodes.split_first_mut().unwrap();
+    let bob = &mut rest[0];
+    let shared = Shared { owner: "alice".into(), watcher: "bob".into(), amount: altcanton_contract::Int::new(41) };
+    let private = Private { owner: "alice".into(), amount: altcanton_contract::Int::new(9) };
+    let (r1, t1) = submit_tx(alice, "alice", Some("a"), 1, lc::create_command(&shared),
+        Some(pb::TransactionFormat { event_format: Some(lc::with_blobs(wildcard_for(["alice"]))),
+            transaction_shape: pb::TransactionShape::AcsDelta as i32 })).await;
+    let (r2, _) = submit_tx(alice, "alice", Some("a"), 2, lc::create_command(&private), None).await;
+    let shared_id = lc::created::<Shared>(t1.as_ref().unwrap()).unwrap()[0].0.as_str().to_string();
+    // The submission's own read-back carries it when its format asks.
+    let from_submit = blob_in(t1.as_ref().unwrap(), &shared_id);
+
+    // Without the flag, no blob anywhere.
+    let plain = acs(alice, 2, wildcard_for(["alice"])).await;
+    assert_eq!(plain.len(), 2);
+    assert!(plain.iter().all(|c| c.created_event.as_ref().unwrap().created_event_blob.is_empty()));
+    let err = lc::disclosed(plain[0].created_event.as_ref().unwrap()).unwrap_err();
+    assert!(err.contains("without its blob"), "{err}");
+
+    // With it, the blob is the contract as created.
+    let asked = acs(alice, 2, lc::with_blobs(wildcard_for(["alice"]))).await;
+    let ev = asked.iter().map(|c| c.created_event.as_ref().unwrap())
+        .find(|e| e.contract_id == shared_id).unwrap();
+    let c = lc::disclosed(ev).unwrap();
+    assert_eq!(c.contract_id.0, shared_id);
+    assert_eq!((c.code_ref.module.as_str(), c.code_ref.name.as_str()), ("disclosure", "Shared"));
+    assert_eq!(c.signatories, vec![altcanton_model::PartyId("alice".into())]);
+    assert_eq!(c.observers, vec![altcanton_model::PartyId("bob".into())]);
+    assert_eq!(c.created_at, ev.created_at);
+    assert_eq!(c.package.0.to_vec(), ev.package);
+    assert_eq!(c.arguments.0.get("amount"), Some(&altcanton_model::Value::Int64(41)));
+    assert_eq!(from_submit, ev.created_event_blob, "the read-back and the ACS give one blob");
+    let private_id = r2_private_id(alice, &r2).await;
+    assert!(!blob_of(&asked, &private_id).is_empty());
+
+    // bob-node, the observer's participant, hands out the same bytes.
+    wait_end(bob, 1).await;
+    let bob_acs = acs(bob, 1, lc::with_blobs(wildcard_for(["bob"]))).await;
+    assert_eq!(blob_of(&bob_acs, &shared_id), ev.created_event_blob.as_slice());
+
+    // Per template filter: only the filter that asks gets it. Shared asks, Private does not.
+    let mixed = acs(alice, 2, templates_for(&["alice"], &[("Shared", true), ("Private", false)])).await;
+    assert_eq!(mixed.len(), 2);
+    assert_eq!(blob_of(&mixed, &shared_id), ev.created_event_blob.as_slice());
+    assert!(blob_of(&mixed, &private_id).is_empty(), "the Private filter did not ask");
+
+    // Two filters matching one event are ORed: a wildcard without the flag beside a
+    // template filter with it.
+    let mut ored = templates_for(&["alice"], &[("Shared", true)]);
+    ored.filters_by_party.get_mut("alice").unwrap().cumulative.push(pb::CumulativeFilter { identifier_filter: Some(
+        pb::cumulative_filter::IdentifierFilter::WildcardFilter(pb::WildcardFilter { include_created_event_blob: false })) });
+    let ored = acs(alice, 2, ored).await;
+    assert_eq!(blob_of(&ored, &shared_id), ev.created_event_blob.as_slice());
+    assert!(blob_of(&ored, &private_id).is_empty());
+
+    // Across parties too: on bob-node alice is not hosted, so only bob's flag can count.
+    let mut by_two = wildcard_for(["alice", "bob"]);
+    by_two.filters_by_party.insert("bob".into(), lc::with_blobs(wildcard_for(["bob"])).filters_by_party["bob"].clone());
+    assert_eq!(blob_of(&acs(bob, 1, by_two).await, &shared_id), ev.created_event_blob.as_slice());
+    // Only the parties that see the event count: bob asks, but bob does not see Private.
+    let mut unseen = wildcard_for(["alice", "bob"]);
+    unseen.filters_by_party.insert("bob".into(), lc::with_blobs(wildcard_for(["bob"])).filters_by_party["bob"].clone());
+    let unseen = acs(alice, 2, unseen).await;
+    assert!(blob_of(&unseen, &private_id).is_empty(), "bob's flag does not reach a contract bob does not see");
+    // And through filters_for_any_party.
+    let any = pb::EventFormat { filters_by_party: Default::default(),
+        filters_for_any_party: Some(lc::with_blobs(wildcard_for(["x"])).filters_by_party["x"].clone()), verbose: false };
+    assert_eq!(blob_of(&acs(alice, 2, any).await, &shared_id), ev.created_event_blob.as_slice());
+
+    // GetUpdates, both shapes, and the point reads.
+    for shape in [pb::TransactionShape::AcsDelta, pb::TransactionShape::LedgerEffects] {
+        let f = |blobs: bool| txs_of(pb::TransactionFormat { event_format: Some(if blobs {
+            lc::with_blobs(wildcard_for(["alice"])) } else { wildcard_for(["alice"]) }), transaction_shape: shape as i32 });
+        let with = updates(alice, 0, 1, f(true)).await;
+        assert_eq!(blob_in(transaction(&with[0]), &shared_id), ev.created_event_blob, "{shape:?}");
+        let without = updates(alice, 0, 1, f(false)).await;
+        assert!(blob_in(transaction(&without[0]), &shared_id).is_empty(), "{shape:?}");
+        let by_id = alice.updates.get_update_by_id(pb::GetUpdateByIdRequest { update_id: r1.update_id.clone(),
+            update_format: Some(f(true)) }).await.unwrap().into_inner();
+        let Some(pb::get_update_response::Update::Transaction(t)) = by_id.update else { panic!("a transaction") };
+        assert_eq!(blob_in(&t, &shared_id), ev.created_event_blob, "{shape:?}");
+        let by_offset = alice.updates.get_update_by_offset(pb::GetUpdateByOffsetRequest { offset: 1,
+            update_format: Some(f(true)) }).await.unwrap().into_inner();
+        assert_eq!(by_offset, pb::GetUpdateResponse { update: Some(pb::get_update_response::Update::Transaction(t)) });
+    }
+
+    // Reassigned to `b`: the ACS entry there, and the assignment's created event, carry the
+    // same blob, still authentic, because a contract's id never changes when it moves.
+    let r = alice.submit.reassign(ReassignRequest { submitter: "alice".into(), contract_id: shared_id.clone(),
+        target: "b".into(), seed: vec![4; 32] }).await.unwrap().into_inner();
+    let assign = r.assign.unwrap();
+    assert_eq!(Outcome::try_from(assign.outcome).unwrap(), Outcome::Applied, "{}", assign.reason);
+    let moved = acs(alice, assign.ledger_offset, lc::with_blobs(wildcard_for(["alice"]))).await;
+    let entry = moved.iter().find(|c| c.created_event.as_ref().unwrap().contract_id == shared_id).unwrap();
+    assert_eq!((entry.domain.as_str(), entry.reassignment_counter), ("b", 1));
+    assert_eq!(entry.created_event.as_ref().unwrap().created_event_blob, ev.created_event_blob);
+    lc::disclosed(entry.created_event.as_ref().unwrap()).unwrap();
+    let reassignments = |blobs: bool| pb::UpdateFormat { include_transactions: None,
+        include_reassignments: Some(if blobs { lc::with_blobs(wildcard_for(["alice"])) } else { wildcard_for(["alice"]) }) };
+    for (blobs, want) in [(true, ev.created_event_blob.clone()), (false, Vec::new())] {
+        let ups = updates(alice, assign.ledger_offset - 1, assign.ledger_offset, reassignments(blobs)).await;
+        let Some(pb::get_updates_response::Update::Reassignment(re)) = ups.last() else { panic!("{ups:?}") };
+        let Some(pb::reassignment::Event::Assigned(a)) = &re.event else { panic!("the assignment: {re:?}") };
+        assert_eq!(a.created_event.as_ref().unwrap().created_event_blob, want, "blobs {blobs}");
+    }
+}
+
+/// The id of the `Private` contract the second submission created, read back from alice's ACS.
+async fn r2_private_id(alice: &mut Node, r2: &SubmitCommandsResponse) -> String {
+    let at = r2.ledger_offset;
+    acs(alice, at, lc::template_for::<Private>(["alice"])).await[0].created_event.as_ref().unwrap().contract_id.clone()
+}

@@ -36,6 +36,11 @@ pub struct CreatedEvent {
     pub observers: Vec<PartyId>,
     /// The contract's creation time, microseconds since the epoch.
     pub created_at: i64,
+    /// The salt its id commits to, with the fields above (the ledger time design, L4).
+    pub salt: altcanton_model::Salt,
+    /// Whether a filter that matched this event asked for its disclosable form (#316,
+    /// D2). The wire then carries [`CreatedEvent::disclosable`] as `created_event_blob`.
+    pub include_blob: bool,
 }
 
 /// A consuming exercise, under `ACS_DELTA`.
@@ -151,13 +156,28 @@ pub enum Shape {
 pub struct Filters {
     pub wildcard: bool,
     pub templates: Vec<CodeRef>,
+    /// A wildcard filter asked for `created_event_blob` (#316, D2).
+    pub wildcard_blob: bool,
+    /// The templates whose filter asked for `created_event_blob`, each also in `templates`.
+    pub template_blobs: Vec<CodeRef>,
 }
 
 impl Filters {
-    pub fn wildcard() -> Filters { Filters { wildcard: true, templates: Vec::new() } }
+    pub fn wildcard() -> Filters { Filters { wildcard: true, ..Filters::default() } }
+
+    /// A wildcard that also asks for every created event's blob.
+    pub fn wildcard_with_blobs() -> Filters { Filters { wildcard: true, wildcard_blob: true, ..Filters::default() } }
+
     fn matches(&self, template: Option<&CodeRef>) -> bool {
         if self.wildcard || self.templates.is_empty() { return true; }
         template.is_some_and(|t| self.templates.contains(t))
+    }
+
+    /// Whether a filter here that matches `template` asks for the blob. The flags of every
+    /// matching filter are ORed, as Canton's are. "No filter at all" is a wildcard without
+    /// one.
+    fn blob(&self, template: &CodeRef) -> bool {
+        (self.wildcard && self.wildcard_blob) || self.template_blobs.contains(template)
     }
 }
 
@@ -185,6 +205,21 @@ impl EventFormat {
             if by || any { out.insert(p.clone()); }
         }
         out.into_iter().collect()
+    }
+
+    /// Whether a created event of `template`, which `seen` (from [`EventFormat::visible`])
+    /// see, carries its blob: some filter of a party in `seen`, or of `any_party`, that
+    /// matches it asks for one (#316, D2). An event no requested party sees is left out
+    /// before this is asked.
+    fn blob(&self, seen: &[PartyId], template: &CodeRef) -> bool {
+        self.any_party.as_ref().is_some_and(|f| f.blob(template))
+            || seen.iter().any(|p| self.by_party.get(p).is_some_and(|f| f.blob(template)))
+    }
+
+    /// The created event `c` as the parties in `seen` read it, under this format.
+    fn created(&self, c: &CreatedEvent, seen: Vec<PartyId>) -> CreatedEvent {
+        let include_blob = self.blob(&seen, &c.template);
+        CreatedEvent { witness_parties: seen, include_blob, ..c.clone() }
     }
 
     /// Whether any party named here is among `parties`, for `command_id` (R9).
@@ -257,7 +292,7 @@ fn domain_of(r: &Row<'_>, f: &str) -> Result<DomainId, StoreError> {
 
 /// The fields a created row is selected with.
 const CREATED_FIELDS: &str = "contract_id, package, template_module, template_name, create_arguments_canon, \
-    ledger_offset, node_id, witnesses, created_at_micros, first_domain, \
+    ledger_offset, node_id, witnesses, created_at_micros, salt, first_domain, \
     array::distinct(->signatory->party.party_id) AS signatories, \
     array::distinct(->observer->party.party_id) AS observers";
 
@@ -282,6 +317,9 @@ fn created_row(r: &Row<'_>) -> Result<CreatedRow, StoreError> {
         signatories: parties(r, "signatories")?,
         observers: parties(r, "observers")?,
         created_at: r.i64("created_at_micros")?,
+        salt: r.bytes("salt")?.try_into().map(altcanton_model::Salt)
+            .map_err(|b: Vec<u8>| backend(format!("salt: {} bytes, not 32", b.len())))?,
+        include_blob: false,
     };
     let first_domain = r.opt_str("first_domain")?.map(|d| DomainId::new(d).map_err(backend)).transpose()?;
     Ok(CreatedRow { event, witnesses: parties(r, "witnesses")?, first_domain })
@@ -333,7 +371,7 @@ fn build_transaction(t: &Row<'_>, created: &[&CreatedRow], exercised: &[&Exercis
             for c in created {
                 let seen = ef.visible(&c.witnesses, Some(&c.event.template));
                 if seen.is_empty() { continue; }
-                nodes.push((c.event.node_id, Event::Created(CreatedEvent { witness_parties: seen, ..c.event.clone() })));
+                nodes.push((c.event.node_id, Event::Created(ef.created(&c.event, seen))));
             }
             for x in exercised {
                 let seen = ef.visible(&x.witnesses, x.event.template.as_ref());
@@ -352,7 +390,7 @@ fn build_transaction(t: &Row<'_>, created: &[&CreatedRow], exercised: &[&Exercis
                 let seers = intersect(&c.witnesses, &stakeholders_of(&c.event));
                 let seen = ef.visible(&seers, Some(&c.event.template));
                 if seen.is_empty() { continue; }
-                nodes.push((c.event.node_id, Event::Created(CreatedEvent { witness_parties: seen, ..c.event.clone() })));
+                nodes.push((c.event.node_id, Event::Created(ef.created(&c.event, seen))));
             }
             for x in exercised.iter().filter(|x| x.event.consuming) {
                 if created_here.contains(&x.event.contract_id) { continue; }
@@ -409,7 +447,7 @@ fn build_reassignment(r: &Row<'_>, contract: Option<&CreatedRow>, format: &Event
             return Err(backend(format!("assignment {domain}:{seq} names a contract this store does not hold")));
         };
         ReassignmentEvent::Assigned { source, target, counter, reassignment_id: rid,
-            created_event: CreatedEvent { offset, node_id: 0, witness_parties: seen, ..c.event.clone() } }
+            created_event: CreatedEvent { offset, node_id: 0, ..format.created(&c.event, seen) } }
     };
     Ok(Some(Reassignment {
         update_id: format!("{domain}:{seq}"),
@@ -634,7 +672,7 @@ pub async fn active_contracts(store: &ParticipantStore, at: i64, format: &EventF
         if seen.is_empty() { continue; }
         out.push(ActiveContract {
             created_event: CreatedEvent { offset: *off, node_id: if *assigned { 0 } else { c.event.node_id },
-                witness_parties: seen, ..c.event.clone() },
+                ..format.created(&c.event, seen) },
             domain: domain.clone(),
             reassignment_counter: *counter,
         });
@@ -646,6 +684,22 @@ pub async fn active_contracts(store: &ParticipantStore, at: i64, format: &EventF
 impl CreatedEvent {
     /// Whether this row came from a transaction's create, which records its node.
     fn node_id_set(&self) -> bool { self.node_id >= 0 }
+
+    /// The contract's disclosable form (#316, D1): every field its id commits to, which
+    /// the wire encodes as `created_event_blob`. Read from the stored creation, so it
+    /// recomputes the contract's id.
+    pub fn disclosable(&self) -> altcanton_validation::InputContract {
+        altcanton_validation::InputContract {
+            contract_id: self.contract_id.clone(),
+            salt: self.salt,
+            created_at: self.created_at,
+            package: self.package,
+            code_ref: self.template.clone(),
+            signatories: self.signatories.clone(),
+            observers: self.observers.clone(),
+            arguments: self.create_arguments.clone(),
+        }
+    }
 }
 
 /// The parties named in a list of strings, for a caller building a format.

@@ -213,6 +213,30 @@ pub fn encode_full_view(v: &View) -> conf::FullView { full_view(v) }
 /// The inverse of [`encode_full_view`]: the untrusted path, as every decode is.
 pub fn decode_full_view(p: &conf::FullView) -> Result<View, CodecError> { full_view_of(p) }
 
+/// The one `ContractBlob` version this build writes and reads (#316, D1).
+pub const CONTRACT_BLOB_VERSION: u32 = 1;
+
+/// A contract's disclosable form, `CreatedEvent.created_event_blob` (#316, D1): a
+/// `ContractBlob` of version 1 around the contract's `InputContract`, encoded.
+pub fn encode_contract_blob(c: &InputContract) -> Vec<u8> {
+    use prost::Message;
+    crate::ledger::ContractBlob { version: CONTRACT_BLOB_VERSION, contract: Some(input_contract(c)) }
+        .encode_to_vec()
+}
+
+/// The inverse of [`encode_contract_blob`], on the untrusted path: a client hands the bytes
+/// in. It refuses any version but 1 and decodes the contract with the strict rules a view's
+/// input copy meets. It does **not** authenticate the copy: a caller recomputes the id
+/// (`InputContract::derived_id`) where it uses one, as Canton authenticates on use.
+pub fn decode_contract_blob(b: &[u8]) -> Result<InputContract, CodecError> {
+    use prost::Message;
+    let blob = crate::ledger::ContractBlob::decode(b)?;
+    if blob.version != CONTRACT_BLOB_VERSION {
+        return Err(CodecError::UnknownBlobVersion(blob.version));
+    }
+    input_contract_of(blob.contract.as_ref().ok_or(CodecError::MissingField("ContractBlob.contract"))?)
+}
+
 /// One external submitter's signature on the wire.
 pub fn encode_party_signature(party: &PartyId, signature: &Signature) -> conf::PartySignature {
     conf::PartySignature { party: party.0.clone(), signature: Some(encode_signature(signature)) }

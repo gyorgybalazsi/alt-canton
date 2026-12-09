@@ -20,6 +20,8 @@ Before it, a client learned only an outcome and a sequence number from a submiss
 
 **A stream with no end follows the ledger.** `GetUpdates` without `end_inclusive` reads up to the ledger end, then waits for the apply loop's next outcome and reads again.
 
+**A contract's disclosable form, on request.** A filter, wildcard or template, can set `include_created_event_blob`, as in Canton. Every created event it matches then carries `created_event_blob`: the contract's every field its id commits to (salt, creation time, package, template, signatories, observers, arguments), as a versioned `ContractBlob` around the same `InputContract` a view carries. Where several filters match one event, for one party or several, their flags are ORed. Without the flag the field is empty. The blob is opaque to a client, and a stakeholder hands it to a party that does not see the contract, which is what explicit disclosure (issue #316, [`docs/design/316-explicit-disclosure.md`](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/316-explicit-disclosure.md)) will let that party attach to a command. A blob proves its own integrity, because its fields recompute its id, but not that the contract exists or is active: that is for the confirmers that hold the contract to judge (issue #364). `ledger_client::disclosed` decodes one and checks its id.
+
 **Typed clients.** `altcanton_participant::ledger_client` builds commands from a contract's own types and decodes created events and exercise results back into them, so a contract and its client share one type definition. The ticket demo reads every id it needs this way.
 
 A store written before offsets existed is refused at startup: start such a participant from an empty database.

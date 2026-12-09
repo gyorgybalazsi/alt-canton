@@ -2,6 +2,7 @@ syntax = "proto3";
 package altcanton.ledger;
 
 import "transaction.proto";
+import "confirmation.proto";
 
 // #260: a participant's ledger, read the way Canton's Ledger API v2 reads it
 // (`state_service.proto`, `update_service.proto`, `transaction.proto`,
@@ -40,7 +41,10 @@ message CumulativeFilter {
     TemplateFilter template_filter = 2;
   }
 }
-message WildcardFilter { bool include_created_event_blob = 1; }   // the blob is #316
+// include_created_event_blob asks for CreatedEvent.created_event_blob on every created
+// event this filter matches (#316, D2). Where several filters match one event, for one
+// party or several, their flags are ORed, as Canton's `Filters` comment says.
+message WildcardFilter { bool include_created_event_blob = 1; }
 // Matches the template in every package that defines it, as Canton's package-name
 // reference does.
 message TemplateFilter {
@@ -138,6 +142,18 @@ message CreatedEvent {
   repeated string signatories = 8;
   repeated string observers = 9;
   int64 created_at = 10;
+  // #316 (D2): the contract's disclosable form, an encoded ContractBlob, set only when a
+  // filter that matches this event asks for it. Opaque to a client, as Canton's is: a
+  // stakeholder hands it to a party that does not see the contract, to attach to a command.
+  bytes created_event_blob = 11;
+}
+// #316 (D1): what created_event_blob encodes. The contract carries every field its id
+// commits to, so a recipient authenticates it by recomputing the id, and the blob needs no
+// signature. Integrity is not existence: a confirmer that should hold the contract checks
+// that it does (#364). `version` is 1; a decoder refuses any other.
+message ContractBlob {
+  uint32 version = 1;
+  altcanton.confirmation.InputContract contract = 2;
 }
 message ArchivedEvent {
   int64 offset = 1;
