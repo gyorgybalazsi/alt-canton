@@ -76,6 +76,8 @@ Change a field, and every client that builds it stops compiling. The contract co
   - A load-time check that refuses any component that could be nondeterministic, and limits per transaction on fuel, memory and actions.
   - Package ids: every contract names the build of the code that created it.
   - The conformance check: a validator re-runs a view and compares the result with what was submitted.
+  - Nested payload values, typed contract ids, and a choice body that knows its own contract id (Daml's `self`).
+  - The first stages of smart contract upgrading: a build declares its version and must upgrade the builds of its module before it.
 - **Layer 3, a distributed ledger.** Participants and a synchronizer run as separate processes over gRPC.
   - **Canton's confirmation protocol.** A transaction is split into views. Each participant receives only the views its parties may see. A mediator collects the confirmations and returns a verdict.
   - **Several synchronizers (domains).** A participant can connect to more than one, and contracts can be **reassigned** between them. A **router** picks the domain for each transaction, as Canton's does, and moves its inputs there first.
@@ -85,7 +87,24 @@ Change a field, and every client that builds it stops compiling. The contract co
   - **Order-time conflict detection.**
   - **Command deduplication.** A resent command cannot commit twice.
   - **Ledger time.** Each transaction carries a ledger time that contracts can read and the confirmers check against the record time.
+  - **ACS commitments.** Participants periodically compare digests of the contracts they share and report a mismatch.
+  - **Crypto agility, first stages.** Every key and signature names its scheme, a domain lists the schemes it accepts, and the domain's topology key can rotate.
+- **A read API** in the shapes of Canton's Ledger API v2: a participant serves its parties' transactions and active contracts, and a submission returns its transaction with each exercise's result.
 - **Pluggable ordering.** The synchronizer's sequencer can be the built-in gRPC service or an Anchor program on Solana.
+
+## What's next
+
+The [open issues](https://github.com/gyorgybalazsi/alt-canton/issues) are the backlog. The larger pieces on it:
+
+- **Explicit disclosure** ([#316](https://github.com/gyorgybalazsi/alt-canton/issues/316)), as in Canton.
+- **Runtime party allocation and package upload** ([#315](https://github.com/gyorgybalazsi/alt-canton/issues/315)), so a participant no longer needs them at startup.
+- **Authentication and authorization** of the participant and admin APIs ([#317](https://github.com/gyorgybalazsi/alt-canton/issues/317)).
+- **Interfaces** in the contract language, modelled on Daml's ([#264](https://github.com/gyorgybalazsi/alt-canton/issues/264)).
+- **Pruning**, gated by ACS commitments ([#254](https://github.com/gyorgybalazsi/alt-canton/issues/254)).
+- **The rest of smart contract upgrading** ([#332](https://github.com/gyorgybalazsi/alt-canton/issues/332)) and **of crypto agility** ([#306](https://github.com/gyorgybalazsi/alt-canton/issues/306)).
+- **Event stream logs** for every node, as Canton writes them ([#363](https://github.com/gyorgybalazsi/alt-canton/issues/363)).
+
+**Feature requests are welcome.** [Open an issue](https://github.com/gyorgybalazsi/alt-canton/issues/new) describing what you would like to see.
 
 ## Repository map
 
