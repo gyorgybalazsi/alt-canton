@@ -164,7 +164,7 @@ impl Net {
                 version: altcanton_execution::testing::fixture_version("counter"),
                 source: altcanton_execution::testing::fixture_source("counter") };
             for mapping in [member, vetting, hosting] {
-                order_remote(&d.relay_url, Op::Replace, &mapping, &[&self.node_key]).await.unwrap();
+                order_remote(&d.relay_url, None, Op::Replace, &mapping, &[&self.node_key]).await.unwrap();
             }
             let started = Instant::now();
             while node.topologies.hosts(&d.domain, alice, LATEST).is_none() {

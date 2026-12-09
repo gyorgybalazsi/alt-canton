@@ -9,6 +9,10 @@
 //! altcanton-wallet reassign <participant-url> <keypair-file>[,<keypair-file>]... <name> <contract-id> <target-domain>
 //! ```
 //!
+//! **Issue #317: `--ca <pem>` checks an `https://` participant's certificate**, and
+//! `--client-cert <pem>` with `--client-key <pem>` answer its `--tls-client-ca`. They may stand
+//! anywhere on the line.
+//!
 //! `just party` runs it, and adds `register`. A keypair file is a Solana CLI keypair file.
 //! `<name>` is the party's plain name, completed to `name::fingerprint` with the file's key (K12).
 //! A party with a key set (#306 A4b) lists a file per key, comma-separated, and the wallet signs
@@ -21,6 +25,7 @@
 //! the count after the point: `12.50` is scale 2). A contract's party field needs `:party`, because
 //! a payload reads a party and a text strictly apart. A nested value has no command-line form.
 
+use altcanton_auth::tls::{ClientTls, TOOL_FLAGS};
 use altcanton_model::value::{Numeric, Value};
 use altcanton_model::PartyId;
 use altcanton_participant::wallet;
@@ -40,7 +45,9 @@ const USAGE: &str = "usage: altcanton-wallet keygen <keypair-file>\n       \
     altcanton-wallet id <name> <keypair-file>\n       \
     altcanton-wallet submit <participant-url> <keypair-file>[,<keypair-file>]... <name> --create <module>:<template> [field[:kind]=value]...\n       \
     altcanton-wallet submit <participant-url> <keypair-file>[,<keypair-file>]... <name> --exercise <contract-id> <choice> [field[:kind]=value]...\n       \
-    altcanton-wallet reassign <participant-url> <keypair-file>[,<keypair-file>]... <name> <contract-id> <target-domain>";
+    altcanton-wallet reassign <participant-url> <keypair-file>[,<keypair-file>]... <name> <contract-id> <target-domain>\n\n\
+    Over TLS, give an https:// url and --ca <pem>, with --client-cert <pem> --client-key <pem>\n\
+    when the participant requires a client certificate.";
 
 fn read(path: &str) -> Result<Keypair, BoxError> {
     solana_keypair::read_keypair_file(path).map_err(|e| format!("{path}: {e}").into())
@@ -121,7 +128,12 @@ fn command_of(rest: &[String]) -> Result<Command, String> {
     Ok(Command { kind: Some(kind) })
 }
 
-async fn run(args: &[String]) -> Result<(), BoxError> {
+/// The participant at `url`, over TLS for an `https://` one (issue #317).
+async fn connect(url: &str, tls: Option<&ClientTls>) -> Result<SubmissionClient<tonic::transport::Channel>, BoxError> {
+    Ok(SubmissionClient::new(altcanton_auth::tls::endpoint(url, tls)?.connect().await?))
+}
+
+async fn run(args: &[String], tls: Option<&ClientTls>) -> Result<(), BoxError> {
     match args {
         [cmd, path] if cmd == "keygen" => {
             let keypair = Keypair::new();
@@ -143,7 +155,7 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
                 commands: vec![command_of(rest)?],
                 domain: None,
             };
-            let mut client = SubmissionClient::connect(url.clone()).await?;
+            let mut client = connect(url, tls).await?;
             let (reviewed, response) = wallet::submit(&mut client, request, &party, &keys).await?;
             println!("prepared on domain {}, root hash {} (recomputed from {} views), ledger time {} µs",
                 reviewed.domain, reviewed.root_hash, reviewed.views.len(), reviewed.ledger_time);
@@ -159,7 +171,7 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
             let keys: Vec<&SigningKey> = keys.iter().collect();
             let request = ReassignRequest { submitter: party.0.clone(), contract_id: contract.clone(),
                 target: target.clone(), seed: Keypair::new().secret_bytes().to_vec() };
-            let mut client = SubmissionClient::connect(url.clone()).await?;
+            let mut client = connect(url, tls).await?;
             let (reviewed, response) = wallet::reassign(&mut client, request, &party, &keys).await?;
             println!("prepared the unassignment of {} from {} to {}, root hash {} (recomputed)",
                 contract, reviewed.domain, target, reviewed.root_hash);
@@ -175,8 +187,11 @@ async fn run(args: &[String]) -> Result<(), BoxError> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args).await {
+    let outcome = match altcanton_auth::tls::take_client_flags(std::env::args().skip(1), TOOL_FLAGS) {
+        Ok((args, tls)) => run(&args, tls.as_ref()).await,
+        Err(e) => Err(e.into()),
+    };
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");

@@ -66,10 +66,15 @@ async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
         signers, domain: cfg.domain.clone(), state: topology };
     // `node` here too. This event is outside the actor, so it has no span, and it
     // is the one event a reader of this binary's stream sees first.
+    let listener = tokio::net::TcpListener::bind::<std::net::SocketAddr>(addr).await
+        .map_err(|e| format!("--listen {}: {e}", cfg.listen))?;
     tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, domain = %cfg.domain,
-        "sequencer listening");
-    let serving = Server::builder().add_service(SequencerServer::new(svc))
-        .add_service(TopologyAdminServer::new(admin)).serve(addr);
+        tls = cfg.tls.is_some(), "sequencer listening");
+    // Issue #317: under `--tls-client-ca` the admin service alone requires a client certificate.
+    let gate = altcanton_auth::tls::AdminGate::for_listener(cfg.tls.as_ref());
+    let router = Server::builder().add_service(SequencerServer::new(svc))
+        .add_service(TopologyAdminServer::with_interceptor(admin, gate));
+    let serving = altcanton_auth::tls::serve(router, listener, cfg.tls.clone(), SYNCHRONIZER.to_string());
     // **A stopped mediator stops the binary.** It returns when a verdict fails to
     // order, which can strand every recipient's locks, or when its inbox closes. The
     // inbox closes when the sequencer drops the mediator as a slow subscriber (§7),
@@ -112,7 +117,7 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
 
     let domain = ChainDomainConfig { mediator: cfg.mediator.clone(), domain: cfg.domain.clone(),
         relay_keypair, batch_dir, lock_ttl_ms: cfg.lock_ttl_ms, confirmation_timeout_ms: cfg.confirmation_timeout_ms,
-        deadline_backstop_ms: cfg.deadline_backstop_ms, limits: cfg.limits,
+        deadline_backstop_ms: cfg.deadline_backstop_ms, limits: cfg.limits, tls: cfg.tls.clone(),
         receipt_ttl: std::time::Duration::from_millis(cfg.receipt_ttl_ms),
         pruning_interval: std::time::Duration::from_millis(cfg.pruning_interval_ms),
         retention: altcanton_sync::relay::Retention { period: std::time::Duration::from_millis(cfg.retention_ms),

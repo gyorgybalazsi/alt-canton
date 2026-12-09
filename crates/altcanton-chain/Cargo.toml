@@ -10,6 +10,8 @@ rust-version.workspace = true
 testing = []
 
 [dependencies]
+# Issue #317: the relay client's TLS.
+altcanton-auth = { path = "../altcanton-auth" }
 altcanton-proto = { path = "../altcanton-proto" }
 altcanton-validation = { path = "../altcanton-validation" }
 base64 = "0.22"

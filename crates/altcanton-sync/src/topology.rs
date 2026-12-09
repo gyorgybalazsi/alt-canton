@@ -375,7 +375,9 @@ where
 /// **The client builds the hash it signs itself.** It asks the synchronizer
 /// only for the serial and the domain, so a synchronizer cannot have a member
 /// sign a transaction other than the one this call names.
-pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&Keypair])
+/// `tls` is the client's TLS, for an `https://` `url` (issue #317's design, D1).
+pub async fn order_remote(url: &str, tls: Option<&altcanton_auth::tls::ClientTls>, op: Op, mapping: &Mapping,
+    co_signers: &[&Keypair])
     -> Result<(u64, u32), Box<dyn std::error::Error + Send + Sync>>
 {
     use altcanton_proto::topology::{co_signatures_to_wire, hosting_to_wire, member_to_wire,
@@ -399,7 +401,7 @@ pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&K
         Mapping::DomainKey { key } => (order_topology_request::Mapping::DomainKey(domain_key_to_wire(key)),
             prepare_topology_request::Mapping::DomainKey(domain_key_to_wire(key))),
     };
-    let mut client = TopologyAdminClient::connect(url.to_string()).await?;
+    let mut client = TopologyAdminClient::new(altcanton_auth::tls::endpoint(url, tls)?.connect().await?);
     let prepared = client.prepare(PrepareTopologyRequest { mapping: Some(prepare_wire) }).await?
         .into_inner();
     let domain = DomainId::new(prepared.domain)?;
@@ -415,11 +417,11 @@ pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&K
 
 /// The builds `participant` vets for `module` on the synchronizer at `url`, as its topology
 /// stands, each with its version (the smart contract upgrading design, U3).
-pub async fn lineage_remote(url: &str, participant: &str, module: &str)
+pub async fn lineage_remote(url: &str, tls: Option<&altcanton_auth::tls::ClientTls>, participant: &str, module: &str)
     -> Result<Vec<(altcanton_model::PackageId, altcanton_model::schema::Version)>, Box<dyn std::error::Error + Send + Sync>>
 {
     use altcanton_proto::topology_proto::topology_admin_client::TopologyAdminClient;
-    let mut client = TopologyAdminClient::connect(url.to_string()).await?;
+    let mut client = TopologyAdminClient::new(altcanton_auth::tls::endpoint(url, tls)?.connect().await?);
     let r = client.lineage(LineageRequest { participant: participant.into(), module: module.into() }).await?
         .into_inner();
     r.vettings.into_iter().map(|v| {

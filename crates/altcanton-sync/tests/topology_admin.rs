@@ -84,8 +84,8 @@ fn status(e: Box<dyn std::error::Error + Send + Sync>) -> tonic::Status {
 #[tokio::test]
 async fn the_admin_call_orders_and_answers_once_folded() {
     let d = start().await;
-    assert_eq!(order_remote(&d.url, Op::Replace, &member("p1"), &[&own("p1")]).await.unwrap(), (0, 1));
-    let (seq, serial) = order_remote(&d.url, Op::Replace, &hosting("alice", "p1"), &[&own("p1")]).await.unwrap();
+    assert_eq!(order_remote(&d.url, None, Op::Replace, &member("p1"), &[&own("p1")]).await.unwrap(), (0, 1));
+    let (seq, serial) = order_remote(&d.url, None, Op::Replace, &hosting("alice", "p1"), &[&own("p1")]).await.unwrap();
     assert_eq!((seq, serial), (1, 1), "each mapping has a serial of its own");
     let state = d.state.read();
     assert_eq!(state.topology.hosts(&party("alice", "p1"), seq), None);
@@ -98,23 +98,23 @@ async fn the_admin_call_orders_and_answers_once_folded() {
 #[tokio::test]
 async fn the_admin_call_refuses_what_the_fold_would_refuse_without_ordering_it() {
     let d = start().await;
-    order_remote(&d.url, Op::Replace, &member("p1"), &[&own("p1")]).await.unwrap();
-    order_remote(&d.url, Op::Replace, &hosting("alice", "p1"), &[&own("p1")]).await.unwrap();
+    order_remote(&d.url, None, Op::Replace, &member("p1"), &[&own("p1")]).await.unwrap();
+    order_remote(&d.url, None, Op::Replace, &hosting("alice", "p1"), &[&own("p1")]).await.unwrap();
 
-    let e = status(order_remote(&d.url, Op::Replace, &hosting("bob", "p9"), &[&own("p9")]).await.unwrap_err());
+    let e = status(order_remote(&d.url, None, Op::Replace, &hosting("bob", "p9"), &[&own("p9")]).await.unwrap_err());
     assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{e}");
     assert!(e.message().contains("p9"), "{e}");
-    let e = status(order_remote(&d.url, Op::Remove, &member("p1"), &[]).await.unwrap_err());
+    let e = status(order_remote(&d.url, None, Op::Remove, &member("p1"), &[]).await.unwrap_err());
     assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{e}");
     assert!(e.message().contains("alice"), "{e}");
-    let e = status(order_remote(&d.url, Op::Replace, &hosting("bob", "p1"), &[]).await.unwrap_err());
+    let e = status(order_remote(&d.url, None, Op::Replace, &hosting("bob", "p1"), &[]).await.unwrap_err());
     assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{e}");
     assert!(e.message().contains("did not co-sign"), "{e}");
-    order_remote(&d.url, Op::Replace, &member("p2"), &[&own("p2")]).await.unwrap();
+    order_remote(&d.url, None, Op::Replace, &member("p2"), &[&own("p2")]).await.unwrap();
     // Alice, created on p1, moving to p2 (T5, and H6 since piece 6).
     let moved = Mapping::single_host(party("alice", "p1"), "p2");
     // Piece 6, H7: the owner, p1, and the added host, p2, both consent, so only the fold refuses it.
-    let e = status(order_remote(&d.url, Op::Replace, &moved, &[&own("p1"), &own("p2")]).await.unwrap_err());
+    let e = status(order_remote(&d.url, None, Op::Replace, &moved, &[&own("p1"), &own("p2")]).await.unwrap_err());
     assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{e}");
     assert!(e.message().contains("cannot gain host p2"), "{e}");
 
@@ -129,7 +129,7 @@ async fn the_topology_key_rotates_to_a_key_the_synchronizer_holds() {
     let next = own("topology-2");
     let rotation = Mapping::DomainKey { key: altcanton_model::PublicKey::ed25519(next.pubkey().to_bytes()) };
     let d = start().await;
-    let e = status(order_remote(&d.url, Op::Replace, &rotation, &[]).await.unwrap_err());
+    let e = status(order_remote(&d.url, None, Op::Replace, &rotation, &[]).await.unwrap_err());
     assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{e}");
     assert!(e.message().contains("does not hold"), "{e}");
     assert_eq!(d.state.read().seen, None, "nothing was ordered");
@@ -138,13 +138,13 @@ async fn the_topology_key_rotates_to_a_key_the_synchronizer_holds() {
     let genesis = altcanton_model::PublicKey::ed25519(d.signer.pubkey().to_bytes());
     let rotated = altcanton_model::PublicKey::ed25519(next.pubkey().to_bytes());
     // The synchronizer co-signs with the new key itself.
-    assert_eq!(order_remote(&d.url, Op::Replace, &rotation, &[]).await.unwrap(), (0, 1));
+    assert_eq!(order_remote(&d.url, None, Op::Replace, &rotation, &[]).await.unwrap(), (0, 1));
     assert_eq!(d.state.read().topology.topology_key(&genesis, 1), rotated);
     // Signed by the rotated key, which the mediator checks from sequence 1.
-    assert_eq!(order_remote(&d.url, Op::Replace, &member("p1"), &[&own("p1")]).await.unwrap(), (1, 1));
+    assert_eq!(order_remote(&d.url, None, Op::Replace, &member("p1"), &[&own("p1")]).await.unwrap(), (1, 1));
     assert!(d.state.read().topology.members(2).contains_key("p1"));
     // A topology key is never removed.
-    let e = status(order_remote(&d.url, Op::Remove, &rotation, &[]).await.unwrap_err());
+    let e = status(order_remote(&d.url, None, Op::Remove, &rotation, &[]).await.unwrap_err());
     assert_eq!(e.code(), tonic::Code::FailedPrecondition, "{e}");
     assert!(e.message().contains("never removed"), "{e}");
 }
@@ -176,7 +176,7 @@ async fn an_order_with_a_stale_serial_is_refused() {
 #[tokio::test]
 async fn the_mediator_folds_nothing_another_key_signed_or_that_was_addressed() {
     let d = start().await;
-    order_remote(&d.url, Op::Replace, &member("p1"), &[&own("p1")]).await.unwrap();
+    order_remote(&d.url, None, Op::Replace, &member("p1"), &[&own("p1")]).await.unwrap();
     let tx = TopologyTransaction { op: Op::Replace, serial: 1, mapping: hosting("alice", "p1") };
     let hash = signing_hash(&DomainId::default_domain(), &tx);
     // p1's consent is present and right either way, so only the topology signature differs.
@@ -254,19 +254,19 @@ async fn the_admin_call_answers_a_participants_lineage_of_a_module() {
     use altcanton_model::{PackageId, SourceId};
     let d = start().await;
     for p in ["p1", "p2"] {
-        order_remote(&d.url, Op::Replace, &member(p), &[&own(p)]).await.unwrap();
+        order_remote(&d.url, None, Op::Replace, &member(p), &[&own(p)]).await.unwrap();
     }
     let vet = |participant: &str, module: &str, n: u8, version: &str| Mapping::VettedPackage {
         participant: participant.into(), module: module.into(), package: PackageId([n; 32]),
         version: Version::parse(version).unwrap(), source: SourceId([9; 32]) };
     for (p, m, n, v) in [("p1", "counter", 1, "1.0.0"), ("p1", "counter", 2, "1.1.0"), ("p1", "token", 3, "1.0.0"),
         ("p2", "counter", 4, "2.0.0")] {
-        order_remote(&d.url, Op::Replace, &vet(p, m, n, v), &[&own(p)]).await.unwrap();
+        order_remote(&d.url, None, Op::Replace, &vet(p, m, n, v), &[&own(p)]).await.unwrap();
     }
     let lineage = |participant: &'static str| {
         let url = d.url.clone();
         async move {
-            let mut l = altcanton_sync::topology::lineage_remote(&url, participant, "counter").await.unwrap();
+            let mut l = altcanton_sync::topology::lineage_remote(&url, None, participant, "counter").await.unwrap();
             l.sort();
             l
         }
@@ -274,7 +274,7 @@ async fn the_admin_call_answers_a_participants_lineage_of_a_module() {
     let v = |s| Version::parse(s).unwrap();
     assert_eq!(lineage("p1").await, vec![(PackageId([1; 32]), v("1.0.0")), (PackageId([2; 32]), v("1.1.0"))]);
     assert_eq!(lineage("p2").await, vec![(PackageId([4; 32]), v("2.0.0"))]);
-    order_remote(&d.url, Op::Remove, &vet("p1", "counter", 1, "1.0.0"), &[&own("p1")]).await.unwrap();
+    order_remote(&d.url, None, Op::Remove, &vet("p1", "counter", 1, "1.0.0"), &[&own("p1")]).await.unwrap();
     assert_eq!(lineage("p1").await, vec![(PackageId([2; 32]), v("1.1.0"))]);
     assert_eq!(lineage("p3").await, vec![]);
 }
