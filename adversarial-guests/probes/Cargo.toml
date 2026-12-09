@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 altcanton-contract = { path = "../../crates/altcanton-contract" }
+iface-probe-lib = { path = "../iface-probe-lib" }
 
 # Read by `scripts/tasks.nu` and CI through `cargo metadata`: this crate is a guest, and a
 # component whose `just build-contracts` fixture is `probes.wasm`.

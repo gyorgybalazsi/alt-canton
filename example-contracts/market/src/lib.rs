@@ -25,6 +25,7 @@
 use altcanton_contract::prelude::*;
 
 
+use asset_lib::{Asset, Give};
 use token_lib::{Token, Transfer};
 
 #[template(signatory(seller))]
@@ -62,6 +63,38 @@ impl Choice for Resell {
 }
 
 /// Which way an order trades. Every constructor is bare, so it crosses as an enum.
+/// Settles any asset with `buyer` (#264): a token, an IOU, or a template written after this
+/// package, so long as it implements `asset`'s interface. `market` never names the asset's
+/// template: it exercises `asset`'s `Give` through the interface, and the seller and the buyer,
+/// this choice's controllers, are the two parties `Give` needs.
+#[derive(Payload)]
+pub struct Settle {
+    pub asset: ContractId<dyn Asset>,
+    pub buyer: Party,
+}
+#[choice(nonconsuming, controller(seller, self.buyer))]
+impl Choice for Settle {
+    fn exercise(self, l: &dyn Ledger, _t: Listing) -> Update<ContractId<dyn Asset>> {
+        l.exercise_interface(&self.asset, Give { to: self.buyer })
+    }
+}
+
+/// Reads an asset through the interface (#264): its view's amount, fetched by interface, and
+/// whether it is a `Token`, which `fetch_from_interface` answers without failing on another
+/// template.
+#[derive(Payload)]
+pub struct Appraise {
+    pub asset: ContractId<dyn Asset>,
+}
+#[choice(nonconsuming, controller(seller))]
+impl Choice for Appraise {
+    fn exercise(self, l: &dyn Ledger, _t: Listing) -> Update<(Int, bool)> {
+        let view = l.fetch_view(&self.asset)?;
+        let token = l.fetch_from_interface::<Token, dyn Asset>(&self.asset)?;
+        Ok((view.amount, token.is_some()))
+    }
+}
+
 #[derive(Payload, Clone, Copy, Debug, PartialEq)]
 pub enum Side { Buy, Sell }
 
@@ -127,7 +160,7 @@ altcanton_contract::guest! {
     module:    "market",
     version:   "1.0.0",
     templates: [Listing, OrderBook],
-    choices:   [Mint, Resell, Place, Best],
+    choices:   [Mint, Resell, Place, Best, Settle, Appraise],
 }
 
 #[cfg(test)]
@@ -153,6 +186,38 @@ mod tests {
     /// Both directions across the package boundary, natively: `Mint` creates a `token` contract
     /// and `Resell` exercises a `token` choice, which runs `token-lib`'s body. The zero mint
     /// reaches `token`'s precondition and comes back with its message.
+    /// #264: `Settle` gives a token through `asset`'s interface, without naming `Token`. The
+    /// controllers come from the view, `give_to` runs in token's code, and the token moves.
+    #[test]
+    fn settle_gives_any_asset_through_the_interface() {
+        let l = MockLedger::new().with_instance::<Token, dyn Asset>();
+        let (sam, bob) = (p("sam"), p("bob"));
+        let listing = l.create_as(std::slice::from_ref(&sam), &Listing { seller: sam.clone() }).unwrap();
+        let t = l.exercise_as(std::slice::from_ref(&sam), &listing, Mint { amount: Int::new(4) }).unwrap();
+        let asset: ContractId<dyn Asset> = t.clone().to_interface();
+
+        // The buyer is a controller, so the seller alone cannot settle.
+        let err = l.exercise_as(std::slice::from_ref(&sam), &listing, Settle { asset: asset.clone(), buyer: bob.clone() }).unwrap_err();
+        assert!(err.contains("controller bob not authorized"), "{err}");
+
+        let given = l.exercise_as(&[sam.clone(), bob.clone()], &listing, Settle { asset, buyer: bob.clone() }).unwrap();
+        assert!(!l.is_active(&t), "Give is consuming");
+        let now = l.get::<Token>(&given.coerce()).unwrap();
+        assert_eq!((now.issuer, now.owner, now.amount), (sam, bob, Int::new(4)));
+    }
+
+    /// A contract whose template has no instance of the interface is refused, before any of the
+    /// interface's code runs.
+    #[test]
+    fn a_template_without_the_instance_is_refused() {
+        let l = MockLedger::new().with_instance::<Token, dyn Asset>();
+        let sam = p("sam");
+        let listing = l.create_as(std::slice::from_ref(&sam), &Listing { seller: sam.clone() }).unwrap();
+        let not_an_asset: ContractId<dyn Asset> = listing.clone().coerce();
+        let err = l.exercise_as(std::slice::from_ref(&sam), &listing, Settle { asset: not_an_asset, buyer: sam.clone() }).unwrap_err();
+        assert!(err.contains("does not implement interface asset:Asset"), "{err}");
+    }
+
     #[test]
     fn mint_and_resell_cross_into_the_token_package() {
         let l = MockLedger::new();

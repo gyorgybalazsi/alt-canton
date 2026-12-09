@@ -10,12 +10,12 @@ The graph database choice is central: Canton's data (contracts, their creation/a
 
 ## Key Decisions
 
-- **Multi-crate Cargo workspace** — fifteen focused crates under `crates/` rather than one, plus the eleven guest crates as members. See Architecture Notes for what each owns.
+- **Multi-crate Cargo workspace** — fifteen focused crates under `crates/` rather than one, plus the fifteen guest crates as members. See Architecture Notes for what each owns.
 - **The `surrealdb` client with a typed query layer** — store access goes through the `surrealdb` crate over WebSocket, wrapped in a typed query layer (`altcanton_store::script`) so callers work with domain types rather than raw SurrealQL strings and untyped rows. SurrealQL is confined to `altcanton-store` and `altcanton-view`, and every value in it is a bound parameter.
 
 ## Status
 
-**Layers 1, 2 and 3 are built and merged.** The repo holds fifteen crates under `crates/`, eleven
+**Layers 1, 2 and 3 are built and merged.** The repo holds fifteen crates under `crates/`, fifteen
 guest crates, and a Layer 3 demo. The demo runs two participant processes against a real gRPC
 synchronizer. The Solana ordering program and its test probe sit under `solana-programs/ordering/`, in a Cargo workspace of its own.
 
@@ -150,9 +150,9 @@ repository, and without a `cd`, run `just --justfile <repo>/justfile <task>`. Ev
 from the repository root.
 
 - Build: `cargo build --workspace`
-- Lint: `just lint` — clippy at `-D warnings` over the workspace, which includes the eleven guest
+- Lint: `just lint` — clippy at `-D warnings` over the workspace, which includes the fifteen guest
   crates, and over the Anchor programs.
-- Guest fixtures: `just build-contracts` — builds the eight `no_std` WASM components for
+- Guest fixtures: `just build-contracts` — builds the ten `no_std` WASM components for
   `wasm32-unknown-unknown` with plain `cargo build` (no `cargo component`), with the toolchain's
   `wasm-component-ld` as the linker and `overflow-checks` on, and copies them into
   `crates/altcanton-execution/tests/fixtures/`. It builds `counter` once more with
@@ -198,7 +198,7 @@ from the repository root.
   `altcanton-contract`, `altcanton-contract-macros` or WIT differs from the files the tool's
   `build.rs` recorded, another crate that takes their names, a file outside every member crate,
   and any build script or proc macro that `cargo metadata` finds in the publisher's crates. So a tool
-  verifies only bundles packed at the same `Cargo.lock`, pin and platform crates. CI's `fixtures` job packs and verifies all eight components. A pack
+  verifies only bundles packed at the same `Cargo.lock`, pin and platform crates. CI's `fixtures` job packs and verifies all ten components. A pack
   vendors the registry sources, about 55 MB, and takes about 20 s.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
@@ -242,7 +242,7 @@ Ctrl-C does not stop it first. Cleanup can take 20 s after a SIGINT to the whole
 after a killed run, wait 30 s and check `pgrep -fl solana-test-validator`; the watchdog's own command
 line also matches that pattern.
 
-**The workspace group runs the eleven guest crates' tests too.** `just test-contracts` runs them
+**The workspace group runs the fifteen guest crates' tests too.** `just test-contracts` runs them
 alone, and it is not a suite group.
 
 **The store tests need the `surreal` program, not Docker.** `altcanton_store::testing::TestServer`,
@@ -464,7 +464,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `hostile/counter_without_self.wasm` is `counter` as main built it at f82628e, before
   `exercise-choice` took `cid` (#284); never rebuild it. `hostile/counter_without_schema.wasm` is
   `counter` as main built it at 063eb1e, before the `version` and `schema` exports (#332, U1
-  and U2); never rebuild it.
+  and U2); never rebuild it. `hostile/counter_without_interfaces.wasm` is `counter` as main built
+  it at e731bbb, before the interface exports (#264, I-2); never rebuild it.
 - **A guest's limits are per transaction.** `altcanton-execution::limits` holds the transaction's
   shared fuel, node, memory and deadline budget; a store charges its fuel after every call.
   `tests/guest_limits.rs` drives each through a probe choice, so a regression fails a test.
@@ -514,6 +515,19 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   failure is `ExErr::Upgrade`, which aborts the transaction and which a confirmer reports as
   `upgrade_validation`. The id is authenticated before the translation (T3). Until U6 carries
   the target in the request, only tests set one.
+- **An interface is a module of its own, and its values are host handles** (#264, I-2,
+  `altcanton_execution::interp::run_interface_exercise`). An interface module's component lists
+  `interfaces:` and their choices and no template; a template's component lists `instances:`.
+  The schema (`altcanton-schema-v2`) carries both, and the registry refuses at load an instance
+  whose view or method types differ, deep, from a loaded build of its interface module
+  (`schema::check_instance`). An exercise or fetch through an interface checks the target's
+  build declares the instance before any interface code runs, resolves the interface's build as
+  a create's is (a confirmer reruns the recorded one), and records both on the action. An
+  `Iface` is a `u32` the host issued into `InterpCtx`'s handle table; each store may use only the
+  handles given to it, so a forged number traps. Whether a method is an update is read from the
+  interface build's schema, never from the guest. `tests/interfaces.rs` pins the rules and
+  `adversarial-guests/iface-probe` breaks each. `MockLedger` needs
+  `.with_instance::<T, dyn I>()` for each instance a test reaches.
 - **A vetting names the source bundle its package was rebuilt from** (the overflow guarantee
   design, O2). `VettedPackage` carries `source`, a `SourceId`, which the topology key and the
   participant sign, the wire requires at 32 bytes, and the store keeps. The fold refuses an
@@ -627,7 +641,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 ## Architecture Notes
 
-**Workspace layout.** Fifteen crates under `crates/`, roughly by layer. The eleven guest crates are workspace members too, and this table does not list them:
+**Workspace layout.** Fifteen crates under `crates/`, roughly by layer. The fifteen guest crates are workspace members too, and this table does not list them:
 
 | Crate | Owns |
 |---|---|

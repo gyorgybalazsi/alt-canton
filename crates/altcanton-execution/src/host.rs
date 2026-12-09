@@ -35,6 +35,9 @@ pub struct HostState {
     pub limits: crate::limits::TxLimiter,
     /// The fuel this store was given, so its spend can be charged to the transaction.
     pub fuel_given: u64,
+    /// The interface handles this store's guest may use (#264, I3): the `this` it was called
+    /// with, and each answer `fetch-interface` gave it. Any other number traps.
+    pub handles: Vec<u32>,
 }
 
 // `HostState` is `Send` on its own: `InterpCtx` is built on `Arc`, because the async store lets
@@ -159,9 +162,91 @@ impl ledger::Host for HostState {
     async fn ledger_time_before(&mut self, t: i64) -> wasmtime::Result<bool> {
         Ok(self.time("ledger_time_before")? < t)
     }
+    /// #264, I7: a fetch through an interface. The handle it answers is this store's to use.
+    async fn fetch_interface(&mut self, cid: String, iface: ledger::CodeRef) -> wasmtime::Result<Result<u32, String>> {
+        if self.mode == Mode::Pure {
+            return Err(wasmtime::Error::msg("fetch_interface() forbidden in pure/metadata context"));
+        }
+        let iface = crate::wire::from_wit(iface);
+        let r = interp::do_fetch_interface(&self.ctx, &self.authorizers, &cid, &iface, None).await;
+        let r = answer(&self.ctx, r)?;
+        if let Ok(h) = &r {
+            self.handles.push(*h);
+        }
+        Ok(r)
+    }
+    /// #264, I5: an exercise through an interface. The argument is a bare value whose root is a
+    /// record, the choice's fields; the interface is named once, so nothing the guest alone
+    /// supplied is compared, and the host's check is the instance the contract's build declares.
+    async fn exercise_interface(&mut self, cid: String, iface: ledger::CodeRef, choice: String, arg: ledger::Value)
+        -> wasmtime::Result<Result<ledger::Value, String>>
+    {
+        if self.mode == Mode::Pure {
+            return Err(wasmtime::Error::msg("exercise_interface() forbidden in pure/metadata context"));
+        }
+        let iface = crate::wire::from_wit(iface);
+        let arg = match crate::wire::value_from_wit(arg).map_err(wasmtime::Error::msg)? {
+            altcanton_model::Value::Record(m) => altcanton_model::fieldmap::FieldMap(m),
+            v => return Err(wasmtime::Error::msg(format!(
+                "an interface choice's argument is a record, not a {v:?}"))),
+        };
+        crate::wire::check_field_map(&arg).map_err(wasmtime::Error::msg)?;
+        let r = interp::run_interface_exercise(&self.ctx, &self.authorizers, &cid, &iface, None, &choice, arg).await;
+        Ok(answer(&self.ctx, r)?.map(|v| crate::wire::value_to_wit(&v)))
+    }
+    /// #264, I3: the view of a handle's contract, by its template build. Allowed in a party-set
+    /// function: a view is pure.
+    async fn interface_view(&mut self, handle: u32) -> wasmtime::Result<Result<ledger::Value, String>> {
+        let e = self.entry(handle)?;
+        let r = interp::instance_view(&self.ctx, &e).await;
+        Ok(answer(&self.ctx, r)?.map(|v| crate::wire::value_to_wit(&v)))
+    }
+    /// #264, I3: a method of a handle's interface. Whether it is an update is read from the
+    /// interface build's schema, and an update method is refused in a party-set function before it
+    /// runs, whatever the guest believes.
+    async fn call_method(&mut self, handle: u32, method: String, arg: ledger::Value)
+        -> wasmtime::Result<Result<ledger::Value, String>>
+    {
+        let e = self.entry(handle)?;
+        let update = match interp::method_is_update(&self.ctx, &e, &method).map_err(|e| wasmtime::Error::msg(format!("{e:?}")))? {
+            Some(u) => u,
+            None => return Ok(Err(format!("interface {} has no method {method}", e.iface))),
+        };
+        if update && self.mode == Mode::Pure {
+            return Err(wasmtime::Error::msg(format!(
+                "{method} is an update method of interface {}, forbidden in pure/metadata context", e.iface)));
+        }
+        let arg = crate::wire::value_from_wit(arg).map_err(wasmtime::Error::msg)?;
+        let r = interp::instance_method(&self.ctx, update, self.authorizers.clone(), &e, &method, &arg).await;
+        Ok(answer(&self.ctx, r)?.map(|v| crate::wire::value_to_wit(&v)))
+    }
+}
+
+/// An `ExErr` from a call a guest made, as the import answers it: an authorization, upgrade or
+/// store failure and a trap end the transaction; any other refusal is the guest's `Err` to handle,
+/// as `fetch` and `exercise` answer.
+fn answer<T>(ctx: &InterpCtx, r: Result<T, interp::ExErr>) -> wasmtime::Result<Result<T, String>> {
+    match r {
+        Ok(v) => Ok(Ok(v)),
+        Err(interp::ExErr::Reject(m)) if ctx.is_unauthorized() => Err(wasmtime::Error::msg(m)),
+        Err(interp::ExErr::Reject(m)) => Ok(Err(m)),
+        Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
+        Err(interp::ExErr::NotFound(m)) => Ok(Err(m)),
+        Err(interp::ExErr::MissingModule(m)) => Err(wasmtime::Error::msg(format!("unknown module: {m}"))),
+        Err(interp::ExErr::Store(m)) => Err(wasmtime::Error::msg(format!("contract store failed: {m}"))),
+        Err(interp::ExErr::Upgrade(m)) => Err(wasmtime::Error::msg(m)),
+    }
 }
 
 impl HostState {
+    /// The entry of handle `h`, when this store was given it.
+    fn entry(&self, h: u32) -> wasmtime::Result<interp::HandleEntry> {
+        if !self.handles.contains(&h) {
+            return Err(wasmtime::Error::msg(format!("interface handle {h} was not issued to this call")));
+        }
+        self.ctx.handle(h).ok_or_else(|| wasmtime::Error::msg(format!("interface handle {h} was not issued")))
+    }
+
     fn time(&self, call: &str) -> wasmtime::Result<i64> {
         if self.mode == Mode::Pure {
             return Err(wasmtime::Error::msg(format!("{call}() forbidden in pure/metadata context")));
@@ -277,15 +362,18 @@ impl ComponentRegistry {
         for (id, path, package) in paths {
             // A component built against an earlier `contract.wit` lacks an export this host
             // calls, or exports one with an older signature, and fails to instantiate here. The
-            // latest changes are the `version` and `schema` exports (the smart contract
-            // upgrading design, U1 and U2), `exercise-choice`'s `cid` parameter (#284) and the
-            // `agreement` export. The error says so, rather than leaving wasmtime's message to
-            // explain it. A version or schema that does not read is refused here too.
+            // latest changes are the interface exports (#264, I-2: `instance-view`,
+            // `instance-method` and the four `interface-*` ones), the `version` and `schema`
+            // exports (the smart contract upgrading design, U1 and U2), `exercise-choice`'s `cid`
+            // parameter (#284) and the `agreement` export. The error says so, rather than leaving
+            // wasmtime's message to explain it. A version or schema that does not read is refused
+            // here too.
             let identity = crate::interp::identity_of(&registry, package).map_err(|e| anyhow!(
                 "{} could not be loaded as a contract component: {e:#}; a component built \
-                 against an earlier contract.wit, such as one without the `version` and `schema` \
-                 exports, one whose `exercise-choice` export lacks the `cid` parameter or one without \
-                 the `agreement` export, must be rebuilt", path.display()))?;
+                 against an earlier contract.wit, such as one without the interface exports \
+                 (`instance-view`, `instance-method`, `interface-*`), one without the `version` and \
+                 `schema` exports, one whose `exercise-choice` export lacks the `cid` parameter or one \
+                 without the `agreement` export, must be rebuilt", path.display()))?;
             let served = identity.module;
             if served != id {
                 return Err(anyhow!("{} is configured as module {id}, but the component serves module {served}",
@@ -312,6 +400,20 @@ impl ComponentRegistry {
             altcanton_model::schema::check_lineage(builds.iter().map(|(_, s)| s.as_ref()))
                 .map_err(|e| anyhow!("the builds configured for module {module} are no lineage: {e}"))?;
             checked.lock().expect("lineage cache lock poisoned").insert(set);
+        }
+        // #264, I9: an instance must be compiled against the interface its module declares. Every
+        // component is loaded first, so the order of `--component` flags does not matter. An
+        // instance whose interface module is not loaded passes here; an action that reaches it
+        // then fails as a missing module.
+        for builds in lineages.values() {
+            for (package, schema) in builds {
+                for (tpl, m, n) in schema.instances.keys() {
+                    for (ipkg, ischema) in lineages.get(m).into_iter().flatten() {
+                        altcanton_model::schema::check_instance(schema, tpl, m, n, ischema).map_err(|e| anyhow!(
+                            "package {package} ({}) cannot load beside interface build {ipkg}: {e}", schema.module))?;
+                    }
+                }
+            }
         }
         Ok(std::sync::Arc::try_unwrap(registry).unwrap_or_else(|_| unreachable!("no clone outlives the check")))
     }
@@ -364,6 +466,7 @@ pub fn fresh_store(ctx: &InterpCtx, mode: Mode, authorizers: Vec<PartyId>)
         ctx: ctx.clone(), mode, authorizers,
         limits: crate::limits::TxLimiter::new(limits, ctx.budget.clone()),
         fuel_given: fuel,
+        handles: Vec::new(),
     });
     store.limiter(|s| &mut s.limits);
     store.set_fuel(fuel).expect("fuel enabled on engine");

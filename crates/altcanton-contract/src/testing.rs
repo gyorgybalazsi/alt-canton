@@ -38,7 +38,82 @@
 
 use crate::prelude::*;
 use crate::{Choice, Ledger, Payload, PayloadRecord, Template, Value};
+use crate::interface::{Iface, Implements, Interface, InterfaceChoice};
 use core::cell::RefCell;
+
+type ViewFn = fn(BTreeMap<String, Value>) -> Update<Value>;
+type CallFn = fn(&dyn Ledger, BTreeMap<String, Value>, &str, Value) -> Update<Value>;
+
+/// An instance a test registered with [`MockLedger::with_instance`]: a template, an interface, and
+/// the template's view and methods for it.
+#[derive(Clone)]
+struct Instance {
+    template: (&'static str, &'static str),
+    iface: (&'static str, &'static str),
+    view: ViewFn,
+    call: CallFn,
+    methods: &'static [(&'static str, bool)],
+}
+
+/// The mock's interface handles (#264): what an `Iface` names, as the host's table does. A
+/// thread-local, because `this.view()` in a controllers function has no ledger to ask.
+struct Handle {
+    fields: BTreeMap<String, Value>,
+    instance: Instance,
+}
+
+std::thread_local! {
+    static HANDLES: RefCell<Vec<Handle>> = const { RefCell::new(Vec::new()) };
+}
+
+fn new_handle(fields: BTreeMap<String, Value>, instance: Instance) -> u32 {
+    HANDLES.with(|h| {
+        let mut h = h.borrow_mut();
+        h.push(Handle { fields, instance });
+        (h.len() - 1) as u32
+    })
+}
+
+/// The view of the contract handle `h` names, when the mock issued it.
+pub(crate) fn handle_view(h: u32) -> Option<Update<Value>> {
+    let (fields, view) = HANDLES.with(|t| t.borrow().get(h as usize).map(|e| (e.fields.clone(), e.instance.view)))?;
+    Some(view(fields))
+}
+
+/// Calls `method` through handle `h`, when the mock issued it. `l` is the calling body's ledger;
+/// `None` is a party-set function, where an update method is refused as the host refuses it.
+pub(crate) fn handle_call(l: Option<&MockLedger>, h: u32, method: &str, arg: Value) -> Option<Update<Value>> {
+    let (fields, inst) = HANDLES.with(|t| t.borrow().get(h as usize).map(|e| (e.fields.clone(), e.instance.clone())))?;
+    let update = inst.methods.iter().find(|(n, _)| *n == method).map(|(_, u)| *u);
+    Some(match (update, l) {
+        (None, _) => Err(format!("interface {}:{} has no method {method}", inst.iface.0, inst.iface.1)),
+        (Some(true), None) => Err(format!("{method} is an update method, which a party-set function cannot call")),
+        (Some(true), Some(l)) => (inst.call)(l, fields, method, arg),
+        (Some(false), _) => (inst.call)(&NoLedger, fields, method, arg),
+    })
+}
+
+/// The ledger a pure method gets: none. `#[interface]` never hands it to a pure method.
+struct NoLedger;
+impl Ledger for NoLedger {
+    fn create_payload(&self, _: &Payload) -> String { panic!("a pure method reached the ledger") }
+    fn fetch_payload(&self, _: &str) -> Result<Payload, String> { Err("a pure method reached the ledger".into()) }
+    fn exercise_payload(&self, _: &str, _: &str, _: &Payload) -> Result<Value, String> {
+        Err("a pure method reached the ledger".into())
+    }
+    fn log(&self, _: &str) {}
+    fn time(&self) -> Timestamp { panic!("a pure method reached the ledger") }
+    fn time_before(&self, _: Timestamp) -> bool { panic!("a pure method reached the ledger") }
+}
+
+fn view_of<T: Implements<I>, I: Interface + ?Sized>(f: BTreeMap<String, Value>) -> Update<Value> {
+    Ok(T::from_fields(f)?.view_value())
+}
+fn call_of<T: Implements<I>, I: Interface + ?Sized>(l: &dyn Ledger, f: BTreeMap<String, Value>, m: &str, a: Value)
+    -> Update<Value>
+{
+    T::from_fields(f)?.call_method(l, m, a)
+}
 
 /// One contract the mock holds.
 #[derive(Clone, Debug)]
@@ -86,6 +161,9 @@ pub struct MockLedger {
     /// The first failure of the running command that no body may catch. It lives outside
     /// `State`, so undoing a failed nested exercise does not forget it.
     fatal: RefCell<Option<String>>,
+    /// The instances a test registered (#264). The mock has no component's schema to read them
+    /// from, so a test names them, as a `guest!`'s `instances:` list does.
+    instances: Vec<Instance>,
 }
 
 impl Default for MockLedger {
@@ -105,7 +183,38 @@ impl MockLedger {
                 reused: None,
             }),
             fatal: RefCell::new(None),
+            instances: Vec::new(),
         }
+    }
+
+    /// Registers `T`'s instance of interface `I`, so an exercise or a fetch through `I` reaches a
+    /// `T` (#264).
+    pub fn with_instance<T: Implements<I>, I: Interface + ?Sized>(mut self) -> Self {
+        self.instances.push(Instance {
+            template: (T::MODULE, T::NAME),
+            iface: (I::MODULE, I::NAME),
+            view: view_of::<T, I>,
+            call: call_of::<T, I>,
+            methods: I::METHODS,
+        });
+        self
+    }
+
+    /// Exercises interface choice `arg` on `cid` as a command submitted by `submitters`.
+    pub fn exercise_interface_as<C: InterfaceChoice>(&self, submitters: &[Party], cid: &ContractId<C::Iface>, arg: C)
+        -> Update<C::Result>
+    {
+        self.command(submitters, |l| l.exercise_interface(cid, arg))
+    }
+
+    /// The instance of `iface` for the contract `c`, or the refusal the host gives, as Daml's
+    /// `ContractDoesNotImplementInterface`.
+    fn instance_for<T: ?Sized>(&self, cid: &ContractId<T>, c: &Stored, iface: (&str, &str)) -> Update<Instance> {
+        self.instances.iter()
+            .find(|i| i.template == (c.module.as_str(), c.name.as_str()) && i.iface == iface)
+            .cloned()
+            .ok_or_else(|| format!("contract {} is a {}#{}, which does not implement interface {}:{}",
+                cid.0, c.module, c.name, iface.0, iface.1))
     }
 
     /// Sets the ledger time the next commands see.
@@ -138,7 +247,7 @@ impl MockLedger {
     }
 
     /// Whether `cid` is a contract the mock holds and has not archived.
-    pub fn is_active<T>(&self, cid: &ContractId<T>) -> bool {
+    pub fn is_active<T: ?Sized>(&self, cid: &ContractId<T>) -> bool {
         let st = self.state.borrow();
         index(cid).and_then(|i| st.contracts.get(i)).is_some_and(|c| c.active)
     }
@@ -189,7 +298,7 @@ impl MockLedger {
     /// The contract `cid`, of any template, active or not. The third value is `None` for an active
     /// contract, and for an inactive one says whether this command consumed it, read before the
     /// call consumes anything itself.
-    fn stored<T>(&self, cid: &ContractId<T>) -> Update<(usize, Stored, Option<bool>)> {
+    fn stored<T: ?Sized>(&self, cid: &ContractId<T>) -> Update<(usize, Stored, Option<bool>)> {
         let st = self.state.borrow();
         let i = index(cid).filter(|i| *i < st.contracts.len())
             .ok_or_else(|| format!("contract {} does not exist", cid.0))?;
@@ -207,7 +316,7 @@ impl MockLedger {
 
     /// Records that the transaction now holds a use of `cid`, which is inactive: consumed by this
     /// command when `now`, archived by an earlier one otherwise.
-    fn note_reuse<T>(&self, cid: &ContractId<T>, now: bool) {
+    fn note_reuse<T: ?Sized>(&self, cid: &ContractId<T>, now: bool) {
         let mut st = self.state.borrow_mut();
         st.reused.get_or_insert_with(|| if now {
             format!("contract {} was consumed earlier in this command", cid.0)
@@ -299,6 +408,69 @@ impl MockLedger {
         out
     }
 
+    pub(crate) fn exercise_interface_typed<C: InterfaceChoice>(&self, cid: &ContractId<C::Iface>, arg: C)
+        -> Update<C::Result>
+    {
+        let auth = self.authorizers()?;
+        if self.state.borrow().authorizers.len() > MAX_DEPTH {
+            return self.fatal(format!("max exercise depth {MAX_DEPTH} exceeded"));
+        }
+        let (i, c, reused) = self.stored(cid)?;
+        let inst = self.instance_for(cid, &c, (<C::Iface as Interface>::MODULE, <C::Iface as Interface>::NAME))?;
+        let h = new_handle(c.fields.clone(), inst);
+        let controllers = arg.controllers(&Iface::from_handle(h))?;
+        arg.choice_observers(&Iface::from_handle(h))?;
+        let name = <C as InterfaceChoice>::NAME;
+        if controllers.is_empty() {
+            return Err(format!("exercise {name} on {}: no controllers", cid.0));
+        }
+        if let Some(p) = controllers.iter().find(|p| !auth.contains(*p)) {
+            return self.fatal(format!("exercise {name} on {}: controller {} not authorized", cid.0, p.0));
+        }
+        let mut body: BTreeSet<Party> = c.signatories.iter().cloned().collect();
+        body.extend(controllers);
+        let before = self.state.borrow().clone();
+        {
+            let mut st = self.state.borrow_mut();
+            if C::CONSUMING { st.contracts[i].active = false; st.consumed_now.insert(i); }
+            st.authorizers.push(body);
+        }
+        let out = arg.exercise(self, Iface::from_handle(h), cid.clone());
+        let mut st = self.state.borrow_mut();
+        if out.is_err() { *st = before; } else { st.authorizers.pop(); }
+        drop(st);
+        if let (Some(now), true) = (reused, out.is_ok()) { self.note_reuse(cid, now); }
+        out
+    }
+
+    pub(crate) fn fetch_interface_typed<I: Interface + ?Sized>(&self, cid: &ContractId<I>) -> Update<Iface<I>> {
+        let auth = self.authorizers()?;
+        let (_, c, reused) = self.stored(cid)?;
+        let stakeholder = c.signatories.iter().chain(&c.observers).any(|p| auth.contains(p));
+        if !stakeholder {
+            return self.fatal(format!("fetch {}: no authorizer is a stakeholder of it", cid.0));
+        }
+        let inst = self.instance_for(cid, &c, (I::MODULE, I::NAME))?;
+        if let Some(now) = reused { self.note_reuse(cid, now); }
+        Ok(Iface::from_handle(new_handle(c.fields, inst)))
+    }
+
+    pub(crate) fn fetch_from_interface_typed<T: Implements<I>, I: Interface + ?Sized>(&self, cid: &ContractId<I>)
+        -> Update<Option<T>>
+    {
+        let auth = self.authorizers()?;
+        let (_, c, reused) = self.stored(cid)?;
+        let stakeholder = c.signatories.iter().chain(&c.observers).any(|p| auth.contains(p));
+        if !stakeholder {
+            return self.fatal(format!("fetch {}: no authorizer is a stakeholder of it", cid.0));
+        }
+        if let Some(now) = reused { self.note_reuse(cid, now); }
+        if c.module != T::MODULE || c.name != T::NAME {
+            return Ok(None);
+        }
+        T::from_fields(c.fields).map(Some)
+    }
+
     pub(crate) fn archive_typed<T: Template>(&self, cid: &ContractId<T>) -> Update<()> {
         let auth = self.authorizers()?;
         // The interpreter runs `Archive` as an exercise, so it meets the same depth limit.
@@ -318,7 +490,7 @@ impl MockLedger {
 }
 
 fn id<T>(i: usize) -> ContractId<T> { ContractId::new(format!("mock:{i}")) }
-fn index<T>(cid: &ContractId<T>) -> Option<usize> { cid.0.strip_prefix("mock:")?.parse().ok() }
+fn index<T: ?Sized>(cid: &ContractId<T>) -> Option<usize> { cid.0.strip_prefix("mock:")?.parse().ok() }
 
 /// The payload calls stay unreachable: every typed call on `dyn Ledger` reaches the mock
 /// through `__mock` first, so these answer only a caller that bypassed the typed surface.
@@ -336,4 +508,8 @@ impl Ledger for MockLedger {
     fn time(&self) -> Timestamp { self.state.borrow().time }
     fn time_before(&self, t: Timestamp) -> bool { self.state.borrow().time < t }
     fn __mock(&self) -> Option<&MockLedger> { Some(self) }
+    fn call_method_value(&self, handle: u32, method: &str, arg: &Value) -> Result<Value, String> {
+        handle_call(Some(self), handle, method, arg.clone())
+            .unwrap_or_else(|| Err(format!("handle {handle} was never issued")))
+    }
 }

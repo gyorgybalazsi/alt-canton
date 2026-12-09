@@ -154,26 +154,26 @@ fn leaf_descriptions_are_their_kinds() {
 #[test]
 #[should_panic(expected = "two types claim `m:X`")]
 fn two_types_claiming_one_key_trap() {
-    use altcanton_contract::schema::SchemaBuilder;
+    use altcanton_contract::schema::{Parts, SchemaBuilder};
     let mut b = SchemaBuilder::new();
     b.named::<u8>("m", "1.0.0", "X", |_| TyDef::Enum(vec!["A".into()]));
     b.named::<u16>("m", "1.0.0", "X", |_| TyDef::Enum(vec!["A".into()]));
-    b.encode("m", "1.0.0", &[], &[]);
+    b.encode("m", "1.0.0", &Parts::default());
 }
 
 /// A reference nothing defines, and a definition nothing reaches, are both refused: the table is
 /// exactly what the templates and choices reach.
 #[test]
 fn the_type_table_is_exactly_what_is_reached() {
-    use altcanton_contract::schema::SchemaBuilder;
+    use altcanton_contract::schema::{Parts, SchemaBuilder};
     let mut b = SchemaBuilder::new();
     let t = b.named::<u8>("m", "1.0.0", "T", |_| TyDef::Record(vec![("x".into(), Ty::Named("m:Gone".into()))]));
-    let bytes = b.encode("m", "1.0.0", &[("T", t)], &[]);
+    let bytes = b.encode("m", "1.0.0", &Parts { templates: vec![("T", t)], ..Parts::default() });
     assert_eq!(decode(&bytes).unwrap_err(), SchemaError::UnknownType("m:Gone".into()));
     let mut b = SchemaBuilder::new();
     let t = b.named::<u8>("m", "1.0.0", "T", |_| TyDef::Record(vec![]));
     b.named::<u16>("m", "1.0.0", "Extra", |_| TyDef::Enum(vec!["A".into()]));
-    let bytes = b.encode("m", "1.0.0", &[("T", t)], &[]);
+    let bytes = b.encode("m", "1.0.0", &Parts { templates: vec![("T", t)], ..Parts::default() });
     assert_eq!(decode(&bytes).unwrap_err(), SchemaError::Unreached("m:Extra".into()));
 }
 
@@ -214,6 +214,8 @@ impl Raw<'_> {
         for (n, t) in &self.templates { strb(&mut out, n); out.extend_from_slice(t); }
         u32b(&mut out, self.choices.len() as u32);
         for (t, c, b) in &self.choices { strb(&mut out, t); strb(&mut out, c); out.extend(named("m:T")); out.push(0); out.push(*b); }
+        // #264: no interface, no interface choice, no instance.
+        for _ in 0..3 { u32b(&mut out, 0); }
         out
     }
 }
@@ -256,7 +258,11 @@ fn every_malformation_is_refused_by_its_own_check() {
     assert_eq!(refused(with_enum(vec![3, 0, 0, 0, 0])), UnknownDefTag(3));
     assert!(matches!(refused(Raw { types: vec![("m:T", "m", "1.0.0", record(&[("a-b", vec![2])]))], ..good() }), BadName(_)));
     // Type faults.
-    assert_eq!(refused(Raw { types: vec![("m:T", "m", "1.0.0", record(&[("a", vec![15])]))], ..good() }), UnknownTyTag(15));
+    assert_eq!(refused(Raw { types: vec![("m:T", "m", "1.0.0", record(&[("a", vec![16])]))], ..good() }), UnknownTyTag(16));
+    // #264: tag 15 is an interface, named `module:Name`.
+    let iface = |k: &str| { let mut v = vec![15]; strb(&mut v, k); v };
+    assert_eq!(refused(Raw { types: vec![("m:T", "m", "1.0.0", record(&[("a", iface("Pet"))]))], ..good() }), BadInterfaceRef("Pet".into()));
+    assert!(decode(&Raw { types: vec![("m:T", "m", "1.0.0", record(&[("a", iface("pets:Pet"))]))], ..good() }.bytes()).is_ok());
     assert_eq!(refused(Raw { types: vec![("m:T", "m", "1.0.0", record(&[("a", vec![3, 38])]))], ..good() }), NumericScale(38));
     assert!(decode(&Raw { types: vec![("m:T", "m", "1.0.0", record(&[("a", vec![3, 37])]))], ..good() }.bytes()).is_ok());
     let deep = |n: usize| { let mut t = vec![9; n]; t.push(2); t };
