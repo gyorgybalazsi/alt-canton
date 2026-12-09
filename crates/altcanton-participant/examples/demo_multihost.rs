@@ -130,7 +130,7 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, dave:
         println!("  {} at sequence {seq}", topology_line(&v));
     }
     let party = PartyId::with_fingerprint("dave", &altcanton_model::PublicKey::ed25519(dave.pubkey().to_bytes()));
-    let key = Mapping::PartyKey { party: party.clone(), key: altcanton_model::PublicKey::ed25519(dave.pubkey().to_bytes()) };
+    let key = Mapping::PartyKey { party: party.clone(), keys: altcanton_model::topology::PartyKeys::single(altcanton_model::PublicKey::ed25519(dave.pubkey().to_bytes())) };
     let (seq, _) = order_remote(url, Op::Replace, &key, &[dave]).await?;
     println!("  {} at sequence {seq}", topology_line(&key));
     // H7: a party's first hosting needs its owner and every host it names.
@@ -232,7 +232,7 @@ async fn main() -> Result<(), BoxError> {
     let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None, act_as: vec![dave.0.clone()], seed: vec![1; 32], commands: vec![create] };
     let dave_signing = SigningKey::from_bytes(dave_key.secret_bytes());
-    let (_, resp) = altcanton_participant::wallet::submit(&mut submitter, request, &dave, &dave_signing).await?;
+    let (_, resp) = altcanton_participant::wallet::submit(&mut submitter, request, &dave, &[&dave_signing]).await?;
     assert_eq!(resp.outcome, Outcome::Applied as i32, "dave's Private: {}", resp.reason);
     println!("seq {}: dave's wallet creates a Private contract through p1. dave confirms, so all", resp.sequence);
     println!("        three hosts receive the view. p3 is configured with no code for it, so it rejects;");

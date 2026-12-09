@@ -83,7 +83,7 @@ use altcanton_validation::topology::SigningKey;
 use tonic::{Request, Response};
 use tracing::Instrument;
 
-/// Five faults, five statuses. Collapsing them tells a client its request was wrong
+/// Six faults, five statuses. Collapsing them tells a client its request was wrong
 /// when the participant is misconfigured, or when a contract trapped.
 pub fn status_of(e: ExErr) -> Status {
     match e {
@@ -94,6 +94,9 @@ pub fn status_of(e: ExErr) -> Status {
         }
         ExErr::Trap(e) => Status::internal(format!("{e:#}")),
         ExErr::Store(m) => Status::unavailable(format!("the contract store failed: {m}")),
+        // Canton's `UpgradeValidationFailed` is `InvalidGivenCurrentSystemStateOther`, which
+        // its error codes map to FAILED_PRECONDITION: the command may succeed under other builds.
+        ExErr::Upgrade(m) => Status::failed_precondition(format!("upgrade validation failed: {m}")),
     }
 }
 
@@ -521,7 +524,7 @@ where
         let env = self.unassignment(req).await?;
         // Piece 5-3 (K13): an external submitter signs its unassignment, and
         // its key never reaches this node.
-        if self.topologies.snapshot(&env.view.source).party_key(&env.submitter, LATEST).is_some() {
+        if self.topologies.snapshot(&env.view.source).party_keys(&env.submitter, LATEST).is_some() {
             return Err(Status::failed_precondition(format!(
                 "party {} is external on domain {}: reassign through PrepareReassign and \
                  ExecuteReassign, where its own key signs", env.submitter.0, env.view.source)));
@@ -604,7 +607,7 @@ where
             seed: Seed(seed), kind: ReassignmentKind::Unassign { target_topology_seq },
             contract, counter, source: source.clone(), target: target.clone(), informees, threshold,
         };
-        Ok(ReassignmentEnvelope { submitter, view, request_signature: altcanton_model::Signature::unsigned(), party_signature: None })
+        Ok(ReassignmentEnvelope { submitter, view, request_signature: altcanton_model::Signature::unsigned(), party_signatures: Vec::new() })
     }
 
     /// `PrepareReassign` (K13): the unassignment kept, and what its wallet signs over.
@@ -647,22 +650,27 @@ where
         let mut env = self.prepared_reassign.lock().expect("not poisoned").remove(&(domain.clone(), root_hash))
             .ok_or_else(|| Status::not_found(format!(
                 "no prepared reassignment with root hash {root_hash} on domain {domain}")))?;
-        let key = self.topologies.snapshot(&domain).party_key(&env.submitter, LATEST);
+        let topology = self.topologies.snapshot(&domain);
         let hash = altcanton_validation::signature::party_hash(&domain, &root_hash);
-        let accepted = self.topologies.snapshot(&domain).signing_schemes(LATEST);
-        let signed = match (key, signatures.as_slice()) {
-            (None, []) => Ok(None),
-            // A3: the reassignment check refuses a key whose scheme the domain does not accept.
-            (Some(key), _) if !accepted.contains(&key.scheme()) => Err(format!("submitter {}'s key is {}, \
-                which the domain does not accept", env.submitter.0, key.scheme())),
-            (Some(key), [(party, sig)]) if *party == env.submitter
-                && altcanton_validation::signature::verify(&key, &hash, sig) => Ok(Some(sig.clone())),
-            (key, _) => Err(format!("{} party signatures, and the unassignment takes {}: its submitter's \
-                own, verifying, when it is external", signatures.len(), key.map_or(0, |_| 1))),
+        // The rule the reassignment check applies at every recipient (A3, A4b), run here
+        // first so a wallet's mistake costs no order.
+        let signed = match topology.party_keys(&env.submitter, LATEST) {
+            None if signatures.is_empty() => Ok(Vec::new()),
+            None => Err(format!("{} party signatures, and the unassignment takes none: its submitter \
+                is not external", signatures.len())),
+            Some(keys) => match signatures.iter().find(|(party, _)| *party != env.submitter) {
+                Some((party, _)) => Err(format!("party {} signed, and only the submitter {} signs the \
+                    unassignment", party.0, env.submitter.0)),
+                None => {
+                    let sigs: Vec<_> = signatures.iter().map(|(_, s)| s).collect();
+                    altcanton_validation::checks::check_party_quorum(&env.submitter, &keys, &sigs, &hash,
+                        &topology, LATEST).map(|()| sigs.into_iter().cloned().collect())
+                }
+            },
         };
         match signed {
-            Ok(signature) => {
-                env.party_signature = signature;
+            Ok(signatures) => {
+                env.party_signatures = signatures;
                 Ok(env)
             }
             Err(why) => {
@@ -700,7 +708,7 @@ where
             &source, &target, unassign.sequence, &cid, counter);
         // K13: the assignment carries no party signature. `reassignment_id`
         // binds it to the unassignment the party signed.
-        let mut assign = ReassignmentEnvelope { party_signature: None, ..env };
+        let mut assign = ReassignmentEnvelope { party_signatures: Vec::new(), ..env };
         assign.view.seed = seed;
         assign.view.kind = ReassignmentKind::Assign { unassignment_seq: unassign.sequence, reassignment_id };
         // A refusal here comes after the unassignment applied, so it names it: the
@@ -850,7 +858,7 @@ where
             kind: ReassignmentKind::Assign { unassignment_seq: u.request_seq, reassignment_id: u.reassignment_id },
             contract, counter: u.counter, source: u.source.clone(), target: target.clone(), informees, threshold,
         };
-        Ok(ReassignmentEnvelope { submitter, view, request_signature: altcanton_model::Signature::unsigned(), party_signature: None })
+        Ok(ReassignmentEnvelope { submitter, view, request_signature: altcanton_model::Signature::unsigned(), party_signatures: Vec::new() })
     }
 
     /// Issue #245's `Assign`: finish a contract this node holds in transit.
@@ -1375,12 +1383,12 @@ where
             "cannot read domain {domain}'s time: {e}")))
     }
 
-    /// The prepared request's external submitters and their keys, on its domain
-    /// at this node's applied head (K4).
-    fn external(&self, p: &Prepared) -> Vec<(PartyId, altcanton_model::PublicKey)> {
+    /// The prepared request's external submitters and their key sets, on its domain
+    /// at this node's applied head (K4, A4b).
+    fn external(&self, p: &Prepared) -> Vec<(PartyId, altcanton_model::topology::PartyKeys)> {
         let topo = self.topologies.snapshot(&p.domain);
         p.submitters.iter()
-            .filter_map(|s| topo.party_key(s, LATEST).map(|k| (s.clone(), k)))
+            .filter_map(|s| topo.party_keys(s, LATEST).map(|k| (s.clone(), k)))
             .collect()
     }
 
@@ -1544,19 +1552,14 @@ where
         // wallet's mistake costs no order (K10).
         let external = self.external(&p);
         let hash = altcanton_validation::signature::party_hash(&domain, &root_hash);
-        let refusal = if signatures.len() != external.len() {
-            Some(format!("{} party signatures for {} external submitters", signatures.len(), external.len()))
+        let topology = self.topologies.snapshot(&domain);
+        let refusal = if let Some((party, _)) = signatures.iter().find(|(s, _)| !external.iter().any(|(e, _)| e == s)) {
+            Some(format!("party {} signed, and it is not an external submitter", party.0))
         } else {
-            let topology = self.topologies.snapshot(&domain);
-            external.iter().find_map(|(party, key)| {
-                // A3: check 0 refuses a key whose scheme the domain does not accept.
-                if !topology.accepts(key.scheme(), LATEST) {
-                    return Some(format!("external submitter {}'s key is {}, which the domain does not accept",
-                        party.0, key.scheme()));
-                }
-                let ok = signatures.iter().any(|(signer, sig)| signer == party
-                    && altcanton_validation::signature::verify(key, &hash, sig));
-                (!ok).then(|| format!("no signature by external submitter {} verifies", party.0))
+            // Check 0's quorum rule, per external submitter (A3, A4b).
+            external.iter().find_map(|(party, keys)| {
+                let sigs: Vec<_> = signatures.iter().filter(|(s, _)| s == party).map(|(_, sig)| sig).collect();
+                altcanton_validation::checks::check_party_quorum(party, keys, &sigs, &hash, &topology, LATEST).err()
             })
         };
         if let Some(why) = refusal {

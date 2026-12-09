@@ -29,8 +29,9 @@ message Informee     { string party = 1; bool confirming = 2; }
 // its own spine, because two maximal views have different ancestor chains.
 // submitters and root_view_hashes are the whole preimage of root_hash beside
 // H(submitters), so a recipient recomputes it (spec 6.6).
-// Piece 5-3 (K4): party_signatures holds one signature per external submitter,
-// by its own party key over H(party-sig || domain || root_hash).
+// Piece 5-3 (K4): party_signatures holds each external submitter's signatures,
+// by its own party keys over H(party-sig || domain || root_hash), as many as its
+// key set's threshold (#306 A4b).
 // The ledger time design, L2: ledger_time is part of root_hash's preimage too,
 // and a recipient re-runs the contract at it. It is optional so that a dropped
 // field is refused rather than read as 1970.
@@ -146,9 +147,11 @@ message RejectReason         { string code = 1; string detail = 2; }
 // computes it from the view and the submitter.
 message ReassignmentEnvelope { string kind = 1; string submitter = 2; ReassignmentView view = 3;
                                // Piece 5-3, K13: the participant's, on both halves, and an
-                               // external submitter's own, on the unassignment only.
+                               // external submitter's own, on the unassignment only, as many
+                               // as its key set's threshold (#306 A4b, which retired field 5).
                                altcanton.crypto.Signature request_signature = 4;
-                               altcanton.crypto.Signature party_signature = 5; }
+                               reserved 5;
+                               repeated altcanton.crypto.Signature party_signatures = 6; }
 message ReassignmentView     { bytes seed = 1; uint64 counter = 2; string source = 3; string target = 4;
                                InputContract contract = 5; repeated Informee informees = 6;
                                uint32 threshold = 7;
