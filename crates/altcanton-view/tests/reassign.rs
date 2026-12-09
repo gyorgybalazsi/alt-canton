@@ -129,3 +129,75 @@ async fn an_assignment_writes_a_contract_the_store_never_held() {
         (ContractStatus::Active, Some(dom("b")), 1));
     assert_eq!(state.stored, Some(contract()));
 }
+
+fn moved(kind: ReassignmentKind, source: &str, target: &str, counter: u64) -> ReassignmentEnvelope {
+    let mut h = half(kind);
+    (h.view.source, h.view.target, h.view.counter) = (dom(source), dom(target), counter);
+    h
+}
+
+/// c1's entries in the ACS a reader sees at offset `at`: (domain, counter, offset, node id).
+async fn acs_at(store: &ParticipantStore, at: i64) -> Vec<(String, u64, i64, i32)> {
+    let format = altcanton_view::reads::EventFormat::wildcard_for([p("alice")]);
+    let (mut out, mut after) = (Vec::new(), None);
+    loop {
+        let (page, next) = altcanton_view::reads::active_contracts(store, at, &format, after.as_ref(), 1).await.unwrap();
+        out.extend(page.into_iter().filter(|c| c.created_event.contract_id == cid()).map(|c| (c.domain.as_str().to_string(), c.reassignment_counter,
+            c.created_event.offset, c.created_event.node_id)));
+        match next { Some(c) => after = Some(c), None => break }
+    }
+    out.sort();
+    out
+}
+
+/// #338: the activation records follow a contract through its reassignments, as R6 reads
+/// them: the assignment applied before its unassignment leaves it active on both domains
+/// for one offset; away and back again; and a second assignment to the same domain with no
+/// unassignment between replaces the first rather than adding a second entry.
+#[tokio::test]
+async fn the_acs_follows_a_contract_through_its_reassignments() {
+    let (_c, store) = start().await;
+    let hosted: std::collections::BTreeSet<PartyId> = [p("alice")].into();
+    let c = contract();
+    let create = Action::Create(Create { salt: c.salt, created_at: c.created_at, package: c.package,
+        contract_id: c.contract_id, code_ref: c.code_ref, signatories: NonEmpty::one(p("alice")),
+        observers: c.observers, arguments: c.arguments });
+    // A contract created before it, so that c1's node id, 1, is not the 0 an assigned
+    // contract reports.
+    let mut other = create.clone();
+    if let Action::Create(o) = &mut other { o.contract_id = ContractId("c0".into()); }
+    let tops = vec![other, create];
+    let meta = altcanton_view::ApplyMeta { ledger_time: Some(0), hosted: Some(hosted.clone()), ..Default::default() };
+    let (_, o) = altcanton_view::apply_views_with(&store, &dom("a"), 0, Hash([1; 32]),
+        altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])),
+        &[p("alice")], tops, 0, None, None, meta).await.unwrap();
+    assert_eq!(o, Some(1));
+    record_skipped(&store, &dom("a"), 1, None, None).await.unwrap();
+    let apply = |d: &'static str, seq: u64, rseq: u64, env: ReassignmentEnvelope| {
+        let (store, hosted) = (&store, &hosted);
+        async move {
+            altcanton_view::apply_reassignment_with(store, &dom(d), seq, rseq, Hash([seq as u8 + 10; 32]), &env,
+                None, None, Some(hosted)).await.unwrap().1.unwrap()
+        }
+    };
+    // b ran ahead: the assignment lands at 2, the unassignment at 3.
+    assert_eq!(apply("b", 0, 0, assign()).await, 2);
+    assert_eq!(apply("a", 2, 1, unassign()).await, 3);
+    // And back: from b at counter 2, to a.
+    assert_eq!(apply("b", 1, 1, moved(ReassignmentKind::Unassign { target_topology_seq: 0 }, "b", "a", 2)).await, 4);
+    let back = ReassignmentKind::Assign { unassignment_seq: 1,
+        reassignment_id: reassignment_id(&dom("b"), &dom("a"), 1, &cid(), 2) };
+    assert_eq!(apply("a", 3, 1, moved(back.clone(), "b", "a", 2)).await, 5);
+    // A second assignment to a, at counter 3, with no unassignment from a between.
+    let again = ReassignmentKind::Assign { unassignment_seq: 2,
+        reassignment_id: reassignment_id(&dom("b"), &dom("a"), 2, &cid(), 3) };
+    assert_eq!(apply("a", 4, 2, moved(again, "b", "a", 3)).await, 6);
+
+    let s = |d: &str| d.to_string();
+    assert_eq!(acs_at(&store, 1).await, [(s("a"), 0, 1, 1)]);
+    assert_eq!(acs_at(&store, 2).await, [(s("a"), 0, 1, 1), (s("b"), 1, 2, 0)]);
+    assert_eq!(acs_at(&store, 3).await, [(s("b"), 1, 2, 0)]);
+    assert_eq!(acs_at(&store, 4).await, []);
+    assert_eq!(acs_at(&store, 5).await, [(s("a"), 2, 5, 0)]);
+    assert_eq!(acs_at(&store, 6).await, [(s("a"), 3, 6, 0)]);
+}
