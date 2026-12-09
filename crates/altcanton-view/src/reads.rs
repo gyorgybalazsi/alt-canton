@@ -257,7 +257,7 @@ fn domain_of(r: &Row<'_>, f: &str) -> Result<DomainId, StoreError> {
 
 /// The fields a created row is selected with.
 const CREATED_FIELDS: &str = "contract_id, package, template_module, template_name, create_arguments_canon, \
-    ledger_offset, node_id, witnesses, created_at_micros, first_domain, \
+    ledger_offset, node_id, witnesses, created_at_micros, \
     array::distinct(->signatory->party.party_id) AS signatories, \
     array::distinct(->observer->party.party_id) AS observers";
 
@@ -266,7 +266,8 @@ const EXERCISED_FIELDS: &str = "domain, offset, contract_id, package, template_m
     exercise_result_canon, target_stakeholders, ledger_offset";
 
 /// A created row, before a filter names who sees it.
-struct CreatedRow { event: CreatedEvent, witnesses: Vec<PartyId>, first_domain: Option<DomainId> }
+#[derive(Clone)]
+struct CreatedRow { event: CreatedEvent, witnesses: Vec<PartyId> }
 
 fn created_row(r: &Row<'_>) -> Result<CreatedRow, StoreError> {
     let event = CreatedEvent {
@@ -283,8 +284,7 @@ fn created_row(r: &Row<'_>) -> Result<CreatedRow, StoreError> {
         observers: parties(r, "observers")?,
         created_at: r.i64("created_at_micros")?,
     };
-    let first_domain = r.opt_str("first_domain")?.map(|d| DomainId::new(d).map_err(backend)).transpose()?;
-    Ok(CreatedRow { event, witnesses: parties(r, "witnesses")?, first_domain })
+    Ok(CreatedRow { event, witnesses: parties(r, "witnesses")? })
 }
 
 struct ExercisedRow { event: ExercisedEvent, witnesses: Vec<PartyId>, stakeholders: Vec<PartyId> }
@@ -561,91 +561,228 @@ pub async fn offset_of_update_id(store: &ParticipantStore, id: &str) -> Result<O
 // ---------------------------------------------------------------------------------------
 // The active contract set (R6)
 
-/// One page of the active contract set at `at`, under `format`, in `(contract id,
-/// domain)` order after `after`. Returns the entries and where the next page starts,
-/// `None` after the last.
+/// Where the next page of an active contract set starts (#338).
+///
+/// The set is read in two parts, both as they stood at `end`, the ledger end when the
+/// stream's first page was read, so that updates applied while the stream is open change
+/// nothing it returns (R6: the answer for an offset never changes):
+///
+/// - **open at `end`**: the records in `active`, in `(contract id, domain, activation
+///   offset)` key order, together with those an update after `end` has since moved to
+///   `deactivation`. A page takes them in one transaction, so each record is in exactly
+///   one of the two tables, and the page covers one key range of both.
+/// - **closed in (`at`, `end`]**: the key range of `deactivation` between the two, which
+///   no later update can add to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcsCursor { end: i64, part: AcsPart }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AcsPart {
+    /// After this `active` key, or from the start.
+    Open(Option<(String, String, i64)>),
+    /// After this `deactivation` key, or from the start.
+    Closed(Option<(i64, String, String, i64)>),
+}
+
+/// One page of the active contract set at `at`, under `format`, from `after`. Returns the
+/// entries and where the next page starts, `None` after the last. A page holds at most
+/// `limit` records, plus any that updates applied since the stream began moved out of
+/// `active` within its key range. A page whose records `format` hides all returns no
+/// entries and a cursor.
 ///
 /// A contract is active on domain D at X when its last activation on D at or before X
 /// (its create, or an assignment to D) has no later deactivation on D at or before X (an
 /// archive there, or an unassignment from D). A party sees it when it is a stakeholder,
 /// hosted here when the contract reached this store, and requested.
+///
+/// **The read costs the ACS at the ledger end plus the updates after `at`** (#338), not the
+/// store's history before `at`. The open records are the ACS at the end; one opened after
+/// `at` is walked and skipped. The records closed after `at` are a key range of
+/// `deactivation`; one that also opened after `at` is walked and skipped. So a read at an
+/// old offset pays for everything that changed since it. `crate::acs_facts` says how the
+/// records are written.
 pub async fn active_contracts(store: &ParticipantStore, at: i64, format: &EventFormat,
-    after: Option<&ContractId>, limit: usize) -> Result<(Vec<ActiveContract>, Option<ContractId>), StoreError>
+    after: Option<&AcsCursor>, limit: usize) -> Result<(Vec<ActiveContract>, Option<AcsCursor>), StoreError>
 {
-    let mut s = Script::new();
-    let x = s.bind(int(at));
-    let after_id = s.bind(string(after.map(|c| c.0.clone()).unwrap_or_default()));
-    let l = s.bind(int(limit as i64));
-    let ids = s.let_var(format!("(SELECT VALUE contract_id FROM created WHERE ledger_offset <= {x} \
-        AND contract_id > {after_id} ORDER BY contract_id LIMIT {l})"));
-    let cs = s.stmt(format!("SELECT {CREATED_FIELDS} FROM created WHERE contract_id IN {ids}"));
-    let rs = s.stmt(format!("SELECT contract_id, kind, source, target, ledger_offset, counter FROM reassignment \
-        WHERE contract_id IN {ids} AND ledger_offset <= {x}"));
-    let xs = s.stmt(format!("SELECT contract_id, domain, ledger_offset FROM exercised \
-        WHERE consuming = true AND contract_id IN {ids} AND ledger_offset <= {x}"));
-    let n = s.stmt(format!("RETURN array::len({ids})"));
-    let mut response = store.inner.run(s).await?;
-    let cs = script::take(&mut response, cs)?;
-    let rs = script::take(&mut response, rs)?;
-    let xs = script::take(&mut response, xs)?;
-    let n = match script::take(&mut response, n)? {
-        surrealdb::types::Value::Number(surrealdb::types::Number::Int(n)) => n as usize,
-        other => return Err(backend(format!("page length {other:?}"))),
-    };
-    let mut created: Vec<CreatedRow> = script::rows(&cs)?.iter().map(created_row).collect::<Result<_, _>>()?;
-    created.sort_by(|a, b| a.event.contract_id.cmp(&b.event.contract_id));
-    // (contract, domain) -> (activation offset, counter), and deactivations.
-    type Key = (ContractId, DomainId);
-    let mut activated: BTreeMap<Key, (i64, u64, bool)> = BTreeMap::new();
-    let mut deactivated: BTreeMap<Key, Vec<i64>> = BTreeMap::new();
-    let mut activate = |k: Key, off: i64, counter: u64, assigned: bool| {
-        let e = activated.entry(k).or_insert((off, counter, assigned));
-        if off > e.0 { *e = (off, counter, assigned); }
-    };
-    for c in &created {
-        // A contract that entered this store by assignment has no node id; its
-        // assignment record activates it below.
-        if let (Some(d), true) = (&c.first_domain, c.event.node_id_set()) {
-            activate((c.event.contract_id.clone(), d.clone()), c.event.offset, 0, false);
-        }
-    }
-    for r in script::rows(&rs)? {
-        let cid = ContractId(r.str("contract_id")?);
-        let off = r.i64("ledger_offset")?;
-        if r.str("kind")? == "assign" {
-            activate((cid, domain_of(&r, "target")?), off, r.i64("counter")? as u64, true);
-        } else {
-            deactivated.entry((cid, domain_of(&r, "source")?)).or_default().push(off);
-        }
-    }
-    for r in script::rows(&xs)? {
-        let cid = ContractId(r.str("contract_id")?);
-        deactivated.entry((cid, domain_of(&r, "domain")?)).or_default().push(r.i64("ledger_offset")?);
-    }
-    let rows: BTreeMap<&ContractId, &CreatedRow> = created.iter().map(|c| (&c.event.contract_id, c)).collect();
+    let (page, end, next) = acs_page(store, at, after, limit).await?;
     let mut out = Vec::new();
-    for ((cid, domain), (off, counter, assigned)) in &activated {
-        let gone = deactivated.get(&(cid.clone(), domain.clone()))
-            .is_some_and(|ds| ds.iter().any(|d| d >= off));
-        if gone { continue; }
-        let Some(c) = rows.get(cid) else { continue };
+    for (r, c) in &page {
         let seers = intersect(&c.witnesses, &stakeholders_of(&c.event));
         let seen = format.visible(&seers, Some(&c.event.template));
         if seen.is_empty() { continue; }
         out.push(ActiveContract {
-            created_event: CreatedEvent { offset: *off, node_id: if *assigned { 0 } else { c.event.node_id },
+            created_event: CreatedEvent { offset: r.activated,
+                node_id: if r.assigned { 0 } else { c.event.node_id },
                 witness_parties: seen, ..c.event.clone() },
-            domain: domain.clone(),
-            reassignment_counter: *counter,
+            domain: r.domain.clone(),
+            reassignment_counter: r.counter,
         });
     }
-    let next = (n >= limit).then(|| created.last().map(|c| c.event.contract_id.clone())).flatten();
-    Ok((out, next))
+    Ok((out, next.map(|part| AcsCursor { end, part })))
 }
 
-impl CreatedEvent {
-    /// Whether this row came from a transaction's create, which records its node.
-    fn node_id_set(&self) -> bool { self.node_id >= 0 }
+/// An activation record, as a page reads it.
+struct ActivationRow { contract_id: String, domain: DomainId, activated: i64, counter: u64, assigned: bool,
+    deactivated: Option<i64> }
+
+fn activation_row(r: &Row<'_>) -> Result<ActivationRow, StoreError> {
+    Ok(ActivationRow { contract_id: r.str("contract_id")?, domain: domain_of(r, "domain")?,
+        activated: r.i64("activated")?, counter: r.i64("counter")? as u64, assigned: r.bool("assigned")?,
+        deactivated: r.opt_i64("deactivated")? })
+}
+
+const ACTIVATION_FIELDS: &str = "contract_id, domain, activated, counter, assigned, deactivated";
+
+/// The key range one page of `part` scans, as a SurrealQL `FROM` target. `x` and `e` are
+/// the script's variables for `at` and the stream's end.
+fn acs_range(s: &mut Script, part: &AcsPart, x: &str, e: &str) -> String {
+    match part {
+        AcsPart::Open(None) => "active:..".to_string(),
+        AcsPart::Open(Some((c, d, o))) => {
+            let (c, d, o) = (s.bind(string(c.clone())), s.bind(string(d.clone())), s.bind(int(*o)));
+            format!("active:[{c}, {d}, {o}]>..")
+        }
+        // Closed in (at, end]: the keys from `[at + 1]` up to, not including, `[end + 1]`.
+        AcsPart::Closed(None) => format!("deactivation:[{x} + 1]..[{e} + 1]"),
+        AcsPart::Closed(Some((y, c, d, o))) => {
+            let (y, c, d, o) = (s.bind(int(*y)), s.bind(string(c.clone())), s.bind(string(d.clone())), s.bind(int(*o)));
+            format!("deactivation:[{y}, {c}, {d}, {o}]>..[{e} + 1]")
+        }
+    }
+}
+
+/// Reads one page, in one transaction: its activation records, each with its created
+/// record, the stream's end, and the next part.
+#[allow(clippy::type_complexity)]
+async fn acs_page(store: &ParticipantStore, at: i64, after: Option<&AcsCursor>, limit: usize)
+    -> Result<(Vec<(ActivationRow, CreatedRow)>, i64, Option<AcsPart>), StoreError>
+{
+    let limit = limit.max(1);
+    let part = after.map(|c| c.part.clone()).unwrap_or(AcsPart::Open(None));
+    let mut s = Script::transaction();
+    let x = s.bind(int(at));
+    let l = s.bind(int(limit as i64));
+    let e = match after {
+        Some(c) => s.bind(int(c.end)),
+        None => s.let_var("(type::record('counter', ['ledger_offset']).value ?? 0)"),
+    };
+    let ei = s.stmt(format!("RETURN {e}"));
+    let from = acs_range(&mut s, &part, &x, &e);
+    let taken = s.let_var(format!("(SELECT {ACTIVATION_FIELDS} FROM {from} WHERE activated <= {x} LIMIT {l})"));
+    let rows = match &part {
+        AcsPart::Closed(_) => taken.clone(),
+        AcsPart::Open(cursor) => {
+            // The records open at `end` that an update since has moved out of `active`,
+            // within this page's key range: after the cursor and, when the page is full,
+            // up to its last key.
+            let key = "[contract_id, domain, activated]";
+            let lower = match cursor {
+                None => String::new(),
+                Some((c, d, o)) => {
+                    let (c, d, o) = (s.bind(string(c.clone())), s.bind(string(d.clone())), s.bind(int(*o)));
+                    format!(" AND {key} > [{c}, {d}, {o}]")
+                }
+            };
+            let last = s.let_var(format!("(IF array::len({taken}) = {l} {{ \
+                LET $z = {taken}[{l} - 1]; [$z.contract_id, $z.domain, $z.activated] }} ELSE {{ NONE }})"));
+            let moved = s.let_var(format!("(SELECT {ACTIVATION_FIELDS} FROM deactivation:[{e} + 1].. \
+                WHERE activated <= {x}{lower} AND ({last} = NONE OR {key} <= {last}))"));
+            s.let_var(format!("array::concat({taken}, {moved})"))
+        }
+    };
+    let ti = s.stmt(format!("RETURN array::len({taken})"));
+    let ri = s.stmt(format!("RETURN {rows}"));
+    let ci = s.stmt(format!("SELECT {CREATED_FIELDS} FROM \
+        array::distinct(array::map({rows}, |$r| type::record('created', $r.contract_id)))"));
+    let mut response = store.inner.run(s).await?;
+    let end = match script::take(&mut response, ei)? {
+        surrealdb::types::Value::Number(surrealdb::types::Number::Int(n)) => n,
+        other => return Err(backend(format!("the ledger end is {other:?}"))),
+    };
+    let taken = match script::take(&mut response, ti)? {
+        surrealdb::types::Value::Number(surrealdb::types::Number::Int(n)) => n as usize,
+        other => return Err(backend(format!("page length {other:?}"))),
+    };
+    let rows_v = script::take(&mut response, ri)?;
+    let cs = script::take(&mut response, ci)?;
+    let created: BTreeMap<String, CreatedRow> = script::rows(&cs)?.iter().map(created_row)
+        .map(|r| r.map(|c| (c.event.contract_id.0.clone(), c))).collect::<Result<_, _>>()?;
+    let rows: Vec<ActivationRow> = script::rows(&rows_v)?.iter().map(activation_row).collect::<Result<_, _>>()?;
+    // The cursor follows the last record the page's own scan took, the first `taken`.
+    let next = match (&part, taken >= limit) {
+        (AcsPart::Open(_), true) => {
+            let r = &rows[taken - 1];
+            Some(AcsPart::Open(Some((r.contract_id.clone(), r.domain.as_str().to_string(), r.activated))))
+        }
+        (AcsPart::Open(_), false) => Some(AcsPart::Closed(None)),
+        (AcsPart::Closed(_), true) => {
+            let r = &rows[taken - 1];
+            let y = r.deactivated.ok_or_else(|| backend("a closed record without its offset"))?;
+            Some(AcsPart::Closed(Some((y, r.contract_id.clone(), r.domain.as_str().to_string(), r.activated))))
+        }
+        (AcsPart::Closed(_), false) => None,
+    };
+    let mut page = Vec::with_capacity(rows.len());
+    for r in rows {
+        // One contract may have two records in a page (active on two domains).
+        let c = created.get(&r.contract_id).cloned()
+            .ok_or_else(|| backend(format!("no created record for {}", r.contract_id)))?;
+        page.push((r, c));
+    }
+    Ok((page, end, next))
+}
+
+/// The activation records the ACS read at `at` walks, in pages of `limit`, for #338's
+/// measurement and its test. Counted, not observed: SurrealDB 4.0.1's `EXPLAIN FULL`
+/// reports the rows a plan's filter passes, not the rows its scan reads. A page's scan
+/// walks its key range in order and stops at its `limit`th match (its plan is
+/// `Limit`, `Filter`, `RecordIdScan`), so it walks every record from where it starts to the
+/// last one it takes, or to the end of the range when it takes fewer; an open page also
+/// walks every record closed after the stream's end, so a stream open while many updates
+/// apply pays for those once per page. This counts those records. Each page
+/// then reads as many created records, by id, as it returns.
+#[doc(hidden)]
+pub async fn active_contracts_rows_read(store: &ParticipantStore, at: i64, limit: usize)
+    -> Result<u64, StoreError>
+{
+    let everyone = EventFormat { by_party: BTreeMap::new(), any_party: Some(Filters::wildcard()) };
+    let mut cursor: Option<AcsCursor> = None;
+    let mut total = 0;
+    loop {
+        let (_, next) = active_contracts(store, at, &everyone, cursor.as_ref(), limit).await?;
+        let end = match (&next, &cursor) {
+            (Some(n), _) => n.end,
+            (None, Some(c)) => c.end,
+            (None, None) => store.ledger_end().await?,
+        };
+        let part = cursor.as_ref().map(|c| c.part.clone()).unwrap_or(AcsPart::Open(None));
+        let mut s = Script::new();
+        let x = s.bind(int(at));
+        let e = s.bind(int(end));
+        let from = acs_range(&mut s, &part, &x, &e);
+        let upto = match next.as_ref().map(|n| &n.part) {
+            Some(AcsPart::Open(Some((c, d, o)))) => {
+                let (c, d, o) = (s.bind(string(c.clone())), s.bind(string(d.clone())), s.bind(int(*o)));
+                format!(" WHERE id <= type::record('active', [{c}, {d}, {o}])")
+            }
+            Some(AcsPart::Closed(Some((y, c, d, o)))) => {
+                let (y, c, d, o) = (s.bind(int(*y)), s.bind(string(c.clone())), s.bind(string(d.clone())), s.bind(int(*o)));
+                format!(" WHERE id <= type::record('deactivation', [{y}, {c}, {d}, {o}])")
+            }
+            _ => String::new(),
+        };
+        let moved = match part {
+            AcsPart::Open(_) => format!(" + array::len((SELECT VALUE id FROM deactivation:[{e} + 1]..))"),
+            AcsPart::Closed(_) => String::new(),
+        };
+        let i = s.stmt(format!("RETURN array::len((SELECT VALUE id FROM {from}{upto})){moved}"));
+        let mut response = store.inner.run(s).await?;
+        match script::take(&mut response, i)? {
+            surrealdb::types::Value::Number(surrealdb::types::Number::Int(n)) => total += n as u64,
+            other => return Err(backend(format!("walked {other:?}"))),
+        }
+        match next { Some(n) => cursor = Some(n), None => return Ok(total) }
+    }
 }
 
 /// The parties named in a list of strings, for a caller building a format.
