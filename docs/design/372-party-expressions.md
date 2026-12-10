@@ -180,6 +180,18 @@ error, never a changed meaning. The rustdoc names it, as it does for `ensure`.
 
 ### E3. In `#[choice]`, `this` is the template and `self` the argument
 
+The three names a choice deals with, beside Daml's:
+
+| Meaning | Daml | alt-canton |
+|---|---|---|
+| The contract's data | `this` | `this` (new, in party clauses; the body's third parameter, as today) |
+| The choice argument | its fields, bare (`amount`) | `self.amount`: Rust's `self`, as in the body today |
+| The contract id | `self` | `self_id`, in the body only (#284); party clauses get no id |
+
+Rust reserves `self` for the value a method is called on, which in a choice is the argument, so
+Daml's `self` (the contract id) is `self_id` here. This design keeps both as they are and adds
+only `this`.
+
 An expression item is placed in
 
 ```rust
