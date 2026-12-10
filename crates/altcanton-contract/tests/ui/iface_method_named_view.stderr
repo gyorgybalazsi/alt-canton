@@ -1,0 +1,5 @@
+error: `view` is every interface's own; name the method otherwise
+  --> tests/ui/iface_method_named_view.rs:13:8
+   |
+13 |     fn view(&self) -> Int;
+   |        ^^^^

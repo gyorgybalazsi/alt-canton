@@ -26,8 +26,11 @@ crates/altcanton-execution/src/bindings.rs
 # logs under .demo/log.
 /.demo/
 
-# A node binary run from the repository root writes its event log here (issue #363).
+# A node binary writes its event log to `log/` under its working folder (issue #363). A test
+# that starts one passes `--log-file` instead, and CI fails on any file a test leaves in the
+# checkout, ignored or not (issue #403); these rules are only the backstop.
 /log/
+crates/*/log/
 
 # A local `surreal sql` writes its shell history to the folder it runs in.
 history.txt

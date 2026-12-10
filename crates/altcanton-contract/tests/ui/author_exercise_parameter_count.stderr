@@ -4,7 +4,7 @@ error: `exercise` takes `(self, l: &dyn Ledger, t: YourTemplate)`, or `(self, l:
 17 |     fn exercise(self, _l: &dyn Ledger, _t: T, _me: ContractId<T>, _extra: Int) -> Update<()> { Ok(()) }
    |                 ^^^^
 
-error[E0050]: method `exercise` has 5 parameters but the declaration in trait `exercise` has 4
+error[E0050]: method `exercise` has 5 parameters but the declaration in trait `altcanton_contract::Choice::exercise` has 4
   --> tests/ui/author_exercise_parameter_count.rs:17:17
    |
 17 |     fn exercise(self, _l: &dyn Ledger, _t: T, _me: ContractId<T>, _extra: Int) -> Update<()> { Ok(()) }

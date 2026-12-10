@@ -1,0 +1,11 @@
+[package]
+name = "iface-probe-lib"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+altcanton-contract = { path = "../../crates/altcanton-contract" }
+
+[package.metadata.altcanton]
+guest = true

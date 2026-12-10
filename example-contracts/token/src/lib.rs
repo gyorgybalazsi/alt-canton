@@ -14,6 +14,7 @@
 
 // No `altcanton_contract` trait imports: `guest!` resolves everything it needs through `$crate`,
 // and this crate defines nothing of its own.
+use asset_lib::Asset;
 use token_lib::{Token, Transfer};
 
 // Guard 1 reads `module:`. A component crate declares the package it serves even when every
@@ -24,6 +25,8 @@ altcanton_contract::guest! {
     version:   "1.0.0",
     templates: [Token],
     choices:   [Transfer],
+    // #264: `Token`'s instance of `asset`'s interface, which `token-lib` writes.
+    instances: [Token: Asset],
 }
 
 #[cfg(test)]

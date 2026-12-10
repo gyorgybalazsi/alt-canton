@@ -8,6 +8,45 @@ use quote::{quote, quote_spanned};
 use syn::{Error, ImplItem, ItemImpl, Type, ext::IdentExt, parse_quote, spanned::Spanned};
 
 mod author;
+mod iface;
+
+/// Declares an interface (#264, the interfaces design, I2) on a trait: its view type and its
+/// methods. A method with `l: &dyn Ledger` after `&self` is an update method; one without is pure.
+/// It generates the instance trait a template implements (`<Name>Instance`, with `view` and every
+/// method), the typed calls on `Iface<dyn Name>`, and the interface's schema.
+///
+/// ```ignore
+/// #[interface(view = AssetView)]
+/// pub trait Asset {
+///     fn describe(&self) -> String;
+///     fn give_to(&self, l: &dyn Ledger, to: Party) -> Update<ContractId<dyn Asset>>;
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn interface(attr: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let item2: TokenStream = item.into();
+    match syn::parse2::<syn::ItemTrait>(item2.clone()).and_then(|t| iface::interface(attr.into(), t)) {
+        Ok(t) => t.into(),
+        Err(e) => {
+            let err = e.to_compile_error();
+            quote!(#err #item2).into()
+        }
+    }
+}
+
+/// Implements an interface for a template (#264, I2): on `impl AssetInstance for Token`, write
+/// `#[implements(Asset)]`.
+#[proc_macro_attribute]
+pub fn implements(attr: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let item2: TokenStream = item.into();
+    match syn::parse2::<ItemImpl>(item2.clone()).and_then(|i| iface::implements(attr.into(), i)) {
+        Ok(t) => t.into(),
+        Err(e) => {
+            let err = e.to_compile_error();
+            quote!(#err #item2).into()
+        }
+    }
+}
 
 /// Derives `Template::MODULE` from the crate's `module!` declaration, and `Template::NAME` from
 /// the type's own name.
@@ -124,6 +163,18 @@ fn expand(attr: TokenStream, item: TokenStream, which: Which) -> syn::Result<Tok
         return author::template_struct(attr, s);
     }
     let mut item: ItemImpl = syn::parse2(item)?;
+    // #264: `#[choice]` on an interface's choice.
+    if matches!(which, Which::Choice)
+        && item.trait_.as_ref().is_some_and(|(p, _)| p.segments.last().is_some_and(|s| s.ident == "InterfaceChoice"))
+    {
+        expect_no_const(&item, "NAME", which)?;
+        let name = derived_name(&item)?;
+        let mut derived: Vec<ImplItem> = vec![parse_quote!(const NAME: &'static str = #name;)];
+        derived.extend(iface::interface_choice_items(attr, &mut item)?);
+        derived.append(&mut item.items);
+        item.items = derived;
+        return Ok(quote!(#item));
+    }
     if matches!(which, Which::Template) && !attr.is_empty() {
         return Err(Error::new(
             attr.span(),

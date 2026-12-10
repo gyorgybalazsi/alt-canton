@@ -60,6 +60,36 @@ pub struct ChoiceSig {
     pub consuming: bool,
 }
 
+/// An interface method's signature (#264, I9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MethodSig {
+    /// The arguments as one type: unit for none, else a record `_1`, `_2`, ….
+    pub arg: Ty,
+    pub result: Ty,
+    /// Whether the method is an update method, which the host refuses in a party-set function.
+    pub update: bool,
+}
+
+/// An interface an interface module declares (#264, I9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InterfaceDef {
+    /// The view type, a named record.
+    pub view: Ty,
+    pub methods: BTreeMap<String, MethodSig>,
+    /// The interface's choices, by name.
+    pub choices: BTreeMap<String, ChoiceSig>,
+}
+
+/// An instance a template build implements, with the interface's types as the build was compiled
+/// against them (#264, I9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstanceDef {
+    /// The version of the interface's module the build was compiled against.
+    pub version: Version,
+    pub view: Ty,
+    pub methods: BTreeMap<String, MethodSig>,
+}
+
 /// A package's decoded schema.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Schema {
@@ -71,9 +101,19 @@ pub struct Schema {
     pub templates: BTreeMap<String, Ty>,
     /// Each choice's signature, by template name and choice name.
     pub choices: BTreeMap<(String, String), ChoiceSig>,
+    /// Each interface this package declares, by name (#264). An interface module's own.
+    pub interfaces: BTreeMap<String, InterfaceDef>,
+    /// Each instance this package's templates implement, by template name and the interface's
+    /// module and name (#264).
+    pub instances: BTreeMap<(String, String, String), InstanceDef>,
 }
 
 impl Schema {
+    /// The instance of interface `module:name` for `template`, if this build declares one.
+    pub fn instance(&self, template: &str, module: &str, name: &str) -> Option<&InstanceDef> {
+        self.instances.get(&(template.to_string(), module.to_string(), name.to_string()))
+    }
+
     /// The other modules this build was compiled against, each at the version its types
     /// declare: the build's declared dependencies (U2), which U6 reads.
     pub fn dependencies(&self) -> BTreeMap<String, Version> {
@@ -119,6 +159,10 @@ pub enum SchemaError {
     UnlistedTemplate(String),
     /// A template or a choice argument that is not a named record.
     NotARecord(String),
+    /// An interface choice of an interface the schema does not list (#264).
+    UnlistedInterface(String),
+    /// An interface code ref that is not `module:Name` (#264).
+    BadInterfaceRef(String),
 }
 
 impl fmt::Display for SchemaError {
@@ -143,6 +187,8 @@ impl fmt::Display for SchemaError {
             SchemaError::TwoVersions(m) => write!(f, "module {m:?} is declared at two versions"),
             SchemaError::UnlistedTemplate(t) => write!(f, "a choice of template {t:?}, which the schema does not list"),
             SchemaError::NotARecord(w) => write!(f, "{w} is not a named record"),
+            SchemaError::UnlistedInterface(i) => write!(f, "a choice of interface {i:?}, which the schema does not list"),
+            SchemaError::BadInterfaceRef(i) => write!(f, "{i:?} is not an interface's module:Name"),
         }
     }
 }
@@ -187,6 +233,47 @@ impl<'a> Reader<'a> {
         }
         Ok(n)
     }
+    /// Choices keyed by their template's (or interface's) name and their own, in canonical order.
+    fn choices(&mut self, what: &'static str) -> Result<BTreeMap<(String, String), ChoiceSig>, SchemaError> {
+        let mut choices = BTreeMap::new();
+        let mut last: Option<(String, String)> = None;
+        for _ in 0..self.count()? {
+            let key = (self.name()?, self.name()?);
+            if last.as_ref().is_some_and(|l| *l >= key) {
+                return Err(SchemaError::NotCanonical(what));
+            }
+            last = Some(key.clone());
+            let arg = self.ty(0)?;
+            let result = self.ty(0)?;
+            let consuming = self.flag()?;
+            choices.insert(key, ChoiceSig { arg, result, consuming });
+        }
+        Ok(choices)
+    }
+    /// An interface's methods, in canonical order.
+    fn methods(&mut self) -> Result<BTreeMap<String, MethodSig>, SchemaError> {
+        let mut methods = BTreeMap::new();
+        let mut last: Option<String> = None;
+        for _ in 0..self.count()? {
+            let name = self.name()?;
+            if last.as_ref().is_some_and(|l| *l >= name) {
+                return Err(SchemaError::NotCanonical("methods"));
+            }
+            last = Some(name.clone());
+            let arg = self.ty(0)?;
+            let result = self.ty(0)?;
+            let update = self.flag()?;
+            methods.insert(name, MethodSig { arg, result, update });
+        }
+        Ok(methods)
+    }
+    fn flag(&mut self) -> Result<bool, SchemaError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            b => Err(SchemaError::BadBool(b)),
+        }
+    }
     fn ty(&mut self, depth: usize) -> Result<Ty, SchemaError> {
         if depth > MAX_TY_DEPTH {
             return Err(SchemaError::TooDeep);
@@ -216,6 +303,13 @@ impl<'a> Reader<'a> {
             }
             13 => Ty::Named(self.str()?),
             14 => Ty::Record(self.fields(depth + 1, "record fields")?),
+            15 => {
+                let k = self.str()?;
+                match k.split_once(':') {
+                    Some((m, n)) if crate::value::is_name(m) && crate::value::is_name(n) => Ty::Interface(k),
+                    _ => return Err(SchemaError::BadInterfaceRef(k)),
+                }
+            }
             t => return Err(SchemaError::UnknownTyTag(t)),
         })
     }
@@ -256,6 +350,10 @@ impl<'a> Reader<'a> {
             t => return Err(SchemaError::UnknownDefTag(t)),
         })
     }
+}
+
+fn method_refs<'t>(ms: &'t BTreeMap<String, MethodSig>, out: &mut Vec<&'t str>) {
+    ms.values().for_each(|m| { named_refs(&m.arg, out); named_refs(&m.result, out); });
 }
 
 fn named_refs<'t>(t: &'t Ty, out: &mut Vec<&'t str>) {
@@ -317,28 +415,43 @@ pub fn decode(bytes: &[u8]) -> Result<Schema, SchemaError> {
         templates.insert(name, r.ty(0)?);
     }
 
-    let mut choices = BTreeMap::new();
-    let mut last: Option<(String, String)> = None;
+    let choices = r.choices("choices")?;
+
+    let mut interfaces = BTreeMap::new();
+    let mut last: Option<String> = None;
     for _ in 0..r.count()? {
-        let key = (r.name()?, r.name()?);
+        let name = r.name()?;
+        if last.as_ref().is_some_and(|l| *l >= name) {
+            return Err(SchemaError::NotCanonical("interfaces"));
+        }
+        last = Some(name.clone());
+        let view = r.ty(0)?;
+        let methods = r.methods()?;
+        interfaces.insert(name, InterfaceDef { view, methods, choices: BTreeMap::new() });
+    }
+    for ((iface, ch), sig) in r.choices("interface choices")? {
+        let Some(i) = interfaces.get_mut(&iface) else { return Err(SchemaError::UnlistedInterface(iface)) };
+        i.choices.insert(ch, sig);
+    }
+
+    let mut instances = BTreeMap::new();
+    let mut last: Option<(String, String, String)> = None;
+    for _ in 0..r.count()? {
+        let key = (r.name()?, r.name()?, r.name()?);
         if last.as_ref().is_some_and(|l| *l >= key) {
-            return Err(SchemaError::NotCanonical("choices"));
+            return Err(SchemaError::NotCanonical("instances"));
         }
         last = Some(key.clone());
-        let arg = r.ty(0)?;
-        let result = r.ty(0)?;
-        let consuming = match r.u8()? {
-            0 => false,
-            1 => true,
-            b => return Err(SchemaError::BadBool(b)),
-        };
-        choices.insert(key, ChoiceSig { arg, result, consuming });
+        let version = Version::parse(&r.str()?)?;
+        let view = r.ty(0)?;
+        let methods = r.methods()?;
+        instances.insert(key, InstanceDef { version, view, methods });
     }
     if !r.b.is_empty() {
         return Err(SchemaError::TrailingBytes(r.b.len()));
     }
 
-    let s = Schema { module, version, types, templates, choices };
+    let s = Schema { module, version, types, templates, choices, interfaces, instances };
     check(&s)?;
     Ok(s)
 }
@@ -359,10 +472,39 @@ fn check(s: &Schema) -> Result<(), SchemaError> {
         }
     }
 
-    // Every reference resolves, and every definition is reached from a template or a choice.
+    for (name, i) in &s.interfaces {
+        if !is_record(&i.view) {
+            return Err(SchemaError::NotARecord(format!("interface {name}'s view")));
+        }
+        for (ch, sig) in &i.choices {
+            if !is_record(&sig.arg) {
+                return Err(SchemaError::NotARecord(format!("choice {name}.{ch}'s argument")));
+            }
+        }
+    }
+    for ((tpl, m, n), i) in &s.instances {
+        if !s.templates.contains_key(tpl) {
+            return Err(SchemaError::UnlistedTemplate(tpl.clone()));
+        }
+        if !is_record(&i.view) {
+            return Err(SchemaError::NotARecord(format!("{tpl}'s instance of {m}:{n}'s view")));
+        }
+    }
+
+    // Every reference resolves, and every definition is reached from a template, a choice, an
+    // interface or an instance.
     let mut roots = Vec::new();
     s.templates.values().for_each(|t| named_refs(t, &mut roots));
     s.choices.values().for_each(|c| { named_refs(&c.arg, &mut roots); named_refs(&c.result, &mut roots); });
+    for i in s.interfaces.values() {
+        named_refs(&i.view, &mut roots);
+        method_refs(&i.methods, &mut roots);
+        i.choices.values().for_each(|c| { named_refs(&c.arg, &mut roots); named_refs(&c.result, &mut roots); });
+    }
+    for i in s.instances.values() {
+        named_refs(&i.view, &mut roots);
+        method_refs(&i.methods, &mut roots);
+    }
     let mut reached: BTreeSet<&str> = BTreeSet::new();
     let mut todo = roots;
     while let Some(k) = todo.pop() {
@@ -384,6 +526,61 @@ fn check(s: &Schema) -> Result<(), SchemaError> {
             && v != &t.version
         {
             return Err(SchemaError::TwoVersions(t.module.clone()));
+        }
+    }
+    Ok(())
+}
+
+/// Whether template build `build`'s instance of `module:name` was compiled against the interface
+/// `iface` declares (#264, I9): the same view type and the same methods, each with the same
+/// argument and result types and update flag, down through every named type they reach. Versions
+/// are not compared, so every build of a frozen interface module (I1) matches.
+pub fn check_instance(build: &Schema, template: &str, module: &str, name: &str, iface: &Schema)
+    -> Result<(), String>
+{
+    let Some(inst) = build.instance(template, module, name) else {
+        return Err(format!("{template} declares no instance of {module}:{name}"));
+    };
+    let Some(def) = iface.interfaces.get(name) else {
+        return Err(format!("{module} {} declares no interface {name}", iface.version));
+    };
+    let mut pending: Vec<String> = Vec::new();
+    let differs = |what: &str| Err(format!(
+        "{template}'s instance of {module}:{name} was compiled against another {what} than {module} {} declares",
+        iface.version));
+    let same = |a: &Ty, b: &Ty, pending: &mut Vec<String>| {
+        if a != b {
+            return false;
+        }
+        let mut refs = Vec::new();
+        named_refs(a, &mut refs);
+        pending.extend(refs.into_iter().map(str::to_string));
+        true
+    };
+    if !same(&inst.view, &def.view, &mut pending) {
+        return differs("view type");
+    }
+    if inst.methods.len() != def.methods.len() {
+        return differs("method list");
+    }
+    for (m, sig) in &inst.methods {
+        let Some(d) = def.methods.get(m) else { return differs("method list") };
+        if sig.update != d.update || !same(&sig.arg, &d.arg, &mut pending) || !same(&sig.result, &d.result, &mut pending) {
+            return differs(&format!("method {m}"));
+        }
+    }
+    let mut done = BTreeSet::new();
+    while let Some(k) = pending.pop() {
+        if !done.insert(k.clone()) {
+            continue;
+        }
+        match (build.types.get(&k), iface.types.get(&k)) {
+            (Some(a), Some(b)) if a.module == b.module && a.def == b.def => {
+                let mut refs = Vec::new();
+                def_refs(&a.def, &mut refs);
+                pending.extend(refs.into_iter().map(str::to_string));
+            }
+            _ => return differs(&format!("type {k}")),
         }
     }
     Ok(())

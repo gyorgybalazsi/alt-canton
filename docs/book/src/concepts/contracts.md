@@ -24,7 +24,7 @@ WebAssembly gives the ledger what it needs from a contract language:
 
 - **A sealed sandbox.** A contract has no files, network, wall clock or randomness. It reaches the ledger, and the transaction's [ledger time](../theory/ledger-time.md), only through functions the host provides.
 - **Determinism.** Every participant that re-runs a contract must get the same transaction. A sandbox with no hidden inputs makes that achievable, and the host checks each component for it before running it.
-- **A typed, language-neutral boundary.** The WebAssembly Component Model declares the interface once, in a WIT file, and checks it on both sides. Another Component Model language could write contracts too.
+- **A typed, language-neutral boundary.** The WebAssembly Component Model declares the interface once, in a WIT file, and checks it on both sides. The boundary is language-neutral, but a contract is not free to use any language: it may import only the ledger interface (no WASI, the WebAssembly System Interface) and may not use floats, SIMD, threads or GC, so that it stays deterministic and all its work runs inside the fuel meter. In practice that means a language whose output imports nothing else, which today is `no_std` Rust; [Motivation](../motivation.md#contracts-in-webassembly) says which other languages could and could not work.
 
 Digital Asset's [Polyglot Canton white paper](https://www.canton.network/hubfs/Canton%20Network%20Files/whitepapers/Polyglot_Canton_Whitepaper_11_02_25.pdf) argues for the same direction. We agree with its Wasm work on the decision that matters most: a contract **calls back into the host** for `create`, `fetch` and `exercise` while it runs, so a choice can read a contract and branch on what it found.
 
@@ -68,6 +68,8 @@ A template must name a signatory, or it does not compile. `Update<T>` is `Result
 A party list is a set, as in Daml. The host sorts each list the party functions return and drops repeats, so a party named twice, such as an issuer who is also the owner, is one stakeholder, and the contract's id is derived over that set. `disclosure`'s `Joint` is that case. Unlike Canton, a party that is both a signatory and an observer stays in both lists.
 
 Every template also gets an implicit consuming choice named `Archive`, controlled by its signatories, with no argument and an empty body, as Daml's compiler gives every template one; `guest!` refuses a choice of your own by that name. The other examples each show one idea: `iou` fetches a contract and branches on its value, `disclosure` shows observers and divulgence, `token` has a signatory (the issuer) who is not its controller (the owner), and `market` exercises another package's choice.
+
+An **interface** lets code act on any template that implements it, as Daml's does: `asset`'s `Asset` declares a view, methods and the choice `Give`, `token` and `iou` implement it with `#[implements(Asset)]`, and `market`'s `Settle` gives either through `ContractId<dyn Asset>` without naming a template. The contract language reference's "Interfaces" section has the rules.
 
 ## How a choice body behaves
 

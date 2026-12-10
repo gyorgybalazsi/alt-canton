@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), no_std)]
 
 use altcanton_contract::prelude::*;
+use asset_lib::{Asset, AssetInstance, AssetView};
 
 
 #[template(signatory(owner), agreement(format!("{} holds an IOU for {}", owner.0, amount)))]
@@ -18,11 +19,28 @@ impl Choice for FetchAndFlag {
     }
 }
 
+/// An IOU is an asset too (#264), so `market` settles one exactly as it settles a token. Its
+/// owner signs it, so `give_to` needs the recipient's authority, which `asset`'s `Give` holds:
+/// the recipient is one of its controllers.
+#[implements(Asset)]
+impl AssetInstance for Iou {
+    fn view(&self) -> AssetView {
+        AssetView { owner: self.owner.clone(), amount: self.amount }
+    }
+    fn describe(&self) -> String {
+        format!("an IOU of {} held by {}", self.amount, self.owner.0)
+    }
+    fn give_to(&self, l: &dyn Ledger, to: Party) -> Update<ContractId<dyn Asset>> {
+        Ok(l.create(&Iou { owner: to, amount: self.amount })?.to_interface())
+    }
+}
+
 altcanton_contract::guest! {
     module:    "iou",
     version:   "1.0.0",
     templates: [Iou],
     choices:   [FetchAndFlag],
+    instances: [Iou: Asset],
 }
 
 #[cfg(test)]
@@ -39,6 +57,20 @@ mod tests {
     fn code_refs_are_the_ones_the_host_registers() {
         assert_eq!((Iou::MODULE, Iou::NAME), ("iou", "Iou"));
         assert_eq!(<FetchAndFlag as Choice>::NAME, "FetchAndFlag");
+    }
+
+    /// #264: an IOU given through `asset`'s interface. Its owner signs it, so the new one needs
+    /// the recipient's authority, which `Give` has: the recipient controls it.
+    #[test]
+    fn an_iou_is_given_through_the_interface() {
+        let l = MockLedger::new().with_instance::<Iou, dyn Asset>();
+        let mine = l.create_as(&[alice()], &Iou { owner: alice(), amount: Int::new(7) }).unwrap();
+        let asset: ContractId<dyn Asset> = mine.clone().to_interface();
+        let given = l.exercise_interface_as(&[alice(), bob()], &asset, asset_lib::Give { to: bob() }).unwrap();
+        assert!(!l.is_active(&mine));
+        assert_eq!(l.get::<Iou>(&given.clone().coerce()).unwrap().owner, bob());
+        let line = l.exercise_interface_as(&[bob()], &given, asset_lib::Describe).unwrap();
+        assert_eq!(line, "an IOU of 7 held by bob");
     }
 
     #[test]

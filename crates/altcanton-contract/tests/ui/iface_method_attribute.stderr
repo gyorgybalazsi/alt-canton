@@ -1,0 +1,5 @@
+error: an interface method takes no attribute but a doc comment
+  --> tests/ui/iface_method_attribute.rs:14:5
+   |
+14 |     #[cfg(any())]
+   |     ^

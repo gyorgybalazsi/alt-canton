@@ -75,15 +75,29 @@ fn a_component_with_the_old_exercise_choice_is_refused_at_load() {
 
 /// A component built before the `version` and `schema` exports (the smart contract upgrading
 /// design, U1 and U2): `counter.wasm` as main built it at 063eb1e. Every component built before
-/// the change is one, so the error names the exports it lacks.
+/// the change is one, so the hint names the exports it lacks. It lacks the later interface
+/// exports too, and wasmtime names whichever missing export it meets first, so the cause is
+/// read only for a missing export.
 #[test]
 fn a_component_without_the_version_and_schema_exports_is_refused_at_load() {
     let bytes = std::fs::read("tests/fixtures/hostile/counter_without_schema.wasm").unwrap();
     assert!(admit(&bytes).is_ok());
     let err = load(&bytes).err().expect("the registry loaded a component missing an export").to_string();
     let (cause, hint) = err.split_once("; a component built against").expect("the host's hint");
-    assert!(cause.contains("no export `schema`"), "{err}");
+    assert!(cause.contains("no export `"), "{err}");
     assert!(hint.contains("`version` and `schema`"), "{err}");
+}
+
+/// A component built before the interface exports (#264, I-2): `counter.wasm` as main built it
+/// at e731bbb. It has `version` and `schema`, so what it lacks is an interface export.
+#[test]
+fn a_component_without_the_interface_exports_is_refused_at_load() {
+    let bytes = std::fs::read("tests/fixtures/hostile/counter_without_interfaces.wasm").unwrap();
+    assert!(admit(&bytes).is_ok());
+    let err = load(&bytes).err().expect("the registry loaded a component missing an export").to_string();
+    let (cause, hint) = err.split_once("; a component built against").expect("the host's hint");
+    assert!(cause.contains("no export `instance-") || cause.contains("no export `interface-"), "{err}");
+    assert!(hint.contains("interface exports"), "{err}");
 }
 
 /// Rule 1 admits the ledger itself. Without this, a rule refusing every import would pass the

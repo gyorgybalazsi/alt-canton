@@ -1,0 +1,12 @@
+error[E0080]: evaluation panicked: guest!: Poke's interface is not listed in interfaces:
+  --> tests/ui/iface_choice_of_an_unlisted_interface.rs:24:1
+   |
+24 | / altcanton_contract::guest! {
+25 | |     module:     "t",
+26 | |     version:    "1.0.0",
+27 | |     interfaces: [Listed],
+28 | |     choices:    [Poke],
+29 | | }
+   | |_^ evaluation of `_` failed here
+   |
+   = note: this error originates in the macro `$crate::panic::panic_2021` which comes from the expansion of the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)
