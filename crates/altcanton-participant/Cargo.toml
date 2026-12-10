@@ -43,6 +43,7 @@ tokio = { workspace = true, features = ["signal"] }
 # Solana ordering design the chain reader.
 tokio-stream = { workspace = true }
 tonic = { workspace = true }
+tonic-types = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 tracing-appender = { workspace = true }
@@ -98,3 +99,7 @@ path = "src/bin/wallet.rs"
 [[bin]]
 name = "altcanton-parties"
 path = "src/bin/parties.rs"
+
+[[bin]]
+name = "altcanton-prune"
+path = "src/bin/prune.rs"

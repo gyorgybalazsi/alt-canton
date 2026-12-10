@@ -31,6 +31,37 @@ fn store_status(e: altcanton_validation::StoreError) -> Status {
     Status::unavailable(format!("the participant's store failed: {e:?}"))
 }
 
+/// A read that failed: a pruned offset is Canton's `PARTICIPANT_PRUNED_DATA_ACCESSED`
+/// (`FAILED_PRECONDITION`, the earliest offset the request may name in `earliest_offset`,
+/// `RequestValidationErrors.scala` and `LedgerApiErrors.scala` at `3694e3f`, read
+/// 2026-12-10); anything else is the store's. The context travels as Canton's does, in a
+/// `google.rpc.ErrorInfo` in the status details, and as a header beside it.
+pub fn read_status(e: reads::ReadError) -> Status {
+    match e {
+        reads::ReadError::Pruned { earliest } => coded_status(
+            "PARTICIPANT_PRUNED_DATA_ACCESSED",
+            format!("the requested offset is pruned; the earliest offset to read from is {earliest}"),
+            &[("earliest_offset", earliest.to_string())]),
+        reads::ReadError::Store(e) => store_status(e),
+    }
+}
+
+/// A `FAILED_PRECONDITION` naming a Canton error id: the message starts with the id, and
+/// the status details carry a `google.rpc.ErrorInfo` whose `reason` is the id and whose
+/// metadata is `context`, which also goes out as headers. Canton's message also carries a
+/// category and a correlation id, `ID(9,abc):`; this one carries the id alone.
+pub fn coded_status(id: &str, message: String, context: &[(&'static str, String)]) -> Status {
+    use tonic_types::{ErrorDetails, StatusExt};
+    let info: std::collections::HashMap<String, String> =
+        context.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let mut s = Status::with_error_details(tonic::Code::FailedPrecondition, format!("{id}: {message}"),
+        ErrorDetails::with_error_info(id, "altcanton", info));
+    for (k, v) in context {
+        if let Ok(v) = v.parse() { s.metadata_mut().insert(*k, v); }
+    }
+    s
+}
+
 // ---------------------------------------------------------------------------------------
 // Wire to model
 
@@ -227,6 +258,15 @@ impl LedgerApi {
         ParticipantStore { inner: self.store.inner.clone(), node: self.store.node.clone() }
     }
 
+    /// Refuses at once a stream that starts below the pruned offset (#254). Each page checks
+    /// again in its own transaction, which is the guarantee; this only answers the common
+    /// case before a stream opens.
+    async fn check_pruned(&self, offset: i64) -> Result<(), Status> {
+        let m = altcanton_view::prune::marks(&self.store).await.map_err(store_status)?;
+        if offset < m.started { return Err(read_status(reads::ReadError::Pruned { earliest: m.started })); }
+        Ok(())
+    }
+
     async fn check_offset(&self, offset: i64, what: &str) -> Result<i64, Status> {
         if offset < 0 { return Err(Status::invalid_argument(format!("{what} is negative"))); }
         let end = self.store.ledger_end().await.map_err(store_status)?;
@@ -254,6 +294,7 @@ impl pb::state_service_server::StateService for LedgerApi {
             return Err(Status::unimplemented("contracts in transit are not returned yet (#260, Q4)"));
         }
         self.check_offset(r.active_at_offset, "active_at_offset").await?;
+        self.check_pruned(r.active_at_offset).await?;
         let store = self.store();
         let at = r.active_at_offset;
         let (tx, rx) = tokio::sync::mpsc::channel(PAGE);
@@ -264,7 +305,7 @@ impl pb::state_service_server::StateService for LedgerApi {
                 let page = reads::active_contracts(&store, at, &format, after.as_ref(), PAGE).await;
                 let (entries, next) = match page {
                     Ok(p) => p,
-                    Err(e) => { let _ = tx.send(Err(store_status(e))).await; return; }
+                    Err(e) => { let _ = tx.send(Err(read_status(e))).await; return; }
                 };
                 for c in entries {
                     let entry = pb::GetActiveContractsResponse { contract_entry: Some(
@@ -289,6 +330,14 @@ impl pb::state_service_server::StateService for LedgerApi {
         Ok(Response::new(pb::GetLedgerEndResponse { offset, domain_times: times.into_iter()
             .map(|(d, t)| pb::DomainTime { domain: d.as_str().to_string(), record_time: t }).collect() }))
     }
+
+    async fn get_latest_pruned_offsets(&self, _: Request<pb::GetLatestPrunedOffsetsRequest>)
+        -> Result<Response<pb::GetLatestPrunedOffsetsResponse>, Status>
+    {
+        let m = altcanton_view::prune::marks(&self.store).await.map_err(store_status)?;
+        Ok(Response::new(pb::GetLatestPrunedOffsetsResponse { participant_pruned_up_to_inclusive: m.started,
+            all_divulged_contracts_pruned_up_to_inclusive: m.started }))
+    }
 }
 
 #[tonic::async_trait]
@@ -306,6 +355,7 @@ impl pb::update_service_server::UpdateService for LedgerApi {
         // that lands between a read and the wait is seen as a message.
         let mut wake = self.outcomes.resubscribe();
         self.check_offset(r.begin_exclusive, "begin_exclusive").await?;
+        self.check_pruned(r.begin_exclusive).await?;
         if let Some(end) = r.end_inclusive {
             self.check_offset(end, "end_inclusive").await?;
             if end < r.begin_exclusive {
@@ -338,7 +388,7 @@ impl pb::update_service_server::UpdateService for LedgerApi {
                             }
                             cursor = next;
                         }
-                        Err(e) => { let _ = tx.send(Err(store_status(e))).await; return; }
+                        Err(e) => { let _ = tx.send(Err(read_status(e))).await; return; }
                     }
                 }
                 if end_inclusive.is_some_and(|x| cursor >= x) { return; }
@@ -366,7 +416,7 @@ impl pb::update_service_server::UpdateService for LedgerApi {
         let format = update_format_of(request.get_ref().update_format.as_ref())?;
         self.guard.authorize(request.extensions(), &update_format_needs(&format)).await?;
         let r = request.into_inner();
-        let found = reads::update_at(&self.store, r.offset, &format).await.map_err(store_status)?;
+        let found = reads::update_at(&self.store, r.offset, &format).await.map_err(read_status)?;
         let u = found.ok_or_else(|| Status::not_found(format!("no visible update at offset {}", r.offset)))?;
         Ok(Response::new(one(&u)))
     }
@@ -377,7 +427,7 @@ impl pb::update_service_server::UpdateService for LedgerApi {
         let format = update_format_of(request.get_ref().update_format.as_ref())?;
         self.guard.authorize(request.extensions(), &update_format_needs(&format)).await?;
         let r = request.into_inner();
-        let found = reads::update_by_id(&self.store, &r.update_id, &format).await.map_err(store_status)?;
+        let found = reads::update_by_id(&self.store, &r.update_id, &format).await.map_err(read_status)?;
         let u = found.ok_or_else(|| Status::not_found(format!("no visible update {}", r.update_id)))?;
         Ok(Response::new(one(&u)))
     }
@@ -410,7 +460,7 @@ pub async fn applied_transaction(store: &ParticipantStore, offset: i64, format: 
     -> Result<Option<pb::Transaction>, Status>
 {
     let t = reads::transaction_by(store, reads::TransactionKey::Offset(offset), format).await
-        .map_err(store_status)?;
+        .map_err(read_status)?;
     Ok(t.as_ref().map(transaction))
 }
 

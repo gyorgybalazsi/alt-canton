@@ -9,7 +9,7 @@
 //! | `transaction` | `[domain, offset]`: an offset is unique within one ordering authority, not across them, since every authority numbers from 0 |
 //! | `exercised`, `fetched` | `[domain, offset, preorder index]` |
 //! | `party` | the party id |
-//! | `counter` | `[name]` for Layer 1's offset counter and a participant's offset (`ledger_offset`, #260), `[name, domain]` for a participant's watermark |
+//! | `counter` | `[name]` for Layer 1's offset counter, a participant's offset (`ledger_offset`, #260) and its pruning marks (`pruned_up_to`, #254), `[name, domain]` for a participant's watermark |
 //! | `topology_transaction` | `[domain, offset, position]`: piece 3's place of a topology transaction, which is the order a restarted participant folds them in |
 //! | `reassignment` | `[domain, offset]` |
 //! | `dedup` | `[user id, command id, sorted act-as parties]` (the user id since #317's A2, D7, empty under `--auth none`): a participant's command deduplication record, a document outside the event graph (`altcanton_view::dedup`) |
@@ -93,6 +93,7 @@ DEFINE INDEX IF NOT EXISTS created_ledger_offset ON created FIELDS ledger_offset
 DEFINE INDEX IF NOT EXISTS created_contract ON created FIELDS contract_id;
 DEFINE INDEX IF NOT EXISTS exercised_ledger_offset ON exercised FIELDS ledger_offset;
 DEFINE INDEX IF NOT EXISTS exercised_contract ON exercised FIELDS contract_id;
+DEFINE INDEX IF NOT EXISTS fetched_ledger_offset ON fetched FIELDS ledger_offset;
 DEFINE INDEX IF NOT EXISTS active_contract ON active FIELDS contract_id;
 DEFINE INDEX IF NOT EXISTS user_right_user ON user_right FIELDS user;
 ";
