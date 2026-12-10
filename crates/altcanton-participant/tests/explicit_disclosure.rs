@@ -113,40 +113,54 @@ async fn start_hooked(nodes: &[&str], map_b: &str, hook: Option<altcanton_partic
 }
 
 /// Holds one node's mediator messages on domain `a` back, once armed, until the node has
-/// been delivered `release_after` messages from `bob-node` on domain `b` since arming (issue
-/// #419). A held message holds every later one on `a` behind it, as the stream is read in order.
+/// been delivered `release_after` assignments from `bob-node` on domain `b` since arming
+/// (issue #419). The first assignment may reach the node before the unassignment's verdict
+/// does; either way the verdict is held from its arrival. A held message holds every later one on `a` behind it, as the stream is
+/// read in order. Only an envelope that decodes as an assignment counts, so neither a
+/// transaction nor a commitment from `bob-node` can open the gate.
 #[derive(Clone)]
 struct Gate {
     armed: Arc<std::sync::atomic::AtomicBool>,
-    from_bob_on_b: Arc<std::sync::atomic::AtomicUsize>,
+    holding: Arc<std::sync::atomic::AtomicBool>,
+    assignments_since_armed: Arc<std::sync::atomic::AtomicUsize>,
     open: tokio::sync::watch::Sender<bool>,
     release_after: usize,
 }
 
 impl Gate {
     fn new(release_after: usize) -> Gate {
-        Gate { armed: Arc::default(), from_bob_on_b: Arc::default(),
+        Gate { armed: Arc::default(), holding: Arc::default(), assignments_since_armed: Arc::default(),
             open: tokio::sync::watch::channel(false).0, release_after }
     }
     fn arm(&self) { self.armed.store(true, std::sync::atomic::Ordering::SeqCst); }
     fn armed(&self) -> bool { self.armed.load(std::sync::atomic::Ordering::SeqCst) }
-    fn released(&self) -> bool { *self.open.borrow() }
+    fn held(&self) -> bool { self.holding.load(std::sync::atomic::Ordering::SeqCst) }
+    fn assignments_since_armed(&self) -> usize {
+        self.assignments_since_armed.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
-type Deliveries = std::pin::Pin<Box<dyn tokio_stream::Stream<Item = Result<altcanton_chain::Delivery, tonic::Status>> + Send>>;
+fn is_assignment(d: &Delivery) -> bool {
+    d.message.envelopes.iter().any(|e| altcanton_proto::confirmation::decode_reassignment_envelope_bytes(&e.payload)
+        .is_ok_and(|r| !r.view.is_unassign()))
+}
+
+type Deliveries = std::pin::Pin<Box<dyn tokio_stream::Stream<Item = Result<Delivery, tonic::Status>> + Send>>;
 
 /// `stream`, the gated node's stream for domain `name`, under `gate`.
 fn gated(name: &str, stream: Deliveries, gate: Gate) -> Deliveries {
+    use std::sync::atomic::Ordering::SeqCst;
     let on_a = name == "a";
     Box::pin(stream.then(move |item| {
         let gate = gate.clone();
         async move {
             if let Ok(d) = &item && gate.armed() {
-                if on_a && d.message.sender == "med-a" {
+                if on_a && d.message.sender == "med-a" && !*gate.open.borrow() {
+                    gate.holding.store(true, SeqCst);
                     let mut open = gate.open.subscribe();
                     let _ = open.wait_for(|o| *o).await;
-                } else if !on_a && d.message.sender == "bob-node"
-                    && gate.from_bob_on_b.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 >= gate.release_after
+                } else if !on_a && d.message.sender == "bob-node" && !*gate.open.borrow() && is_assignment(d)
+                    && gate.assignments_since_armed.fetch_add(1, SeqCst) + 1 >= gate.release_after
                 {
                     gate.open.send_replace(true);
                 }
@@ -554,7 +568,7 @@ async fn a_disclosed_domain_prescribes_the_request_and_pulls_held_inputs_to_it()
 /// participant applies the unassignment late. alice issues cash to bob on `a`, so alice-node and
 /// bob-node both hold it. bob fetches it on `b`, so the router moves it there. alice-node's
 /// mediator messages on `a` are held back from just before the move until bob-node's second
-/// message on `b` reaches it, so alice-node answers the first assignment still holding the
+/// assignment reaches it on `b`, so alice-node answers the first assignment still holding the
 /// unassignment's lock on `a` and the contract active there. Before the fix it rejected that
 /// assignment as `conflict`, which the router does not retry, and the call failed `ABORTED`.
 #[tokio::test(flavor = "multi_thread")]
@@ -572,9 +586,11 @@ async fn a_router_move_waits_out_a_co_holder_that_applies_the_unassignment_late(
         .await.unwrap_or_else(|s| panic!("the move failed: {s}"));
     assert_eq!(outcome(&r), Outcome::Applied, "{}", r.reason);
     assert_eq!(r.domain, "b");
-    // The race was forced: alice-node saw a second assignment attempt, which only follows a
-    // first one that drew no approve from it, while its unassignment verdict was held.
-    assert!(gate.released(), "alice-node's verdicts on `a` were never held past an assignment");
+    // The race was forced: a mediator message on `a` was held back from alice-node until it had
+    // been delivered two assignments, so it judged the first without having applied the
+    // unassignment, and a second attempt followed.
+    assert!(gate.held(), "nothing on `a` was held back from alice-node");
+    assert_eq!(gate.assignments_since_armed(), 2, "alice-node judged no assignment ahead of the unassignment");
 }
 
 /// §7, a stale disclosure (D7): a disclosed contract this participant holds, whose disclosure

@@ -1104,6 +1104,24 @@ async fn a_confirmer_rejects_an_input_it_should_hold_and_never_stored() {
     assert!(out.iter().all(|v| v.outcome.is_ok()), "the control, 5#0 held: {out:?}");
 }
 
+/// Issue #419: a lock belongs to the domain that ordered its request, so a lock on `a` is no
+/// conflict for a request ordered on another domain. What refuses a held contract consumed on a
+/// domain it does not sit on is check 7a, `check_view_domain`, as `wrong_domain`: the guard the
+/// cross-domain lock no longer is.
+#[tokio::test]
+async fn a_contract_locked_on_another_domain_is_refused_as_wrong_domain() {
+    let (env, interp, _) = a_two_view_envelope().await;
+    let a = altcanton_model::DomainId::new("a").unwrap();
+    let mut on_a = FakeStore::new();
+    on_a.insert_active_on(&c5(SIGNS_5), SIGNS_5, &[], a.clone());
+    on_a.insert_active_on(&c6(), &["bob"], &[], a.clone());
+    let mut locks = LockRegistry::new();
+    locks.take(Hash([9; 32]), &a, vec![the_consumed_contract()]).unwrap();
+    let out = validate_envelope(&env, &dom(), &interp, &InMemoryContracts::new(), &hosted(&["alice"]),
+        &locks, &on_a, None, None).await.unwrap();
+    assert_eq!(code_of(&out[0]), ReasonCode::WrongDomain, "{out:?}");
+}
+
 /// D9 across domains. 5#0 and 6#0 are active on domain `a`, and the request is ordered
 /// on the default domain. A host of alice there that holds them on `a` answers
 /// `wrong_domain`, as piece 2a's check always has. **A host of alice that never held

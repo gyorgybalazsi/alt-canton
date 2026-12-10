@@ -17,7 +17,16 @@
 //! a co-holder's answer to the assignment as a conflict whenever that co-holder had
 //! not yet applied the unassignment's verdict, and the router's move failed. The
 //! co-holder now reaches `check_reassignment`'s state check, which abstains as
-//! `unassignment_unknown`, and the assignment is retried.
+//! `unassignment_unknown` while the contract is still active on the source at the
+//! counter before, and the assignment is retried. A transaction consuming a held
+//! contract on a domain it does not sit on is refused by check 7a,
+//! `check_view_domain`, as `wrong_domain`, before any lock is read.
+//!
+//! **Two departures from Canton remain.** The registry is one map over every domain,
+//! where Canton keeps a detector per synchronizer, each over its own contract store:
+//! here a contract's one stored record names the domain it sits on. And `pending` is
+//! keyed by root alone, so a root in flight on one domain refuses a copy ordered on
+//! another, a check Canton's per-synchronizer request tracker does not make.
 
 use crate::hash::Hash;
 use crate::reason::{ReasonCode, ViewRejection};
@@ -43,8 +52,9 @@ impl LockRegistry {
         self.held.get(&(domain.clone(), id.clone())).copied()
     }
 
-    /// **Keyed by root alone, across domains**, which `on_envelope` relies on to
-    /// refuse a second copy of a root ordered on another domain.
+    /// **Keyed by root alone, across domains**, which `on_envelope` and
+    /// `on_reassignment` rely on to refuse a second copy of a root ordered on
+    /// another domain.
     pub fn is_pending(&self, root: Hash) -> bool { self.pending.contains_key(&root) }
 
     /// Take the locks for one request ordered on `domain`. **A root hash already
@@ -285,6 +295,17 @@ mod tests {
         locks.take(h(1), &d("a"), vec![cid("t")]).unwrap();
         let err = locks.take(h(1), &d("a"), vec![cid("u")]).unwrap_err();
         assert_eq!(err.code, ReasonCode::DuplicateRequest);
+    }
+
+    /// A root pending on one domain is pending on every domain: the duplicate
+    /// guard does not follow the locks' domain key.
+    #[test]
+    fn a_root_pending_on_one_domain_is_a_duplicate_on_another() {
+        let mut locks = LockRegistry::new();
+        locks.take(h(1), &d("a"), vec![cid("t")]).unwrap();
+        let err = locks.take(h(1), &d("b"), vec![cid("u")]).unwrap_err();
+        assert_eq!(err.code, ReasonCode::DuplicateRequest);
+        assert_eq!(locks.holder(&d("b"), &cid("u")), None);
     }
 
     /// §16: the duplicate must not disturb the first request's pending state.
