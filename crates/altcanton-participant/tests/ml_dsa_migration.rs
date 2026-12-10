@@ -129,7 +129,7 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 fn create_counter(owner: &PartyId, seed: u8) -> SubmitCommandsRequest {
     let entry = |key: &str, v: altcanton_model::Value| tx::FieldEntry { key: key.into(),
         value: Some(altcanton_proto::codec::value_to_proto(&v)) };
-    SubmitCommandsRequest {
+    SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None,
         act_as: vec![owner.0.clone()],

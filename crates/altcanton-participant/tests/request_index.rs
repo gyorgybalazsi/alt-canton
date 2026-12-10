@@ -70,7 +70,7 @@ async fn a_transaction_exercising_a_held_contract_decomposes() {
     commit_a_create(&store, "c0").await;
     let tx = an_exercise_on("c0");
 
-    let index = contract_index(&store.inner, &tx).await.unwrap();
+    let index = contract_index(&store.inner, &tx, &Default::default()).await.unwrap();
     assert_eq!(
         index.get(&ContractId("c0".into())).map(|i| i.signatories.clone()),
         Some(vec![p("alice")])
@@ -97,7 +97,7 @@ async fn a_transaction_exercising_a_contract_the_store_does_not_hold_fails_and_n
     let (_c, store) = start_store().await;
     let tx = an_exercise_on("missing-one");
 
-    let err = contract_index(&store.inner, &tx).await.unwrap_err();
+    let err = contract_index(&store.inner, &tx, &Default::default()).await.unwrap_err();
     assert!(matches!(&err, IndexError::Missing(id) if id.0 == "missing-one"), "{err:?}");
     assert!(err.to_string().contains("missing-one"), "{err}");
 }
@@ -131,7 +131,7 @@ async fn an_exercise_on_a_locally_created_contract_needs_no_store_row() {
         })],
     };
 
-    let index = contract_index(&store.inner, &tx).await.unwrap();
+    let index = contract_index(&store.inner, &tx, &Default::default()).await.unwrap();
     assert!(index.get(&ContractId("local".into())).is_none());
     assert_eq!(decompose(&tx, &index).unwrap().len(), 2);
 }

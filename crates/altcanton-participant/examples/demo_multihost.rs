@@ -232,7 +232,7 @@ async fn main() -> Result<(), BoxError> {
             code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
             arguments: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
         })) });
-    let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
+    let request = SubmitCommandsRequest { disclosed_contracts: vec![], command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None, act_as: vec![dave.0.clone()], seed: vec![1; 32], commands: vec![create] };
     let dave_signing = SigningKey::from_bytes(dave_key.secret_bytes());
     let (_, resp) = altcanton_participant::wallet::submit(&mut submitter, request, &dave, &[&dave_signing]).await?;

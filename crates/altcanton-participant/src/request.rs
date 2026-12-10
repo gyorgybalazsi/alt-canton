@@ -18,6 +18,7 @@ use altcanton_validation::signature::{request_hash, sign, Signature};
 use altcanton_validation::topology::SigningKey;
 use altcanton_validation::{envelope_for, informee_tree, ContractIndex, Hash, InputContract,
     StoreError, View, ViewEnvelope};
+use crate::disclosure::Disclosures;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Why a submitter cannot build its index.
@@ -35,6 +36,9 @@ pub enum IndexError {
     Missing(ContractId),
     /// Piece 2c. The contract is being reassigned to the named domain.
     InTransit(ContractId, DomainId),
+    /// #316 (D7). A disclosed contract this store holds on another domain than the one the
+    /// disclosure names: usually an honest but stale disclosure, read before the contract moved.
+    Stale { id: ContractId, disclosed: DomainId, held: Option<DomainId> },
 }
 
 impl std::fmt::Display for IndexError {
@@ -47,6 +51,9 @@ impl std::fmt::Display for IndexError {
             IndexError::InTransit(id, to) => {
                 write!(f, "contract {} is being reassigned to domain {to}", id.0)
             }
+            IndexError::Stale { id, disclosed, held } => write!(f,
+                "disclosed contract {} names domain {disclosed}, and this participant holds it on {}: \
+                 read it again", id.0, held.as_ref().map_or("no domain", |d| d.as_str())),
         }
     }
 }
@@ -54,7 +61,11 @@ impl std::fmt::Display for IndexError {
 impl std::error::Error for IndexError {}
 
 /// §19 point 19. Every target this transaction exercises or fetches, and does
-/// not itself create, read from this participant's own store.
+/// not itself create, read from this participant's own store, or, for one the store
+/// does not hold, from the request's disclosed contracts (#316, D6), exactly as
+/// Canton's `lookupContractsWithDisclosed` feeds its view builder. Interpretation has
+/// already read every target through the disclosed reader, which answers only an
+/// authentic copy, so a disclosed copy here is one whose id derives from its contents.
 ///
 /// **`require_inputs` is the backstop, not the guard.** It catches a target
 /// this function left out, and it can only do that because this function
@@ -62,6 +73,7 @@ impl std::error::Error for IndexError {}
 pub async fn contract_index(
     store: &SurrealStore,
     tx: &Transaction,
+    disclosed: &Disclosures,
 ) -> Result<ContractIndex, IndexError> {
     let created: BTreeSet<String> = tx
         .preorder()
@@ -85,11 +97,11 @@ pub async fn contract_index(
         if created.contains(&target.0) || !read.insert(target.0.clone()) {
             continue;
         }
-        let row = store
-            .resolve_contract(target)
-            .await
-            .map_err(IndexError::Store)?
-            .ok_or_else(|| IndexError::Missing(target.clone()))?;
+        let Some(row) = store.resolve_contract(target).await.map_err(IndexError::Store)? else {
+            let d = disclosed.get(target).ok_or_else(|| IndexError::Missing(target.clone()))?;
+            index.insert(d.contract.clone());
+            continue;
+        };
         index.insert(InputContract { salt: row.salt, created_at: row.created_at, package: row.package,
             contract_id: target.clone(),
             code_ref: row.code_ref,
@@ -106,12 +118,18 @@ pub async fn contract_index(
 /// create. `None` for a target the store holds with no domain, which the
 /// routing rule refuses.
 ///
+/// **A disclosed contract the store does not hold is left out** (#316, D7), as Canton's
+/// `ContractsSynchronizerData` leaves disclosed contracts out: nothing here knows where it
+/// is, so the router never tries to move it. One the store holds is routed by its stored
+/// domain, and a disclosure that names another domain is refused as [`IndexError::Stale`].
+///
 /// **A second read of each target, beside `contract_index`'s.** The row
 /// `resolve_contract` returns carries no domain, and widening it would move
 /// every interpreter read for one caller.
 pub async fn input_domains(
     store: &SurrealStore,
     tx: &Transaction,
+    disclosed: &Disclosures,
 ) -> Result<BTreeMap<ContractId, Option<DomainId>>, IndexError> {
     let created: BTreeSet<&ContractId> = tx
         .preorder()
@@ -133,12 +151,18 @@ pub async fn input_domains(
         }
         let info = store.contract_info_async(target).await.map_err(IndexError::Store)?;
         if info.status == altcanton_validation::ContractStatus::Unknown {
+            if disclosed.get(target).is_some() { continue; }
             return Err(IndexError::Missing(target.clone()));
         }
         // Piece 2c, R10. A contract in transit is usable on neither domain, and
         // every holder would refuse the request. Refused here, before ordering.
         if let altcanton_validation::ContractStatus::ReassignedAway { target: to, .. } = &info.status {
             return Err(IndexError::InTransit(target.clone(), to.clone()));
+        }
+        if let Some(d) = disclosed.get(target).and_then(|d| d.domain.as_ref())
+            && info.domain.as_ref() != Some(d)
+        {
+            return Err(IndexError::Stale { id: target.clone(), disclosed: d.clone(), held: info.domain });
         }
         domains.insert(target.clone(), info.domain);
     }
@@ -159,7 +183,22 @@ pub async fn consumed_nullifiers(
     tx: &Transaction,
     domain: &DomainId,
 ) -> Result<Vec<Hash>, IndexError> {
-    nullifiers_of(store, &consumed_inputs(tx), domain).await
+    nullifiers_of(store, &consumed_inputs(tx), domain, &BTreeMap::new()).await
+}
+
+/// Every input contract of `tx`: each target it exercises or fetches and does not
+/// itself create, once. The used disclosed contracts are the disclosed ones among
+/// these (#316, D6 and D7), as Canton's `processedDisclosedContracts` keeps only the
+/// transaction's inputs.
+pub fn input_ids(tx: &Transaction) -> BTreeSet<ContractId> {
+    let created: BTreeSet<&ContractId> = tx.preorder().into_iter()
+        .filter_map(|(_, a)| match a { Action::Create(c) => Some(&c.contract_id), _ => None })
+        .collect();
+    tx.preorder().into_iter().filter_map(|(_, a)| match a {
+        Action::Exercise(ex) => Some(&ex.target),
+        Action::Fetch(f) => Some(&f.target),
+        Action::Create(_) => None,
+    }).filter(|t| !created.contains(t)).cloned().collect()
 }
 
 /// The input contracts `tx` consumes, each once, in the order it first
@@ -188,15 +227,26 @@ pub fn consumed_inputs(tx: &Transaction) -> Vec<ContractId> {
 /// One nullifier per contract in `consumed`, on `domain` at the counter this
 /// store holds now. **Read when the request is ordered**, after the router's
 /// moves: a move changes both the domain and the counter.
+///
+/// **A contract this store does not hold takes its counter from `disclosed`**
+/// (#316, D8), 0 when absent. Ours, not Canton's, which has no nullifiers. A wrong
+/// counter needs no check here: every holder's coverage check (N7) recomputes the
+/// nullifier from its own counter and refuses the request as `undeclared_consumption`.
 pub async fn nullifiers_of(
     store: &SurrealStore,
     consumed: &[ContractId],
     domain: &DomainId,
+    disclosed: &BTreeMap<ContractId, u64>,
 ) -> Result<Vec<Hash>, IndexError> {
     let mut out = Vec::with_capacity(consumed.len());
     for id in consumed {
         let info = store.contract_info_async(id).await.map_err(IndexError::Store)?;
-        out.push(altcanton_validation::nullifier(domain, id, info.counter));
+        let counter = if info.status == altcanton_validation::ContractStatus::Unknown {
+            disclosed.get(id).copied().unwrap_or(0)
+        } else {
+            info.counter
+        };
+        out.push(altcanton_validation::nullifier(domain, id, counter));
     }
     Ok(out)
 }

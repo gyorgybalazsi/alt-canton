@@ -25,7 +25,7 @@ fn a_create() -> Command {
 }
 
 fn req(act_as: &[&str], seed_len: usize, commands: Vec<Command>) -> SubmitCommandsRequest {
-    SubmitCommandsRequest {
+    SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None,
         act_as: act_as.iter().map(|s| s.to_string()).collect(),
@@ -136,7 +136,7 @@ fn an_upgrade_failure_is_rejected_as_upgrade_validation() {
 /// so it imports no contract crate and writes the field names by hand.
 #[test]
 fn a_request_built_without_the_contract_crate_validates() {
-    let hand_built = SubmitCommandsRequest {
+    let hand_built = SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None,
         act_as: vec!["alice".to_string()],

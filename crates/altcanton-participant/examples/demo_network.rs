@@ -156,7 +156,7 @@ async fn submit(
     commands: Vec<Command>,
 ) -> Result<SubmitCommandsResponse, BoxError> {
     let resp = client
-        .submit_commands(SubmitCommandsRequest {
+        .submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec![act_as.to_string()],
@@ -340,7 +340,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
         .expect_err("a participant cannot submit for an external party");
     println!("carol is external: alice's participant refuses to submit for her alone: {}",
         refused.downcast::<tonic::Status>().map_err(|e| format!("not a status: {e}"))?.message());
-    let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(), domain: None, act_as: vec![carol.0.clone()], seed: vec![6; 32],
+    let request = SubmitCommandsRequest { disclosed_contracts: vec![], command_id: altcanton_participant::dedup::fresh_command_id(), domain: None, act_as: vec![carol.0.clone()], seed: vec![6; 32],
         commands: vec![create_carols()] };
     let (reviewed, resp) = altcanton_participant::wallet::submit(client, request, carol, &[carol_key]).await?;
     assert_eq!(resp.outcome, Outcome::Applied as i32, "carol's Private: {}", resp.reason);

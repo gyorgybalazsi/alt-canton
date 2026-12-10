@@ -162,7 +162,7 @@ fn counter_of(owner: &str) -> Command {
 async fn submit(client: &mut SubmissionClient<Channel>, act_as: &str, seed: u8, command: Command)
     -> altcanton_proto::participant::SubmitCommandsResponse
 {
-    client.submit_commands(SubmitCommandsRequest {
+    client.submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("a".into()),
         act_as: vec![act_as.into()],
@@ -256,7 +256,7 @@ async fn assign_finishes_a_contract_left_in_transit_on_every_host() {
         assert!(arrives(store, &cid, Duration::from_secs(5)).await, "{}", store.node);
     }
     // Usable where it arrived: alice exercises it on `b`.
-    let r = alice.client.submit_commands(SubmitCommandsRequest {
+    let r = alice.client.submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
         act_as: vec!["alice".into()], seed: vec![9; 32],
         commands: vec![Command { kind: Some(Kind::Exercise(ExerciseCommand {
@@ -306,7 +306,7 @@ async fn assign_refuses_what_is_not_in_transit_and_answers_ok_once_arrived() {
     assert_eq!(assignments(&node.store).await, 1, "the second Assign ordered nothing");
 
     // Archived.
-    let r = node.client.submit_commands(SubmitCommandsRequest {
+    let r = node.client.submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
         act_as: vec!["alice".into()], seed: vec![9; 32],
         commands: vec![Command { kind: Some(Kind::Exercise(ExerciseCommand {
@@ -348,13 +348,13 @@ async fn an_external_stakeholders_contract_is_assigned_with_no_wallet() {
     let mut node = start_node(NODE, &uri, &domains, None).await;
     // alice orders first on each domain, so carol's mappings are in effect on both.
     for (d, seed) in [("a", 10), ("b", 11)] {
-        let r = node.client.submit_commands(SubmitCommandsRequest {
+        let r = node.client.submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(), domain: Some(d.into()),
             act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![counter_of("alice")],
         }).await.unwrap().into_inner();
         assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     }
-    let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
+    let request = SubmitCommandsRequest { disclosed_contracts: vec![], command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
         commands: vec![counter_of(&carol().0)] };
     let (reviewed, r) = wallet::submit(&mut node.client, request, &carol(), &[&carol_key()]).await.unwrap();

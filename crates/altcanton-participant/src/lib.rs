@@ -10,6 +10,7 @@ pub mod client;
 pub mod commitment;
 pub mod config;
 pub mod dedup;
+pub mod disclosure;
 pub mod ledger_api;
 pub mod ledger_client;
 pub mod logging;

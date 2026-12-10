@@ -180,7 +180,7 @@ async fn run(args: &[String], tls: Option<&ClientTls>) -> Result<(), BoxError> {
         [cmd, url, path, name, rest @ ..] if cmd == "submit" => {
             let (party, keys) = keys_of(name, path)?;
             let keys: Vec<&SigningKey> = keys.iter().collect();
-            let request = SubmitCommandsRequest {
+            let request = SubmitCommandsRequest { disclosed_contracts: vec![],
                 // A new change on every call: this command is one submission, never a resend.
                 command_id: altcanton_participant::dedup::fresh_command_id(),
                 act_as: vec![party.0.clone()],
