@@ -24,8 +24,9 @@
 //!
 //! **The codes are the participant's** (the design, D6, after Canton's Ledger API): a missing,
 //! malformed, unverifiable or expired token is `UNAUTHENTICATED`; a good token whose user is not
-//! on the list is `PERMISSION_DENIED`. A refusal without a token is logged at INFO, since anyone
-//! who reaches the port can cause one; a good token for a user not on the list at WARN.
+//! on the list is `PERMISSION_DENIED`. A call that carries no token is refused and logged at INFO,
+//! since anyone who reaches the port can cause one; a refused token, forged, expired, for another
+//! audience or for a user not on the list, is logged at WARN.
 
 use crate::jwt::{now_secs, Verifier};
 use crate::layer::bearer;
@@ -121,6 +122,7 @@ where
         let mut inner = std::mem::replace(&mut self.inner, clone);
         let auth = self.auth.clone();
         Box::pin(async move {
+            let carries_token = request.headers().contains_key(http::header::AUTHORIZATION);
             match auth.check(request.headers(), now_secs()).await {
                 Ok(user) => {
                     if auth.is_on() {
@@ -131,7 +133,7 @@ where
                 }
                 Err(status) => {
                     let path = request.uri().path();
-                    if status.code() == tonic::Code::PermissionDenied {
+                    if carries_token {
                         tracing::warn!(node = %auth.node, path, code = ?status.code(), reason = status.message(),
                             "admin call refused");
                     } else {
