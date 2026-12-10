@@ -256,6 +256,31 @@ pub async fn record_received(store: &SurrealStore, seq: u64, c: &AcsCommitment) 
     Ok(())
 }
 
+/// A prune's commitment step on `domain` (#254, design section 6.3), as one transaction:
+/// each peer's periods as the apply worker now holds them, the ones ending at or before `t`
+/// dropped, and every received commitment ending at or before `t` deleted. Returns how many
+/// received commitments went.
+pub async fn prune_commitments(store: &SurrealStore, domain: &DomainId, t: i64, periods: &[(String, &[Period])])
+    -> Result<usize, StoreError>
+{
+    let mut s = Script::transaction();
+    let d = s.bind(string(domain.as_str()));
+    let tv = s.bind(int(t));
+    for (peer, ps) in periods {
+        let q = s.bind(string(peer.clone()));
+        let b = s.bind(bytes(encode_periods(ps)));
+        s.stmt(format!("UPSERT type::record('acs_period', [{d}, {q}]) SET domain = {d}, peer = {q}, \
+            periods = {b} RETURN NONE"));
+    }
+    let i = s.stmt(format!("RETURN array::len((DELETE acs_received WHERE domain = {d} AND to_inclusive <= {tv} \
+        RETURN BEFORE))"));
+    let mut response = store.run(s).await?;
+    match script::take(&mut response, i)? {
+        surrealdb::types::Value::Number(surrealdb::types::Number::Int(n)) => Ok(n as usize),
+        other => Err(backend(format!("a count is {other:?}"))),
+    }
+}
+
 /// The received commitments kept for `domain`, oldest period first.
 pub async fn received(store: &SurrealStore, domain: &DomainId) -> Result<Vec<(String, i64, i64, Hash)>, StoreError> {
     let mut s = Script::new();

@@ -201,3 +201,57 @@ async fn the_acs_follows_a_contract_through_its_reassignments() {
     assert_eq!(acs_at(&store, 5).await, [(s("a"), 2, 5, 0)]);
     assert_eq!(acs_at(&store, 6).await, [(s("a"), 3, 6, 0)]);
 }
+
+fn archive_c1() -> Action {
+    Action::Exercise(altcanton_model::transaction::Exercise { target: cid(), choice: "Archive".into(),
+        actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm! {}, consuming: true,
+        consequences: vec![], interface: None })
+}
+
+async fn count(store: &ParticipantStore, table: &str) -> usize {
+    altcanton_store::testing::count(&store.inner, &format!("SELECT id FROM {table}")).await
+}
+
+/// #254 (design section 5, Q11): a prune never removes a contract in transit, nor its tree
+/// or its unassignment; once it is assigned and archived, a prune removes its tree, its
+/// record and both reassignment records, and the archive's tree with them.
+#[tokio::test]
+async fn a_prune_keeps_a_contract_in_transit_and_removes_it_with_its_reassignments_once_archived() {
+    let (_c, store) = start().await;
+    create_on_a(&store).await;
+    apply_reassignment(&store, &dom("a"), 2, 1, Hash([2; 32]), &unassign(), None, None).await.unwrap();
+    altcanton_view::prune::prune(&store, 2, 1000).await.unwrap();
+    assert_eq!((count(&store, "transaction").await, count(&store, "created").await,
+        count(&store, "reassignment").await), (1, 1, 1));
+
+    apply_reassignment(&store, &dom("b"), 0, 0, Hash([3; 32]), &assign(), None, None).await.unwrap();
+    let out = apply_views(&store, &dom("b"), 1, Hash([4; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])),
+        &[p("alice")], vec![archive_c1()], 0, None, None).await.unwrap();
+    assert_eq!(out, ApplyOutcome::Applied);
+    assert_eq!(store.ledger_end().await.unwrap(), 4);
+    altcanton_view::prune::prune(&store, 3, 1000).await.unwrap();
+    assert_eq!(count(&store, "reassignment").await, 2, "archived at 4, after the prune");
+    let pruned = altcanton_view::prune::prune(&store, 4, 1000).await.unwrap();
+    assert_eq!((pruned.removed.transactions, pruned.removed.contracts, pruned.removed.reassignments), (2, 1, 2));
+    for table in ["transaction", "created", "exercised", "reassignment", "assigns", "unassigns", "consumes"] {
+        assert_eq!(count(&store, table).await, 0, "{table}");
+    }
+}
+
+/// #254: a contract that entered the store only by its assignment has no tree; once archived
+/// here, a prune removes its record and its assignment.
+#[tokio::test]
+async fn a_prune_removes_an_archived_contract_that_arrived_by_assignment() {
+    let (_c, store) = start().await;
+    apply_reassignment(&store, &dom("b"), 0, 0, Hash([3; 32]), &assign(), None, None).await.unwrap();
+    altcanton_view::prune::prune(&store, 1, 1000).await.unwrap();
+    assert_eq!((count(&store, "created").await, count(&store, "reassignment").await), (1, 1), "active");
+    let out = apply_views(&store, &dom("b"), 1, Hash([4; 32]), altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])),
+        &[p("alice")], vec![archive_c1()], 0, None, None).await.unwrap();
+    assert_eq!(out, ApplyOutcome::Applied);
+    let pruned = altcanton_view::prune::prune(&store, 2, 1000).await.unwrap();
+    assert_eq!((pruned.removed.transactions, pruned.removed.contracts, pruned.removed.reassignments), (1, 1, 1));
+    for table in ["transaction", "created", "exercised", "reassignment", "assigns"] {
+        assert_eq!(count(&store, table).await, 0, "{table}");
+    }
+}

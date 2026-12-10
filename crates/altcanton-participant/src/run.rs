@@ -246,6 +246,17 @@ where
     apply_stream_feeding(streams, store, id, routes, components, outcomes, queue_wait, topologies, None).await
 }
 
+/// A prune's commitment step (#254, design section 6.3), for the apply worker: drop each
+/// domain's periods that end at or before its time, and the received commitments with
+/// them, and answer on `done`.
+pub struct PruneCommitments {
+    pub domain_times: Vec<(DomainId, i64)>,
+    pub done: tokio::sync::oneshot::Sender<Result<(), String>>,
+}
+
+/// The sender a pruning service hands [`PruneCommitments`] to the apply worker on.
+pub type PruneControl = tokio::sync::mpsc::Sender<PruneCommitments>;
+
 /// [`apply_stream`], feeding issue #245's automatic assignment: once every
 /// domain's topology is rebuilt, [`Feed::Started`](crate::auto_assign::Feed),
 /// and after every unassignment it applies, the contract in transit. A send
@@ -261,6 +272,31 @@ pub async fn apply_stream_feeding<S, M, E, O>(
     queue_wait: std::time::Duration,
     topologies: Topologies,
     assigner: Option<tokio::sync::mpsc::UnboundedSender<crate::auto_assign::Feed>>,
+) -> Result<(), BoxError>
+where
+    S: Stream<Item = Result<M, E>> + Unpin,
+    M: Into<Delivery>,
+    E: Into<BoxError>,
+    O: Orderer + Clone + Send + Sync + 'static,
+{
+    apply_stream_controlled(streams, store, id, routes, components, outcomes, queue_wait, topologies, assigner, None)
+        .await
+}
+
+/// [`apply_stream_feeding`], with #254's pruning service able to run a prune's commitment
+/// step in the worker, between two deliveries.
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_stream_controlled<S, M, E, O>(
+    streams: Vec<(DomainId, S)>,
+    store: ParticipantStore,
+    id: String,
+    routes: BTreeMap<DomainId, Route<O>>,
+    components: Vec<(String, std::path::PathBuf)>,
+    outcomes: tokio::sync::broadcast::Sender<ReportedOutcome>,
+    queue_wait: std::time::Duration,
+    topologies: Topologies,
+    assigner: Option<tokio::sync::mpsc::UnboundedSender<crate::auto_assign::Feed>>,
+    mut control: Option<tokio::sync::mpsc::Receiver<PruneCommitments>>,
 ) -> Result<(), BoxError>
 where
     S: Stream<Item = Result<M, E>> + Unpin,
@@ -348,7 +384,24 @@ where
             // against its active contracts, and the sends owed before a restart.
             let mut commitments = crate::commitment::Commitments::load(&store, &id, &seen, &topologies).await?;
             commitments.resend(&store, &routes).await?;
-            while let Some((domain, Delivery { message: mut msg, cursor, .. })) = rx.recv().await {
+            loop {
+                // #254, design section 6.3: a prune's commitment step runs here, between two
+                // deliveries, because this loop owns the periods it drops.
+                let next = match control.as_mut() {
+                    Some(c) => tokio::select! {
+                        biased;
+                        Some(step) = c.recv() => {
+                            let result = commitments.prune(&store, &step.domain_times).await;
+                            let failed = result.as_ref().err().cloned();
+                            let _ = step.done.send(result);
+                            if let Some(e) = failed { return Err(e); }
+                            continue;
+                        }
+                        m = rx.recv() => m,
+                    },
+                    None => rx.recv().await,
+                };
+                let Some((domain, Delivery { message: mut msg, cursor, .. })) = next else { break };
                 // Every write of the watermark below writes the cursor beside it.
                 let cursor = cursor.as_deref();
                 let domain = &domain;

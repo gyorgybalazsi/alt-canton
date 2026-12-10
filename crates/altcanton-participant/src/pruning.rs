@@ -1,13 +1,17 @@
-//! #254's `PruningService` on the wire, stage P1: the gate (`altcanton_view::prune`),
-//! Canton's `GetSafePruningOffset`, and the no-wait list. **Nothing is deleted yet**: a
-//! `Prune` the gate allows answers `UNIMPLEMENTED` until stage P2.
+//! #254's `PruningService` on the wire: the gate (`altcanton_view::prune`, stage P1),
+//! Canton's `GetSafePruningOffset`, the no-wait list, and `Prune` itself (stage P2).
 //!
-//! **Served on `--listen`, beside the Ledger API, and as open as it** (design Q6). #315's
-//! separate admin address and #317's `ParticipantAdmin` right are not built yet. Until P2
-//! nothing here deletes anything, but the no-wait list is stored: an entry any caller writes
-//! now still holds when P2 prunes, and gives up non-repudiation with that peer. P2 moves the
-//! service behind whichever of the two exists by then, and an operator should read the list
-//! (`GetNoWaitCommitmentsFrom`) before a first prune.
+//! **Served on the admin address (`--admin-listen`, #315's R13), as the design's section 8
+//! places it**, beside party management and as open as it: #317's `ParticipantAdmin` right
+//! is not built yet, so anyone who reaches the admin port may prune, and may put a peer on
+//! the no-wait list, which gives up non-repudiation with it. Until #317, keep the admin
+//! address on loopback; the node warns when it is not.
+//!
+//! **A prune** (design section 6) checks the gate, deletes in batches of
+//! `--pruning-batch-size` offsets (`altcanton_view::prune::prune`), and then hands the apply
+//! worker the commitment step, which only the worker may run because it owns the periods
+//! (section 6.3). One prune runs at a time; a second fails `FAILED_PRECONDITION`,
+//! `PARTICIPANT_PRUNING_IN_PROGRESS`, as Canton's does.
 //!
 //! **Departures from Canton's calls**, besides the times and offsets being microseconds and
 //! this participant's offsets: a duplicate id in a no-wait call is accepted (the write is
@@ -21,6 +25,7 @@
 //! tolerance. That is a store read per call, which a manual call can afford; P3's schedule may
 //! want it cached.
 
+use crate::run::{PruneCommitments, PruneControl};
 use crate::topology::{Topologies, LATEST};
 use altcanton_model::{DomainId, Topology};
 use altcanton_proto::pruning as pb;
@@ -81,17 +86,38 @@ fn setups(pairs: impl IntoIterator<Item = (DomainId, String)>) -> Vec<pb::WaitCo
         synchronizers: Some(pb::Synchronizers { synchronizer_ids }) }).collect()
 }
 
+/// `--pruning-batch-size`'s default: 1,000 offsets a batch (design Q8).
+pub const DEFAULT_BATCH_SIZE: u64 = 1_000;
+
 pub struct PruningApi {
     store: ParticipantStore,
     topologies: Topologies,
     dedup_window: Duration,
+    batch_size: u64,
+    /// The apply worker's commitment step; `None` where no worker runs (a test of the gate
+    /// alone), and then a prune deletes history only.
+    control: Option<PruneControl>,
+    /// Held while a prune runs: one at a time.
+    running: tokio::sync::Mutex<()>,
 }
 
 impl PruningApi {
     /// The deduplication window is the submission service's default
     /// (`crate::dedup::DEFAULT_WINDOW`), which the binary never changes.
     pub fn new(store: ParticipantStore, topologies: Topologies) -> PruningApi {
-        PruningApi { store, topologies, dedup_window: crate::dedup::DEFAULT_WINDOW }
+        PruningApi { store, topologies, dedup_window: crate::dedup::DEFAULT_WINDOW,
+            batch_size: DEFAULT_BATCH_SIZE, control: None, running: tokio::sync::Mutex::new(()) }
+    }
+
+    /// Hands each prune's commitment step to the apply worker on `control`.
+    pub fn with_control(mut self, control: PruneControl) -> PruningApi {
+        self.control = Some(control);
+        self
+    }
+
+    pub fn with_batch_size(mut self, batch_size: u64) -> PruningApi {
+        self.batch_size = batch_size.max(1);
+        self
     }
 
     pub fn with_dedup_window(mut self, window: Duration) -> PruningApi {
@@ -140,14 +166,30 @@ impl pb::pruning_service_server::PruningService for PruningApi {
         if r.prune_up_to <= 0 {
             return Err(Status::invalid_argument(format!("prune_up_to {} is not a ledger offset", r.prune_up_to)));
         }
+        let Ok(_running) = self.running.try_lock() else {
+            return Err(Status::failed_precondition("PARTICIPANT_PRUNING_IN_PROGRESS: pruning in progress, try later"));
+        };
         let params = self.params(r.counter_participants_commitments_state).await?;
         let gate = prune::gate(&self.store, &params).await.map_err(store_status)?;
         if let Err(refused) = gate.check(r.prune_up_to) {
             tracing::info!(node = %self.store.node, offset = r.prune_up_to, %refused, "prune refused");
             return Err(refusal_status(&refused));
         }
-        Err(Status::unimplemented(format!(
-            "offset {} is safe to prune, but this build deletes nothing (#254 stage P2)", r.prune_up_to)))
+        tracing::info!(node = %self.store.node, offset = r.prune_up_to, batch_size = self.batch_size, "pruning");
+        let pruned = prune::prune(&self.store, r.prune_up_to, self.batch_size).await.map_err(store_status)?;
+        // Section 6.3: the commitment step, in the worker. A prune that stops before it
+        // leaves old commitments only until the next prune, which runs it again.
+        if let Some(control) = &self.control {
+            let (done, answer) = tokio::sync::oneshot::channel();
+            control.send(PruneCommitments { domain_times: pruned.domain_times.clone(), done }).await
+                .map_err(|_| Status::unavailable("the apply loop stopped before the prune's commitment step"))?;
+            answer.await
+                .map_err(|_| Status::unavailable("the apply loop stopped during the prune's commitment step"))?
+                .map_err(Status::unavailable)?;
+        }
+        tracing::info!(node = %self.store.node, up_to = pruned.up_to, batches = pruned.batches,
+            removed = ?pruned.removed, "pruned");
+        Ok(Response::new(pb::PruneResponse {}))
     }
 
     async fn get_safe_pruning_offset(&self, request: Request<pb::GetSafePruningOffsetRequest>)

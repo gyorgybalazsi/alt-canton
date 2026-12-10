@@ -610,6 +610,20 @@ fn parses_the_acknowledgement_interval() {
     }
 }
 
+/// #254: a prune deletes 1,000 offsets a batch by default (design Q8), and
+/// `--pruning-batch-size` sets it; 0 would never advance, so it is refused.
+#[test]
+fn parses_the_pruning_batch_size() {
+    let parse = |extra: &[&str]| ParticipantConfig::parse(
+        ["--id", "p1", "--synchronizer", "http://x"].iter().chain(extra).map(|s| s.to_string()));
+    assert_eq!(parse(&[]).unwrap().pruning_batch_size, 1_000);
+    assert_eq!(parse(&["--pruning-batch-size", "7"]).unwrap().pruning_batch_size, 7);
+    for bad in ["0", "-1", "many"] {
+        let err = parse(&["--pruning-batch-size", bad]).unwrap_err();
+        assert!(err.contains("--pruning-batch-size"), "{bad}: {err}");
+    }
+}
+
 /// #285 A1: `--topology-key` also reads a scheme-tagged key, `<scheme>:<hex>`, and
 /// refuses one whose scheme is unknown.
 #[test]

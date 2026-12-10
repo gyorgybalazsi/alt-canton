@@ -94,3 +94,7 @@ path = "src/bin/wallet.rs"
 [[bin]]
 name = "altcanton-parties"
 path = "src/bin/parties.rs"
+
+[[bin]]
+name = "altcanton-prune"
+path = "src/bin/prune.rs"

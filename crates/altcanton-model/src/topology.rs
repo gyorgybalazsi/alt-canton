@@ -608,6 +608,18 @@ impl Topology {
         self
     }
 
+    /// This topology with a genesis `DomainParameters` that sets the ledger time tolerance
+    /// to `micros` and the reconciliation interval to `secs`. Tests use it to bring the
+    /// pruning gate's ledger time bound (#254) within a test's run. A genesis skips the
+    /// fold, so this asserts the fold's bounds itself.
+    pub fn with_domain_parameters(mut self, micros: i64, secs: u64) -> Topology {
+        assert!(micros > 0, "a ledger time tolerance of {micros} µs");
+        assert!((1..=MAX_RECONCILIATION_INTERVAL_SECS).contains(&secs), "a reconciliation interval of {secs} s");
+        self.insert_genesis(Mapping::DomainParameters { ledger_time_tolerance_micros: micros,
+            reconciliation_interval_secs: secs, signing_schemes: default_signing_schemes() });
+        self
+    }
+
     /// `mapping` as a genesis entry, from sequence 0 at serial 1, replacing any
     /// genesis entry for its key.
     fn insert_genesis(&mut self, mapping: Mapping) {

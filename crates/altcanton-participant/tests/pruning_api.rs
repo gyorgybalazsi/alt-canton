@@ -1,6 +1,6 @@
-//! #254 P1 on the wire: the `PruningService` over a store written by hand, served
+//! #254 on the wire: the `PruningService` over a store written by hand, served
 //! in-process. A refused `Prune` names the domain, the bound and the largest safe offset;
-//! one the gate allows answers `UNIMPLEMENTED`, because P1 deletes nothing; the no-wait
+//! one the gate allows prunes and moves the store's mark; the no-wait
 //! calls change what the gate waits for; and a domain no `--domain` names still counts,
 //! with its tolerance folded from the store. Needs the `surreal` program.
 
@@ -97,8 +97,9 @@ async fn the_pruning_service_gates_every_domain_and_honours_the_no_wait_list() {
         ("domain-a".into(), "acs_commitments".into(), "1".into()));
     assert!(refused.message().contains("domain domain-a, bound acs_commitments, largest safe offset 1"),
         "{}", refused.message());
-    let allowed = client.prune(prune(1)).await.unwrap_err();
-    assert_eq!(allowed.code(), Code::Unimplemented, "{allowed:?}");
+    client.prune(prune(1)).await.unwrap();
+    assert_eq!(altcanton_view::prune::marks(&store).await.unwrap(),
+        altcanton_view::prune::Marks { started: 1, done: 1 });
     assert_eq!(client.prune(prune(0)).await.unwrap_err().code(), Code::InvalidArgument);
     let past = client.prune(prune(7)).await.unwrap_err();
     assert_eq!((past.code(), meta(&past, "bound"), meta(&past, "domain")),
@@ -120,7 +121,7 @@ async fn the_pruning_service_gates_every_domain_and_honours_the_no_wait_list() {
     // nothing on it would be.
     client.set_no_wait_commitments_from(pb::SetNoWaitCommitmentsFromRequest {
         counter_participant_ids: vec!["p2".into()], synchronizer_ids: vec!["domain-a".into()] }).await.unwrap();
-    assert_eq!(client.prune(prune(3)).await.unwrap_err().code(), Code::Unimplemented);
+    client.prune(prune(3)).await.unwrap();
     let refused = client.prune(prune(4)).await.unwrap_err();
     assert_eq!((meta(&refused, "domain"), meta(&refused, "bound"), meta(&refused, "largest_safe_offset")),
         ("domain-a".into(), "ledger_time".into(), "3".into()));
@@ -153,4 +154,27 @@ async fn the_pruning_service_gates_every_domain_and_honours_the_no_wait_list() {
     let bad = client.set_no_wait_commitments_from(pb::SetNoWaitCommitmentsFromRequest {
         counter_participant_ids: vec!["p2".into()], synchronizer_ids: vec!["".into()] }).await.unwrap_err();
     assert_eq!(bad.code(), Code::InvalidArgument);
+}
+
+/// #254, design section 7, on the wire: a read below the mark is Canton's
+/// `PARTICIPANT_PRUNED_DATA_ACCESSED`, `FAILED_PRECONDITION` with the earliest offset in
+/// `earliest_offset`, and `GetLatestPrunedOffsets` answers the mark in both of Canton's fields.
+#[tokio::test]
+async fn a_pruned_read_is_refused_with_its_earliest_offset_and_the_mark_is_reported() {
+    use altcanton_proto::ledger::state_service_server::StateService;
+    let server = TestServer::start().await;
+    let store = ParticipantStore::connect("alice-node", &server.database("marks").await).await.unwrap();
+    store.bootstrap().await.unwrap();
+    let s = altcanton_participant::ledger_api::read_status(altcanton_view::reads::ReadError::Pruned { earliest: 3 });
+    assert_eq!((s.code(), meta(&s, "earliest_offset")), (Code::FailedPrecondition, "3".into()));
+    assert!(s.message().starts_with("PARTICIPANT_PRUNED_DATA_ACCESSED"), "{}", s.message());
+    let (outcomes, _) = tokio::sync::broadcast::channel(4);
+    let api = altcanton_participant::ledger_api::LedgerApi::new(
+        ParticipantStore { inner: store.inner.clone(), node: store.node.clone() }, outcomes.subscribe());
+    for (mark, want) in [(None, (0, 0)), (Some(5), (5, 5))] {
+        if let Some(m) = mark { altcanton_view::prune::mark_started(&store, m).await.unwrap(); }
+        let a = api.get_latest_pruned_offsets(tonic::Request::new(altcanton_proto::ledger::GetLatestPrunedOffsetsRequest {}))
+            .await.unwrap().into_inner();
+        assert_eq!((a.participant_pruned_up_to_inclusive, a.all_divulged_contracts_pruned_up_to_inclusive), want);
+    }
 }
