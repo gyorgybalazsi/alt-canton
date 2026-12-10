@@ -79,7 +79,6 @@ use altcanton_validation::{ContractStatus, ReasonCode};
 use altcanton_chain::{OrderError, OrderItem, Orderer};
 use altcanton_proto::{codec, transaction as tx};
 use altcanton_store::SurrealStore;
-use std::path::PathBuf;
 use std::sync::Arc;
 use altcanton_validation::topology::SigningKey;
 use tonic::{Request, Response};
@@ -328,7 +327,9 @@ pub struct SubmissionService<O> {
     /// verdict the routed domain's mediator reached, and no other domain's.
     routes: BTreeMap<DomainId, SubmitRoute<O>>,
     store: SurrealStore,
-    components: Vec<(String, PathBuf)>,
+    /// The participant's shared registry (issue #315, R10). A request interprets on the one in
+    /// place when it starts.
+    components: altcanton_execution::host::Packages,
     /// A receiver, not a sender, so that the apply loop holds the last sender. A
     /// broadcast channel closes only when every sender drops, so a sender kept
     /// here would keep the channel open for as long as the service lives, and
@@ -357,10 +358,11 @@ impl<O> SubmissionService<O> {
         id: String,
         routes: BTreeMap<DomainId, SubmitRoute<O>>,
         store: SurrealStore,
-        components: Vec<(String, PathBuf)>,
+        components: impl Into<altcanton_execution::host::Packages>,
         outcomes: Receiver<ReportedOutcome>,
         topologies: Topologies,
     ) -> Self {
+        let components = components.into();
         assert!(!routes.is_empty(), "a submission service needs at least one route");
         let dedup = crate::dedup::Dedup::new(crate::dedup::DEFAULT_WINDOW, store.clone());
         let priorities = routes.keys().map(|d| (d.clone(), 0)).collect();
@@ -1188,8 +1190,7 @@ where
         // beside the package, and nothing but running the build checks it. A domain whose
         // vetting misstates the version is unusable for that package, and only that domain.
         let Vettings { builds: packages, versions } = self.vettings(on);
-        let interp = Interpreter::new(self.components.clone())
-            .map_err(|e| Status::failed_precondition(format!("no interpreter: {e:#}")))?
+        let interp = Interpreter::with_registry(self.components.current())
             .with_reader(reader)
             .with_vetted(packages)
             .with_package_versions(versions)

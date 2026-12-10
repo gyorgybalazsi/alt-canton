@@ -305,11 +305,20 @@ pub struct ComponentRegistry {
     modules: HashMap<String, Vec<PackageId>>,
 }
 
+/// One component to load: the module it is configured as, if any, what to call it in an error,
+/// and its bytes.
+struct Item {
+    module: Option<String>,
+    label: String,
+    bytes: Vec<u8>,
+}
+
 impl ComponentRegistry {
     /// One cache per process, and one worker thread with it. `Cache::new`
-    /// spawns that thread, and `Interpreter::new` runs once per submitted
-    /// request and once per delivered request, so a cache per registry would
-    /// spawn a thread per request. Cloning a `Cache` shares the thread.
+    /// spawns that thread, and a test or a tool may build a registry per
+    /// request (`Interpreter::new`), so a cache per registry would spawn a
+    /// thread per request. Cloning a `Cache` shares the thread. A participant
+    /// builds one registry and extends it (issue #315, R10).
     fn shared_cache() -> Option<Cache> {
         static CACHE: std::sync::OnceLock<Option<Cache>> = std::sync::OnceLock::new();
         CACHE.get_or_init(|| cache_or_warn(CacheConfig::new())).clone()
@@ -324,6 +333,59 @@ impl ComponentRegistry {
     pub fn new_with_cache(components_in: Vec<(String, std::path::PathBuf)>, cache: Option<Cache>)
         -> anyhow::Result<Self>
     {
+        let mut items = Vec::with_capacity(components_in.len());
+        for (id, path) in components_in {
+            // The bytes are read once: admission checks them, their hash names the
+            // package, and the same bytes are compiled, so neither the check nor the id
+            // can describe a file that changed in between.
+            let bytes = std::fs::read(&path)
+                .map_err(|e| anyhow!("module {id}: cannot read {}: {e}", path.display()))?;
+            items.push(Item { module: Some(id), label: path.display().to_string(), bytes });
+        }
+        let (engine, linker) = Self::new_engine(cache)?;
+        Self::assemble(engine, linker, HashMap::new(), HashMap::new(), items)
+    }
+
+    /// A registry of components given as bytes, each under the module it is configured as, in
+    /// this order (issue #315, R10: a participant loads its packages from its database, not from
+    /// files). Every check [`ComponentRegistry::new`] runs runs here too.
+    pub fn from_bytes(components: Vec<(String, Vec<u8>)>) -> anyhow::Result<Self> {
+        let items = components.into_iter().map(|(module, bytes)| {
+            let label = format!("package {}", PackageId::of_bytes(&bytes));
+            Item { module: Some(module), label, bytes }
+        }).collect();
+        let (engine, linker) = Self::new_engine(Self::shared_cache())?;
+        Self::assemble(engine, linker, HashMap::new(), HashMap::new(), items)
+    }
+
+    /// The registry this one would be with `bytes` loaded beside every component it holds, and
+    /// the new component's package id and identity (issue #315, R9 and R10). **The component
+    /// names its own module**, through its `module()` export: an upload carries no module name
+    /// to compare it with. When `module` is given, the export must name it, as a `--component`
+    /// flag's module must. Every check a whole registry passes runs again over the result:
+    /// admission, the identity exports, the module's lineage (U3) and each instance against its
+    /// interface (I9). `self` is unchanged, so a refusal leaves the running registry as it was.
+    ///
+    /// The engine and every compiled component are shared with `self`, so only the new
+    /// component is compiled. A package already loaded is refused; the caller asks
+    /// [`ComponentRegistry::component`] first.
+    pub fn with_component(&self, module: Option<&str>, bytes: Vec<u8>)
+        -> anyhow::Result<(Self, PackageId, crate::interp::Identity)>
+    {
+        let package = PackageId::of_bytes(&bytes);
+        let label = format!("package {package}");
+        let mut linker = Linker::new(&self.engine);
+        Contract::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)?;
+        let next = Self::assemble(self.engine.clone(), linker, self.components.clone(), self.modules.clone(),
+            vec![Item { module: module.map(str::to_string), label, bytes }])?;
+        let registry = std::sync::Arc::new(next);
+        let identity = crate::interp::identity_of(&registry, package)?;
+        let next = std::sync::Arc::try_unwrap(registry).unwrap_or_else(|_| unreachable!("no clone outlives the read"));
+        Ok((next, package, identity))
+    }
+
+    /// The engine every component of one registry is compiled for, and its linker.
+    fn new_engine(cache: Option<Cache>) -> anyhow::Result<(Engine, Linker<HostState>)> {
         let mut config = Config::new();
         config.consume_fuel(true);
         // A wall-clock backstop per transaction (`limits::TRANSACTION_DEADLINE`).
@@ -344,32 +406,39 @@ impl ComponentRegistry {
         // The ledger is the only thing linked. No WASI: `admission` refuses a component that
         // imports any, so a guest has no clock, randomness or I/O to reach (#215, D1).
         Contract::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)?;
-        let mut components = HashMap::new();
-        let mut modules: HashMap<String, Vec<PackageId>> = HashMap::new();
-        let mut paths = Vec::new();
-        for (id, path) in components_in {
-            // The bytes are read once: admission checks them, their hash names the
-            // package, and the same bytes are compiled, so neither the check nor the id
-            // can describe a file that changed in between.
-            let bytes = std::fs::read(&path)
-                .map_err(|e| anyhow!("module {id}: cannot read {}: {e}", path.display()))?;
+        Ok((engine, linker))
+    }
+
+    /// `items` compiled and added to `components` and `modules`, which were already checked
+    /// together, and the whole checked again.
+    fn assemble(engine: Engine, linker: Linker<HostState>, mut components: HashMap<PackageId, Component>,
+        mut modules: HashMap<String, Vec<PackageId>>, items: Vec<Item>) -> anyhow::Result<Self>
+    {
+        let mut added = Vec::new();
+        for Item { module, label, bytes } in items {
+            let id = module.as_deref().unwrap_or("(named by its module() export)");
             crate::admission::admit(&bytes)
-                .map_err(|r| anyhow!("module {id} ({}) is refused: it {r}", path.display()))?;
+                .map_err(|r| anyhow!("module {id} ({label}) is refused: it {r}"))?;
             let package = PackageId::of_bytes(&bytes);
             if let Some(other) = modules.iter().find(|(_, ps)| ps.contains(&package)).map(|(m, _)| m.clone()) {
-                return Err(anyhow!("module {id} ({}) is the same component as module {other}", path.display()));
+                return Err(anyhow!("module {id} ({label}) is the same component as module {other}"));
+            }
+            if added.iter().any(|(_, _, p)| *p == package) {
+                return Err(anyhow!("module {id} ({label}) is given twice"));
             }
             components.insert(package, Component::new(&engine, &bytes)?);
-            modules.entry(id.clone()).or_default().push(package);
-            paths.push((id, path, package));
+            if let Some(m) = &module {
+                modules.entry(m.clone()).or_default().push(package);
+            }
+            added.push((module, label, package));
         }
         let registry = std::sync::Arc::new(Self { engine, linker, components, modules });
         // Issue #37: a component's own `module()` export says which module it serves, so a
         // swapped path or a copied `module!` declaration fails here, not as "unknown
         // template" on every later call. The participant builds one registry at startup for
-        // exactly this, before its apply loop and submission service build their own.
-        let mut lineages: HashMap<String, Vec<(PackageId, std::sync::Arc<altcanton_model::schema::Schema>)>> = HashMap::new();
-        for (id, path, package) in paths {
+        // exactly this, and shares it (issue #315, R10).
+        let mut unnamed = Vec::new();
+        for (id, label, package) in &added {
             // A component built against an earlier `contract.wit` lacks an export this host
             // calls, or exports one with an older signature, and fails to instantiate here. The
             // latest changes are the interface exports (#264, I-2: `instance-view`,
@@ -378,18 +447,33 @@ impl ComponentRegistry {
             // parameter (#284) and the `agreement` export. The error says so, rather than leaving
             // wasmtime's message to explain it. A version or schema that does not read is refused
             // here too.
-            let identity = crate::interp::identity_of(&registry, package).map_err(|e| anyhow!(
-                "{} could not be loaded as a contract component: {e:#}; a component built \
+            let identity = crate::interp::identity_of(&registry, *package).map_err(|e| anyhow!(
+                "{label} could not be loaded as a contract component: {e:#}; a component built \
                  against an earlier contract.wit, such as one without the interface exports \
                  (`instance-view`, `instance-method`, `interface-*`), one without the `version` and \
                  `schema` exports, one whose `exercise-choice` export lacks the `cid` parameter or one \
-                 without the `agreement` export, must be rebuilt", path.display()))?;
+                 without the `agreement` export, must be rebuilt"))?;
             let served = identity.module;
-            if served != id {
-                return Err(anyhow!("{} is configured as module {id}, but the component serves module {served}",
-                    path.display()));
+            match id {
+                Some(id) if &served != id => return Err(anyhow!(
+                    "{label} is configured as module {id}, but the component serves module {served}")),
+                Some(_) => {}
+                None => unnamed.push((served, *package)),
             }
-            lineages.entry(id).or_default().push((package, identity.schema));
+        }
+        let mut registry = std::sync::Arc::try_unwrap(registry).unwrap_or_else(|_| unreachable!("no clone outlives the check"));
+        for (module, package) in unnamed {
+            registry.modules.entry(module).or_default().push(package);
+        }
+        let registry = std::sync::Arc::new(registry);
+        let mut lineages: HashMap<String, Vec<(PackageId, std::sync::Arc<altcanton_model::schema::Schema>)>> = HashMap::new();
+        for (module, packages) in &registry.modules {
+            for package in packages {
+                // Read once per package per process, so the components already checked cost
+                // a map lookup each.
+                let identity = crate::interp::identity_of(&registry, *package)?;
+                lineages.entry(module.clone()).or_default().push((*package, identity.schema));
+            }
         }
         // The smart contract upgrading design, U3: the participant has the final say, as in
         // Canton, so the builds it loads for one module must form a lineage, each an upgrade of
@@ -445,6 +529,53 @@ impl ComponentRegistry {
     /// Every build configured for `module`, in configuration order.
     pub fn packages_of(&self, module: &str) -> &[PackageId] {
         self.modules.get(module).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// The module a loaded package serves.
+    pub fn module_of(&self, package: &PackageId) -> Option<&str> {
+        self.modules.iter().find(|(_, ps)| ps.contains(package)).map(|(m, _)| m.as_str())
+    }
+}
+
+/// A participant's one long-lived registry (issue #315, R10), shared by its apply loop, its
+/// submission service and its package admin, and replaced whole when a package is uploaded.
+///
+/// **A request runs on the registry it started with.** [`Packages::current`] hands out the
+/// registry in place at that moment, and [`Packages::replace`] swaps in the next one without
+/// touching it, so a request in flight during an upload finishes on its own list and the next
+/// request sees the new package. A registry is never changed in place.
+#[derive(Clone)]
+pub struct Packages {
+    current: std::sync::Arc<std::sync::RwLock<std::sync::Arc<ComponentRegistry>>>,
+}
+
+impl Packages {
+    pub fn new(registry: ComponentRegistry) -> Packages {
+        Packages { current: std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(registry))) }
+    }
+
+    /// The registry of `components`, read from files, as [`ComponentRegistry::new`] loads them.
+    pub fn load(components: Vec<(String, std::path::PathBuf)>) -> anyhow::Result<Packages> {
+        Ok(Packages::new(ComponentRegistry::new(components)?))
+    }
+
+    /// The registry in place now.
+    pub fn current(&self) -> std::sync::Arc<ComponentRegistry> {
+        self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Put `next` in place of the current registry. The caller built `next` from the current one
+    /// ([`ComponentRegistry::with_component`]) and serializes its replacements, so none is lost.
+    pub fn replace(&self, next: ComponentRegistry) {
+        *self.current.write().unwrap_or_else(|e| e.into_inner()) = std::sync::Arc::new(next);
+    }
+}
+
+/// [`Packages::load`] for a test or an example, which **panics** when a component is refused. A
+/// binary loads its packages with [`Packages::load`] or from its store, and reports the refusal.
+impl From<Vec<(String, std::path::PathBuf)>> for Packages {
+    fn from(components: Vec<(String, std::path::PathBuf)>) -> Packages {
+        Packages::load(components).unwrap_or_else(|e| panic!("loading the components: {e:#}"))
     }
 }
 

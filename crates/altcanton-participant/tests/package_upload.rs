@@ -1,0 +1,320 @@
+//! Issue #315, stage P3: a participant takes packages while it runs (the runtime party allocation
+//! design, R9 to R12). p1 and p2 each run an apply loop on one in-process sequencer; p1's package
+//! admin stores, loads and vets, and its submission service shares the registry it extends.
+//!
+//! Needs the `surreal` program, for each participant's store. Run with `-- --test-threads=1`, as
+//! the rest of this crate.
+
+use altcanton_chain::Delivery;
+use altcanton_execution::host::Packages;
+use altcanton_execution::testing::{fixture_package, fixture_path, fixture_source};
+use altcanton_model::topology::MappingKey;
+use altcanton_model::{DomainId, PackageId, Topology};
+use altcanton_participant::admin::{AdminError, PartyAdmin};
+use altcanton_participant::packages::{load_at_start, PackageAdmin};
+use altcanton_participant::run;
+use altcanton_participant::submission::{SubmissionService, SubmitRoute};
+use altcanton_participant::topology::{Topologies, LATEST};
+use altcanton_proto::admin::package_management_service_client::PackageManagementServiceClient;
+use altcanton_proto::admin::package_management_service_server::PackageManagementServiceServer;
+use altcanton_proto::admin::{upload_package_request::VettingChange, vetted_packages_change, ListKnownPackagesRequest,
+    UpdateVettedPackagesRequest, UploadPackageRequest, ValidatePackageRequest, VettedPackagesChange, VettedPackagesRef};
+use altcanton_store::testing::TestServer;
+use altcanton_store::SurrealStore;
+use altcanton_sync::SequencerHandle;
+use altcanton_validation::testing::{keyed, signer, topology_public};
+use altcanton_view::ParticipantStore;
+use futures_util::StreamExt;
+use std::collections::BTreeMap;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
+use tonic::Code;
+
+fn dom() -> DomainId { DomainId::default_domain() }
+
+fn genesis() -> Topology { keyed(Topology::parse("alice=p1,bob=p2").unwrap()) }
+
+fn bytes(fixture: &str) -> Vec<u8> { std::fs::read(fixture_path(fixture)).unwrap() }
+
+fn hostile(name: &str) -> Vec<u8> {
+    std::fs::read(format!("{}/../altcanton-execution/tests/fixtures/hostile/{name}.wasm", env!("CARGO_MANIFEST_DIR")))
+        .unwrap()
+}
+
+/// One participant: its store, and an apply loop on `handle` over [`genesis`] that runs `packages`.
+async fn node(server: &TestServer, handle: &SequencerHandle, id: &str, packages: Packages)
+    -> (Topologies, SurrealStore)
+{
+    let uri = server.database(id).await;
+    let store = ParticipantStore::connect(id, &uri).await.unwrap();
+    store.bootstrap().await.unwrap();
+    let inner = store.inner.clone();
+    let inbox = handle.subscribe(id.to_string()).await;
+    let stream = Box::pin(ReceiverStream::new(inbox).map(|m| Ok::<Delivery, tonic::Status>(Delivery::from(m))));
+    let topologies = Topologies::from_genesis([(dom(), genesis())]);
+    let routes = run::default_route("mediator".into(), handle.clone(), topology_public(), signer(id));
+    let (outcomes, _) = tokio::sync::broadcast::channel(16);
+    tokio::spawn(run::apply_stream(vec![(dom(), stream)], store, id.to_string(), routes, packages, outcomes,
+        Duration::from_secs(30), topologies.clone()));
+    (topologies, inner)
+}
+
+fn admin(id: &str, handle: &SequencerHandle, topologies: &Topologies, store: &SurrealStore, packages: &Packages)
+    -> PackageAdmin
+{
+    let parties = PartyAdmin::new(id.to_string(), BTreeMap::from([(dom(), (handle.clone(), signer(id)))]),
+        topologies.clone());
+    PackageAdmin::new(parties, store.clone(), packages.clone())
+}
+
+async fn serve(admin: PackageAdmin) -> PackageManagementServiceClient<tonic::transport::Channel> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(tonic::transport::Server::builder().add_service(PackageManagementServiceServer::new(admin))
+        .serve_with_incoming(TcpListenerStream::new(listener)));
+    PackageManagementServiceClient::connect(format!("http://{addr}")).await.unwrap()
+}
+
+async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..600 {
+        if done() { return; }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("timed out waiting until {what}");
+}
+
+fn vets(t: &Topologies, node: &str, package: PackageId) -> bool {
+    t.read()[&dom()].vets(node, "counter", &package, LATEST)
+}
+
+fn upload(fixture: &str, vetting: VettingChange) -> UploadPackageRequest {
+    UploadPackageRequest { component: bytes(fixture), vetting_change: vetting as i32, domain: String::new(),
+        source: fixture_source(fixture).0.to_vec() }
+}
+
+/// R9 to R12 over gRPC: p1 starts with no package, takes `counter`, stores it, loads it into the
+/// registry its apply loop runs, and vets it; p2 sees the vetting from its own stream, and the
+/// list says what p1 holds. A second upload stores nothing and orders nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_uploaded_package_is_stored_loaded_and_vetted() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let (p2, _) = node(&server, &handle, "p2", Packages::from(vec![])).await;
+    let mut client = serve(admin("p1", &handle, &p1, &store, &packages)).await;
+    let counter = fixture_package("counter");
+
+    let answer = client.upload_package(upload("counter", VettingChange::Unspecified)).await.unwrap().into_inner();
+    assert!(answer.stored);
+    assert!(answer.vetting_sequence.is_some(), "an upload vets by default (R11, Canton's default)");
+    let details = answer.package_details.unwrap();
+    assert_eq!((details.package_id.as_str(), details.name.as_str()), (counter.to_hex().as_str(), "counter"));
+    assert_eq!(details.vetted_on, vec!["default".to_string()]);
+    assert!(packages.current().component(&counter).is_some(), "loaded into the shared registry");
+    assert!(vets(&p1, "p1", counter), "p1 folded its vetting when the call answered");
+    wait_until("p2 folds p1's vetting", || vets(&p2, "p1", counter)).await;
+
+    let listed = client.list_known_packages(ListKnownPackagesRequest {}).await.unwrap().into_inner().package_details;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].package_id, counter.to_hex());
+    assert_eq!(listed[0].package_size, bytes("counter").len() as u64);
+    assert_eq!(listed[0].source, fixture_source("counter").0.to_vec());
+    assert_eq!(listed[0].vetted_on, vec!["default".to_string()]);
+
+    let again = client.upload_package(upload("counter", VettingChange::Unspecified)).await.unwrap().into_inner();
+    assert!(!again.stored, "a package already known is not stored again");
+    assert_eq!(again.vetting_sequence, None, "and a vetting already held is not ordered again");
+    assert_eq!(p1.read()[&dom()].last_serial(&MappingKey::VettedPackage("p1".into(), counter)), Some(1));
+}
+
+/// R11: `DONT_VET` stores and loads and orders nothing; `UpdateVettedPackages` then vets, unvets,
+/// and answers a change the state already holds with no sequence.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_is_vetted_and_unvetted_on_request() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let mut client = serve(admin("p1", &handle, &p1, &store, &packages)).await;
+    let counter = fixture_package("counter");
+
+    let answer = client.upload_package(upload("counter", VettingChange::DontVetAnyPackages)).await.unwrap().into_inner();
+    assert!(answer.stored);
+    assert_eq!(answer.vetting_sequence, None);
+    assert!(answer.package_details.unwrap().vetted_on.is_empty());
+    assert!(packages.current().component(&counter).is_some());
+    assert!(!vets(&p1, "p1", counter));
+
+    let change = |vet: bool| {
+        let packages = vec![VettedPackagesRef { package_id: counter.to_hex() }];
+        UpdateVettedPackagesRequest { domain: String::new(), changes: vec![VettedPackagesChange { operation: Some(
+            if vet { vetted_packages_change::Operation::Vet(vetted_packages_change::Vet { packages }) }
+            else { vetted_packages_change::Operation::Unvet(vetted_packages_change::Unvet { packages }) }) }] }
+    };
+    for (vet, ordered) in [(true, true), (true, false), (false, true), (false, false)] {
+        let results = client.update_vetted_packages(change(vet)).await.unwrap().into_inner().results;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].vetted, vet);
+        assert_eq!(results[0].sequence.is_some(), ordered, "vet {vet}: ordered {ordered}");
+        assert_eq!(vets(&p1, "p1", counter), vet);
+    }
+
+    let unknown = UpdateVettedPackagesRequest { domain: String::new(), changes: vec![VettedPackagesChange {
+        operation: Some(vetted_packages_change::Operation::Vet(vetted_packages_change::Vet {
+            packages: vec![VettedPackagesRef { package_id: fixture_package("token").to_hex() }] })) }] };
+    assert_eq!(client.update_vetted_packages(unknown).await.unwrap_err().code(), Code::InvalidArgument);
+}
+
+/// R9: a component the registry refuses is neither stored nor loaded, and `ValidatePackage` runs
+/// the same checks and keeps nothing. A source that is not 32 bytes, or is all zeros, is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_component_leaves_nothing_behind() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let mut client = serve(admin("p1", &handle, &p1, &store, &packages)).await;
+
+    for (name, why) in [("std_counter", "imports"), ("counter_without_schema", "contract component")] {
+        let e = client.upload_package(UploadPackageRequest { component: hostile(name), source: vec![1; 32],
+            ..UploadPackageRequest::default() }).await.unwrap_err();
+        assert_eq!(e.code(), Code::InvalidArgument, "{name}: {e:?}");
+        assert!(e.message().contains(why), "{name}: {}", e.message());
+        let e = client.validate_package(ValidatePackageRequest { component: hostile(name), ..Default::default() })
+            .await.unwrap_err();
+        assert_eq!(e.code(), Code::InvalidArgument, "{name}: {e:?}");
+    }
+    for source in [vec![], vec![1; 31], vec![0; 32]] {
+        let e = client.upload_package(UploadPackageRequest { component: bytes("counter"), source,
+            ..UploadPackageRequest::default() }).await.unwrap_err();
+        assert_eq!(e.code(), Code::InvalidArgument, "{e:?}");
+    }
+    let valid = client.validate_package(ValidatePackageRequest { component: bytes("token"), ..Default::default() })
+        .await.unwrap().into_inner();
+    assert_eq!((valid.package_id, valid.name.as_str()), (fixture_package("token").to_hex(), "token"));
+
+    assert!(client.list_known_packages(ListKnownPackagesRequest {}).await.unwrap().into_inner().package_details.is_empty());
+    assert!(packages.current().component(&fixture_package("counter")).is_none());
+    assert!(packages.current().component(&fixture_package("token")).is_none(), "validation loads nothing");
+}
+
+/// R10: a restart loads every uploaded package from the store, with no `--component` for it. A
+/// `--component` file is imported into the table with no source; the same file on the next start
+/// is a no-op, and under another module name it is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_keeps_uploaded_packages_and_imports_component_files() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let package_admin = admin("p1", &handle, &p1, &store, &packages);
+    package_admin.upload(bytes("token"), &fixture_source("token").0, false, "").await.unwrap();
+
+    let counter_file = vec![("counter".to_string(), std::path::PathBuf::from(fixture_path("counter")))];
+    let restarted = load_at_start(&store, &counter_file).await.unwrap();
+    let registry = restarted.current();
+    assert!(registry.component(&fixture_package("token")).is_some(), "the uploaded package comes back");
+    assert!(registry.component(&fixture_package("counter")).is_some(), "the --component file is loaded");
+    let stored = altcanton_view::packages::list(&store).await.unwrap();
+    assert_eq!(stored.iter().map(|p| (p.module.as_str(), p.source.is_some())).collect::<Vec<_>>(),
+        vec![("token", true), ("counter", false)], "in the order they became known");
+
+    let again = load_at_start(&store, &counter_file).await.unwrap();
+    assert!(again.current().component(&fixture_package("counter")).is_some());
+    assert_eq!(altcanton_view::packages::list(&store).await.unwrap().len(), 2, "a stored file is not stored again");
+
+    let renamed = vec![("token".to_string(), std::path::PathBuf::from(fixture_path("counter")))];
+    let e = load_at_start(&store, &renamed).await.err().expect("a stored package under another module name");
+    assert!(e.contains("as module counter"), "{e}");
+    // A file under a name its component does not serve is refused, as before #315.
+    let wrong = vec![("token".to_string(), std::path::PathBuf::from(fixture_path("iou")))];
+    let e = load_at_start(&store, &wrong).await.err().expect("iou does not serve token");
+    assert!(e.contains("serves module"), "{e}");
+}
+
+/// R10 and Q4: a package imported from a file has no source bundle, so it cannot be vetted until
+/// an upload names its source, which fills it in once. Another source after that is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_imported_package_takes_its_source_from_an_upload() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let uri = server.database("p1").await;
+    let pre = ParticipantStore::connect("p1", &uri).await.unwrap();
+    pre.bootstrap().await.unwrap();
+    let counter_file = vec![("counter".to_string(), std::path::PathBuf::from(fixture_path("counter")))];
+    let packages = load_at_start(&pre.inner, &counter_file).await.unwrap();
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let package_admin = admin("p1", &handle, &p1, &store, &packages);
+    let counter = fixture_package("counter");
+
+    let e = package_admin.update_vetted(vec![(counter, true)], "").await.unwrap_err();
+    assert!(matches!(&e, AdminError::Refused(m) if m.contains("source bundle is unknown")), "{e:?}");
+    let up = package_admin.upload(bytes("counter"), &fixture_source("counter").0, true, "").await.unwrap();
+    assert!(!up.stored);
+    assert_eq!(up.package.source, Some(fixture_source("counter")));
+    assert!(up.vetting_sequence.is_some());
+    assert!(vets(&p1, "p1", counter));
+    let e = package_admin.upload(bytes("counter"), &[9; 32], false, "").await.unwrap_err();
+    assert!(matches!(&e, AdminError::Invalid(m) if m.contains("is known with source")), "{e:?}");
+}
+
+/// R10: a request takes the registry in place when it starts, so one in flight during an upload
+/// keeps its own, and the next sees the new package. Two uploads at once both land: neither
+/// builds from a registry the other is replacing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_replaces_the_registry_for_later_requests_only() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let package_admin = admin("p1", &handle, &p1, &store, &packages);
+    let in_flight = packages.current();
+    let (counter_source, token_source) = (fixture_source("counter"), fixture_source("token"));
+    let (a, b) = tokio::join!(
+        package_admin.upload(bytes("counter"), &counter_source.0, false, ""),
+        package_admin.upload(bytes("token"), &token_source.0, false, ""));
+    a.unwrap();
+    b.unwrap();
+    assert!(in_flight.component(&fixture_package("counter")).is_none(), "the earlier registry is unchanged");
+    let now = packages.current();
+    assert!(now.component(&fixture_package("counter")).is_some() && now.component(&fixture_package("token")).is_some(),
+        "both concurrent uploads are loaded");
+}
+
+/// The submission service runs on the shared registry: p1 cannot prepare a `counter` create
+/// before the upload, and can right after it, with no restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_submission_service_sees_an_uploaded_package() {
+    use altcanton_proto::participant::{command::Kind, submission_client::SubmissionClient,
+        submission_server::SubmissionServer, Arguments, Command, CreateCommand, SubmitCommandsRequest};
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let routes = BTreeMap::from([(dom(), SubmitRoute { orderer: handle.clone(), mediator: "mediator".into(),
+        signer: signer("p1") })]);
+    let (_outcomes, received) = tokio::sync::broadcast::channel(16);
+    let svc = SubmissionService::new("p1".into(), routes, store.clone(), packages.clone(), received, p1.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(tonic::transport::Server::builder().add_service(SubmissionServer::new(svc))
+        .serve_with_incoming(TcpListenerStream::new(listener)));
+    let mut client = SubmissionClient::connect(format!("http://{addr}")).await.unwrap();
+    let entry = |key: &str, v: altcanton_model::Value| altcanton_proto::transaction::FieldEntry {
+        key: key.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) };
+    let create = || SubmitCommandsRequest { disclosed_contracts: vec![],
+        command_id: altcanton_participant::dedup::fresh_command_id(), domain: None, act_as: vec!["alice".into()],
+        seed: vec![5; 32], user_id: String::new(),
+        commands: vec![Command { kind: Some(Kind::Create(CreateCommand {
+            code_ref: Some(altcanton_proto::transaction::CodeRef { module: "counter".into(), name: "Counter".into() }),
+            arguments: Some(Arguments { fields: vec![entry("owner", altcanton_model::Value::Party("alice".into())),
+                entry("count", altcanton_model::Value::Int64(0))] }),
+        })) }] };
+
+    client.prepare(create()).await.expect_err("no counter build is loaded or vetted yet");
+    admin("p1", &handle, &p1, &store, &packages).upload(bytes("counter"), &fixture_source("counter").0, true, "")
+        .await.unwrap();
+    client.prepare(create()).await.expect("the uploaded, vetted build serves the next request");
+}

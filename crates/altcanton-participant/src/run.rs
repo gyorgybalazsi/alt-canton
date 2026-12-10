@@ -14,6 +14,7 @@
 //! sequences: delivery is live-only, and a stalled worker would miss what the
 //! sequencer ordered meanwhile.
 
+use altcanton_execution::host::Packages;
 use crate::apply::{refusal, ApplyState, Hosted, VoteRule};
 use altcanton_chain::{Delivery, Orderer};
 use altcanton_execution::interp::Interpreter;
@@ -232,7 +233,7 @@ pub async fn apply_stream<S, M, E, O>(
     store: ParticipantStore,
     id: String,
     routes: BTreeMap<DomainId, Route<O>>,
-    components: Vec<(String, std::path::PathBuf)>,
+    components: impl Into<Packages>,
     outcomes: tokio::sync::broadcast::Sender<ReportedOutcome>,
     queue_wait: std::time::Duration,
     topologies: Topologies,
@@ -243,7 +244,7 @@ where
     E: Into<BoxError>,
     O: Orderer + Clone + Send + Sync + 'static,
 {
-    apply_stream_feeding(streams, store, id, routes, components, outcomes, queue_wait, topologies, None).await
+    apply_stream_feeding(streams, store, id, routes, components.into(), outcomes, queue_wait, topologies, None).await
 }
 
 /// [`apply_stream`], feeding issue #245's automatic assignment: once every
@@ -256,7 +257,7 @@ pub async fn apply_stream_feeding<S, M, E, O>(
     store: ParticipantStore,
     id: String,
     routes: BTreeMap<DomainId, Route<O>>,
-    components: Vec<(String, std::path::PathBuf)>,
+    components: impl Into<Packages>,
     outcomes: tokio::sync::broadcast::Sender<ReportedOutcome>,
     queue_wait: std::time::Duration,
     topologies: Topologies,
@@ -268,6 +269,7 @@ where
     E: Into<BoxError>,
     O: Orderer + Clone + Send + Sync + 'static,
 {
+    let components: Packages = components.into();
     if streams.is_empty() {
         return Err("the apply loop was given no stream to read".into());
     }
@@ -842,9 +844,8 @@ where
                     // sender vetted last for the module, as of the request's sequence, so
                     // this node re-derives the same package the sender recorded.
                     let topology = topologies.snapshot(domain);
-                    let interp = confirmer_interpreter(components.clone(), &topology, &id, &msg.sender,
-                            msg.sequence, decoded.ledger_time)
-                        .map_err(|e| format!("[{id}] no interpreter: {e}"))?;
+                    let interp = confirmer_interpreter(&components, &topology, &id, &msg.sender,
+                            msg.sequence, decoded.ledger_time);
                     // This node's own copies, for the input check (issue #71). Not
                     // the interpreter's reader, which reads the view's inputs alone.
                     let own = altcanton_execution::store_reader::StoreReader::new(
@@ -1058,12 +1059,14 @@ where
 /// comes after `with_vetted`, so this node's version wins wherever the two differ. The ledger time
 /// design, L2: every view re-runs at the time the submitter chose, which the root hash binds and
 /// check 1 verifies. The apply loop calls this and nothing else, so `tests/topology_apply.rs`
-/// drives the interpreter the loop builds.
-pub fn confirmer_interpreter(components: Vec<(String, std::path::PathBuf)>, topology: &altcanton_model::Topology,
-    node: &str, sender: &str, seq: u64, ledger_time: i64) -> Result<Interpreter, String>
+/// drives the interpreter the loop builds. **It runs on the registry in place when the request is
+/// interpreted** (issue #315, R10), so a package uploaded since is there, and one uploaded while it
+/// runs is not.
+pub fn confirmer_interpreter(packages: &Packages, topology: &altcanton_model::Topology,
+    node: &str, sender: &str, seq: u64, ledger_time: i64) -> Interpreter
 {
-    Ok(Interpreter::new(components).map_err(|e| format!("{e:#}"))?
+    Interpreter::with_registry(packages.current())
         .with_vetted(topology.vetted_builds(sender, seq))
         .with_package_versions(topology.package_versions(node, seq))
-        .with_ledger_time(ledger_time))
+        .with_ledger_time(ledger_time)
 }

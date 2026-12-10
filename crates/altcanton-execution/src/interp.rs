@@ -122,8 +122,8 @@ pub struct Identity {
 }
 
 /// A component's [`Identity`], through its `module()`, `version()` and `schema()` exports. Read
-/// once per package per process: `ComponentRegistry::new` runs per request and calls this for
-/// every component, and the answer is a property of the bytes. A version that is not one, a
+/// once per package per process: every registry built calls this for every component it holds,
+/// an upload's included (issue #315, R10), and the answer is a property of the bytes. A version that is not one, a
 /// schema that does not decode, and a schema whose module or version differs from the exports'
 /// are all refused.
 pub fn identity_of(registry: &Arc<ComponentRegistry>, package: PackageId) -> anyhow::Result<Identity> {
@@ -941,9 +941,13 @@ pub struct Interpreter {
 
 impl Interpreter {
     pub fn new(components: Vec<(String, std::path::PathBuf)>) -> anyhow::Result<Self> {
-        Ok(Self { registry: Arc::new(ComponentRegistry::new(components)?), reader: Arc::new(EmptyReader),
-            packages: None, versions: None, targets: None, core_budget: Arc::new(Budget::new()),
-            core_upgraded: Arc::default(), ledger_time: None })
+        Ok(Self::with_registry(Arc::new(ComponentRegistry::new(components)?)))
+    }
+    /// An interpreter over a registry already loaded, such as a participant's shared one
+    /// (`host::Packages::current`, issue #315 R10), so no component is read or compiled again.
+    pub fn with_registry(registry: Arc<ComponentRegistry>) -> Self {
+        Self { registry, reader: Arc::new(EmptyReader), packages: None, versions: None, targets: None,
+            core_budget: Arc::new(Budget::new()), core_upgraded: Arc::default(), ledger_time: None }
     }
     pub fn with_reader(mut self, reader: Arc<dyn ContractReader>) -> Self { self.reader = reader; self }
 

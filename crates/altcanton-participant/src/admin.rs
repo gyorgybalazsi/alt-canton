@@ -107,6 +107,16 @@ pub struct KnownParty {
     pub domains: Vec<DomainId>,
 }
 
+/// What became of a transaction this node ordered, as its own apply loop saw it.
+enum Ordered {
+    /// Folded, ordered at this sequence.
+    Folded(u64),
+    /// Refused by the fold, with its reason.
+    Refused(u64, String),
+    /// Ordered, and neither an outcome nor the state says it folded.
+    NoOutcome(u64),
+}
+
 /// One envelope waiting for its batch, and where its sequence goes.
 struct Pending {
     envelope: Envelope,
@@ -176,6 +186,12 @@ impl PartyAdmin {
 
     pub fn participant_id(&self) -> &str { &self.inner.id }
 
+    /// The domain a request names, or this node's one domain (R4).
+    pub(crate) fn resolve_domain(&self, named: &str) -> Result<DomainId, AdminError> { self.inner.domain(named) }
+
+    /// The topologies this node's apply loop folds.
+    pub(crate) fn topologies(&self) -> &Topologies { &self.inner.topologies }
+
     /// Allocate a local party (R2 to R5).
     ///
     /// **The answer comes within the wait; the work may outlast it.** The task behind the call
@@ -189,29 +205,79 @@ impl PartyAdmin {
         let signer = self.inner.routes[&domain].signer.clone();
         let party = PartyId::with_fingerprint(&name, &altcanton_validation::signature::public_key(&signer));
         let key = MappingKey::Hosting(party.clone());
+        let task_party = party.clone();
+        let deadline = format!(
+            "the hosting of {} was not folded within {} s; it may still fold, so ask GetParties before retrying",
+            party.0, self.inner.wait.as_secs());
+        self.keyed(domain.clone(), key.clone(), deadline, move |inner| async move {
+            inner.allocate_locked(&domain, &task_party, &key, &signer).await
+        }).await
+    }
+
+    /// Run `work` in a task of its own that holds `key`'s lock on `domain` (R5) until `work`
+    /// ends, whatever happens to the caller, and answer what it answers within the wait, or
+    /// `DEADLINE_EXCEEDED` with `deadline` as the message. A caller that gave up while the task
+    /// waited for the key orders nothing.
+    async fn keyed<T, F, Fut>(&self, domain: DomainId, key: MappingKey, deadline: String, work: F)
+        -> Result<T, AdminError>
+    where
+        T: Send + 'static,
+        F: FnOnce(Arc<Inner>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, AdminError>> + Send,
+    {
         let (answer, answered) = oneshot::channel();
         let inner = self.inner.clone();
-        let task_party = party.clone();
         tokio::spawn(async move {
             let lock = inner.key_lock(&domain, key.clone());
             let held = lock.clone().lock_owned().await;
-            // A caller that gave up while this task waited for the key orders nothing.
-            let result = if answer.is_closed() {
-                None
-            } else {
-                Some(inner.allocate_locked(&domain, &task_party, &key, &signer).await)
-            };
+            let result = if answer.is_closed() { None } else { Some(work(inner.clone()).await) };
             drop(held);
             inner.release(&domain, key, lock);
             if let Some(result) = result { let _ = answer.send(result); }
         });
         match tokio::time::timeout(self.inner.wait, answered).await {
             Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(AdminError::Unavailable("the allocation task stopped without an answer".into())),
-            Err(_) => Err(AdminError::Deadline(format!(
-                "the hosting of {} was not folded within {} s; it may still fold, so ask GetParties before retrying",
-                party.0, self.inner.wait.as_secs()))),
+            Ok(Err(_)) => Err(AdminError::Unavailable("the task behind the call stopped without an answer".into())),
+            Err(_) => Err(AdminError::Deadline(deadline)),
         }
+    }
+
+    /// Order a transaction of this participant's own on `domain` and wait for its fold (#315
+    /// R11: a vetting is ordered as a hosting is), under the transaction's key lock (R5).
+    /// `decide` reads the latest state under the lock and answers the operation and mapping to
+    /// order, or `None` when the state already says what the caller wants, and then nothing is
+    /// ordered and the answer is `None`. The serial follows the key's last one.
+    pub(crate) async fn order_own<F>(&self, domain: &str, key: MappingKey, decide: F) -> Result<Option<u64>, AdminError>
+    where F: FnOnce(&altcanton_model::Topology) -> Result<Option<(Op, Mapping)>, AdminError> + Send + 'static
+    {
+        let domain = self.inner.domain(domain)?;
+        let signer = self.inner.routes[&domain].signer.clone();
+        let deadline = format!("the transaction for {key:?} was not folded within {} s; it may still fold",
+            self.inner.wait.as_secs());
+        let task_key = key.clone();
+        let task_domain = domain.clone();
+        self.keyed(domain, key, deadline, move |inner| async move {
+            let (domain, key) = (task_domain, task_key);
+            let decided = {
+                let all = inner.topologies.read();
+                let t = all.get(&domain).ok_or_else(|| AdminError::Invalid(format!("no topology for domain {domain}")))?;
+                decide(t)?
+            };
+            let Some((op, mapping)) = decided else { return Ok(None) };
+            if mapping.key() != key {
+                return Err(AdminError::Invalid(format!("the mapping's key is not {key:?}")));
+            }
+            let serial = inner.topologies.read().get(&domain).and_then(|t| t.last_serial(&key))
+                .map_or(1, |s| s.saturating_add(1));
+            let tx = TopologyTransaction { op, serial, mapping };
+            match inner.order_and_await(&domain, &key, &tx, &signer, &format!("{key:?}")).await? {
+                Ordered::Folded(seq) => Ok(Some(seq)),
+                Ordered::Refused(seq, reason) => Err(AdminError::Refused(format!(
+                    "the transaction for {key:?} was refused at sequence {seq}: {reason}"))),
+                Ordered::NoOutcome(seq) => Err(AdminError::Refused(format!(
+                    "the transaction for {key:?} was ordered at sequence {seq}, and this participant read no outcome for it"))),
+            }
+        }).await
     }
 
 }
@@ -264,8 +330,32 @@ impl Inner {
             .map_or(1, |s| s.saturating_add(1));
         let tx = TopologyTransaction { op: Op::Replace, serial,
             mapping: Mapping::single_host(party.clone(), self.id.clone()) };
+        match self.order_and_await(domain, key, &tx, signer, &format!("the hosting of {party_id}")).await? {
+            Ordered::Folded(sequence) => {
+                tracing::info!(node = %self.id, %domain, party = %party.0, seq = sequence, "allocated a party");
+                Ok(Allocated { party: party.clone(), domain: domain.clone(), sequence })
+            }
+            // R5: never a guess. A refusal (a `just topology` order that took the serial first,
+            // say) re-reads the state and answers what it finds.
+            Ordered::Refused(sequence, reason) => {
+                self.existing(domain, party)?;
+                Err(AdminError::Refused(format!("the hosting of {party_id} was refused at sequence {sequence}: {reason}")))
+            }
+            Ordered::NoOutcome(sequence) => {
+                self.existing(domain, party)?;
+                Err(AdminError::Refused(format!(
+                    "the hosting of {party_id} was ordered at sequence {sequence}, and this participant read no outcome for it")))
+            }
+        }
+    }
+
+    /// Sign `tx` with this node's member key, hand it to `domain`'s dispatcher and wait for this
+    /// node's apply loop to fold it, all within twice the wait (R3). The caller holds `key`'s lock.
+    async fn order_and_await(&self, domain: &DomainId, key: &MappingKey, tx: &TopologyTransaction,
+        signer: &SigningKey, what: &str) -> Result<Ordered, AdminError>
+    {
         let mut signed = unsigned(tx.clone());
-        signed.co_signatures.push(co_sign(signer, domain, &tx));
+        signed.co_signatures.push(co_sign(signer, domain, tx));
         // The task's own bound, twice the caller's wait (see `PartyAdmin::allocate_party`). Every
         // step below runs under it, the hand-off to the dispatcher included.
         let deadline = tokio::time::Instant::now() + self.wait.saturating_mul(2);
@@ -273,42 +363,30 @@ impl Inner {
         let pending = Pending { envelope: Envelope::broadcast(encode_topology_transaction_bytes(&signed)), reply };
         match tokio::time::timeout_at(deadline, self.routes[domain].pending.send(pending)).await {
             Err(_) => return Err(AdminError::Deadline(format!(
-                "the hosting of {party_id} was not handed to domain {domain}'s dispatcher in time"))),
+                "{what} was not handed to domain {domain}'s dispatcher in time"))),
             Ok(Err(_)) => return Err(AdminError::Unavailable(format!("domain {domain}'s dispatcher has stopped"))),
             Ok(Ok(())) => {}
         }
         let sequence = match tokio::time::timeout_at(deadline, ordered).await {
             Err(_) => return Err(AdminError::Deadline(format!(
-                "the hosting of {party_id} was not ordered within {} s", self.wait.saturating_mul(2).as_secs()))),
+                "{what} was not ordered within {} s", self.wait.saturating_mul(2).as_secs()))),
             Ok(Err(_)) => return Err(AdminError::Unavailable(format!("domain {domain}'s dispatcher has stopped"))),
-            Ok(Ok(Err(e))) => return Err(AdminError::Unavailable(format!("ordering the hosting of {party_id}: {e}"))),
+            Ok(Ok(Err(e))) => return Err(AdminError::Unavailable(format!("ordering {what}: {e}"))),
             Ok(Ok(Ok(seq))) => seq,
         };
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match self.topologies.await_outcome(domain, sequence, &tx, left).await {
-            Awaited::Outcome(TopologyOutcome::Folded) => {
-                tracing::info!(node = %self.id, %domain, party = %party.0, seq = sequence, "allocated a party");
-                Ok(Allocated { party: party.clone(), domain: domain.clone(), sequence })
-            }
-            // R5: never a guess. A refusal (a `just topology` order that took the serial first,
-            // say) re-reads the state and answers what it finds.
-            Awaited::Outcome(TopologyOutcome::Refused(reason)) => {
-                self.existing(domain, party)?;
-                Err(AdminError::Refused(format!("the hosting of {party_id} was refused at sequence {sequence}: {reason}")))
-            }
+        match self.topologies.await_outcome(domain, sequence, tx, left).await {
+            Awaited::Outcome(TopologyOutcome::Folded) => Ok(Ordered::Folded(sequence)),
+            Awaited::Outcome(TopologyOutcome::Refused(reason)) => Ok(Ordered::Refused(sequence, reason)),
             // No outcome to read. The state still says whether this transaction is the one
             // that folded: the key's last entry is it, from the sequence after its order.
-            Awaited::NotDelivered | Awaited::Gone => {
-                if self.folded_here(domain, key, &tx, sequence) {
-                    tracing::info!(node = %self.id, %domain, party = %party.0, seq = sequence, "allocated a party");
-                    return Ok(Allocated { party: party.clone(), domain: domain.clone(), sequence });
-                }
-                self.existing(domain, party)?;
-                Err(AdminError::Refused(format!(
-                    "the hosting of {party_id} was ordered at sequence {sequence}, and this participant read no outcome for it")))
-            }
+            Awaited::NotDelivered | Awaited::Gone => Ok(if self.folded_here(domain, key, tx, sequence) {
+                Ordered::Folded(sequence)
+            } else {
+                Ordered::NoOutcome(sequence)
+            }),
             Awaited::TimedOut => Err(AdminError::Deadline(format!(
-                "the hosting of {party_id} was ordered at sequence {sequence} and not folded within {} s",
+                "{what} was ordered at sequence {sequence} and not folded within {} s",
                 self.wait.saturating_mul(2).as_secs()))),
         }
     }

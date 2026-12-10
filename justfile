@@ -93,6 +93,12 @@ parties *args:
     #!/bin/sh
     exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" parties "$@"
 
+# A participant's package management (issue #315), on its `--admin-listen` address: `packages upload <admin-url> <bundle-dir> [--domain <id>] [--no-vet]` (or `<component.wasm> <source-hex>` in place of the bundle), `packages validate <admin-url> <bundle-dir|component.wasm>`, `packages list <admin-url>`, or `packages vet|unvet <admin-url> <package-hex>... [--domain <id>]`
+[positional-arguments]
+packages *args:
+    #!/bin/sh
+    exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" packages "$@"
+
 # --- The Solana validator ---
 
 # Start a local solana-test-validator for the Solana ordering demo (RPC: http://127.0.0.1:8899)

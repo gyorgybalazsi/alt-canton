@@ -532,6 +532,14 @@ def --wrapped "main parties" [...args] {
     ^cargo run -q -p altcanton-participant --bin altcanton-parties -- ...$args
 }
 
+# Issue #315, stage P3: a participant's package management service, on its `--admin-listen`
+# address. Every argument goes to the client as is; `upload` rebuilds a bundle before it sends it.
+@category admin
+def --wrapped "main packages" [...args] {
+    cd $root
+    ^cargo run -q -p altcanton-participant --bin altcanton-packages -- ...$args
+}
+
 # --- Builds, tests and lints ---
 
 # The guests are root workspace members, so `cargo test --workspace` runs these tests too. Each

@@ -80,3 +80,118 @@ message ListKnownPartiesResponse {
   // Empty on the last page.
   string next_page_token = 2;
 }
+
+// Issue #315, stage P3 (R9 to R12): a participant takes packages while it runs, shaped after
+// Canton's `com/daml/ledger/api/v2/admin/package_management_service.proto` (at `3694e3f`, read
+// 2026-12-10). A package here is one wasm component and the id of the source bundle it was
+// rebuilt from, not a DAR, so `dar_file` is `component` and the calls are named for packages.
+// Served beside `PartyManagementService`, on `--admin-listen` only.
+service PackageManagementService {
+  // Every package this participant has taken, in the order it took them.
+  rpc ListKnownPackages(ListKnownPackagesRequest) returns (ListKnownPackagesResponse);
+  // Check a component as R9 says (admission, its identity exports, its module's lineage, its
+  // instances), store it, load it, and unless told not to, vet it on the domain (R11). A
+  // package already known is not stored again; it is vetted when asked and not yet vetted.
+  rpc UploadPackage(UploadPackageRequest) returns (UploadPackageResponse);
+  // The same checks as UploadPackage, and nothing stored, loaded or vetted.
+  rpc ValidatePackage(ValidatePackageRequest) returns (ValidatePackageResponse);
+  // Vet or unvet packages this participant has taken, one topology transaction each.
+  rpc UpdateVettedPackages(UpdateVettedPackagesRequest) returns (UpdateVettedPackagesResponse);
+}
+
+message ListKnownPackagesRequest {}
+message ListKnownPackagesResponse { repeated PackageDetails package_details = 1; }
+
+message PackageDetails {
+  // The SHA-256 of the component's bytes, in hex.
+  string package_id = 1;
+  uint64 package_size = 2;
+  // Canton's google.protobuf.Timestamp known_since; here known_since_micros (16).
+  reserved 3;
+  // The module the component serves, through its module() export. Canton's package name.
+  string name = 4;
+  string version = 5;
+  // Microseconds since the epoch at which this participant first stored the package.
+  int64 known_since_micros = 16;
+  // The 32-byte id of the source bundle the package was rebuilt from.
+  bytes source = 17;
+  // The domains this participant vets the package on now, in id order.
+  repeated string vetted_on = 18;
+}
+
+message UploadPackageRequest {
+  // The component's bytes, at most tonic's 4 MiB decode limit with the rest of the message.
+  bytes component = 1;
+  // Canton's submission_id.
+  reserved 2;
+  enum VettingChange {
+    // Vet, as Canton's default.
+    VETTING_CHANGE_UNSPECIFIED = 0;
+    VETTING_CHANGE_VET_ALL_PACKAGES = 1;
+    VETTING_CHANGE_DONT_VET_ANY_PACKAGES = 2;
+  }
+  VettingChange vetting_change = 3;
+  // The domain to vet on. Empty: the participant's one domain; with several, a call that vets is
+  // refused. Canton's synchronizer_id.
+  string domain = 4;
+  // The 32-byte id of the source bundle the component was rebuilt from (the overflow guarantee
+  // design, O2). A package already known keeps the source it was first stored with, and a
+  // different one here is refused.
+  bytes source = 16;
+}
+message UploadPackageResponse {
+  // Ours: Canton's response is empty.
+  PackageDetails package_details = 16;
+  // Whether this call stored the package, which was not known before.
+  bool stored = 17;
+  // The sequence the vetting was ordered at, absent when nothing was ordered.
+  optional uint64 vetting_sequence = 18;
+}
+
+message ValidatePackageRequest {
+  bytes component = 1;
+  reserved 2;
+  string domain = 4;
+}
+message ValidatePackageResponse {
+  // Ours: Canton's response is empty. What the component says it is.
+  string package_id = 16;
+  string name = 17;
+  string version = 18;
+}
+
+message VettedPackagesChange {
+  message Unvet { repeated VettedPackagesRef packages = 1; }
+  // Canton's validity window (2, 3) is not kept: a vetting here holds until it is removed.
+  message Vet { repeated VettedPackagesRef packages = 1; reserved 2, 3; }
+  oneof operation {
+    Vet vet = 1;
+    Unvet unvet = 2;
+  }
+}
+// A package named by its id. Canton's reference by name and version (2, 3) is not kept.
+message VettedPackagesRef {
+  string package_id = 1;
+  reserved 2, 3;
+}
+
+message UpdateVettedPackagesRequest {
+  repeated VettedPackagesChange changes = 1;
+  // Canton's dry_run, expected_topology_serial and force flags.
+  reserved 2, 4, 5;
+  // The domain. Empty: the participant's one domain. Canton's synchronizer_id.
+  string domain = 3;
+}
+message UpdateVettedPackagesResponse {
+  // Canton's past and new vetted packages.
+  reserved 1, 2;
+  // One entry per package named, in the order named.
+  repeated VettingResult results = 16;
+}
+message VettingResult {
+  string package_id = 1;
+  // Whether the package is vetted here after the call.
+  bool vetted = 2;
+  // The sequence the change was ordered at, absent when the state already said so.
+  optional uint64 sequence = 3;
+}

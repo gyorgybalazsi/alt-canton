@@ -4,6 +4,7 @@
 
 pub mod acknowledge;
 pub mod admin;
+pub mod packages;
 pub mod apply;
 pub mod auth;
 pub mod auto_assign;
