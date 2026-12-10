@@ -311,7 +311,24 @@ pub async fn party_list_export(ctx: &InterpCtx, package: &PackageId, code_ref: &
     // answers all of them or none, so the earlier call fails first. Do not read
     // the absence of a test for those two wordings as an oversight.
     let raw = raw.map_err(|msg| ExErr::Reject(format!("{which:?} on {code_ref} failed: {msg}")))?;
-    Ok(raw.into_iter().map(PartyId).collect())
+    Ok(party_set(raw))
+}
+
+/// A guest's party list as the set it stands for: sorted, each party once (#382). Daml reads
+/// every one of these four lists into a set (Canton's `SBuiltinFun.extractParties`, which
+/// builds a `TreeSet`, read 2026-12-09), so `[alice, alice]` is the one stakeholder `alice`.
+/// Kept as a list, a repeat reached the contract id while the store, which writes one edge per
+/// party, gave every later reader `[alice]`, and no copy read back recomputed the id.
+///
+/// One departure stays, deliberately outside #382: a party that is both a signatory and an
+/// observer is kept in both lists, and the id hashes both. Canton's `UnicumGenerator` hashes
+/// the observers as `stakeholders -- signatories` instead. It round-trips here, because the
+/// store keeps the two edge tables apart, and changing it would move ids.
+pub(crate) fn party_set(raw: Vec<String>) -> Vec<PartyId> {
+    let mut parties: Vec<PartyId> = raw.into_iter().map(PartyId).collect();
+    parties.sort();
+    parties.dedup();
+    parties
 }
 
 /// `party_list_export` for a set that must not be empty. Signatories and

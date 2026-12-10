@@ -6,6 +6,7 @@ mod acs_facts;
 pub mod commitment;
 pub mod dedup;
 pub mod pipeline;
+pub mod prune;
 pub mod reads;
 pub mod reassign;
 pub mod store;

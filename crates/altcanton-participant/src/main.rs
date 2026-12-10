@@ -324,6 +324,11 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     let user_management = verifier.is_some().then(|| altcanton_proto::user_management::user_management_service_server
         ::UserManagementServiceServer::new(altcanton_participant::users::UserManagement::new(
             store.inner.clone(), guard.clone())));
+    // #254's pruning gate (P1), on the same address. Under #317's --auth it needs a token but
+    // checks no right yet, until #315's admin services move behind ParticipantAdmin
+    // (`altcanton_participant::pruning`).
+    let pruning_api = cfg.listen.is_some().then(|| altcanton_participant::pruning::PruningApi::new(
+        ParticipantStore { inner: store.inner.clone(), node: store.node.clone() }, topologies.clone()));
     let assigner = match (&svc, cfg.auto_assign_delay) {
         (Some(svc), Some(delay)) => {
             tracing::info!(node = %cfg.id, delay_ms = delay.as_millis() as u64, "automatic assignment on");
@@ -370,7 +375,9 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         .add_optional_service(user_management)
         .add_service(SubmissionServer::from_arc(svc))
         .add_service(altcanton_proto::ledger::state_service_server::StateServiceServer::from_arc(ledger_api.clone()))
-        .add_service(altcanton_proto::ledger::update_service_server::UpdateServiceServer::from_arc(ledger_api));
+        .add_service(altcanton_proto::ledger::update_service_server::UpdateServiceServer::from_arc(ledger_api))
+        .add_service(altcanton_proto::pruning::pruning_service_server::PruningServiceServer::new(
+            pruning_api.expect("--listen was Some")));
     let mut serving = tokio::spawn(altcanton_auth::tls::serve(router, listener, cfg.tls.clone(), cfg.id.clone()));
 
     // A participant whose apply loop stopped would accept submissions whose

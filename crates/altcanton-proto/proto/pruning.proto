@@ -1,0 +1,91 @@
+syntax = "proto3";
+package altcanton.pruning;
+
+// #254: a participant's pruning service, with the service, call and field names of
+// Canton's `admin/participant/v30/pruning_service.proto` and `admin/pruning/v30/pruning.proto`,
+// read at digital-asset/canton 3694e3f on 2026-12-09 (docs/design/254-pruning.md §8).
+// Times are microseconds since the epoch and offsets are this participant's, as on the
+// read API. Canton's `synchronizer_ids` are domain ids here. The schedule calls are
+// stage P3, and are not here.
+service PruningService {
+  // Stage P1 runs the gate only: a prune the gate refuses fails FAILED_PRECONDITION,
+  // naming the domain, the bound and the largest safe offset; one it allows fails
+  // UNIMPLEMENTED until stage P2 deletes anything.
+  rpc Prune(PruneRequest) returns (PruneResponse);
+  rpc GetSafePruningOffset(GetSafePruningOffsetRequest) returns (GetSafePruningOffsetResponse);
+  rpc SetNoWaitCommitmentsFrom(SetNoWaitCommitmentsFromRequest) returns (SetNoWaitCommitmentsFromResponse);
+  rpc ResetNoWaitCommitmentsFrom(ResetNoWaitCommitmentsFromRequest) returns (ResetNoWaitCommitmentsFromResponse);
+  rpc GetNoWaitCommitmentsFrom(GetNoWaitCommitmentsFromRequest) returns (GetNoWaitCommitmentsFromResponse);
+}
+
+message PruneRequest {
+  // Inclusive offset up to which the ledger is to be pruned.
+  int64 prune_up_to = 1;
+  optional SafeToPruneCommitmentState counter_participants_commitments_state = 2;
+}
+
+message PruneResponse {}
+
+message GetSafePruningOffsetRequest {
+  int64 before_or_at = 1;
+  int64 ledger_end = 2;
+  optional SafeToPruneCommitmentState counter_participants_commitments_state = 3;
+}
+
+message GetSafePruningOffsetResponse {
+  message NoSafePruningOffset {}
+  oneof response {
+    int64 safe_pruning_offset = 1;
+    NoSafePruningOffset no_safe_pruning_offset = 2;
+  }
+}
+
+enum SafeToPruneCommitmentState {
+  // Not set: MATCH.
+  SAFE_TO_PRUNE_COMMITMENT_STATE_UNSPECIFIED = 0;
+  // Only matched periods are clean.
+  SAFE_TO_PRUNE_COMMITMENT_STATE_MATCH = 1;
+  // Matched and mismatched periods are clean.
+  SAFE_TO_PRUNE_COMMITMENT_STATE_MATCH_MISMATCH = 2;
+  // Every period is clean.
+  SAFE_TO_PRUNE_COMMITMENT_STATE_ALL = 3;
+}
+
+// Stop waiting for the given counter-participants on the given domains; an empty list on
+// either side has no effect.
+message SetNoWaitCommitmentsFromRequest {
+  repeated string counter_participant_ids = 1;
+  repeated string synchronizer_ids = 2;
+}
+
+message SetNoWaitCommitmentsFromResponse {}
+
+// Wait again for the given counter-participants on the given domains; an empty list on
+// either side has no effect.
+message ResetNoWaitCommitmentsFromRequest {
+  repeated string counter_participant_ids = 1;
+  repeated string synchronizer_ids = 2;
+}
+
+message ResetNoWaitCommitmentsFromResponse {}
+
+message Synchronizers {
+  repeated string synchronizer_ids = 1;
+}
+
+// Filters: an empty list means every domain, or every counter-participant. A participant
+// counts when it is on the no-wait list or this node keeps commitment periods for it.
+message GetNoWaitCommitmentsFromRequest {
+  repeated string synchronizer_ids = 1;
+  repeated string participant_uids = 2;
+}
+
+message GetNoWaitCommitmentsFromResponse {
+  repeated WaitCommitmentsSetup ignored_participants = 1;
+  repeated WaitCommitmentsSetup not_ignored_participants = 2;
+}
+
+message WaitCommitmentsSetup {
+  string counter_participant_uid = 1;
+  Synchronizers synchronizers = 2;
+}

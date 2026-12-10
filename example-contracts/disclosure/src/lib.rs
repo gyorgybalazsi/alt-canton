@@ -11,7 +11,7 @@
 
 // No `altcanton_contract` trait imports: `guest!` resolves everything it needs through `$crate`,
 // and this crate defines nothing of its own.
-use disclosure_lib::{Private, Reveal, Revealed, Shared};
+use disclosure_lib::{Joint, Nudge, Private, Reveal, Revealed, Shared};
 
 // Guard 1 reads `module:`. A component crate declares the package it serves even when every
 // template it lists is defined elsewhere, so the dispatch table cannot silently belong to another
@@ -19,8 +19,8 @@ use disclosure_lib::{Private, Reveal, Revealed, Shared};
 altcanton_contract::guest! {
     module:    "disclosure",
     version:   "1.0.0",
-    templates: [Shared, Private, Revealed],
-    choices:   [Reveal],
+    templates: [Shared, Private, Revealed, Joint],
+    choices:   [Reveal, Nudge],
 }
 
 #[cfg(test)]
