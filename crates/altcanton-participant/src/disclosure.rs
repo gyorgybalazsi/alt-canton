@@ -107,7 +107,9 @@ pub fn disclosures_of(list: &[DisclosedContract]) -> Result<Disclosures, Status>
                 return Err(invalid(i, format!("template_id {claimed} is not the blob's, {}", contract.code_ref)));
             }
         }
-        let domain = d.domain.as_deref().map(DomainId::new).transpose()
+        // An empty domain is an unset one, as Canton reads an empty `synchronizer_id`, so a
+        // client binding that writes `""` for an absent optional string is not refused.
+        let domain = d.domain.as_deref().filter(|d| !d.is_empty()).map(DomainId::new).transpose()
             .map_err(|e| invalid(i, format!("domain: {e}")))?;
         if let Some((earlier, blob)) = out.get(&contract.contract_id) {
             if *blob != d.created_event_blob.as_slice() {
@@ -115,7 +117,8 @@ pub fn disclosures_of(list: &[DisclosedContract]) -> Result<Disclosures, Status>
                     contract.contract_id.0)));
             }
             // An identical repeat is dropped, as Canton keeps one. Its domain and counter must
-            // agree too, or the two entries say different things about one contract.
+            // agree too, or the two entries say different things about one contract. **Ours**:
+            // Canton's entry has no counter, and its check compares the payloads alone.
             if earlier.domain != domain || earlier.counter != d.reassignment_counter.unwrap_or(0) {
                 return Err(invalid(i, format!("contract {} is disclosed twice with a different domain or \
                     reassignment counter", contract.contract_id.0)));
