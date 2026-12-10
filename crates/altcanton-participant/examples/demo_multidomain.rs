@@ -327,13 +327,17 @@ where
     let mut streams = Vec::new();
     let mut routes = BTreeMap::new();
     let mut submit_routes = BTreeMap::new();
+    let mut admin_routes = BTreeMap::new();
     for (d, (stream, orderer)) in domains.iter().zip(opened) {
         streams.push((d.name.clone(), stream));
         routes.insert(d.name.clone(), Route { mediator: d.mediator.to_string(), orderer: orderer.clone(),
             topology_key: d.topology_key.clone(), signer: signer.clone() });
+        admin_routes.insert(d.name.clone(), (orderer.clone(), signer.clone()));
         submit_routes.insert(d.name.clone(), SubmitRoute {
             orderer, mediator: d.mediator.to_string(), signer: signer.clone() });
     }
+    // Issue #315: the node's own party management, ordering on each domain itself.
+    let party_admin = altcanton_participant::admin::PartyAdmin::new(NODE.to_string(), admin_routes, topologies.clone());
     let components = vec![("counter".to_string(), COUNTER_WASM.into())];
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let submission_outcomes = outcomes.subscribe();
@@ -348,15 +352,14 @@ where
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
         .serve_with_incoming(TcpListenerStream::new(listener)));
     let mut client = SubmissionClient::connect(format!("http://{svc_addr}")).await?;
-    println!("Order {NODE} as a member of both domains, its vetting of the counter, then alice");
-    println!("on {NODE}: six topology transactions, each signed with its domain's topology key");
-    println!("and co-signed by {NODE}'s own key, its consent to each.");
+    println!("Order {NODE} as a member of both domains and its vetting of the counter, through each");
+    println!("domain's admin call, co-signed by {NODE}'s own key, its consent to each. Then {NODE}");
+    println!("allocates alice on each domain itself, through its own party management (issue #315).");
     // K12: alice's id names the key of the node that creates her.
     let alice = PartyId::with_fingerprint("alice", &altcanton_model::PublicKey::ed25519(node_key.pubkey().to_bytes()));
     // Piece 5: one key per participant process, registered on every domain (K2).
     for d in &domains {
         let member = Mapping::Member { id: NODE.to_string(), key: Some(altcanton_model::PublicKey::ed25519(node_key.pubkey().to_bytes())) };
-        let hosting = Mapping::single_host(alice.clone(), NODE.to_string());
         // Code identity C5: the node creates only under a build it vetted on the domain. The
         // demo vets the committed fixture without rebuilding it, so it names a stand-in source;
         // `altcanton-topology ... vet <participant> counter <bundle>` vets from a real one.
@@ -364,14 +367,20 @@ where
             package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM)?),
             version: altcanton_execution::testing::fixture_version("counter"),
             source: altcanton_execution::testing::fixture_source("counter") };
-        for mapping in [member, vetting, hosting] {
+        for mapping in [member, vetting] {
             let (seq, serial) = order_remote(&d.admin, None, Op::Replace, &mapping, &[&node_key]).await?;
             println!("   {}: {} at sequence {seq}, serial {serial}", d.name, describe(&mapping));
         }
-        // The admin call returns once the mediator has folded it; the node folds on its own.
-        while topologies.hosts_of(&d.name, &alice, LATEST).is_none() {
+        // The admin call returns once the mediator has folded it; the node folds on its own, and
+        // orders under its admission only once it has: on the chain its reader attributes an
+        // order by the members as of its sequence.
+        while !topologies.read()[&d.name].members(LATEST).contains_key(NODE) {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+        // The call answers once the node has folded the hosting it ordered.
+        let allocated = party_admin.allocate_party("alice", d.name.as_str()).await
+            .map_err(|e| format!("allocating alice on {}: {e:?}", d.name))?;
+        println!("   {}: {NODE} allocated {} at sequence {}", d.name, allocated.party.0, allocated.sequence);
     }
     println!("{NODE} hosts alice on both, and applies both through one worker.\n");
 

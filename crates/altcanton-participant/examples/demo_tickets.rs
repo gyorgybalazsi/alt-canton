@@ -49,6 +49,7 @@ use altcanton_proto::participant::{Command, Outcome, SubmitAndWaitForTransaction
 use altcanton_proto::SequencerServer;
 use altcanton_store::StoreConfig;
 use altcanton_sync::config::MediatorConfig;
+use altcanton_participant::admin::PartyAdmin;
 use altcanton_sync::topology::{describe as topology_line, order_remote};
 use altcanton_sync::{SequencerHandle, SequencerService, SharedTopology, TopologyAdminService, TopologyKey};
 use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
@@ -122,9 +123,10 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
     Ok((format!("http://{addr}"), key))
 }
 
-/// The three members, their vettings of the `ticket` build, and each party on its own
-/// participant, each co-signed by the member it names (K7). Waits until every node has folded every
-/// hosting, and returns each party's id, `name::fingerprint` under its host's key (K12), by node.
+/// The three members and their vettings of the `ticket` build through the synchronizer's admin
+/// call, each co-signed by the member it names (K7); then each participant allocates its own party
+/// through its party management (issue #315). Waits until every node has folded every hosting, and
+/// returns each party's id, `name::fingerprint` under its host's key (K12), by node.
 async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, nodes: &[&Topologies])
     -> Result<BTreeMap<&'static str, PartyId>, BoxError>
 {
@@ -134,19 +136,26 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, nodes
     // (the overflow guarantee design's O2).
     let source = altcanton_execution::testing::fixture_source(Cash::MODULE);
     let mut parties = BTreeMap::new();
-    for (node, name) in NODES {
+    for (node, _) in NODES {
         let key = members[node].as_ref();
-        let party = PartyId::with_fingerprint(name, &altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes()));
         for m in [
             Mapping::Member { id: node.to_string(), key: Some(altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes())) },
             Mapping::VettedPackage { participant: node.to_string(), module: Cash::MODULE.to_string(), package,
                 version: altcanton_execution::testing::fixture_version(Cash::MODULE), source },
-            Mapping::single_host(party.clone(), node),
         ] {
             let (seq, _) = order_remote(url, None, Op::Replace, &m, &[key]).await?;
             println!("  {} at sequence {seq}", topology_line(&m));
         }
-        parties.insert(node, party);
+    }
+    // Issue #315: no synchronizer call. Each participant signs its party's hosting with its own
+    // member key and orders it, and the call answers once that participant has folded it.
+    for ((node, name), topologies) in NODES.iter().zip(nodes) {
+        let admin = PartyAdmin::new(node.to_string(), BTreeMap::from([(DomainId::default_domain(),
+            (altcanton_participant::client::connect(url.to_string()).await?,
+             Arc::new(SigningKey::from_bytes(members[node].secret_bytes()))))]), (*topologies).clone());
+        let allocated = admin.allocate_party(name, "").await.map_err(|e| format!("{node} allocating {name}: {e:?}"))?;
+        println!("  {node} allocates {} at sequence {}", allocated.party.0, allocated.sequence);
+        parties.insert(*node, allocated.party);
     }
     println!();
     for node in nodes {

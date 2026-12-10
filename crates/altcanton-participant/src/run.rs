@@ -378,6 +378,11 @@ where
                         "refused the topology transactions of a message that broadcasts anything else; \
                          a topology transaction must travel alone");
                     msg.envelopes.retain(|e| decode_topology_transaction_bytes(&e.payload).is_err());
+                    // #315 R3: a caller that ordered one of them learns why it never folded.
+                    topologies.record_outcomes(domain, msg.sequence, topology.into_iter()
+                        .map(|(signed, _)| (signed.tx, crate::topology::TopologyOutcome::Refused(
+                            "a topology transaction must travel alone".into())))
+                        .collect());
                 } else if !topology.is_empty() {
                     // Only envelopes addressed to this node can sit beside the topology here,
                     // and they are the sender's own to lose: nothing else of the delivery is read.
@@ -387,6 +392,9 @@ where
                             "a delivery mixed topology with addressed envelopes; only the topology is read");
                     }
                     let mut accepted = Vec::new();
+                    // #315 R3: every transaction's outcome, recorded once the accepted ones are
+                    // stored, for a caller that ordered one.
+                    let mut outcomes = Vec::with_capacity(topology.len());
                     let mut hosting_changed = BTreeSet::new();
                     {
                         let mut all = topologies.write();
@@ -400,13 +408,18 @@ where
                                     if let altcanton_model::topology::Mapping::Hosting { party, .. } = &signed.tx.mapping {
                                         hosting_changed.insert(party.clone());
                                     }
+                                    outcomes.push((signed.tx.clone(), crate::topology::TopologyOutcome::Folded));
                                     accepted.push(signed);
                                 }
                                 // T11: logged, stored nowhere.
-                                Err(e) => tracing::warn!(node = %id, %domain, seq = msg.sequence,
-                                    sender = %msg.sender, op = signed.tx.op.as_str(),
-                                    serial = signed.tx.serial, reason = %e,
-                                    "refused a topology transaction"),
+                                Err(e) => {
+                                    tracing::warn!(node = %id, %domain, seq = msg.sequence,
+                                        sender = %msg.sender, op = signed.tx.op.as_str(),
+                                        serial = signed.tx.serial, reason = %e,
+                                        "refused a topology transaction");
+                                    outcomes.push((signed.tx,
+                                        crate::topology::TopologyOutcome::Refused(e.to_string())));
+                                }
                             }
                         }
                     }
@@ -423,6 +436,9 @@ where
                     // H4: the digests follow every hosting change it folded.
                     commitments.hosting_changes(&store, domain, msg.sequence, msg.record_time,
                         &hosting_changed, &topologies).await?;
+                    // **After the store write**, so a caller told "folded" holds a fold that a
+                    // restart rebuilds.
+                    topologies.record_outcomes(domain, msg.sequence, outcomes);
                     continue;
                 }
                 topologies.mark_seen(domain, msg.sequence);

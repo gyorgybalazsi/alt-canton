@@ -748,3 +748,64 @@ fn the_auth_flags_parse_and_refuse_what_they_cannot_guard() {
     let e = with(&["--listen", "127.0.0.1:0", "--admin-user", "ops"]).unwrap_err();
     assert!(e.starts_with("--admin-user needs --auth"), "{e}");
 }
+
+// ---- Issue #315: `--admin-listen` and one member key on every domain ----
+
+fn store_args(extra: &[&str]) -> Vec<String> {
+    let mut v = args(&["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--topology-key", KEY,
+        "--store-uri", "ws://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm"]);
+    v.extend(extra.iter().map(|s| s.to_string()));
+    v
+}
+
+#[test]
+fn admin_listen_is_read_and_is_off_by_default() {
+    assert_eq!(ParticipantConfig::parse(store_args(&[])).unwrap().admin_listen, None);
+    let cfg = ParticipantConfig::parse(store_args(&["--admin-listen", "127.0.0.1:50070"])).unwrap();
+    assert_eq!(cfg.admin_listen.as_deref(), Some("127.0.0.1:50070"));
+}
+
+#[test]
+fn admin_listen_needs_a_store_and_an_address_of_its_own() {
+    let e = parse_err(&["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--admin-listen", "127.0.0.1:1"]);
+    assert!(e.starts_with("--admin-listen requires --store-uri"), "{e}");
+    let e = ParticipantConfig::parse(store_args(&["--listen", "127.0.0.1:2", "--admin-listen", "127.0.0.1:2"]))
+        .unwrap_err();
+    assert!(e.starts_with("--admin-listen must differ from --listen"), "{e}");
+}
+
+/// R2 and Q7: a gRPC domain signs with `--signing-keypair` and a chain domain with its own
+/// `--keypair`; a node whose two keys differ would give one party hint two ids.
+#[test]
+fn a_node_signing_with_two_keys_across_its_domains_is_refused() {
+    let dir = tempdir("participant-config-one-key");
+    let (grpc, chain) = (write_keypair(&dir, "grpc.json"), write_keypair(&dir, "chain.json"));
+    let with = |chain_key: &std::path::Path| -> ParticipantConfig {
+        let v = args(&["--id", "p1", "--store-uri", "ws://x", "--signing-keypair", grpc.to_str().unwrap(),
+            "--component", "c=/a.wasm",
+            "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "m1", "--topology-key", KEY,
+            "--domain", "domain-b", "--mediator", "m2", "--ordering", "solana",
+            "--rpc-url", "http://127.0.0.1:8899", "--relay", "http://127.0.0.1:50051",
+            "--relay-key", "11111111111111111111111111111114",
+            "--keypair", chain_key.to_str().unwrap(), "--topology-key", KEY]);
+        ParticipantConfig::parse(v).unwrap()
+    };
+    let e = with(&chain).check_one_member_key().unwrap_err();
+    assert!(e.contains("--signing-keypair") && e.contains("--domain domain-b's --keypair")
+        && e.contains("different keys"), "{e}");
+    with(&grpc).check_one_member_key().expect("one key on both domains");
+    // A gRPC-only node never reads the file twice over: one key, nothing to compare.
+    let v = args(&["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--topology-key", KEY,
+        "--store-uri", "ws://x", "--signing-keypair", grpc.to_str().unwrap(), "--component", "c=/a.wasm"]);
+    ParticipantConfig::parse(v).unwrap().check_one_member_key().unwrap();
+    // #306 B: an ML-DSA-65 member key reads, and alone it is one key; beside a chain domain,
+    // whose relay key is Ed25519, it is two.
+    let ml_dsa = dir.join("ml-dsa.key");
+    std::fs::write(&ml_dsa, format!("ml-dsa-65:{}\n", "07".repeat(32))).unwrap();
+    let v = args(&["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--topology-key", KEY,
+        "--store-uri", "ws://x", "--signing-keypair", ml_dsa.to_str().unwrap(), "--component", "c=/a.wasm"]);
+    ParticipantConfig::parse(v).unwrap().check_one_member_key().expect("an ML-DSA-65 key alone is one key");
+    let mut mixed = with(&grpc);
+    mixed.signing_keypair = Some(ml_dsa);
+    assert!(mixed.check_one_member_key().unwrap_err().contains("different keys"));
+}

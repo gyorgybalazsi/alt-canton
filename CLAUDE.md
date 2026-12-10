@@ -180,6 +180,9 @@ from the repository root.
   `organizer` and `buyer`, one party each, playing three purchases. It runs the explorer's ticket
   query, in alt-canton's shapes (`template_name`, not `template.entity_name`), on each store, and
   fails unless `bank` sees no purchase and the other two see all three.
+- Party management (issue #315): `just parties allocate <admin-url> [<hint>] [--domain <id>]`,
+  `list`, `get` or `id`, against a participant's `--admin-listen` address, which serves
+  `PartyManagementService` and nothing else.
 - Explorer: `just explorer <database>` opens SurrealDB Explorer's Canton view on one demo
   database. It installs the release `explorer_tag` in `scripts/tasks.nu` pins into `.demo/`
   (gitignored), and writes each window's `config.toml` under `.demo/explorer/<database>/`.

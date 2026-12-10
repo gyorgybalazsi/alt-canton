@@ -3,6 +3,7 @@
 //! parties' view (`run`).
 
 pub mod acknowledge;
+pub mod admin;
 pub mod apply;
 pub mod auth;
 pub mod auto_assign;

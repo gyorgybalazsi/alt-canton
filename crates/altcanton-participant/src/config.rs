@@ -33,6 +33,12 @@
 //! `automaticAssignmentDelay`; fractions are allowed, and 0 fires at once. `--no-auto-assign`
 //! turns it off, as Canton's `enableAutomaticAssignment = false`.
 //!
+//! `--admin-listen <host:port>` binds the participant's admin services, its party management
+//! today (issue #315's design, R13). Requires `--store-uri`. **Never the `--listen` address**: the
+//! admin calls change the domain's shared state, and nothing authenticates a caller until #317's
+//! `ParticipantAdmin` right exists, so they get an address of their own, which the demos bind to
+//! loopback. Without it nothing serves them.
+//!
 //! **`--domain <id>` opens a block** (piece 2a). The flags after it, until the next `--domain`,
 //! belong to that domain: `--synchronizer` or the chain flags, `--mediator`, `--topology-key` and
 //! `--priority`, the domain's routing priority (an integer, 0 by default, higher wins: the router's
@@ -88,6 +94,8 @@ pub struct ParticipantConfig {
     pub listen: Option<String>,
     /// `--listen`'s TLS (issue #317's design, D1). `None` serves plaintext.
     pub tls: Option<ServerTls>,
+    /// The address the admin services bind (issue #315's design, R13). A bare `host:port`.
+    pub admin_listen: Option<String>,
     /// One package and the wasm component that serves it, repeatable (3c). Feeds
     /// `Interpreter::new` directly.
     pub components: Vec<(String, std::path::PathBuf)>,
@@ -278,6 +286,7 @@ impl ParticipantConfig {
         let mut store_ns = None;
         let mut store_db = None;
         let mut listen = None;
+        let mut admin_listen = None;
         let mut tls = ServerTlsFlags::default();
         let mut components: Vec<(String, std::path::PathBuf)> = Vec::new();
         let mut signing_keypair = None;
@@ -303,6 +312,7 @@ impl ParticipantConfig {
                 "--store-ns" => store_ns = Some(it.next().ok_or("--store-ns needs a value")?),
                 "--store-db" => store_db = Some(it.next().ok_or("--store-db needs a value")?),
                 "--listen" => listen = Some(it.next().ok_or("--listen needs a value")?),
+                "--admin-listen" => admin_listen = Some(it.next().ok_or("--admin-listen needs a value")?),
                 "--signing-keypair" => signing_keypair = Some(std::path::PathBuf::from(
                     it.next().ok_or("--signing-keypair needs a value")?)),
                 "--auto-assign-delay" => {
@@ -387,6 +397,16 @@ impl ParticipantConfig {
         if !admin_users.is_empty() && auth.kind == AuthKind::None {
             return Err("--admin-user needs --auth: users mean nothing without tokens".into());
         }
+        if admin_listen.is_some() {
+            if store_uri.is_none() {
+                return Err("--admin-listen requires --store-uri: a party is allocated through the topology the apply loop folds".into());
+            }
+            let parsed = |flag: &str, a: &str| a.parse::<std::net::SocketAddr>().map_err(|e| format!("{flag} {a}: {e}"));
+            let admin: std::net::SocketAddr = parsed("--admin-listen", admin_listen.as_deref().unwrap_or_default())?;
+            if let Some(l) = &listen && parsed("--listen", l)? == admin {
+                return Err("--admin-listen must differ from --listen: the admin services get an address of their own".into());
+            }
+        }
         if listen.is_some() {
             if store_uri.is_none() {
                 return Err("--listen requires --store-uri: the service interprets against this participant's store".into());
@@ -447,6 +467,7 @@ impl ParticipantConfig {
             store_db,
             listen,
             tls,
+            admin_listen,
             components,
             domains,
             signing_keypair,
@@ -455,6 +476,41 @@ impl ParticipantConfig {
             auth,
             admin_users,
         })
+    }
+}
+
+impl ParticipantConfig {
+    /// **This node's member key is one key on every domain** (issue #315's design, R2 and Q7). A
+    /// local party's id names its creator's key, so a node signing with two keys would give one
+    /// hint two ids, and its second domain would refuse the party's hosting as K12's
+    /// `FingerprintMismatch`. Canton gets this from the participant's one namespace. A gRPC
+    /// domain signs with `--signing-keypair` and a chain domain with its own `--keypair`, so they
+    /// must name the same key. **Reads the `--signing-keypair` file**, which `parse` never does,
+    /// so `main` calls this before it starts anything.
+    pub fn check_one_member_key(&self) -> Result<(), String> {
+        // Compared as scheme-tagged keys: since #306 B a gRPC member key may be ML-DSA-65,
+        // while a chain domain's relay key is always Ed25519, so those two never match.
+        let mut keys: Vec<(String, altcanton_model::PublicKey)> = Vec::new();
+        if let Some(path) = &self.signing_keypair
+            && self.domains.iter().any(|d| d.chain.is_none())
+        {
+            let key = altcanton_validation::signature::SigningKey::read_key_file(path)
+                .map_err(|e| format!("--signing-keypair {e}"))?;
+            keys.push(("--signing-keypair".into(), key.public_key().clone()));
+        }
+        for d in &self.domains {
+            if let Some(chain) = &d.chain {
+                keys.push((format!("--domain {}'s --keypair", d.id),
+                    altcanton_model::PublicKey::ed25519(solana_signer::Signer::pubkey(&chain.keypair).to_bytes())));
+            }
+        }
+        if let Some((first, key)) = keys.first()
+            && let Some((other, _)) = keys.iter().find(|(_, k)| k != key)
+        {
+            return Err(format!("{first} and {other} name different keys: this node's member key must be one key \
+                on every domain, so that a party it allocates has one id everywhere"));
+        }
+        Ok(())
     }
 }
 

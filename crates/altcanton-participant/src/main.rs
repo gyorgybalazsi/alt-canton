@@ -56,6 +56,8 @@ async fn main() -> Result<(), BoxError> {
     // build their own registry later, and would otherwise first fail on a delivered envelope.
     altcanton_execution::host::ComponentRegistry::new(cfg.components.clone())
         .map_err(|e| format!("node {}: {e:#}", cfg.id))?;
+    // Issue #315, R2 and Q7: one member key on every domain, so a party has one id everywhere.
+    cfg.check_one_member_key().map_err(|e| format!("node {}: {e}", cfg.id))?;
     if cfg.store_uri.is_some() {
         return serve(cfg).await;
     }
@@ -210,6 +212,9 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     let mut streams = Vec::new();
     let mut routes = BTreeMap::new();
     let mut submit_routes = BTreeMap::new();
+    // Issue #315: the admin service orders each domain's topology through its orderer, signed
+    // with this node's member key there.
+    let mut admin_routes = BTreeMap::new();
     // **The longest domain's bound.** It bounds how long a delivery with a cursor waits for
     // room in the one queue, and a chain domain's backlog is what that bound was set for.
     let mut queue_wait = Duration::ZERO;
@@ -281,6 +286,7 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         };
         queue_wait = queue_wait.max(wait);
         streams.push((name.clone(), stream));
+        admin_routes.insert(name.clone(), (orderer.clone(), signer.clone()));
         submit_routes.insert(name.clone(), SubmitRoute {
             orderer: orderer.clone(),
             mediator: domain.mediator.clone(),
@@ -338,6 +344,36 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         _ => None,
     };
 
+    // Issue #315 (R13): the admin services, on an address of their own. Built before the apply
+    // loop takes the topologies, and bound before it starts, so a port in use stops the node
+    // with the flag's name before it reads anything.
+    let admin = match &cfg.admin_listen {
+        Some(addr) => {
+            let admin = altcanton_participant::admin::PartyAdmin::new(cfg.id.clone(), admin_routes, topologies.clone());
+            let parsed: std::net::SocketAddr = addr.parse().map_err(|e| format!("--admin-listen {addr}: {e}"))?;
+            let listener = tokio::net::TcpListener::bind(parsed).await
+                .map_err(|e| format!("--admin-listen {addr}: {e}"))?;
+            tracing::info!(node = %cfg.id, admin_listen = %addr, "admin services starting");
+            // R13 leaves the admin port's guard to #317: until then anyone who reaches it may
+            // allocate parties, so say so when it is reachable from beyond this machine.
+            if !parsed.ip().is_loopback() {
+                tracing::warn!(node = %cfg.id, admin_listen = %addr,
+                    "the admin services are plaintext and unauthenticated, and listen beyond loopback");
+            }
+            Some((admin, listener))
+        }
+        None => None,
+    };
+    let mut admin_serving = match admin {
+        Some((admin, listener)) => {
+            let router = Server::builder().add_service(
+                altcanton_proto::admin::party_management_service_server::PartyManagementServiceServer::new(admin));
+            tokio::spawn(altcanton_auth::tls::serve(router, listener, None, cfg.id.clone()))
+        }
+        // Never finishes: a node without `--admin-listen` serves no admin call.
+        None => tokio::spawn(std::future::pending::<Result<(), tonic::transport::Error>>()),
+    };
+
     let mut apply = tokio::spawn(run::apply_stream_feeding(
         streams,
         store,
@@ -351,7 +387,10 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     ));
 
     let Some(listen) = cfg.listen.clone() else {
-        return apply.await?.map_err(|e| -> BoxError { e });
+        return tokio::select! {
+            applied = &mut apply => applied?.map_err(|e| -> BoxError { e }),
+            served = &mut admin_serving => { served??; Err("the admin service stopped".into()) }
+        };
     };
     let svc = svc.expect("--listen was Some, so the service was built above");
     let addr: std::net::SocketAddr = listen.parse()?;
@@ -391,6 +430,11 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         served = &mut serving => {
             served??;
             Ok(())
+        }
+        // The admin server returns only when it fails, so an `Ok` is an unexplained stop.
+        served = &mut admin_serving => {
+            served??;
+            Err("the admin service stopped".into())
         }
     }
 }
