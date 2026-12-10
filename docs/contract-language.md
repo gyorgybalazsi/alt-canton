@@ -728,7 +728,7 @@ Split when either is true, and not before.
 
 ## Interfaces
 
-An interface (Daml's `interface`, issue #264, stages I-1 and I-2 of
+An interface (Daml's `interface`, issue #264, stages I-1 to I-3 of
 [the interfaces design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/264-interfaces.md)) lets code act on "any asset" without naming the
 asset's template. `example-contracts/asset-lib` writes one; `token-lib` and `iou` implement it;
 `market`'s `Settle` gives either through it.
@@ -769,8 +769,19 @@ An interface choice's controllers, observers and body live in the interface, as 
 takes `l: &dyn Ledger` right after `&self` is an **update method**: it may create, fetch and
 exercise, it runs with the authority of the body that calls it, and what it does lands under that
 body's exercise, adding no node of its own. Any other method is **pure**. `#[interface]` refuses a
-supertrait (Daml's `requires`, design I10, not built yet), a generic interface and a method named
-`view`, which every interface declares itself.
+supertrait (write `requires`, below), a generic interface and a method named `view`, which every
+interface declares itself.
+
+**One interface may require another**, Daml's `requires` (design I10):
+`#[interface(view = V, requires(Asset))]` on `trait Lockable` says every template that implements
+`Lockable` implements `Asset` too. The list is transitively closed, as Daml's: an interface that
+requires `Lockable` lists `Asset` as well, and `#[interface]` refuses a list that misses one, or
+that names the interface itself. rustc refuses an `#[implements(Lockable)]` for a template without
+its `Asset` instance, and `guest!` refuses `instances: [T: Lockable]` without `T: Asset` (guard 7).
+Inside the code, `this.to_required::<dyn Asset>()` turns an `Iface<dyn Lockable>` into the same
+contract's `Iface<dyn Asset>`, and `asset.from_requiring::<dyn Lockable>()` goes back, answering
+`None` for a contract whose template does not implement `Lockable`; both are pure, so a controllers
+function may call them. `adversarial-guests/iface-probe-lib`'s `Badge` requires its `Probe`.
 
 **A template implements it with `#[implements]`**, beside the template, and its component lists the
 instance:
@@ -798,7 +809,8 @@ which answers an `Iface<dyn Asset>`, or `l.fetch_from_interface::<Token, dyn Ass
 answers `None` for a contract of another template. An `Iface` is a host handle, not the contract's
 data (design Q9): its view and methods run in the template's build, inside the host, so an
 interface's code never reads a template's fields. A handle is valid only in the call it was given
-to, and numbered there: `this` is 0 and each `fetch_interface` answers the next number, so the
+to, and numbered there: `this` is 0 and each `fetch_interface`, `to_required` or `from_requiring`
+answers the next number, so the
 numbers do not depend on what ran before. Any other number traps. An update method's actions
 land in the calling body's frame, so an update method that fails aborts the transaction, even
 when the body would catch its error.
@@ -812,12 +824,32 @@ build, refusing a recorded build of another module. Whether a method is an updat
 from the interface build's schema, never from the guest, and an update method called from a
 controllers or observers function traps; a pure method runs with no ledger at all. At load, the
 registry compares every instance's view and method types, deep, against each loaded build of its
-interface module and refuses a component compiled against another shape. `tests/interfaces.rs`
-pins each rule, and `adversarial-guests/iface-probe` breaks each on purpose.
+interface module and refuses a component compiled against another shape, or one whose template
+implements an interface without the interfaces it requires. `tests/interfaces.rs` and
+`tests/interface_upgrades.rs` pin each rule, and `adversarial-guests/iface-probe` breaks each on
+purpose.
 
-**Not built yet.** Daml's `requires`; vetting an interface build beside its implementations and
-Canton's `MissingImplementation` (stage I-3); clients and the read API naming an interface (I-4).
-`fetch_from_interface` records a fetch by template, where Canton records the interface.
+**Vetting and upgrades** (stage I-3). The interface build an exercise or a fetch through an
+interface records is a package the view runs, so every host of every informee must have vetted
+it, or the view is rejected as `unvetted_package`, as Canton's `packageIds` names the interface's
+package beside the template's. With vettings, a recorded interface build must also be the one the
+submitting participant's vettings resolve to, as a create's build must (#432). An interface
+module's builds never change their interfaces: a later build with another view type, method,
+`requires` or choice signature, or with an interface added or removed, is no upgrade
+(`TriedToUpgradeIface`), so it may change only the choices' bodies. This departs from Canton on
+both sides: its code at `3694e3f` builds that error and discards it, and its documentation asks
+for interfaces to move out of a package before they change. Here an interface's identity is
+`module:Name`, with no package in it, so two builds that declared it differently would make one
+name mean two interfaces (design Q3). A cast between interfaces (`to_required`,
+`from_requiring`) runs no interface code; the raw `cast-interface` import answers any interface
+the contract's build implements, related or not, where Daml's `toInterface` and
+`fromInterface` reach only related ones. A schema
+that declares templates and interfaces both is refused at load, where Daml's compiler only warns.
+A later template build keeps every instance of the earlier one (`MissingImplementation`), and may
+change how it implements one.
+
+**Not built yet.** Clients and the read API naming an interface (I-4). `fetch_from_interface`
+records a fetch by template, where Canton records the interface.
 
 ## The boundary: a typed ABI carrying a typed payload
 

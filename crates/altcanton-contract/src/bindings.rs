@@ -60,6 +60,7 @@ pub mod alt { pub mod contract { pub mod ledger {
     pub fn exercise_interface(_cid: &str, _i: &CodeRef, _c: &str, _a: &Value) -> Result<Value, String> { Err("no exercise".into()) }
     pub fn interface_view(_h: u32) -> Result<Value, String> { Err("no view".into()) }
     pub fn call_method(_h: u32, _m: &str, _a: &Value) -> Result<Value, String> { Err("no method".into()) }
+    pub fn cast_interface(_h: u32, _to: &CodeRef) -> Result<Option<u32>, String> { Err("no cast".into()) }
 }}}
 
 macro_rules! __stub_export { ($($t:tt)*) => {}; }

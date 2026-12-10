@@ -9112,6 +9112,7 @@ name = "token-1-1-guest"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
+ "asset-lib",
 ]
 
 [[package]]

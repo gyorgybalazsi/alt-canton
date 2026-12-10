@@ -60,16 +60,19 @@ struct Instance {
 struct Handle {
     fields: BTreeMap<String, Value>,
     instance: Instance,
+    /// Every instance the test registered for the contract's template, which a cast between
+    /// interfaces (`to_required`, `from_requiring`) chooses from.
+    siblings: Vec<Instance>,
 }
 
 std::thread_local! {
     static HANDLES: RefCell<Vec<Handle>> = const { RefCell::new(Vec::new()) };
 }
 
-fn new_handle(fields: BTreeMap<String, Value>, instance: Instance) -> u32 {
+fn new_handle(fields: BTreeMap<String, Value>, instance: Instance, siblings: Vec<Instance>) -> u32 {
     HANDLES.with(|h| {
         let mut h = h.borrow_mut();
-        h.push(Handle { fields, instance });
+        h.push(Handle { fields, instance, siblings });
         (h.len() - 1) as u32
     })
 }
@@ -78,6 +81,14 @@ fn new_handle(fields: BTreeMap<String, Value>, instance: Instance) -> u32 {
 pub(crate) fn handle_view(h: u32) -> Option<Update<Value>> {
     let (fields, view) = HANDLES.with(|t| t.borrow().get(h as usize).map(|e| (e.fields.clone(), e.instance.view)))?;
     Some(view(fields))
+}
+
+/// Handle `h`'s contract as interface `module:name`, when the mock issued `h`: a new handle when
+/// the test registered the template's instance of it, else `None`, as the host's `cast-interface`.
+pub(crate) fn handle_cast(h: u32, module: &str, name: &str) -> Option<Update<Option<u32>>> {
+    let (fields, siblings) = HANDLES.with(|t| t.borrow().get(h as usize).map(|e| (e.fields.clone(), e.siblings.clone())))?;
+    let Some(inst) = siblings.iter().find(|i| i.iface == (module, name)).cloned() else { return Some(Ok(None)) };
+    Some(Ok(Some(new_handle(fields, inst, siblings))))
 }
 
 /// Calls `method` through handle `h`, when the mock issued it. `l` is the calling body's ledger;
@@ -212,6 +223,11 @@ impl MockLedger {
         -> Update<C::Result>
     {
         self.command(submitters, |l| l.exercise_interface(cid, arg))
+    }
+
+    /// Every instance registered for `c`'s template.
+    fn instances_of(&self, c: &Stored) -> Vec<Instance> {
+        self.instances.iter().filter(|i| i.template == (c.module.as_str(), c.name.as_str())).cloned().collect()
     }
 
     /// The instance of `iface` for the contract `c`, or the refusal the host gives, as Daml's
@@ -424,7 +440,7 @@ impl MockLedger {
         }
         let (i, c, reused) = self.stored(cid)?;
         let inst = self.instance_for(cid, &c, (<C::Iface as Interface>::MODULE, <C::Iface as Interface>::NAME))?;
-        let h = new_handle(c.fields.clone(), inst);
+        let h = new_handle(c.fields.clone(), inst, self.instances_of(&c));
         let controllers = arg.controllers(&Iface::from_handle(h))?;
         arg.choice_observers(&Iface::from_handle(h))?;
         let name = <C as InterfaceChoice>::NAME;
@@ -459,7 +475,8 @@ impl MockLedger {
         }
         let inst = self.instance_for(cid, &c, (I::MODULE, I::NAME))?;
         if let Some(now) = reused { self.note_reuse(cid, now); }
-        Ok(Iface::from_handle(new_handle(c.fields, inst)))
+        let siblings = self.instances_of(&c);
+        Ok(Iface::from_handle(new_handle(c.fields, inst, siblings)))
     }
 
     pub(crate) fn fetch_from_interface_typed<T: Implements<I>, I: Interface + ?Sized>(&self, cid: &ContractId<I>)

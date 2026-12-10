@@ -230,6 +230,18 @@ impl ledger::Host for HostState {
         }
         Ok(answer(&self.ctx, r)?.map(|v| crate::wire::value_to_wit(&v)))
     }
+    /// #264, I10: a handle's contract as another interface, when its template build declares
+    /// that instance. The new handle is this store's to use, numbered next as `fetch-interface`'s
+    /// are. It reads no contract, so a party-set function may call it.
+    async fn cast_interface(&mut self, handle: u32, to: ledger::CodeRef) -> wasmtime::Result<Result<Option<u32>, String>> {
+        let e = self.entry(handle)?;
+        let to = crate::wire::from_wit(to);
+        let r = interp::cast_interface(&self.ctx, &e, &to);
+        Ok(answer(&self.ctx, r)?.map(|h| h.map(|h| {
+            self.handles.push(h);
+            (self.handles.len() - 1) as u32
+        })))
+    }
 }
 
 /// An `ExErr` from a call a guest made, as the import answers it: an authorization, upgrade or

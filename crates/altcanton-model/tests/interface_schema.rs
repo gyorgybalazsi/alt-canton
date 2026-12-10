@@ -47,7 +47,9 @@ fn template_build() -> Schema {
     let mut a = Assembly::new();
     a.template::<Dog>();
     a.instance::<Dog, dyn Pet>();
-    decode(&a.encode("pets", "1.0.0")).unwrap()
+    // Another module than the interface's: a module that declares templates declares no
+    // interface, and an instance of its own module's is refused (#264, I1).
+    decode(&a.encode("dogs", "1.0.0")).unwrap()
 }
 
 #[test]
@@ -105,7 +107,7 @@ fn an_instance_compiled_against_another_interface_is_refused() {
 fn unlisted_templates_and_interfaces_are_refused() {
     let mut a = Assembly::new();
     a.instance::<Dog, dyn Pet>();
-    assert_eq!(decode(&a.encode("pets", "1.0.0")).unwrap_err(), SchemaError::UnlistedTemplate("Dog".into()));
+    assert_eq!(decode(&a.encode("dogs", "1.0.0")).unwrap_err(), SchemaError::UnlistedTemplate("Dog".into()));
     let mut a = Assembly::new();
     a.interface_choice::<Feed>();
     assert_eq!(decode(&a.encode("pets", "1.0.0")).unwrap_err(), SchemaError::UnlistedInterface("Pet".into()));

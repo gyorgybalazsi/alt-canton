@@ -37,11 +37,19 @@ pub trait Interface {
     const VERSION: &'static str;
     /// Each method's name and whether it is an update method.
     const METHODS: &'static [(&'static str, bool)];
+    /// The interfaces this one requires, Daml's `requires` (I10), each as its module and name.
+    /// Transitively closed: `#[interface]` refuses a list that misses one its entries require.
+    const REQUIRES: &'static [(&'static str, &'static str)];
     /// Daml's `viewtype`, which must be a record.
     type View: PayloadRecord + PayloadType;
     /// The methods, described for the schema.
     fn describe_methods(b: &mut SchemaBuilder) -> Vec<MethodDesc>;
 }
+
+/// Interface `Self` requires interface `J` (Daml's `requires`, design I10): every template that
+/// implements `Self` implements `J` too. `#[interface(.., requires(J))]` writes it; never
+/// implement it by hand.
+pub trait Requires<J: Interface + ?Sized>: Interface {}
 
 /// A template that implements interface `I`. `#[implements(I)]` writes it from the instance
 /// trait `#[interface]` generates; never implement it by hand.
@@ -79,6 +87,28 @@ impl<I: Interface + ?Sized> Iface<I> {
     #[doc(hidden)]
     pub fn __call_pure(&self, method: &str, arg: Value) -> Update<Value> {
         host::call_method(self.handle, method, &arg)
+    }
+
+    /// The same contract, as interface `J`, which `I` requires: Daml's `toInterface` from an
+    /// interface to a required one (design I10). The contract's template build always declares
+    /// `J`'s instance, because the registry refuses one that implements `I` without it; the call
+    /// fails only on a node that loaded no build of `J`'s module.
+    pub fn to_required<J: Interface + ?Sized>(&self) -> Update<Iface<J>>
+    where
+        I: Requires<J>,
+    {
+        match host::cast_interface(self.handle, J::MODULE, J::NAME)? {
+            Some(h) => Ok(Iface::from_handle(h)),
+            None => Err(format!("the contract implements {}:{} and not {}:{}, which it requires",
+                I::MODULE, I::NAME, J::MODULE, J::NAME)),
+        }
+    }
+
+    /// The same contract, as interface `R`, which requires `I`, when its template implements
+    /// `R`: Daml's `fromInterface` between interfaces (`SBFromRequiredInterface`). `None` for a
+    /// contract whose template does not.
+    pub fn from_requiring<R: Requires<I> + ?Sized>(&self) -> Update<Option<Iface<R>>> {
+        Ok(host::cast_interface(self.handle, R::MODULE, R::NAME)?.map(Iface::from_handle))
     }
 
     /// An update method, run against `l` with the calling body's authority.
@@ -184,6 +214,14 @@ pub(crate) mod host {
             return r;
         }
         value_in(w::interface_view(h)?)
+    }
+
+    pub fn cast_interface(h: u32, module: &str, name: &str) -> Update<Option<u32>> {
+        #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+        if let Some(r) = crate::testing::handle_cast(h, module, name) {
+            return r;
+        }
+        w::cast_interface(h, &crate::bindings::CodeRef { module: module.into(), name: name.into() })
     }
 
     pub fn call_method(h: u32, method: &str, arg: &Value) -> Update<Value> {
