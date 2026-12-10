@@ -127,6 +127,7 @@ async fn submit(client: &mut SubmissionClient<Channel>, seed: u8, command: Kind)
     let r = client.submit_commands(SubmitCommandsRequest {
         command_id: altcanton_participant::dedup::fresh_command_id(),
         user_id: String::new(),
+        disclosed_contracts: vec![],
         domain: None,
         act_as: vec!["alice".into()],
         seed: vec![seed; 32],
