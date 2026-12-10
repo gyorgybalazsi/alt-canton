@@ -355,6 +355,7 @@ dependencies = [
  "altcanton-testkit",
  "altcanton-validation",
  "anyhow",
+ "asset-lib",
  "async-trait",
  "pollster",
  "serde_json",
@@ -921,6 +922,21 @@ name = "assert_matches"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b34d609dfbaf33d6889b2b7106d3ca345eacad44200913df5ba02bfd31d2ba9"
+
+[[package]]
+name = "asset-guest"
+version = "0.1.0"
+dependencies = [
+ "altcanton-contract",
+ "asset-lib",
+]
+
+[[package]]
+name = "asset-lib"
+version = "0.1.0"
+dependencies = [
+ "altcanton-contract",
+]
 
 [[package]]
 name = "async-channel"
@@ -3519,6 +3535,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "iface-probe-guest"
+version = "0.1.0"
+dependencies = [
+ "altcanton-contract",
+ "iface-probe-lib",
+]
+
+[[package]]
+name = "iface-probe-lib"
+version = "0.1.0"
+dependencies = [
+ "altcanton-contract",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3557,6 +3588,7 @@ name = "iou-guest"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
+ "asset-lib",
 ]
 
 [[package]]
@@ -4012,6 +4044,7 @@ name = "market-guest"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
+ "asset-lib",
  "token-lib",
 ]
 
@@ -4818,6 +4851,7 @@ name = "probes-guest"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
+ "iface-probe-lib",
 ]
 
 [[package]]
@@ -9062,6 +9096,7 @@ name = "token-guest"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
+ "asset-lib",
  "token-lib",
 ]
 
@@ -9070,6 +9105,7 @@ name = "token-lib"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
+ "asset-lib",
 ]
 
 [[package]]

@@ -31,8 +31,10 @@ pub fn fixture_version(_module: &str) -> altcanton_model::schema::Version {
     altcanton_model::schema::Version::parse("1.0.0").expect("a version")
 }
 
-/// The modules of the seven committed component fixtures.
-pub const FIXTURE_MODULES: [&str; 7] = ["counter", "disclosure", "iou", "market", "probes", "ticket", "token"];
+/// The modules of the nine committed component fixtures. `asset` and `iface_probe` are
+/// interface modules (#264).
+pub const FIXTURE_MODULES: [&str; 9] =
+    ["asset", "counter", "disclosure", "iface_probe", "iou", "market", "probes", "ticket", "token"];
 
 /// `topology` with every member it holds at its head vetting every committed fixture from
 /// genesis (code identity C5). A participant creates only under a build its topology says it

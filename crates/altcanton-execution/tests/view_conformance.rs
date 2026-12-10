@@ -323,8 +323,8 @@ async fn a_store_failure_under_re_interpretation_is_a_store_error() {
 }
 
 /// #264 I6: a confirmer re-runs a core with the interface the view recorded, so a view whose
-/// exercise names an interface is refused by the refusal that stands in for interface
-/// dispatch until stage I-2, naming the interface. A re-run that dropped the recorded
+/// exercise names an interface dispatches through it. The target has no instance of `asset`'s
+/// `Asset`, so the re-run is refused naming the interface. A re-run that dropped the recorded
 /// interface would run the template choice and come back `ViewNonconformant` instead, which
 /// is what this test tells apart.
 #[tokio::test]
@@ -337,7 +337,7 @@ async fn a_recorded_interface_reaches_the_confirmers_rerun() {
         other => panic!("expected the inner exercise, got {other:?}"),
     }
     match check_view_conformance(&interp(), &inner).await {
-        Err(ConformanceError::NonconformantReject(m)) => assert!(m.contains("asset#Asset"), "{m}"),
+        Err(ConformanceError::NonconformantReject(m)) => assert!(m.contains("does not implement interface asset:Asset"), "{m}"),
         other => panic!("expected the interface refusal, got {other:?}"),
     }
 }

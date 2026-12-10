@@ -186,7 +186,8 @@ async fn a_create_under_a_vetting_of_another_version_is_refused() {
 }
 
 /// U1 and U2: every committed fixture reports its module, its version and a schema that reads
-/// back, at the version it declares, listing the templates it serves.
+/// back, at the version it declares, listing the templates it serves, or for an interface module
+/// its interfaces.
 #[test]
 fn every_fixture_declares_its_version_and_a_schema() {
     use altcanton_execution::testing::{fixture_path, fixture_version, FIXTURE_MODULES};
@@ -195,7 +196,8 @@ fn every_fixture_declares_its_version_and_a_schema() {
         let package = registry.package_of(module).unwrap();
         let id = altcanton_execution::interp::identity_of(&registry, package).unwrap();
         assert_eq!((id.module.as_str(), &id.version), (module, &fixture_version(module)));
-        assert!(!id.schema.templates.is_empty(), "{module} lists no template");
+        // An interface module lists interfaces and no template (#264, I1).
+        assert!(!id.schema.templates.is_empty() || !id.schema.interfaces.is_empty(), "{module} lists nothing");
     }
     // `market` uses `token`'s types, so `token` 1.0.0 is its declared dependency.
     let registry = std::sync::Arc::new(ComponentRegistry::new(vec![("market".into(), fixture_path("market").into())]).unwrap());
