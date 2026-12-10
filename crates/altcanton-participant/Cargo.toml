@@ -47,6 +47,8 @@ tracing-appender = { workspace = true }
 flate2 = { workspace = true }
 
 [dev-dependencies]
+# Issue #317: a test verifier and the tokens it accepts.
+altcanton-auth = { path = "../altcanton-auth", features = ["testing"] }
 # Issue #317: the TLS flag tests make a CA and a certificate at test time.
 rcgen = "0.14"
 # Issue #245: this crate's own `testing` feature, for its integration tests.

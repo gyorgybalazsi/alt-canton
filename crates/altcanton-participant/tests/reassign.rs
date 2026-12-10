@@ -137,6 +137,7 @@ async fn submit(client: &mut SubmissionClient<Channel>, domain: Option<&str>, se
         act_as: vec!["alice".into()],
         seed: vec![seed; 32],
         commands: vec![command],
+        user_id: String::new(),
     }).await.unwrap().into_inner()
 }
 
@@ -167,7 +168,7 @@ async fn a_contract_created_on_one_domain_is_exercised_on_the_other() {
     let cid = only_contract(&store).await;
 
     let r = client.reassign(ReassignRequest { submitter: "alice".into(),
-        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32] }).await.unwrap().into_inner();
+        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32], user_id: String::new() }).await.unwrap().into_inner();
     let un = r.unassign.expect("an unassignment outcome");
     assert_eq!((Outcome::try_from(un.outcome).unwrap(), un.domain.as_str()), (Outcome::Applied, "a"),
         "{}", un.reason);
@@ -207,7 +208,7 @@ async fn an_observer_with_no_participant_on_the_target_makes_the_signatory_absta
     let cid = only_contract(&store).await;
 
     let r = client.reassign(ReassignRequest { submitter: "alice".into(),
-        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32] }).await.unwrap().into_inner();
+        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32], user_id: String::new() }).await.unwrap().into_inner();
     let un = r.unassign.expect("an unassignment outcome");
     assert_eq!(Outcome::try_from(un.outcome).unwrap(), Outcome::Rejected);
     assert!(un.reason.contains("not_reassigning"), "{}", un.reason);
@@ -257,7 +258,7 @@ async fn an_external_party_reassigns_through_its_wallet() {
     }
     let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(), domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
         commands: vec![create("counter", "Counter", vec![entry("owner", altcanton_model::Value::Party(carol().0)),
-            entry("count", altcanton_model::Value::Int64(0))])] };
+            entry("count", altcanton_model::Value::Int64(0))])], user_id: String::new() };
     let (reviewed, r) = wallet::submit(&mut client, request, &carol(), &[&carol_key()]).await.unwrap();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let altcanton_validation::CoreKind::Create(created) = &reviewed.views[0].core[0].kind else {
@@ -265,7 +266,7 @@ async fn an_external_party_reassigns_through_its_wallet() {
     };
     let cid = created.contract_id.clone();
     let request = |seed: u8| ReassignRequest { submitter: carol().0, contract_id: cid.0.clone(),
-        target: "b".into(), seed: vec![seed; 32] };
+        target: "b".into(), seed: vec![seed; 32], user_id: String::new() };
 
     let refused = client.reassign(request(2)).await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{}", refused.message());
@@ -320,7 +321,7 @@ async fn a_signatory_with_too_few_hosts_on_both_domains_is_refused_before_submis
     let cid = only_contract(&store).await;
 
     let err = client.reassign(ReassignRequest { submitter: "bob".into(),
-        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32] }).await.unwrap_err();
+        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32], user_id: String::new() }).await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
     assert!(err.message().contains("fewer confirming participants"), "{}", err.message());
     let state = altcanton_view::reassignment_state(&store, &cid).await.unwrap();
@@ -341,7 +342,7 @@ async fn a_move_to_a_domain_that_never_vetted_the_package_is_refused_before_subm
     let cid = counter_on(&store, &mut client, "a", 1).await;
 
     let err = client.reassign(ReassignRequest { submitter: "alice".into(),
-        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32] }).await.unwrap_err();
+        contract_id: cid.0.clone(), target: "b".into(), seed: vec![2; 32], user_id: String::new() }).await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
     assert!(err.message().contains("on domain b has not vetted package"), "{}", err.message());
     let state = altcanton_view::reassignment_state(&store, &cid).await.unwrap();
@@ -439,6 +440,7 @@ async fn a_failed_move_leaves_the_transaction_unordered() {
         seed: vec![2; 32],
         commands: vec![Command { kind: Some(Kind::Fetch(altcanton_proto::participant::FetchCommand {
             target: cid.0.clone() })) }],
+        user_id: String::new(),
     }).await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::Aborted, "{err:?}");
     assert!(err.message().contains(&cid.0) && err.message().contains("not ordered"), "{}", err.message());
@@ -484,6 +486,7 @@ async fn an_input_that_cannot_move_keeps_every_other_input_in_place() {
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("b".into()), act_as: vec!["alice".into()], seed: vec![3; 32],
         commands: vec![fetch(&x), fetch(&y)],
+        user_id: String::new(),
     }).await;
     assert!(res.as_ref().map_or(true, |r| r.get_ref().outcome != Outcome::Applied as i32), "{res:?}");
     for c in [&x, &y] {
@@ -509,7 +512,7 @@ async fn an_external_submitters_input_is_not_moved_by_the_router() {
     let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
         commands: vec![create("counter", "Counter", vec![entry("owner", altcanton_model::Value::Party(carol().0)),
-            entry("count", altcanton_model::Value::Int64(0))])] };
+            entry("count", altcanton_model::Value::Int64(0))])], user_id: String::new() };
     let (reviewed, r) = wallet::submit(&mut client, request, &carol(), &[&carol_key()]).await.unwrap();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let altcanton_validation::CoreKind::Create(created) = &reviewed.views[0].core[0].kind else {
@@ -519,7 +522,7 @@ async fn an_external_submitters_input_is_not_moved_by_the_router() {
     let err = client.prepare(SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("b".into()), act_as: vec![carol().0], seed: vec![2; 32],
         commands: vec![Command { kind: Some(Kind::Exercise(ExerciseCommand { target: cid.0.clone(),
-            choice: "Increment".into(), argument: Some(Arguments { fields: vec![] }), code_ref: None })) }] })
+            choice: "Increment".into(), argument: Some(Arguments { fields: vec![] }), code_ref: None })) }], user_id: String::new() })
         .await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
     assert!(err.message().contains("wallet"), "{}", err.message());
@@ -535,7 +538,7 @@ fn alice_and_carol_fetch(cid: &altcanton_model::ContractId, domain: &str, seed: 
     SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some(domain.into()), act_as: vec!["alice".into(), carol().0], seed: vec![seed; 32],
         commands: vec![Command { kind: Some(Kind::Fetch(altcanton_proto::participant::FetchCommand {
-            target: cid.0.clone() })) }] }
+            target: cid.0.clone() })) }], user_id: String::new() }
 }
 
 /// **G7: Prepare routes, Execute moves.** The input sits on `a` and the request
@@ -572,7 +575,7 @@ async fn execute_skips_an_input_already_on_the_target() {
     let _ = counter_on(&store, &mut client, "b", 11).await;
     let prepared = client.prepare(alice_and_carol_fetch(&x, "b", 1)).await.unwrap().into_inner();
     let moved = client.reassign(ReassignRequest { submitter: "alice".into(), contract_id: x.0.clone(),
-        target: "b".into(), seed: vec![2; 32] }).await.unwrap().into_inner();
+        target: "b".into(), seed: vec![2; 32], user_id: String::new() }).await.unwrap().into_inner();
     assert_eq!(Outcome::try_from(moved.assign.expect("assigned").outcome).unwrap(), Outcome::Applied);
     let reviewed = wallet::review(&prepared).unwrap();
     let r = client.execute(wallet::execute_request(&reviewed, &carol(), &[&carol_key()]).unwrap())
@@ -597,7 +600,7 @@ async fn an_input_moved_since_routing_is_refused_before_ordering() {
     let _ = counter_on(&store, &mut client, "b", 11).await;
     let prepared = client.prepare(alice_and_carol_fetch(&x, "a", 1)).await.unwrap().into_inner();
     let moved = client.reassign(ReassignRequest { submitter: "alice".into(), contract_id: x.0.clone(),
-        target: "b".into(), seed: vec![2; 32] }).await.unwrap().into_inner();
+        target: "b".into(), seed: vec![2; 32], user_id: String::new() }).await.unwrap().into_inner();
     assert_eq!(Outcome::try_from(moved.assign.expect("assigned").outcome).unwrap(), Outcome::Applied);
     let reviewed = wallet::review(&prepared).unwrap();
     let err = client.execute(wallet::execute_request(&reviewed, &carol(), &[&carol_key()]).unwrap())
