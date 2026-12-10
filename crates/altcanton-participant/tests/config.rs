@@ -731,7 +731,7 @@ fn the_auth_flags_parse_and_refuse_what_they_cannot_guard() {
         "--admin-user", "ops"]).unwrap();
     assert_eq!(cfg.auth.kind, AuthKind::UnsafeHmac256("s.txt".into()));
     assert_eq!((cfg.auth.leeway, cfg.auth.max_token_lifetime, cfg.auth.target_audience.as_deref()),
-        (5, Some(600), Some("aud")));
+        (5, altcanton_auth::jwt::TokenLifetime::Max(600), Some("aud")));
     assert_eq!(cfg.admin_users, vec!["ops".to_string()], "a repeated admin is one admin");
     assert_eq!(with(&[]).unwrap().auth.kind, AuthKind::None, "auth is off by default");
 

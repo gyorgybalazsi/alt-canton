@@ -10,8 +10,9 @@
 //! URL, cached, refetched for an unknown `kid`).
 //!
 //! **What a token carries.** Only standard claims (D13): `sub` names the participant's user,
-//! `aud` must contain the target audience, and `exp` bounds it when present (Q8: optional unless
-//! `--auth-max-token-lifetime` is set). Every other claim (`scope`, `azp`, `iss`, `iat`,
+//! `aud` must contain the target audience, and `exp` is required and at most
+//! `--auth-max-token-lifetime` ahead, 24 h by default; `--auth-max-token-lifetime none` makes it
+//! optional (Q8), as Canton's default is. `nbf` and `iat` must not lie in the future. Every other claim (`scope`, `azp`, `iss`,
 //! `realm_access`) is ignored, so a plain Keycloak or Auth0 token works. We accept no scope-only
 //! token and no custom-claims token (D2, D13).
 //!
@@ -94,15 +95,44 @@ impl AuthKind {
 pub struct AuthFlags {
     pub kind: AuthKind,
     pub target_audience: Option<String>,
-    /// `--auth-max-token-lifetime <seconds>`: `exp` becomes required, and may lie at most this far
-    /// ahead (Canton's `max-token-lifetime`).
-    pub max_token_lifetime: Option<u64>,
+    /// `--auth-max-token-lifetime <seconds>|none`: `exp` is required, and may lie at most this far
+    /// ahead (Canton's `max-token-lifetime`). [`TokenLifetime::Default`] when the flag is absent.
+    pub max_token_lifetime: TokenLifetime,
     /// `--auth-leeway <seconds>`: tolerated clock skew (Canton's `jwt-timestamp-leeway`).
     pub leeway: u64,
 }
 
 impl Default for AuthFlags {
-    fn default() -> Self { AuthFlags { kind: AuthKind::None, target_audience: None, max_token_lifetime: None, leeway: 0 } }
+    fn default() -> Self {
+        AuthFlags { kind: AuthKind::None, target_audience: None, max_token_lifetime: TokenLifetime::Default, leeway: 0 }
+    }
+}
+
+/// The longest a token may live when `--auth-max-token-lifetime` is not given: 24 h. **A
+/// departure**: Canton sets no maximum by default, so a token minted without `exp` never expires
+/// there (György, 2026-12-10). Keycloak and Auth0 tokens carry `exp` well inside it.
+pub const DEFAULT_MAX_TOKEN_LIFETIME: u64 = 24 * 60 * 60;
+
+/// `--auth-max-token-lifetime`'s three states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenLifetime {
+    /// Not given: [`DEFAULT_MAX_TOKEN_LIFETIME`].
+    Default,
+    /// `none`: no maximum, and `exp` optional (Q8), as Canton's default.
+    Unbounded,
+    /// At most this many seconds.
+    Max(u64),
+}
+
+impl TokenLifetime {
+    /// The maximum in seconds, or `None` for no maximum.
+    pub fn seconds(self) -> Option<u64> {
+        match self {
+            TokenLifetime::Default => Some(DEFAULT_MAX_TOKEN_LIFETIME),
+            TokenLifetime::Unbounded => None,
+            TokenLifetime::Max(s) => Some(s),
+        }
+    }
 }
 
 impl AuthFlags {
@@ -118,9 +148,14 @@ impl AuthFlags {
             }
             "--auth-max-token-lifetime" => {
                 let v = value()?;
-                let secs: u64 = v.parse().map_err(|_| format!("--auth-max-token-lifetime: not a number of seconds: {v}"))?;
-                if secs == 0 { return Err("--auth-max-token-lifetime must be above 0".into()); }
-                self.max_token_lifetime = Some(secs);
+                self.max_token_lifetime = if v == "none" {
+                    TokenLifetime::Unbounded
+                } else {
+                    let secs: u64 = v.parse().map_err(|_| format!(
+                        "--auth-max-token-lifetime: not a number of seconds, nor none: {v}"))?;
+                    if secs == 0 { return Err("--auth-max-token-lifetime must be above 0".into()); }
+                    TokenLifetime::Max(secs)
+                };
             }
             "--auth-leeway" => {
                 let v = value()?;
@@ -134,7 +169,8 @@ impl AuthFlags {
     /// Whether any flag beyond `--auth none` was given, which needs a verifier to mean anything.
     pub fn tuning_without_verifier(&self) -> bool {
         self.kind == AuthKind::None
-            && (self.target_audience.is_some() || self.max_token_lifetime.is_some() || self.leeway != 0)
+            && (self.target_audience.is_some() || self.max_token_lifetime != TokenLifetime::Default
+                || self.leeway != 0)
     }
 
     /// The verifier, loaded, or `None` under `--auth none`. `default_audience` applies when
@@ -183,7 +219,7 @@ impl AuthFlags {
         Ok(Some(Arc::new(Verifier {
             keys,
             audience: self.target_audience.clone().unwrap_or(default_audience),
-            max_token_lifetime: self.max_token_lifetime.map(|s| s as i64),
+            max_token_lifetime: self.max_token_lifetime.seconds().map(|s| s as i64),
             leeway: self.leeway as i64,
         })))
     }
@@ -235,6 +271,7 @@ struct Payload {
     sub: Option<String>,
     exp: Option<i64>,
     nbf: Option<i64>,
+    iat: Option<i64>,
 }
 
 impl Verifier {
@@ -291,16 +328,21 @@ impl Verifier {
         validation.required_spec_claims = HashSet::from(["sub".to_string(), "aud".to_string()]);
         validation.set_audience(&[self.audience.as_str()]);
         let data = jsonwebtoken::decode::<Payload>(token, &key, &validation).map_err(unauthenticated)?;
-        let Payload { sub, exp, nbf } = data.claims;
+        let Payload { sub, exp, nbf, iat } = data.claims;
         let user = sub.ok_or_else(|| unauthenticated("it has no sub"))?;
         check_user_id(&user).map_err(unauthenticated)?;
-        // `nbf`, when present, within the leeway, as Canton's verifier checks it, against the
-        // same clock as `exp`. `iat` is not checked: a departure, since Canton's java-jwt also
-        // refuses an `iat` in the future.
+        // `nbf` and `iat`, when present, within the leeway, as Canton's verifier (auth0's
+        // java-jwt) checks them, against the same clock as `exp`: a token not yet valid, or
+        // issued in the future, is refused.
         if let Some(nbf) = nbf
             && now.saturating_add(self.leeway) < nbf
         {
             return Err(unauthenticated(format!("it is not valid before {nbf}")));
+        }
+        if let Some(iat) = iat
+            && now.saturating_add(self.leeway) < iat
+        {
+            return Err(unauthenticated(format!("it was issued in the future, at {iat}")));
         }
         if expired(exp, now, self.leeway) {
             return Err(unauthenticated(format!("it expired at {}", exp.unwrap_or_default())));

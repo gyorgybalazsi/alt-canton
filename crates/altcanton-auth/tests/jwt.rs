@@ -2,7 +2,7 @@
 //! each verifier kind, and the provider-shaped tokens of D13 against a local JWKS endpoint.
 //! Keys come from `rcgen` at test time, so none is committed.
 
-use altcanton_auth::jwt::{AuthFlags, AuthKind, Claims, Verifier};
+use altcanton_auth::jwt::{AuthFlags, AuthKind, Claims, TokenLifetime, Verifier};
 use base64::Engine;
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde_json::json;
@@ -38,7 +38,7 @@ fn write(dir: &Path, name: &str, contents: &[u8]) -> PathBuf {
 async fn hmac(secret: &[u8], max: Option<u64>, leeway: u64) -> Arc<Verifier> {
     let d = dir();
     let flags = AuthFlags { kind: AuthKind::UnsafeHmac256(write(&d, "secret", secret)),
-        target_audience: None, max_token_lifetime: max, leeway };
+        target_audience: None, max_token_lifetime: max.map_or(TokenLifetime::Unbounded, TokenLifetime::Max), leeway };
     flags.load(AUD.to_string()).await.unwrap().unwrap()
 }
 
@@ -104,7 +104,7 @@ async fn a_maximum_lifetime_requires_exp_and_bounds_it_inclusively() {
 async fn a_target_audience_replaces_the_default() {
     let d = dir();
     let flags = AuthFlags { kind: AuthKind::UnsafeHmac256(write(&d, "secret", b"s")),
-        target_audience: Some("altcanton-p1".into()), max_token_lifetime: None, leeway: 0 };
+        target_audience: Some("altcanton-p1".into()), max_token_lifetime: TokenLifetime::Unbounded, leeway: 0 };
     let v = flags.load(AUD.to_string()).await.unwrap().unwrap();
     assert!(v.verify(&hs(b"s", json!({"sub": "a", "aud": "altcanton-p1"})), NOW).await.is_ok());
     assert!(v.verify(&hs(b"s", json!({"sub": "a", "aud": AUD})), NOW).await.is_err());
@@ -129,7 +129,7 @@ async fn the_flags_parse_and_refuse_what_they_should() {
     };
     let f = parse(&["--auth", "jwks=https://idp/certs", "--auth-leeway", "3", "--auth-max-token-lifetime", "60"]).unwrap();
     assert_eq!(f.kind, AuthKind::Jwks("https://idp/certs".into()));
-    assert_eq!((f.leeway, f.max_token_lifetime), (3, Some(60)));
+    assert_eq!((f.leeway, f.max_token_lifetime), (3, TokenLifetime::Max(60)));
     assert!(parse(&["--auth", "hmac=x"]).is_err());
     assert!(parse(&["--auth", "rs256-crt="]).is_err());
     assert!(parse(&["--auth-max-token-lifetime", "0"]).is_err());
@@ -142,7 +142,7 @@ async fn an_es256_certificate_verifies_its_keys_tokens_and_no_other() {
     let cert = rcgen::CertificateParams::new(vec!["idp".into()]).unwrap().self_signed(&key).unwrap();
     let d = dir();
     let flags = AuthFlags { kind: AuthKind::Es256Crt(write(&d, "idp.pem", cert.pem().as_bytes())),
-        target_audience: None, max_token_lifetime: None, leeway: 0 };
+        target_audience: None, max_token_lifetime: TokenLifetime::Unbounded, leeway: 0 };
     let v = flags.load(AUD.to_string()).await.unwrap().unwrap();
     let sign = |k: &rcgen::KeyPair| encode(&Header::new(Algorithm::ES256), &json!({"sub": "alice", "aud": AUD}),
         &EncodingKey::from_ec_der(&k.serialize_der())).unwrap();
@@ -159,7 +159,7 @@ async fn an_rs256_certificate_verifies_its_keys_tokens() {
     let cert = rcgen::CertificateParams::new(vec!["idp".into()]).unwrap().self_signed(&key).unwrap();
     let d = dir();
     let flags = AuthFlags { kind: AuthKind::Rs256Crt(write(&d, "idp.pem", cert.pem().as_bytes())),
-        target_audience: None, max_token_lifetime: None, leeway: 0 };
+        target_audience: None, max_token_lifetime: TokenLifetime::Unbounded, leeway: 0 };
     let v = flags.load(AUD.to_string()).await.unwrap().unwrap();
     let t = encode(&Header::new(Algorithm::RS256), &json!({"sub": "alice", "aud": AUD}),
         &EncodingKey::from_rsa_pem(key.serialize_pem().as_bytes()).unwrap()).unwrap();
@@ -168,7 +168,7 @@ async fn an_rs256_certificate_verifies_its_keys_tokens() {
     let ec = p256();
     let ec_cert = rcgen::CertificateParams::new(vec!["idp".into()]).unwrap().self_signed(&ec).unwrap();
     let wrong = AuthFlags { kind: AuthKind::Rs256Crt(write(&d, "ec.pem", ec_cert.pem().as_bytes())),
-        target_audience: None, max_token_lifetime: None, leeway: 0 };
+        target_audience: None, max_token_lifetime: TokenLifetime::Unbounded, leeway: 0 };
     assert!(wrong.load(AUD.to_string()).await.is_err());
 }
 
@@ -220,7 +220,7 @@ fn es_token(key: &rcgen::KeyPair, kid: &str, claims: serde_json::Value) -> Strin
 
 async fn jwks_verifier(url: &str, audience: Option<&str>) -> Arc<Verifier> {
     let flags = AuthFlags { kind: AuthKind::Jwks(url.to_string()),
-        target_audience: audience.map(str::to_string), max_token_lifetime: None, leeway: 0 };
+        target_audience: audience.map(str::to_string), max_token_lifetime: TokenLifetime::Unbounded, leeway: 0 };
     flags.load(AUD.to_string()).await.unwrap().unwrap()
 }
 
@@ -272,10 +272,10 @@ async fn a_kid_that_appears_after_startup_is_fetched_once() {
 async fn a_jwks_url_without_a_usable_key_stops_the_load() {
     let server = jwks_server(json!({"keys": []})).await;
     let flags = AuthFlags { kind: AuthKind::Jwks(server.url.clone()), target_audience: None,
-        max_token_lifetime: None, leeway: 0 };
+        max_token_lifetime: TokenLifetime::Unbounded, leeway: 0 };
     assert!(flags.load(AUD.to_string()).await.is_err());
     let flags = AuthFlags { kind: AuthKind::Jwks("http://127.0.0.1:1/certs".into()), target_audience: None,
-        max_token_lifetime: None, leeway: 0 };
+        max_token_lifetime: TokenLifetime::Unbounded, leeway: 0 };
     assert!(flags.load(AUD.to_string()).await.is_err());
 }
 
@@ -307,7 +307,7 @@ async fn a_token_in_another_algorithm_is_refused() {
     let d = dir();
     let pem = cert.pem();
     let v = AuthFlags { kind: AuthKind::Rs256Crt(write(&d, "idp.pem", pem.as_bytes())), target_audience: None,
-        max_token_lifetime: None, leeway: 0 }.load(AUD.to_string()).await.unwrap().unwrap();
+        max_token_lifetime: TokenLifetime::Unbounded, leeway: 0 }.load(AUD.to_string()).await.unwrap().unwrap();
     let b64 = |v: serde_json::Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
     let none = format!("{}.{}.", b64(json!({"alg": "none", "typ": "JWT"})), b64(json!({"sub": "alice", "aud": AUD})));
     assert_eq!(v.verify(&none, NOW).await.unwrap_err().code(), Code::Unauthenticated);
@@ -346,4 +346,38 @@ async fn concurrent_calls_with_a_new_kid_share_one_fetch() {
     let (a, b) = tokio::join!(v.verify(&t, NOW), v.verify(&t, NOW));
     assert!(a.is_ok() && b.is_ok(), "{a:?} {b:?}");
     assert_eq!(*server.hits.lock().unwrap(), 2, "one fetch at load, one for k2");
+}
+
+/// `iat`, as `nbf`: a token issued in the future is refused, at the same boundary and leeway.
+#[tokio::test]
+async fn a_token_issued_in_the_future_is_refused_within_the_leeway() {
+    let t = hs(b"k", json!({"sub": "alice", "aud": AUD, "iat": NOW + 1}));
+    assert_eq!(hmac(b"k", None, 0).await.verify(&t, NOW).await.unwrap_err().code(), Code::Unauthenticated);
+    assert!(hmac(b"k", None, 0).await.verify(&t, NOW + 1).await.is_ok(), "issued now is fine");
+    assert!(hmac(b"k", None, 1).await.verify(&t, NOW).await.is_ok(), "the leeway admits a second of skew");
+}
+
+/// Without `--auth-max-token-lifetime`, a token needs `exp` within 24 h (György, 2026-12-10);
+/// `none` lifts both, as Canton's default does.
+#[tokio::test]
+async fn by_default_a_token_needs_exp_within_a_day() {
+    let d = dir();
+    let flags = |max| AuthFlags { kind: AuthKind::UnsafeHmac256(write(&d, "secret", b"k")), target_audience: None,
+        max_token_lifetime: max, leeway: 0 };
+    let v = flags(AuthFlags::default().max_token_lifetime).load(AUD.to_string()).await.unwrap().unwrap();
+    let day = altcanton_auth::jwt::DEFAULT_MAX_TOKEN_LIFETIME as i64;
+    assert_eq!(day, 86_400);
+    let no_exp = hs(b"k", json!({"sub": "alice", "aud": AUD}));
+    assert_eq!(v.verify(&no_exp, NOW).await.unwrap_err().code(), Code::Unauthenticated);
+    assert!(v.verify(&hs(b"k", json!({"sub": "alice", "aud": AUD, "exp": NOW + day})), NOW).await.is_ok());
+    let long = hs(b"k", json!({"sub": "alice", "aud": AUD, "exp": NOW + day + 1}));
+    assert_eq!(v.verify(&long, NOW).await.unwrap_err().code(), Code::Unauthenticated);
+    let v = flags(TokenLifetime::Unbounded).load(AUD.to_string()).await.unwrap().unwrap();
+    assert!(v.verify(&no_exp, NOW).await.is_ok());
+    assert!(v.verify(&long, NOW).await.is_ok());
+    let mut f = AuthFlags::default();
+    assert!(f.parse_arg("--auth-max-token-lifetime", &mut ["none".to_string()].into_iter()).unwrap());
+    assert_eq!(f.max_token_lifetime, TokenLifetime::Unbounded);
+    let e = f.parse_arg("--auth-max-token-lifetime", &mut ["never".to_string()].into_iter()).unwrap_err();
+    assert!(e.contains("nor none"), "{e}");
 }

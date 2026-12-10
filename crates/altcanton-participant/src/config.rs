@@ -51,8 +51,9 @@
 //! bearer tokens on `--listen`: `none` (the default, Canton's `Wildcard`),
 //! `unsafe-hmac256=<secret file>`, `rs256-crt=<pem>`, `es256-crt=<pem>` or `jwks=<url>`.
 //! `--auth-target-audience <aud>` replaces the default audience,
-//! `https://daml.com/jwt/aud/participant/<id>`; `--auth-max-token-lifetime <seconds>` makes `exp`
-//! required and bounds it; `--auth-leeway <seconds>` tolerates clock skew. With `--auth` on, the
+//! `https://daml.com/jwt/aud/participant/<id>`; `--auth-max-token-lifetime <seconds>` bounds `exp`,
+//! which is required, 24 h when the flag is absent, and `none` makes it optional;
+//! `--auth-leeway <seconds>` tolerates clock skew. With `--auth` on, the
 //! node also serves `UserManagementService` on `--listen`. `--admin-user <id>`, repeatable,
 //! creates one more user with `ParticipantAdmin` at startup beside `participant_admin`, when
 //! absent (Canton's `additional-admin-user-id`).
