@@ -197,9 +197,10 @@ where
 /// **`routes` names a mediator and an orderer for every domain a stream
 /// carries**, and a stream whose domain it does not name is refused before
 /// anything is read. **`components` are the wasm components §9's check 3
-/// re-interprets against**; `--store-uri` requires at least one, per decision
-/// 4, because a recipient that cannot re-interpret rejects every view it
-/// receives. **`orderer` is where this node's own submits go**, because a
+/// re-interprets against**: the participant's shared registry (issue #315,
+/// R10), read afresh for each delivered request, so a package uploaded while
+/// the loop runs serves the next request. A node with none rejects every view
+/// that needs one. **`orderer` is where this node's own submits go**, because a
 /// confirmation response is a submit like any other.
 ///
 /// **Each stream is any stream of deliveries.** The synchronizer's subscription

@@ -11,7 +11,7 @@
 //! `uploadDar` likewise stores a DAR before it vets it.
 //!
 //! **The source bundle is rebuilt by the client** (Q4): `just packages upload` rebuilds it with
-//! `altcanton_bundle::vetting`, as `just topology vet` does, and sends the bytes it rebuilt with
+//! `altcanton_bundle::rebuild`, under the recipe `just topology vet` rebuilds with, and sends the bytes it rebuilt with
 //! the bundle's id, which the participant stores and its vetting carries.
 //!
 //! **A vetting is ordered as a hosting is** (R11), through [`PartyAdmin`]'s dispatcher: signed
@@ -96,16 +96,22 @@ impl PackageAdmin {
         PackageAdmin { parties, store, packages, loading: Arc::new(tokio::sync::Mutex::new(())) }
     }
 
-    /// Run every check an upload runs and keep nothing (R9, `ValidatePackage`). A package already
-    /// loaded passes, as it did when it was loaded.
-    pub fn validate(&self, component: Vec<u8>) -> Result<Validated, AdminError> {
+    /// Run every check an upload runs and keep nothing in the store or the registry (R9,
+    /// `ValidatePackage`). A package already loaded passes, as it did when it was loaded. A named
+    /// domain must be one this node is on; the checks themselves read no domain, because the
+    /// lineage is checked against every build loaded here, not against a domain's vettings.
+    ///
+    /// **Not free of state**: the compiled component joins wasmtime's on-disk cache, and its
+    /// identity the process's identity cache, as any component this process loads does.
+    pub async fn validate(&self, component: Vec<u8>, domain: &str) -> Result<Validated, AdminError> {
+        if !domain.is_empty() { self.parties.resolve_domain(domain)?; }
         let current = self.packages.current();
         let package = PackageId::of_bytes(&component);
         let identity = if current.component(&package).is_some() {
             altcanton_execution::interp::identity_of(&current, package)
                 .map_err(|e| AdminError::Refused(format!("package {package}: {e:#}")))?
         } else {
-            refused(current.with_component(None, component))?.2
+            extend(current, component).await?.2
         };
         Ok(Validated { package, module: identity.module, version: identity.version.to_string() })
     }
@@ -136,16 +142,28 @@ impl PackageAdmin {
                     .ok_or_else(|| AdminError::Unavailable(format!("package {package} left the package store")))?;
                 (meta, false)
             } else {
-                let (next, _, identity) = refused(current.with_component(None, component.clone()))?;
+                let (next, _, identity) = extend(current, component.clone()).await?;
                 let meta = StoredPackage { package, module: identity.module, version: identity.version.to_string(),
                     source: Some(source), size, known_since: now_micros() };
-                stored::insert(&self.store, &meta, &component).await.map_err(store_error)?;
+                let inserted = stored::insert(&self.store, &meta, &component).await.map_err(store_error)?;
                 // Stored before it is loaded, so a package a request can run is one a restart
-                // loads again.
+                // loads again, and a store that fails leaves the registry as it was.
                 self.packages.replace(next);
                 tracing::info!(node = %self.parties.participant_id(), %package, module = %meta.module,
-                    version = %meta.version, size, "stored and loaded a package");
-                (meta, true)
+                    version = %meta.version, size, stored = inserted, "loaded a package");
+                if inserted {
+                    (meta, true)
+                } else {
+                    // A row this node did not load: an earlier call whose store write committed
+                    // but answered an error. The row is what a restart loads, so it decides.
+                    let held = stored::get(&self.store, &package).await.map_err(store_error)?
+                        .ok_or_else(|| AdminError::Unavailable(format!("package {package} left the package store")))?;
+                    if held.source.is_some_and(|h| h != source) {
+                        return Err(AdminError::Invalid(format!("package {package} is known with source {}, not {}",
+                            held.source.map(|h| h.to_hex()).unwrap_or_default(), source.to_hex())));
+                    }
+                    (held, false)
+                }
             }
         };
         let vetting_sequence = match domain {
@@ -160,6 +178,9 @@ impl PackageAdmin {
     pub async fn update_vetted(&self, changes: Vec<(PackageId, bool)>, domain: &str)
         -> Result<Vec<VettingResult>, AdminError>
     {
+        if changes.is_empty() {
+            return Err(AdminError::Invalid("changes: name at least one package to vet or unvet".into()));
+        }
         let domain = self.parties.resolve_domain(domain)?;
         let mut metas = Vec::with_capacity(changes.len());
         for (package, vet) in changes {
@@ -178,14 +199,17 @@ impl PackageAdmin {
     /// Every stored package, in the order it became known, with the domains it is vetted on now.
     pub async fn list(&self) -> Result<Vec<KnownPackage>, AdminError> {
         let all = stored::list(&self.store).await.map_err(store_error)?;
-        let id = self.parties.participant_id().to_string();
-        let topologies = self.parties.topologies().read();
         Ok(all.into_iter().map(|package| {
-            let key = MappingKey::VettedPackage(id.clone(), package.package);
-            let vetted_on = topologies.iter().filter(|(_, t)| active(t, &key).is_some())
-                .map(|(d, _)| d.clone()).collect();
+            let vetted_on = self.vetted_on(&package.package);
             KnownPackage { package, vetted_on }
         }).collect())
+    }
+
+    /// The domains this node vets `package` on now, in id order.
+    pub fn vetted_on(&self, package: &PackageId) -> Vec<DomainId> {
+        let key = MappingKey::VettedPackage(self.parties.participant_id().to_string(), *package);
+        self.parties.topologies().read().iter().filter(|(_, t)| active(t, &key).is_some())
+            .map(|(d, _)| d.clone()).collect()
     }
 
     /// Order this node's vetting of `meta`'s package on `domain`, unless it vets it there already
@@ -226,16 +250,22 @@ fn active<'a>(t: &'a Topology, key: &MappingKey) -> Option<&'a Mapping> {
     t.last_entry(key).filter(|(_, tx)| tx.op == Op::Replace).map(|(_, tx)| &tx.mapping)
 }
 
-/// A registry's refusal, as the call's.
-fn refused<T, E: std::fmt::Display>(r: Result<T, E>) -> Result<T, AdminError> {
-    r.map_err(|e| AdminError::Invalid(format!("the component is refused: {e:#}")))
+/// `current` with `component` loaded beside it, or the registry's refusal as the call's. Compiling
+/// and calling the component's exports is blocking work, so it runs off the async workers that the
+/// apply loop and the requests share.
+async fn extend(current: Arc<ComponentRegistry>, component: Vec<u8>)
+    -> Result<(ComponentRegistry, PackageId, altcanton_execution::interp::Identity), AdminError>
+{
+    tokio::task::spawn_blocking(move || current.with_component(None, component)).await
+        .map_err(|e| AdminError::Unavailable(format!("checking the component stopped: {e}")))?
+        .map_err(|e| AdminError::Invalid(format!("the component is refused: {e:#}")))
 }
 
 /// Load a store-backed participant's packages (R10): every package its `package` table holds,
 /// then each `--component` file not already there, checked as an upload is and imported into the
 /// table with no source. **The table is the one source**: a file already stored is a no-op, as a
 /// second upload is, and a file whose bytes are stored under another module is refused.
-pub async fn load_at_start(store: &SurrealStore, components: &[(String, std::path::PathBuf)])
+pub async fn load_at_start(node: &str, store: &SurrealStore, components: &[(String, std::path::PathBuf)])
     -> Result<Packages, String>
 {
     let held = stored::load_all(store).await.map_err(|e| format!("reading the package store: {e:?}"))?;
@@ -258,10 +288,11 @@ pub async fn load_at_start(store: &SurrealStore, components: &[(String, std::pat
         let meta = StoredPackage { package, module: identity.module, version: identity.version.to_string(),
             source: None, size, known_since: now_micros() };
         stored::insert(store, &meta, &bytes).await.map_err(|e| format!("storing {}: {e:?}", path.display()))?;
-        tracing::info!(%package, module = %meta.module, path = %path.display(), "imported a --component file into the package store");
+        tracing::info!(node, %package, module = %meta.module, path = %path.display(),
+            "imported a --component file into the package store");
         registry = next;
     }
-    tracing::info!(stored = count, configured = components.len(), "packages loaded");
+    tracing::info!(node, stored = count, configured = components.len(), "packages loaded");
     Ok(Packages::new(registry))
 }
 
@@ -296,8 +327,7 @@ impl PackageManagementService for PackageAdmin {
             Err(_) => return Err(Status::invalid_argument(format!("vetting_change: {} is no value", r.vetting_change))),
         };
         let up = self.upload(r.component, &r.source, vet, &r.domain).await?;
-        // A vetting that succeeded, ordered now or held already, leaves the package vetted there.
-        let vetted_on = if vet { vec![self.parties.resolve_domain(&r.domain)?] } else { Vec::new() };
+        let vetted_on = self.vetted_on(&up.package.package);
         Ok(Response::new(wire::UploadPackageResponse {
             package_details: Some(details(KnownPackage { package: up.package, vetted_on })),
             stored: up.stored, vetting_sequence: up.vetting_sequence }))
@@ -306,7 +336,8 @@ impl PackageManagementService for PackageAdmin {
     async fn validate_package(&self, request: Request<wire::ValidatePackageRequest>)
         -> Result<Response<wire::ValidatePackageResponse>, Status>
     {
-        let v = self.validate(request.into_inner().component)?;
+        let r = request.into_inner();
+        let v = self.validate(r.component, &r.domain).await?;
         Ok(Response::new(wire::ValidatePackageResponse { package_id: v.package.to_hex(), name: v.module,
             version: v.version }))
     }

@@ -46,6 +46,14 @@ fn hostile(name: &str) -> Vec<u8> {
 async fn node(server: &TestServer, handle: &SequencerHandle, id: &str, packages: Packages)
     -> (Topologies, SurrealStore)
 {
+    let (topologies, store, _) = node_reporting(server, handle, id, packages).await;
+    (topologies, store)
+}
+
+/// [`node`], and a receiver of what its apply loop reports, for a submission service.
+async fn node_reporting(server: &TestServer, handle: &SequencerHandle, id: &str, packages: Packages)
+    -> (Topologies, SurrealStore, tokio::sync::broadcast::Receiver<run::ReportedOutcome>)
+{
     let uri = server.database(id).await;
     let store = ParticipantStore::connect(id, &uri).await.unwrap();
     store.bootstrap().await.unwrap();
@@ -54,10 +62,10 @@ async fn node(server: &TestServer, handle: &SequencerHandle, id: &str, packages:
     let stream = Box::pin(ReceiverStream::new(inbox).map(|m| Ok::<Delivery, tonic::Status>(Delivery::from(m))));
     let topologies = Topologies::from_genesis([(dom(), genesis())]);
     let routes = run::default_route("mediator".into(), handle.clone(), topology_public(), signer(id));
-    let (outcomes, _) = tokio::sync::broadcast::channel(16);
+    let (outcomes, received) = tokio::sync::broadcast::channel(run::QUEUE);
     tokio::spawn(run::apply_stream(vec![(dom(), stream)], store, id.to_string(), routes, packages, outcomes,
         Duration::from_secs(30), topologies.clone()));
-    (topologies, inner)
+    (topologies, inner, received)
 }
 
 fn admin(id: &str, handle: &SequencerHandle, topologies: &Topologies, store: &SurrealStore, packages: &Packages)
@@ -161,6 +169,13 @@ async fn a_package_is_vetted_and_unvetted_on_request() {
         assert_eq!(vets(&p1, "p1", counter), vet);
     }
 
+    client.update_vetted_packages(change(true)).await.unwrap();
+    let known = client.upload_package(upload("counter", VettingChange::DontVetAnyPackages)).await.unwrap().into_inner();
+    assert_eq!(known.package_details.unwrap().vetted_on, vec!["default".to_string()],
+        "the answer reads the vetting from the topology, not from the request");
+    let empty = UpdateVettedPackagesRequest { domain: String::new(), changes: vec![] };
+    assert_eq!(client.update_vetted_packages(empty).await.unwrap_err().code(), Code::InvalidArgument);
+
     let unknown = UpdateVettedPackagesRequest { domain: String::new(), changes: vec![VettedPackagesChange {
         operation: Some(vetted_packages_change::Operation::Vet(vetted_packages_change::Vet {
             packages: vec![VettedPackagesRef { package_id: fixture_package("token").to_hex() }] })) }] };
@@ -191,6 +206,9 @@ async fn a_refused_component_leaves_nothing_behind() {
             ..UploadPackageRequest::default() }).await.unwrap_err();
         assert_eq!(e.code(), Code::InvalidArgument, "{e:?}");
     }
+    let e = client.upload_package(UploadPackageRequest { component: bytes("counter"), domain: "elsewhere".into(),
+        source: fixture_source("counter").0.to_vec(), ..UploadPackageRequest::default() }).await.unwrap_err();
+    assert_eq!(e.code(), Code::InvalidArgument, "a domain this node is not on fails before anything is stored: {e:?}");
     let valid = client.validate_package(ValidatePackageRequest { component: bytes("token"), ..Default::default() })
         .await.unwrap().into_inner();
     assert_eq!((valid.package_id, valid.name.as_str()), (fixture_package("token").to_hex(), "token"));
@@ -213,7 +231,7 @@ async fn a_restart_keeps_uploaded_packages_and_imports_component_files() {
     package_admin.upload(bytes("token"), &fixture_source("token").0, false, "").await.unwrap();
 
     let counter_file = vec![("counter".to_string(), std::path::PathBuf::from(fixture_path("counter")))];
-    let restarted = load_at_start(&store, &counter_file).await.unwrap();
+    let restarted = load_at_start("p1", &store, &counter_file).await.unwrap();
     let registry = restarted.current();
     assert!(registry.component(&fixture_package("token")).is_some(), "the uploaded package comes back");
     assert!(registry.component(&fixture_package("counter")).is_some(), "the --component file is loaded");
@@ -221,16 +239,16 @@ async fn a_restart_keeps_uploaded_packages_and_imports_component_files() {
     assert_eq!(stored.iter().map(|p| (p.module.as_str(), p.source.is_some())).collect::<Vec<_>>(),
         vec![("token", true), ("counter", false)], "in the order they became known");
 
-    let again = load_at_start(&store, &counter_file).await.unwrap();
+    let again = load_at_start("p1", &store, &counter_file).await.unwrap();
     assert!(again.current().component(&fixture_package("counter")).is_some());
     assert_eq!(altcanton_view::packages::list(&store).await.unwrap().len(), 2, "a stored file is not stored again");
 
     let renamed = vec![("token".to_string(), std::path::PathBuf::from(fixture_path("counter")))];
-    let e = load_at_start(&store, &renamed).await.err().expect("a stored package under another module name");
+    let e = load_at_start("p1", &store, &renamed).await.err().expect("a stored package under another module name");
     assert!(e.contains("as module counter"), "{e}");
     // A file under a name its component does not serve is refused, as before #315.
     let wrong = vec![("token".to_string(), std::path::PathBuf::from(fixture_path("iou")))];
-    let e = load_at_start(&store, &wrong).await.err().expect("iou does not serve token");
+    let e = load_at_start("p1", &store, &wrong).await.err().expect("iou does not serve token");
     assert!(e.contains("serves module"), "{e}");
 }
 
@@ -244,7 +262,7 @@ async fn an_imported_package_takes_its_source_from_an_upload() {
     let pre = ParticipantStore::connect("p1", &uri).await.unwrap();
     pre.bootstrap().await.unwrap();
     let counter_file = vec![("counter".to_string(), std::path::PathBuf::from(fixture_path("counter")))];
-    let packages = load_at_start(&pre.inner, &counter_file).await.unwrap();
+    let packages = load_at_start("p1", &pre.inner, &counter_file).await.unwrap();
     let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
     let package_admin = admin("p1", &handle, &p1, &store, &packages);
     let counter = fixture_package("counter");
@@ -317,4 +335,97 @@ async fn the_submission_service_sees_an_uploaded_package() {
     admin("p1", &handle, &p1, &store, &packages).upload(bytes("counter"), &fixture_source("counter").0, true, "")
         .await.unwrap();
     client.prepare(create()).await.expect("the uploaded, vetted build serves the next request");
+}
+
+/// R10, the apply loop's half: p1 and p2 start with no package, take `disclosure` by upload, and
+/// a request whose views both re-interpret commits, with no restart. The apply loop reads the
+/// shared registry for each delivered request, so a registry it froze at its start would reject
+/// p1's own view under `conformance`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_on_an_uploaded_package_commits_through_the_apply_loops() {
+    use altcanton_proto::participant::{command::Kind, submission_client::SubmissionClient,
+        submission_server::SubmissionServer, Arguments, Command, CreateCommand, Outcome, SubmitCommandsRequest};
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn_on(dom(), "mediator", 1024);
+    let cfg = altcanton_sync::config::MediatorConfig {
+        mediator: "mediator".into(), parties: genesis().into(), confirmation_timeout_ms: 30_000,
+        deadline_backstop_ms: 30_000, topology_key: None, domain: dom(),
+        signers: altcanton_validation::testing::topology_key().into(), limits: altcanton_sync::MediatorLimits::default(),
+    };
+    let inbox = handle.subscribe("mediator".into()).await;
+    tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
+    let (p1_packages, p2_packages) = (Packages::from(vec![]), Packages::from(vec![]));
+    let (p1, p1_store, received) = node_reporting(&server, &handle, "p1", p1_packages.clone()).await;
+    let (p2, p2_store) = node(&server, &handle, "p2", p2_packages.clone()).await;
+    for (id, t, store, packages) in [("p1", &p1, &p1_store, &p1_packages), ("p2", &p2, &p2_store, &p2_packages)] {
+        admin(id, &handle, t, store, packages).upload(bytes("disclosure"), &fixture_source("disclosure").0, true, "")
+            .await.unwrap();
+    }
+    wait_until("p1 sees p2's vetting", || p1.read()[&dom()].vets("p2", "disclosure", &fixture_package("disclosure"), LATEST))
+        .await;
+
+    let routes = BTreeMap::from([(dom(), SubmitRoute { orderer: handle.clone(), mediator: "mediator".into(),
+        signer: signer("p1") })]);
+    let svc = SubmissionService::new("p1".into(), routes, p1_store.clone(), p1_packages.clone(), received, p1.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(tonic::transport::Server::builder().add_service(SubmissionServer::new(svc))
+        .serve_with_incoming(TcpListenerStream::new(listener)));
+    let mut client = SubmissionClient::connect(format!("http://{addr}")).await.unwrap();
+    let entry = |key: &str, v: altcanton_model::Value| altcanton_proto::transaction::FieldEntry {
+        key: key.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) };
+    let shared = SubmitCommandsRequest { disclosed_contracts: vec![],
+        command_id: altcanton_participant::dedup::fresh_command_id(), domain: None, act_as: vec!["alice".into()],
+        seed: vec![5; 32], user_id: String::new(),
+        commands: vec![Command { kind: Some(Kind::Create(CreateCommand {
+            code_ref: Some(altcanton_proto::transaction::CodeRef { module: "disclosure".into(), name: "Shared".into() }),
+            arguments: Some(Arguments { fields: vec![entry("owner", altcanton_model::Value::Party("alice".into())),
+                entry("watcher", altcanton_model::Value::Party("bob".into())), entry("amount", altcanton_model::Value::Int64(3))] }),
+        })) }] };
+    let r = client.submit_commands(shared).await.unwrap().into_inner();
+    assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+}
+
+/// R10: a store that fails during an upload leaves the running registry as it was, so nothing
+/// runs a package a restart might not load. A later upload loads it. The paused server may still
+/// commit the timed-out write once it resumes, so the later upload may find the row already there:
+/// it then loads the package all the same, under the row's source.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_failure_during_an_upload_loads_nothing() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let bounded = store.clone().with_timeout(Duration::from_millis(500));
+    let package_admin = admin("p1", &handle, &p1, &bounded, &packages);
+    {
+        let _paused = server.pause();
+        let e = package_admin.upload(bytes("counter"), &fixture_source("counter").0, false, "").await.unwrap_err();
+        assert!(matches!(&e, AdminError::Unavailable(m) if m.contains("package store")), "{e:?}");
+    }
+    assert!(packages.current().component(&fixture_package("counter")).is_none(), "nothing was loaded");
+    let up = package_admin.upload(bytes("counter"), &fixture_source("counter").0, false, "").await.unwrap();
+    assert_eq!(up.package.source, Some(fixture_source("counter")));
+    assert!(packages.current().component(&fixture_package("counter")).is_some());
+    assert_eq!(altcanton_view::packages::list(&store).await.unwrap().len(), 1);
+}
+
+/// R10: a row whose bytes do not hash to its id is a store error at start, never a package.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stored_row_whose_bytes_are_not_its_package_stops_the_start() {
+    use altcanton_store::script::{bytes as b, Script};
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    admin("p1", &handle, &p1, &store, &packages).upload(bytes("counter"), &fixture_source("counter").0, false, "")
+        .await.unwrap();
+    load_at_start("p1", &store, &[]).await.expect("an intact row loads");
+    let mut s = Script::new();
+    let id = s.bind(altcanton_store::script::string(fixture_package("counter").to_hex()));
+    let token = s.bind(b(bytes("token")));
+    s.stmt(format!("UPDATE type::record('package', {id}) SET component = {token} RETURN NONE"));
+    store.run(s).await.unwrap();
+    let e = load_at_start("p1", &store, &[]).await.err().expect("a row holding another package's bytes");
+    assert!(e.contains("hash to another id"), "{e}");
 }

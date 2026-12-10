@@ -95,7 +95,8 @@ service PackageManagementService {
   rpc UploadPackage(UploadPackageRequest) returns (UploadPackageResponse);
   // The same checks as UploadPackage, and nothing stored, loaded or vetted.
   rpc ValidatePackage(ValidatePackageRequest) returns (ValidatePackageResponse);
-  // Vet or unvet packages this participant has taken, one topology transaction each.
+  // Vet or unvet packages this participant has taken, one topology transaction each, in the order
+  // named. Not atomic: a change that fails ends the call, and the ones before it stand.
   rpc UpdateVettedPackages(UpdateVettedPackagesRequest) returns (UpdateVettedPackagesResponse);
 }
 
@@ -151,6 +152,8 @@ message UploadPackageResponse {
 message ValidatePackageRequest {
   bytes component = 1;
   reserved 2;
+  // When given, must be a domain this participant is on. The checks read no domain: the lineage is
+  // checked against every build loaded here.
   string domain = 4;
 }
 message ValidatePackageResponse {

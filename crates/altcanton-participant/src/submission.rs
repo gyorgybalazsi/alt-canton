@@ -327,8 +327,8 @@ pub struct SubmissionService<O> {
     /// verdict the routed domain's mediator reached, and no other domain's.
     routes: BTreeMap<DomainId, SubmitRoute<O>>,
     store: SurrealStore,
-    /// The participant's shared registry (issue #315, R10). A request interprets on the one in
-    /// place when it starts.
+    /// The participant's shared registry (issue #315, R10). A request takes the one in place when
+    /// it starts and runs every pass on it (`prepare`).
     components: altcanton_execution::host::Packages,
     /// A receiver, not a sender, so that the apply loop holds the last sender. A
     /// broadcast channel closes only when every sender drops, so a sender kept
@@ -1165,7 +1165,8 @@ where
     async fn interpret(&self, submitters: &[PartyId], seed: Seed, commands: &[Command],
         on: &DomainId, ledger_time: i64,
         (named, dead): (Option<&DomainId>, &BTreeMap<DomainId, String>),
-        disclosed: &Arc<Disclosures>) -> Result<(Routed, DomainId), Status>
+        disclosed: &Arc<Disclosures>, registry: &Arc<altcanton_execution::host::ComponentRegistry>)
+        -> Result<(Routed, DomainId), Status>
     {
         // The interpreter awaits: a guest's `fetch` reads the store through
         // `StoreReader`, and this worker serves other requests while it waits.
@@ -1190,7 +1191,7 @@ where
         // beside the package, and nothing but running the build checks it. A domain whose
         // vetting misstates the version is unusable for that package, and only that domain.
         let Vettings { builds: packages, versions } = self.vettings(on);
-        let interp = Interpreter::with_registry(self.components.current())
+        let interp = Interpreter::with_registry(registry.clone())
             .with_reader(reader)
             .with_vetted(packages)
             .with_package_versions(versions)
@@ -1305,6 +1306,9 @@ where
         named: Option<DomainId>, disclosed: Disclosures) -> Result<Prepared, Status>
     {
         let disclosed = Arc::new(disclosed);
+        // Issue #315, R10: one registry for the whole request, every pass of it, taken when it
+        // starts. An upload during the request replaces the shared one for the next request.
+        let registry = self.components.current();
         // The client's seed is mixed in, never trusted: this participant draws its
         // own entropy per request, so a reused or guessable seed still gives fresh,
         // blinded contract ids (`derive_transaction_seed` names Canton's source).
@@ -1340,7 +1344,7 @@ where
                 loop {
                     passes += 1;
                     let (routed, domain) = self.interpret(&submitters, seed, &commands, &on,
-                        ledger_time, (named.as_ref(), &BTreeMap::new()), &disclosed).await?;
+                        ledger_time, (named.as_ref(), &BTreeMap::new()), &disclosed, &registry).await?;
                     // The versions too (issue #393), not only the builds: a package vetted at
                     // another version on the routed domain is checked there at that one. The
                     // whole maps, deliberately conservative: a difference in a package this
@@ -1382,7 +1386,7 @@ where
                 for d in order {
                     let Some(&ledger_time) = times.get(d) else { continue };
                     match self.interpret(&submitters, seed, &commands, d, ledger_time,
-                        (named.as_ref(), &dead), &disclosed).await {
+                        (named.as_ref(), &dead), &disclosed, &registry).await {
                         Ok((routed, domain)) if &domain == d => { found = Some((routed, domain, ledger_time)); break; }
                         Ok(_) => {}
                         Err(e) => last = Some(e),
@@ -1418,7 +1422,7 @@ where
                 "the provisional ledger time does not stand; interpreting again");
             ledger_time = next;
             let (again, to) = self.interpret(&submitters, seed, &commands, &domain,
-                ledger_time, (named.as_ref(), &unreachable), &disclosed).await?;
+                ledger_time, (named.as_ref(), &unreachable), &disclosed, &registry).await?;
             if to != domain {
                 return Err(Status::failed_precondition(format!(
                     "at the ledger time of domain {domain} the request's inputs route it to {to}; \

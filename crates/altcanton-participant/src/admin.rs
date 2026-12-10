@@ -264,9 +264,7 @@ impl PartyAdmin {
                 decide(t)?
             };
             let Some((op, mapping)) = decided else { return Ok(None) };
-            if mapping.key() != key {
-                return Err(AdminError::Invalid(format!("the mapping's key is not {key:?}")));
-            }
+            debug_assert_eq!(mapping.key(), key, "the caller locked the key its mapping names");
             let serial = inner.topologies.read().get(&domain).and_then(|t| t.last_serial(&key))
                 .map_or(1, |s| s.saturating_add(1));
             let tx = TopologyTransaction { op, serial, mapping };

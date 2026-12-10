@@ -202,7 +202,7 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     // Issue #315, R10: one registry for the node's whole life, from the store's package table
     // after each `--component` file is imported into it. The apply loop, the submission service
     // and the package admin share it, and an upload replaces it whole.
-    let packages = altcanton_participant::packages::load_at_start(&store.inner, &cfg.components).await
+    let packages = altcanton_participant::packages::load_at_start(&cfg.id, &store.inner, &cfg.components).await
         .map_err(|e| format!("node {}: {e}", cfg.id))?;
     // Issue #317, stage A2: the verifier, loaded before anything listens, so a bad key file or an
     // unreachable JWKS URL stops the node at startup.

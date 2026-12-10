@@ -160,8 +160,8 @@ impl Drop for TxLimiter {
 }
 
 /// Registers an engine with the process-wide epoch ticker, starting the ticker on
-/// first use. One thread serves every engine: `Interpreter::new` runs per request,
-/// so a thread per engine would be a thread per request. The ticker holds weak
+/// first use. One thread serves every engine: a test or a tool may build an
+/// engine per request (`Interpreter::new`), so a thread per engine would be a thread per request. The ticker holds weak
 /// references and forgets an engine once it drops.
 pub fn tick_epochs_of(engine: &wasmtime::Engine) {
     static ENGINES: OnceLock<Arc<Mutex<Vec<wasmtime::EngineWeak>>>> = OnceLock::new();
