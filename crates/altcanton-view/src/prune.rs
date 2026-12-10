@@ -419,6 +419,10 @@ pub async fn mark_done(store: &ParticipantStore, offset: i64) -> Result<(), Stor
     Ok(())
 }
 
+/// What a batch's delete throws when the apply worker made a contract it removes live again
+/// after the batch's read.
+const PRUNE_CONFLICT: &str = "prune_conflict: a contract the batch removes became live";
+
 /// What one batch deleted, and the archiving exercises it kept as stubs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Removed {
@@ -501,16 +505,20 @@ fn array(v: Vec<surrealdb::types::Value>) -> surrealdb::types::Value {
 /// first.
 ///
 /// **Which trees it considers.** Every transaction in `(lo, hi]`, and every older one
-/// still in the store that created a contract an exercise in `(lo, hi]` archived: that
-/// archive is the only event that can make a kept tree removable, because a tree is kept
-/// only by a contract of its own that is still live. Both are found through indexes
-/// (`ledger_offset`, and the `consumes` edges of the range's exercises), so a batch costs
-/// the history it deletes plus the trees it reconsiders, not the store's size.
+/// still in the store that created a contract which an exercise in `(lo, hi]` archived, or
+/// which a reassignment or a deactivation in `(lo, hi]` names: those are the events that
+/// can make a kept tree removable, because a tree is kept only by a contract of its own
+/// that is live, in transit, active, or reassigned after the earlier batch's `hi`. All are
+/// found through indexes or key ranges, so a batch costs the history it deletes plus the
+/// trees it reconsiders, not the store's size.
 ///
 /// **Read, then delete.** The batch reads its candidates in one script and deletes in a
-/// second, one transaction. The apply worker cannot make a removable record unremovable
-/// between the two: an archived contract stays archived, a witness-only one never gains a
-/// hosted stakeholder (piece 6's H6), and no later update writes into an older tree.
+/// second, one transaction. The apply worker runs meanwhile, and an assignment can make a
+/// removed contract live again between the two: a contract witnessed on one domain whose
+/// stakeholder is hosted here on another, reassigned there. So the delete script checks
+/// again, inside its own transaction, that no contract it removes has an open activation,
+/// is in transit, or is named by a reassignment after `hi`, and throws `prune_conflict`
+/// otherwise; [`prune`] then runs the batch again from its read.
 ///
 /// **An archiving exercise stays as a stub while its target's record stays** (Q14). It
 /// keeps its own fields and its `consumes` and `target` edges, which is where the four
@@ -519,6 +527,28 @@ fn array(v: Vec<surrealdb::types::Value>) -> surrealdb::types::Value {
 /// gone, and deleted in the batch that deletes its target.
 #[doc(hidden)]
 pub async fn prune_batch(store: &ParticipantStore, lo: i64, hi: i64) -> Result<Removed, StoreError> {
+    let plan = plan_batch(store, lo, hi).await?;
+    apply_batch(store, plan).await
+}
+
+/// What a batch's read decided to delete; [`apply_batch`] deletes it.
+#[doc(hidden)]
+pub struct BatchPlan {
+    lo: i64,
+    hi: i64,
+    removed_cids: Vec<String>,
+    removed_records: Vec<surrealdb::types::Value>,
+    removed_trees: Vec<i64>,
+    tree_records: Vec<surrealdb::types::Value>,
+    gone_exercises: Vec<surrealdb::types::Value>,
+    stub_edges: Vec<surrealdb::types::Value>,
+    stubs: usize,
+    orphans: Vec<surrealdb::types::Value>,
+}
+
+/// The read half of [`prune_batch`].
+#[doc(hidden)]
+pub async fn plan_batch(store: &ParticipantStore, lo: i64, hi: i64) -> Result<BatchPlan, StoreError> {
     let mut s = Script::transaction();
     let l = s.bind(int(lo));
     let h = s.bind(int(hi));
@@ -527,8 +557,16 @@ pub async fn prune_batch(store: &ParticipantStore, lo: i64, hi: i64) -> Result<R
     // The contracts the range's exercises archived, and the older trees that created them.
     let archived = s.let_var(format!("array::distinct(array::flatten((SELECT VALUE ->consumes->created FROM exercised \
         WHERE ledger_offset > {l} AND ledger_offset <= {h} AND consuming = true)))"));
+    // Contracts whose reassignment or deactivation falls in the range: either can end what
+    // kept an older tree (a reassignment after an earlier batch's `hi`, an open activation),
+    // with no archive in this range to point back at it.
+    let moved = s.let_var(format!("array::filter(array::map(array::distinct(array::concat(\
+        (SELECT VALUE contract_id FROM reassignment WHERE ledger_offset > {l} AND ledger_offset <= {h}), \
+        (SELECT VALUE contract_id FROM deactivation:[{l} + 1]..[{h} + 1]))), \
+        |$c| type::record('created', $c)), |$r| record::exists($r))"));
+    let reconsidered = s.let_var(format!("array::distinct(array::concat({archived}, {moved}))"));
     let back = s.let_var(format!("(SELECT VALUE ledger_offset FROM array::distinct(array::map(\
-        array::filter({archived}, |$c| $c.node_id != NONE), \
+        array::filter({reconsidered}, |$c| $c.node_id != NONE), \
         |$c| type::record('transaction', [$c.first_domain, $c.offset]))) \
         WHERE ledger_offset != NONE AND ledger_offset <= {l})"));
     let trees = s.let_var(format!("array::union({txs}, {back})"));
@@ -540,7 +578,7 @@ pub async fn prune_batch(store: &ParticipantStore, lo: i64, hi: i64) -> Result<R
             ORDER BY ledger_offset DESC LIMIT 1)[0] AS last_reassignment";
     let ci = s.stmt(format!("SELECT {fields} FROM created WHERE ledger_offset IN {trees} AND node_id != NONE"));
     // Contracts that arrived by assignment have no tree; only an archive here removes one.
-    let ai = s.stmt(format!("SELECT {fields} FROM array::filter({archived}, |$c| $c.node_id = NONE)"));
+    let ai = s.stmt(format!("SELECT {fields} FROM array::filter({reconsidered}, |$c| $c.node_id = NONE)"));
     let xi = s.stmt(format!("SELECT id, ledger_offset, (->consumes->created.contract_id)[0] AS consumes, \
         array::concat(->acted, ->choice_observer) AS party_edges \
         FROM exercised WHERE ledger_offset IN {trees}"));
@@ -599,11 +637,31 @@ pub async fn prune_batch(store: &ParticipantStore, lo: i64, hi: i64) -> Result<R
             _ => gone_exercises.push(x.id),
         }
     }
+    Ok(BatchPlan {
+        lo, hi,
+        removed_cids: removed_ids.iter().map(|c| c.to_string()).collect(),
+        removed_records: removed.iter().map(|c| c.id.clone()).collect(),
+        tree_records: removed_trees.iter().map(|t| transactions[t].clone()).collect(),
+        removed_trees: removed_trees.into_iter().collect(),
+        gone_exercises, stub_edges, stubs, orphans,
+    })
+}
 
+/// The delete half of [`prune_batch`], one transaction; it throws `prune_conflict`,
+/// deleting nothing, when a contract the plan removes became live since the read.
+#[doc(hidden)]
+pub async fn apply_batch(store: &ParticipantStore, plan: BatchPlan) -> Result<Removed, StoreError> {
+    let BatchPlan { lo, hi, removed_cids, removed_records, removed_trees, tree_records, gone_exercises,
+        stub_edges, stubs, orphans } = plan;
     let mut s = Script::transaction();
     let l = s.bind(int(lo));
     let h = s.bind(int(hi));
-    let cids = s.bind(strings(removed_ids.iter().map(|c| c.to_string())));
+    let cids = s.bind(strings(removed_cids));
+    s.throw_if(format!("array::len(array::filter({cids}, |$c| \
+        array::len((SELECT VALUE id FROM active WHERE contract_id = $c LIMIT 1)) > 0 \
+        OR type::record('created', $c).reassigned_to != NONE \
+        OR array::len((SELECT VALUE id FROM reassignment WHERE contract_id = $c AND ledger_offset > {h} LIMIT 1)) > 0)) > 0"),
+        PRUNE_CONFLICT);
     // Stubs an earlier batch kept, whose target goes now; before their targets, though they
     // are found by their fields and not their edge.
     let old = s.stmt(format!("RETURN array::len((DELETE exercised WHERE consuming = true AND contract_id IN {cids} \
@@ -619,9 +677,10 @@ pub async fn prune_batch(store: &ParticipantStore, lo: i64, hi: i64) -> Result<R
     let orphan_count = orphans.len();
     let ov = s.bind(array(orphans));
     s.stmt(format!("DELETE {ov} RETURN NONE"));
-    let cv = s.bind(array(removed.iter().map(|c| c.id.clone()).collect()));
+    let contracts = removed_records.len();
+    let cv = s.bind(array(removed_records));
     s.stmt(format!("DELETE {cv} RETURN NONE"));
-    let tv = s.bind(array(removed_trees.iter().map(|t| transactions[t].clone()).collect()));
+    let tv = s.bind(array(tree_records));
     s.stmt(format!("DELETE {tv} RETURN NONE"));
     let di = s.stmt(format!("RETURN array::len((DELETE deactivation:[{l} + 1]..[{h} + 1] RETURN BEFORE))"));
     let mut r = store.inner.run(s).await?;
@@ -633,7 +692,7 @@ pub async fn prune_batch(store: &ParticipantStore, lo: i64, hi: i64) -> Result<R
     };
     Ok(Removed {
         transactions: removed_trees.len(),
-        contracts: removed.len(),
+        contracts,
         stubs_kept: stubs,
         stubs_removed: count(&mut r, old)?,
         reassignments: count(&mut r, ri)? + orphan_count,
@@ -669,6 +728,35 @@ pub async fn domain_times(store: &ParticipantStore, offset: i64) -> Result<Vec<(
     Ok(out)
 }
 
+/// `T_d(target)` for the commitment step, kept in the marks record (`times`) before any
+/// batch deletes. A prune that resumes or repeats finds the updates its times came from
+/// already deleted, so it reads the times back and takes, per domain, the later of the
+/// stored and the measured one: `T_d` never decreases with the offset, so neither can be
+/// past the true time.
+async fn record_domain_times(store: &ParticipantStore, target: i64) -> Result<Vec<(DomainId, i64)>, StoreError> {
+    let mut times: BTreeMap<DomainId, i64> = domain_times(store, target).await?.into_iter().collect();
+    let mut s = Script::new();
+    let i = s.stmt(format!("RETURN {MARKS}.times ?? []"));
+    let mut r = store.inner.run(s).await?;
+    for row in rows(&script::take(&mut r, i)?)? {
+        let d = DomainId::new(row.str("domain")?).map_err(backend)?;
+        let t = row.i64("time")?;
+        let e = times.entry(d).or_insert(t);
+        *e = (*e).max(t);
+    }
+    let mut s = Script::transaction();
+    let v = s.bind(array(times.iter().map(|(d, t)| {
+        let mut o = surrealdb::types::Object::new();
+        o.insert("domain".to_string(), string(d.as_str()));
+        o.insert("time".to_string(), int(*t));
+        surrealdb::types::Value::Object(o)
+    }).collect()));
+    s.stmt(format!("UPSERT {MARKS} SET name = 'pruned_up_to', started = started ?? 0, done = done ?? 0, \
+        times = {v} RETURN NONE"));
+    store.inner.run(s).await?;
+    Ok(times.into_iter().collect())
+}
+
 /// What [`prune`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pruned {
@@ -692,13 +780,23 @@ pub async fn prune(store: &ParticipantStore, offset: i64, batch_size: u64) -> Re
             "resuming a prune that stopped mid-batch");
     }
     let target = offset.max(m.started);
-    let domain_times = domain_times(store, target).await?;
+    let domain_times = record_domain_times(store, target).await?;
     let mut out = Pruned { up_to: m.done.max(target), domain_times, ..Pruned::default() };
     let mut lo = m.done;
     while lo < target {
         let hi = lo.saturating_add(batch).min(target);
         mark_started(store, hi).await?;
-        let r = prune_batch(store, lo, hi).await?;
+        let mut attempt = 0;
+        let r = loop {
+            match prune_batch(store, lo, hi).await {
+                Err(StoreError::Backend(e)) if e.contains(PRUNE_CONFLICT) && attempt < 5 => {
+                    attempt += 1;
+                    tracing::info!(node = %store.node, from = lo, to = hi, attempt,
+                        "a contract the batch removes became live; reading the batch again");
+                }
+                r => break r?,
+            }
+        };
         mark_done(store, hi).await?;
         tracing::debug!(node = %store.node, from = lo, to = hi, removed = ?r, "pruned a batch");
         out.removed += r;

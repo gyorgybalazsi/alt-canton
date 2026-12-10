@@ -391,10 +391,15 @@ where
                     Some(c) => tokio::select! {
                         biased;
                         Some(step) = c.recv() => {
+                            // A failure goes to the caller and the worker carries on: the
+                            // periods in memory are already pruned, so the next save writes
+                            // them as pruned, and a retried prune runs the step again with
+                            // the times its marks record.
                             let result = commitments.prune(&store, &step.domain_times).await;
-                            let failed = result.as_ref().err().cloned();
+                            if let Err(e) = &result {
+                                tracing::warn!(node = %id, error = %e, "the prune's commitment step failed");
+                            }
                             let _ = step.done.send(result);
-                            if let Some(e) = failed { return Err(e); }
                             continue;
                         }
                         m = rx.recv() => m,

@@ -56,11 +56,19 @@ pub fn safe_state_of(state: Option<i32>) -> Result<SafeToPrune, Status> {
 /// with the domain, the bound and the largest safe offset in the message and in the
 /// metadata.
 pub fn refusal_status(r: &Refusal) -> Status {
-    let mut s = Status::failed_precondition(r.to_string());
+    use tonic_types::{ErrorDetails, StatusExt};
+    let mut context = Vec::new();
+    if let Some(d) = &r.domain { context.push(("domain", d.as_str().to_string())); }
+    context.push(("bound", r.bound.name().to_string()));
+    context.push(("largest_safe_offset", r.largest_safe.to_string()));
+    let info: std::collections::HashMap<String, String> =
+        context.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let mut s = Status::with_error_details(tonic::Code::FailedPrecondition, r.to_string(),
+        ErrorDetails::with_error_info("UNSAFE_TO_PRUNE", "altcanton", info));
     let m = s.metadata_mut();
-    if let Some(Ok(v)) = r.domain.as_ref().map(|d| d.as_str().parse()) { m.insert("domain", v); }
-    if let Ok(v) = r.bound.name().parse() { m.insert("bound", v); }
-    if let Ok(v) = r.largest_safe.to_string().parse() { m.insert("largest_safe_offset", v); }
+    for (k, v) in &context {
+        if let Ok(v) = v.parse() { m.insert(*k, v); }
+    }
     s
 }
 
@@ -167,7 +175,8 @@ impl pb::pruning_service_server::PruningService for PruningApi {
             return Err(Status::invalid_argument(format!("prune_up_to {} is not a ledger offset", r.prune_up_to)));
         }
         let Ok(_running) = self.running.try_lock() else {
-            return Err(Status::failed_precondition("PARTICIPANT_PRUNING_IN_PROGRESS: pruning in progress, try later"));
+            return Err(crate::ledger_api::coded_status("PARTICIPANT_PRUNING_IN_PROGRESS",
+                "pruning in progress, try later".into(), &[]));
         };
         let params = self.params(r.counter_participants_commitments_state).await?;
         let gate = prune::gate(&self.store, &params).await.map_err(store_status)?;

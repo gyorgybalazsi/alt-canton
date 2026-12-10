@@ -61,20 +61,32 @@ took about 0.75 s on SurrealDB 4.0.1 in memory). Before each batch it moves the 
 `pruned_up_to.started` mark to the batch's end, and after it moves `done`. A node that stopped
 mid-prune holds `started > done`, and the next prune resumes from `done`. Each batch also
 reconsiders the older trees that a contract archived in its range kept, so a batch costs the
-history it deletes, not the store's size.
+history it deletes, not the store's size. A batch also reconsiders the trees of contracts
+reassigned or deactivated in its range, since either can end what kept them.
+
+The apply loop keeps running while a batch runs. A batch reads what it will delete in one script
+and deletes in a second, and that second one checks again that no contract it removes has become
+active, in transit, or reassigned since; an assignment landing in between makes it refuse as a
+whole, and the batch is read again.
 
 The commitment step runs last, in the apply loop, between two deliveries: the loop owns each
 counter-participant's periods in memory and rewrites them after every apply, so a deletion from
-outside would come back.
+outside would come back. Each domain's record time at the prune offset is kept beside the marks
+before the first batch, so a prune repeated after a failed commitment step (the call answers
+`UNAVAILABLE`, and the node keeps running) prunes the commitments up to the same time, though the
+updates the time was read from are gone.
 
 ## Reads after a prune
 
 Every read checks `started` in the same SurrealDB transaction as the data it reads, so it sees
 either a batch's mark or every record the batch deletes. A read below the mark fails with
 `FAILED_PRECONDITION`, `PARTICIPANT_PRUNED_DATA_ACCESSED`, and the earliest offset the request may
-name in `earliest_offset`, as Canton's does: `GetUpdates` from before it, `GetUpdateByOffset` at or
+name in `earliest_offset`, in a `google.rpc.ErrorInfo` in the status details as Canton's does,
+and as a header beside it. The earliest offset is the mark itself for the streams, whose begin
+offset is exclusive, and one past it for point reads: `GetUpdates` from before it, `GetUpdateByOffset` at or
 below it, `GetActiveContracts` before it, and a stream a prune overtakes. `GetUpdateById` of a
-deleted update answers `NOT_FOUND`. `GetLatestPrunedOffsets` answers the mark.
+deleted update answers `NOT_FOUND`, and one a prune kept below the mark is refused.
+`GetLatestPrunedOffsets` answers `started`, so it reports a prune still running.
 
 ## Running it
 
@@ -100,4 +112,8 @@ Departures: the gate follows Canton's documentation and legacy code, since its r
 commitment processor does not consult commitments yet; we prune whole trees, not single events, so
 a long-lived contract keeps its creating transaction; we prune reassignment records with their
 contract, which Canton does not do yet; the ledger time bound is ours; and there is no multi-host
-threshold, which Canton documents and does not implement.
+threshold, which Canton documents and does not implement. A contract seen only as a witness goes
+with its tree while it is still active, since its archive may never reach us. An error message
+starts with Canton's error id but not its category and correlation id. One service on the admin
+address carries what Canton splits between its Ledger API and Admin API. A commitment that
+arrives after a prune for a period the prune passed is stored again until the next prune.

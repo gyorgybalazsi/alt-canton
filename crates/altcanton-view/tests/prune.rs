@@ -326,3 +326,52 @@ async fn a_page_a_prune_overtakes_fails_rather_than_skip() {
     pruner.await.unwrap();
     assert!(refused > 0 && served > 0, "the reader never met the prune ({served} served, {refused} refused)");
 }
+
+/// Section 13: a prune never deletes topology, dedup or open activation records, even ones
+/// that name a pruned offset; only `transaction`'s tree, `created`, `reassignment` and
+/// `deactivation` rows go.
+#[tokio::test]
+async fn a_prune_leaves_topology_dedup_and_open_activations() {
+    let server = TestServer::start().await;
+    let store = store(&server, "kept").await;
+    apply(&store, 0, vec![create("k")]).await;
+    for seq in 1..4 { apply(&store, seq, vec![create(&format!("c{seq}")), archive(&format!("c{seq}"))]).await; }
+    altcanton_store::testing::query(&store.inner, "CREATE topology_transaction:['default', 1, 0] \
+        SET domain = 'default', offset = 1, position = 0, ledger_offset = 1").await;
+    let act_as = vec!["alice".to_string()];
+    altcanton_view::dedup::record_pending(&store.inner, "cmd", &act_as, "default", &[1; 32], None, 5).await.unwrap();
+    altcanton_view::dedup::record_accepted(&store.inner, "cmd", &act_as, 2, 5).await.unwrap();
+    let kept = ["topology_transaction", "dedup", "active", "party"];
+    let mut before = Vec::new();
+    for t in kept { before.push(count(&store.inner, &format!("SELECT id FROM {t}")).await); }
+    assert!(before.iter().take(3).all(|n| *n > 0), "{before:?}");
+    prune::prune(&store, 4, 2).await.unwrap();
+    assert_eq!(trees(&store).await, [1]);
+    let mut after = Vec::new();
+    for t in kept { after.push(count(&store.inner, &format!("SELECT id FROM {t}")).await); }
+    assert_eq!(before, after, "{kept:?}");
+}
+
+/// Section 13's overtaken streams, made deterministic: a stream served its first page,
+/// then a prune passed the point it reads from next. Its next page of updates, and of the
+/// active contracts at an offset the prune passed, is refused, never served short.
+#[tokio::test]
+async fn a_stream_a_prune_overtakes_is_refused_at_its_next_page() {
+    let server = TestServer::start().await;
+    let store = store(&server, "streams").await;
+    for seq in 0..6 { apply(&store, seq, vec![create(&format!("c{seq}"))]).await; }
+    let all = UpdateFormat { transactions: Some(TransactionFormat {
+        event_format: EventFormat::wildcard_for([p("alice")]), shape: Shape::LedgerEffects }), reassignments: None };
+    let (first, _) = reads::updates(&store, 0, 6, 2, &all).await.unwrap();
+    assert_eq!(first.iter().map(|u| u.offset()).collect::<Vec<_>>(), [1, 2]);
+    let f = EventFormat::wildcard_for([p("alice")]);
+    let (page, next) = reads::active_contracts(&store, 3, &f, None, 1).await.unwrap();
+    assert_eq!(page.len(), 1);
+    let next = next.expect("a second page");
+    // Archive everything up to 4 so the prune has something to delete, then prune past both.
+    apply(&store, 6, (0..4).map(|i| archive(&format!("c{i}"))).collect()).await;
+    prune::prune(&store, 4, 1000).await.unwrap();
+    assert!(matches!(reads::updates(&store, 2, 6, 2, &all).await, Err(ReadError::Pruned { earliest: 4 })));
+    assert!(matches!(reads::active_contracts(&store, 3, &f, Some(&next), 1).await,
+        Err(ReadError::Pruned { earliest: 4 })));
+}

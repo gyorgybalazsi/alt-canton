@@ -178,3 +178,88 @@ async fn a_pruned_read_is_refused_with_its_earliest_offset_and_the_mark_is_repor
         assert_eq!((a.participant_pruned_up_to_inclusive, a.all_divulged_contracts_pruned_up_to_inclusive), want);
     }
 }
+
+/// Applies, on `domain` at `seq`, a transaction that creates a contract and archives it, so
+/// a prune past it deletes it.
+async fn apply_archived(store: &ParticipantStore, domain: &DomainId, seq: u64, record_time: i64) -> i64 {
+    let cid = ContractId(format!("{domain}-x{seq}"));
+    let create = Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0,
+        package: altcanton_model::PackageId([7; 32]), contract_id: cid.clone(),
+        code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p("alice")), observers: vec![],
+        arguments: fm! {"v" => 1i64} });
+    let archive = Action::Exercise(altcanton_model::transaction::Exercise { target: cid, choice: "Archive".into(),
+        actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm! {}, consuming: true,
+        consequences: vec![], interface: None });
+    let mut meta = ApplyMeta { ledger_time: Some(0), hosted: Some([p("alice")].into()), ..Default::default() };
+    meta.push_top(&create, vec![None], vec![]);
+    meta.push_top(&archive, vec![Some(altcanton_model::Value::Unit)], vec![]);
+    let (outcome, offset) = apply_views_with(store, domain, seq, Hash([seq as u8 + 100; 32]),
+        altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])),
+        &[p("alice")], vec![create, archive], 0, None, Some(record_time), meta).await.unwrap();
+    assert!(matches!(outcome, ApplyOutcome::Applied), "{outcome:?}");
+    offset.unwrap()
+}
+
+/// #254, found by review. The commitment step (section 6.3) runs in the apply worker, played
+/// here by the test. While one prune waits on it, a second is refused as Canton's
+/// `PARTICIPANT_PRUNING_IN_PROGRESS`, with an `ErrorInfo` in the status details. A step that
+/// fails fails the call after the store step committed; the same prune again deletes nothing
+/// more and hands the worker the same record times, though the updates they were read from
+/// are gone. A refused prune deletes nothing.
+#[tokio::test]
+async fn a_failed_commitment_step_is_retried_with_the_same_times() {
+    use tonic_types::StatusExt;
+    let server = TestServer::start().await;
+    let store = ParticipantStore::connect("alice-node", &server.database("retry").await).await.unwrap();
+    store.bootstrap().await.unwrap();
+    let a = dom("domain-a");
+    assert_eq!(apply_archived(&store, &a, 0, 100 * S).await, 1);
+    assert_eq!(apply_archived(&store, &a, 1, 200 * S).await, 2);
+    assert_eq!(apply(&store, &a, 2, 1_000 * S).await, 3);
+    // A checkpoint past every update, and no counter-participant.
+    save_commitments(&store.inner, &a, &CommitmentWrite { e_prev: Some(10_000 * S), ..Default::default() })
+        .await.unwrap();
+    let topologies = Topologies::from_genesis([(a.clone(), Topology::genesis())]);
+    topologies.mark_seen_for_test(&a, 2);
+    let (control, mut worker) = tokio::sync::mpsc::channel(1);
+    let api = PruningApi::new(ParticipantStore { inner: store.inner.clone(), node: store.node.clone() }, topologies)
+        .with_control(control);
+    let mut client = serve(api).await;
+    let transactions = || altcanton_store::testing::count(&store.inner, "SELECT id FROM transaction");
+
+    // Offset 3 is within the ledger time bound of the latest update: refused, nothing deleted.
+    let refused = client.prune(prune(3)).await.unwrap_err();
+    assert_eq!(refused.get_error_details().error_info().map(|i| i.reason.clone()), Some("UNSAFE_TO_PRUNE".into()));
+    assert_eq!(transactions().await, 3);
+
+    let mut first = client.clone();
+    let mut call = tokio::spawn(async move { first.prune(prune(2)).await });
+    let step = tokio::select! {
+        s = worker.recv() => s.expect("the commitment step"),
+        r = &mut call => panic!("the prune answered before its commitment step: {r:?}"),
+    };
+    assert_eq!(step.domain_times, vec![(a.clone(), 200 * S)]);
+    let busy = client.prune(prune(2)).await.unwrap_err();
+    assert_eq!(busy.code(), Code::FailedPrecondition);
+    assert!(busy.message().starts_with("PARTICIPANT_PRUNING_IN_PROGRESS"), "{}", busy.message());
+    assert_eq!(busy.get_error_details().error_info().map(|i| i.reason.clone()),
+        Some("PARTICIPANT_PRUNING_IN_PROGRESS".into()));
+    step.done.send(Err("the store timed out".into())).unwrap();
+    assert_eq!(call.await.unwrap().unwrap_err().code(), Code::Unavailable);
+    assert_eq!(transactions().await, 1);
+
+    let mut again = client.clone();
+    let call = tokio::spawn(async move { again.prune(prune(2)).await });
+    let step = worker.recv().await.expect("the commitment step, again");
+    assert_eq!(step.domain_times, vec![(a.clone(), 200 * S)], "the times of the first attempt");
+    step.done.send(Ok(())).unwrap();
+    call.await.unwrap().unwrap();
+    assert_eq!(altcanton_view::prune::marks(&store).await.unwrap(),
+        altcanton_view::prune::Marks { started: 2, done: 2 });
+
+    // And the read error carries its offset in the details too.
+    let s = altcanton_participant::ledger_api::read_status(altcanton_view::reads::ReadError::Pruned { earliest: 3 });
+    let info = s.get_error_details().error_info().cloned().expect("an ErrorInfo");
+    assert_eq!((info.reason.as_str(), info.metadata.get("earliest_offset").map(String::as_str)),
+        ("PARTICIPANT_PRUNED_DATA_ACCESSED", Some("3")));
+}

@@ -29,17 +29,32 @@ fn store_status(e: altcanton_validation::StoreError) -> Status {
 /// A read that failed: a pruned offset is Canton's `PARTICIPANT_PRUNED_DATA_ACCESSED`
 /// (`FAILED_PRECONDITION`, the earliest offset the request may name in `earliest_offset`,
 /// `RequestValidationErrors.scala` and `LedgerApiErrors.scala` at `3694e3f`, read
-/// 2026-12-10); anything else is the store's.
+/// 2026-12-10); anything else is the store's. The context travels as Canton's does, in a
+/// `google.rpc.ErrorInfo` in the status details, and as a header beside it.
 pub fn read_status(e: reads::ReadError) -> Status {
     match e {
-        reads::ReadError::Pruned { earliest } => {
-            let mut s = Status::failed_precondition(format!(
-                "PARTICIPANT_PRUNED_DATA_ACCESSED: the requested offset is pruned; the earliest offset to read from is {earliest}"));
-            if let Ok(v) = earliest.to_string().parse() { s.metadata_mut().insert("earliest_offset", v); }
-            s
-        }
+        reads::ReadError::Pruned { earliest } => coded_status(
+            "PARTICIPANT_PRUNED_DATA_ACCESSED",
+            format!("the requested offset is pruned; the earliest offset to read from is {earliest}"),
+            &[("earliest_offset", earliest.to_string())]),
         reads::ReadError::Store(e) => store_status(e),
     }
+}
+
+/// A `FAILED_PRECONDITION` naming a Canton error id: the message starts with the id, and
+/// the status details carry a `google.rpc.ErrorInfo` whose `reason` is the id and whose
+/// metadata is `context`, which also goes out as headers. Canton's message also carries a
+/// category and a correlation id, `ID(9,abc):`; this one carries the id alone.
+pub fn coded_status(id: &str, message: String, context: &[(&'static str, String)]) -> Status {
+    use tonic_types::{ErrorDetails, StatusExt};
+    let info: std::collections::HashMap<String, String> =
+        context.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let mut s = Status::with_error_details(tonic::Code::FailedPrecondition, format!("{id}: {message}"),
+        ErrorDetails::with_error_info(id, "altcanton", info));
+    for (k, v) in context {
+        if let Ok(v) = v.parse() { s.metadata_mut().insert(*k, v); }
+    }
+    s
 }
 
 // ---------------------------------------------------------------------------------------
