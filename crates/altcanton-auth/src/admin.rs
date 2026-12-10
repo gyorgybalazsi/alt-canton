@@ -18,10 +18,14 @@
 //! **Departures.** The default audience is ours, `https://daml.com/jwt/aud/synchronizer/<domain>`:
 //! Canton's Admin API has no standard audience (the design, D10). Canton's privileged tokens
 //! (`privileged = true`) are left out: with one admin service and no Ledger API, a privileged
-//! token would grant exactly what a listed user holds.
+//! token would grant exactly what a listed user holds. A scope-only token (Canton's
+//! `daml_ledger_api` scope, which its Admin API requires when no target audience or scope is
+//! configured) is not accepted: a token must name the audience, as on the participant (D2).
 //!
-//! **The codes are Canton's**: a missing, malformed, unverifiable or expired token is
-//! `UNAUTHENTICATED`; a good token whose user is not on the list is `PERMISSION_DENIED`.
+//! **The codes are the participant's** (the design, D6, after Canton's Ledger API): a missing,
+//! malformed, unverifiable or expired token is `UNAUTHENTICATED`; a good token whose user is not
+//! on the list is `PERMISSION_DENIED`. A refusal without a token is logged at INFO, since anyone
+//! who reaches the port can cause one; a good token for a user not on the list at WARN.
 
 use crate::jwt::{now_secs, Verifier};
 use crate::layer::bearer;
@@ -43,16 +47,24 @@ pub fn synchronizer_audience(domain: &str) -> String {
 #[derive(Clone, Debug)]
 pub struct AdminAuth {
     mode: Option<(Arc<Verifier>, Arc<BTreeSet<String>>)>,
+    /// The node whose admin service this is, the `node` field of every event it logs.
+    node: Arc<str>,
 }
 
 impl AdminAuth {
     /// `--auth none`: every call passes and no token is read.
-    pub fn open() -> AdminAuth { AdminAuth { mode: None } }
+    pub fn open() -> AdminAuth { AdminAuth { mode: None, node: Arc::from("") } }
 
     /// Tokens checked by `verifier`, and only `users` admitted. An empty list admits nobody;
     /// the synchronizer's config refuses that before it gets here.
     pub fn users(verifier: Arc<Verifier>, users: impl IntoIterator<Item = String>) -> AdminAuth {
-        AdminAuth { mode: Some((verifier, Arc::new(users.into_iter().collect()))) }
+        AdminAuth { mode: Some((verifier, Arc::new(users.into_iter().collect()))), node: Arc::from("") }
+    }
+
+    /// The same check, logging as `node`.
+    pub fn for_node(mut self, node: &str) -> AdminAuth {
+        self.node = Arc::from(node);
+        self
     }
 
     /// Whether tokens are checked at all.
@@ -112,13 +124,20 @@ where
             match auth.check(request.headers(), now_secs()).await {
                 Ok(user) => {
                     if auth.is_on() {
-                        tracing::info!(user = %user, path = %request.uri().path(), "admin call authenticated");
+                        tracing::info!(node = %auth.node, user = %user, path = %request.uri().path(),
+                            "admin call authenticated");
                     }
                     inner.call(request).await
                 }
                 Err(status) => {
-                    tracing::warn!(path = %request.uri().path(), code = ?status.code(), reason = status.message(),
-                        "admin call refused");
+                    let path = request.uri().path();
+                    if status.code() == tonic::Code::PermissionDenied {
+                        tracing::warn!(node = %auth.node, path, code = ?status.code(), reason = status.message(),
+                            "admin call refused");
+                    } else {
+                        tracing::info!(node = %auth.node, path, code = ?status.code(), reason = status.message(),
+                            "admin call refused");
+                    }
                     Ok(status.into_http())
                 }
             }

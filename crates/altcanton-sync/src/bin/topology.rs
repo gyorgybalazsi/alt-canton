@@ -370,6 +370,17 @@ fn expected(dir: &std::path::Path, v: &altcanton_bundle::Vetting, expect: Option
     }
 }
 
+/// Whether a token sent to `url` would cross the network in clear: an `http://` URL whose host is
+/// not loopback.
+fn in_clear(url: &str) -> bool {
+    let Some(rest) = url.get(..7).filter(|s| s.eq_ignore_ascii_case("http://")).map(|_| &url[7..]) else { return false };
+    let host = rest.split('/').next().unwrap_or("");
+    let host = host.rsplit_once(':').filter(|(h, p)| !h.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        .map_or(host, |(h, _)| h);
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    !(host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()))
+}
+
 /// `--token-file <path>` taken out of `args` wherever it stands (D10), and the token read, so a
 /// missing or empty file fails before anything is dialed or rebuilt.
 fn take_token_file(args: Vec<String>) -> Result<(Vec<String>, Option<Bearer>), String> {
@@ -393,6 +404,9 @@ async fn main() -> Result<(), BoxError> {
     let (args, tls) = altcanton_auth::tls::take_client_flags(std::env::args().skip(1), TOOL_FLAGS)?;
     let (args, token) = take_token_file(args)?;
     let (url, op, target, paths) = parse(&args)?;
+    if token.is_some() && in_clear(&url) {
+        eprintln!("warning: {url} is plaintext and not loopback: the token crosses the network in clear");
+    }
     // Issue #317: TLS follows the URL's scheme, checked before anything is read or rebuilt.
     altcanton_auth::tls::endpoint(&url, tls.as_ref())?;
     // The keypair files are read before a bundle rebuilds, so a wrong path fails in a moment.
@@ -527,6 +541,16 @@ mod tests {
         std::fs::write(&file, "  \n").unwrap();
         assert!(take_token_file(args(&format!("--token-file {}", file.display()))).unwrap_err().contains("empty"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_token_is_in_clear_only_over_plaintext_to_another_host() {
+        for url in ["http://10.0.0.5:50051", "http://sync.example:1", "HTTP://example"] {
+            assert!(in_clear(url), "{url}");
+        }
+        for url in ["https://10.0.0.5:50051", "http://127.0.0.1:50051", "http://localhost:9", "http://[::1]:50051/x"] {
+            assert!(!in_clear(url), "{url}");
+        }
     }
 
     #[test]

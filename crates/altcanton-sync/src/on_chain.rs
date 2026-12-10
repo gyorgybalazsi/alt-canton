@@ -16,7 +16,6 @@ use altcanton_chain::relay::MemberView;
 use altcanton_chain::solana;
 use altcanton_model::{DomainId, Topology};
 use altcanton_proto::relay_proto::relay_server::RelayServer;
-use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
 use altcanton_proto::SequencedMessage;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
@@ -25,7 +24,6 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Server;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -218,9 +216,8 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     // Issue #317: under `--tls-client-ca` the admin service alone requires a client certificate,
     // and under `--auth` an admin user's token (D10); the relay takes neither. `tls::serve` sets TCP_NODELAY on either path, as `serve(addr)` did by
     // default before the listener was bound here.
-    let gate = altcanton_auth::tls::AdminGate::for_listener(cfg.tls.as_ref());
     let router = Server::builder().add_service(RelayServer::new(svc))
-        .add_service(InterceptedService::new(cfg.admin_auth.wrap(TopologyAdminServer::new(admin)), gate));
+        .add_service(crate::topology::admin_service(admin, cfg.tls.as_ref(), &cfg.admin_auth));
     let serving = altcanton_auth::tls::serve(router, listener, cfg.tls.clone(), SYNCHRONIZER.to_string());
     // The claim and the sweep live exactly as long as this task: an abort drops both with it.
     let serving = tokio::spawn(async move {

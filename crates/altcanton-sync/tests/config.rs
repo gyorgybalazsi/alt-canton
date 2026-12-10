@@ -437,5 +437,11 @@ async fn the_admin_token_flags_parse_and_refuse_half_a_configuration() {
         let e = parse(&extra).unwrap_err();
         assert!(e.contains(says), "{extra:?}: {e}");
     }
+    // D1: tokens in clear only with --auth on, no TLS, and a listener that is not loopback.
+    assert!(!on.tokens_in_clear(), "127.0.0.1 is loopback");
+    assert!(!open.tokens_in_clear(), "no tokens at all");
+    let wide = SyncConfig::parse(["--listen", "0.0.0.0:9000", "--topology-keypair", "t.json", "--auth", &auth,
+        "--admin-user", "ops"].map(String::from)).unwrap();
+    assert!(wide.tokens_in_clear());
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -418,9 +418,6 @@ impl SyncConfig {
             retention_min_sequences, domain, limits })
     }
 
-    /// The mediator's own view of this config, with the listen address dropped.
-    /// `topology` is the state the mediator folds into, and `signers` the
-    /// topology keys, which sign every verdict (K11): the genesis key first.
     /// `TopologyAdmin`'s check (D10): open under `--auth none`, otherwise the verifier, loaded
     /// now, and the `--admin-user` list. A JWKS verifier fetches its keys here, so a wrong URL
     /// stops the synchronizer at startup.
@@ -428,10 +425,22 @@ impl SyncConfig {
         let audience = altcanton_auth::admin::synchronizer_audience(self.domain.as_str());
         Ok(match self.auth.load(audience).await? {
             None => altcanton_auth::admin::AdminAuth::open(),
-            Some(verifier) => altcanton_auth::admin::AdminAuth::users(verifier, self.admin_users.iter().cloned()),
+            Some(verifier) => altcanton_auth::admin::AdminAuth::users(verifier, self.admin_users.iter().cloned())
+                .for_node(SYNCHRONIZER),
         })
     }
 
+    /// Whether admin tokens would cross the network in clear (D1): `--auth` on, `--listen`
+    /// plaintext, and its address not loopback. A `host:port` that is not an IP address counts
+    /// as not loopback, on the safe side.
+    pub fn tokens_in_clear(&self) -> bool {
+        self.auth.kind != altcanton_auth::jwt::AuthKind::None && self.tls.is_none()
+            && !self.listen.parse::<std::net::SocketAddr>().is_ok_and(|a| a.ip().is_loopback())
+    }
+
+    /// The mediator's own view of this config, with the listen address dropped.
+    /// `topology` is the state the mediator folds into, and `signers` the
+    /// topology keys, which sign every verdict (K11): the genesis key first.
     pub fn mediator_config(&self, topology: SharedTopology, signers: impl Into<TopologySigners>) -> MediatorConfig {
         let signers = signers.into();
         let key = signers.genesis();

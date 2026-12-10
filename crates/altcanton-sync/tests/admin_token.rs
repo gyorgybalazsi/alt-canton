@@ -7,10 +7,9 @@ use altcanton_auth::jwt::Verifier;
 use altcanton_auth::layer::Bearer;
 use altcanton_model::topology::{Mapping, Op};
 use altcanton_model::{DomainId, Topology};
-use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
 use altcanton_proto::{SequencerServer, SubscribeRequest};
 use altcanton_sync::config::MediatorConfig;
-use altcanton_sync::topology::{lineage_remote, order_remote};
+use altcanton_sync::topology::{admin_service, lineage_remote, order_remote};
 use altcanton_sync::{mediator, SequencerHandle, SequencerService, SharedTopology, TopologyAdminService, TopologyKey};
 use solana_keypair::Keypair;
 use solana_signer::Signer;
@@ -24,8 +23,8 @@ use tonic::transport::Server;
 
 const SECRET: &[u8] = b"a test secret of thirty-two bytes!";
 
-/// A sequencer and its mediator, with `TopologyAdmin` behind `auth`, both on one port, as the
-/// binary serves them.
+/// A sequencer and its mediator, with `TopologyAdmin` behind `auth`, both on one port, through
+/// `admin_service`, the function both ordering paths of the binary serve it with.
 async fn start(auth: AdminAuth) -> (String, SharedTopology) {
     let handle = SequencerHandle::spawn(1024);
     let signer = Keypair::new();
@@ -50,7 +49,7 @@ async fn start(auth: AdminAuth) -> (String, SharedTopology) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(Server::builder().add_service(SequencerServer::new(SequencerService::new(handle)))
-        .add_service(auth.wrap(TopologyAdminServer::new(admin)))
+        .add_service(admin_service(admin, None, &auth))
         .serve_with_incoming(TcpListenerStream::new(listener)));
     (format!("http://{addr}"), state)
 }
@@ -129,8 +128,8 @@ fn s(p: &Path) -> &str { p.to_str().unwrap() }
 /// The binaries: `altcanton-sync --auth unsafe-hmac256=<file> --admin-user ops`, and
 /// `altcanton-topology --token-file`. The audience defaults to the synchronizer's, under its
 /// `--domain`.
-#[test]
-fn the_synchronizer_binary_requires_an_admin_token_under_auth() {
+#[tokio::test]
+async fn the_synchronizer_binary_requires_an_admin_token_under_auth() {
     let dir: PathBuf = std::env::temp_dir().join(format!("altcanton-admin-token-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let keypair = dir.join("topology.json");
@@ -182,6 +181,9 @@ fn the_synchronizer_binary_requires_an_admin_token_under_auth() {
     assert!(err(&no_exp).contains("no exp"), "{}", err(&no_exp));
     let ordered = admin(&["--token-file", s(&dir.join("ops"))]);
     assert!(ordered.status.success(), "{}", err(&ordered));
+    // The binary wraps the admin service alone: its sequencer takes a subscription with no token.
+    let mut client = altcanton_participant::client::connect_with(&url, None).await.unwrap();
+    client.subscribe(SubscribeRequest { subscriber: "p1".into() }).await.unwrap();
     drop(sync);
     let _ = std::fs::remove_dir_all(&dir);
 }

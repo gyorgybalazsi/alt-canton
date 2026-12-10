@@ -423,6 +423,23 @@ pub fn folded_as_ordered(topology: &Topology, key: &altcanton_model::MappingKey,
     topology.last_entry(key) == Some((seq.saturating_add(1), tx))
 }
 
+/// The admin service as a synchronizer serves it, on either ordering path (issue #317): the client
+/// certificate gate of `--tls-client-ca` outside (D1), then the admin token check of `--auth`
+/// (D10), then the service. **One function for both paths**, so the `--ordering solana` path
+/// cannot serve the service unwrapped while the gRPC path's tests stay green.
+pub fn admin_service<O>(admin: TopologyAdminService<O>, tls: Option<&altcanton_auth::tls::ServerTls>,
+    auth: &altcanton_auth::admin::AdminAuth)
+    -> tonic::service::interceptor::InterceptedService<altcanton_auth::admin::AdminTokenService<
+        altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer<TopologyAdminService<O>>>,
+        altcanton_auth::tls::AdminGate>
+where
+    O: Orderer + Send + Sync + 'static,
+{
+    use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
+    tonic::service::interceptor::InterceptedService::new(auth.wrap(TopologyAdminServer::new(admin)),
+        altcanton_auth::tls::AdminGate::for_listener(tls))
+}
+
 /// The admin call's client half: order `mapping` under `op` through the
 /// synchronizer at `url`, co-signed by each of `co_signers`, and return the
 /// sequence and serial it took. The demos and the `altcanton-topology` binary

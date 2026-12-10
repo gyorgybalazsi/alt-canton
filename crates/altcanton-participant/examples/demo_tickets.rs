@@ -132,12 +132,12 @@ impl Security {
         let cert = CertificateParams::new(vec!["127.0.0.1".to_string()])?.signed_by(&key, &ca)?;
         std::fs::write(dir.join("ca.pem"), ca.pem())?;
         std::fs::write(dir.join("server.pem"), cert.pem())?;
-        std::fs::write(dir.join("server.key"), key.serialize_pem())?;
+        private(&dir.join("server.key"), key.serialize_pem().as_bytes())?;
         // 32 random bytes, as hex, so the file is printable and has no newline to trim.
         let secret: Vec<u8> = (0..2).flat_map(|_| altcanton_participant::dedup::fresh_command_id().into_bytes())
             .filter(u8::is_ascii_hexdigit).take(64).collect();
         let secret_file = dir.join("secret");
-        std::fs::write(&secret_file, &secret)?;
+        private(&secret_file, &secret)?;
         let server = ServerTls::load(&dir.join("server.pem"), &dir.join("server.key"), None, ClientCertificates::AdminOnly)?;
         let client = ClientTls::load(&dir.join("ca.pem"), None)?;
         println!("auth: TLS under a fresh CA, and unsafe-hmac256 tokens; keys in {}", dir.display());
@@ -154,6 +154,17 @@ impl Security {
     fn token(&self, user: &str, audience: &str) -> Result<Bearer, BoxError> {
         Ok(Bearer::new(&mint_unsafe_hmac256(&self.secret, user, audience, Some(now_secs() + 3600))?)?)
     }
+}
+
+/// Write `bytes` to `path`, readable by this user alone where the platform says so: the key and
+/// the secret are only a demo's, but whoever reads the secret mints any token.
+fn private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(path);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::io::Write::write_all(&mut options.open(path)?, bytes)
 }
 
 /// A token on every call, or none.
