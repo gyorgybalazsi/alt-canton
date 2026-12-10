@@ -214,3 +214,78 @@ async fn a_nonconsuming_choice_archives_self_alike_both_ways() {
     let out = agree(mock, wasm, None);
     assert_eq!(out, Outcome::Committed { created: vec![("bank".into(), "bob".into(), 3)], input_active: false });
 }
+
+// --- #264: interfaces ----------------------------------------------------------------------
+//
+// `asset`'s `Give` on the seed token, through `ContractId<dyn Asset>`, both ways. The mock needs
+// the token's instance named (`with_instance`); the interpreter reads it from `token`'s schema.
+// Where the two still differ is listed on `MockLedger`: its handles are not scoped per call, and
+// an update method called from a party-set function, or one that fails after acting, is a
+// catchable error there but aborts here. No scenario below reaches those.
+
+fn iface_interpreter() -> Interpreter {
+    Interpreter::new(vec![("token".into(), "tests/fixtures/token.wasm".into()),
+        ("asset".into(), "tests/fixtures/asset.wasm".into()),
+        ("market".into(), "tests/fixtures/market.wasm".into())]).unwrap()
+}
+
+/// `Give { to }` on the seed token through the interface, submitted by `by`, through the mock.
+/// `with_instance` false leaves the token without its instance, as a template that never
+/// implemented `Asset` would be.
+fn mock_give(by: &[&str], to: &str, with_instance: bool) -> (Outcome, Option<String>) {
+    use altcanton_contract::ContractId;
+    use asset_lib::{Asset, Give};
+    let l = if with_instance { MockLedger::new().with_instance::<Token, dyn Asset>() } else { MockLedger::new() };
+    let t = l.create_as(&["acme".into()], &seed_token()).unwrap();
+    let asset: ContractId<dyn Asset> = t.clone().coerce();
+    let by: Vec<_> = by.iter().map(|p| (*p).into()).collect();
+    match l.exercise_interface_as(&by, &asset, Give { to: to.into() }) {
+        Ok(moved) => (Outcome::Committed {
+            created: vec![held(l.get::<Token>(&moved.coerce()).unwrap())],
+            input_active: l.is_active(&t),
+        }, None),
+        Err(e) => (Outcome::Refused, Some(e)),
+    }
+}
+
+async fn wasm_give(by: &[&str], to: &str, with_instance: bool) -> (Outcome, Option<String>) {
+    let interface = Some(altcanton_model::transaction::InterfaceRef {
+        code_ref: CodeRef::new("asset", "Asset"), package: fixture_package("asset") });
+    // A listing stands in for a template without the instance: its build declares none.
+    let (target, facts) = if with_instance { ("2#0", facts()) } else {
+        let mut r = facts();
+        r.insert(fixture_package("market"), "1#0", CodeRef::new("market", "Listing"),
+            fm!{"seller" => Value::Party("acme".into())}, &["acme"], &[]);
+        ("1#0", r)
+    };
+    let cmd = Command::Exercise { target: target.into(), code_ref: None, choice: "Give".into(),
+        arg: fm!{"to" => Value::Party(to.into())}, interface };
+    match iface_interpreter().with_reader(Arc::new(facts))
+        .run_commands(by.iter().map(|p| PartyId((*p).into())).collect(), Seed::ZERO, &[cmd]).await
+    {
+        Ok(tx) => (Outcome::Committed { created: creates(&tx), input_active: !consumed_input(&tx) }, None),
+        Err(e) => (Outcome::Refused, Some(format!("{e:?}"))),
+    }
+}
+
+#[tokio::test]
+async fn an_asset_is_given_through_the_interface_alike_both_ways() {
+    let out = agree(mock_give(&["alice", "bob"], "bob", true), wasm_give(&["alice", "bob"], "bob", true).await, None);
+    assert_eq!(out, Outcome::Committed { created: vec![("acme".into(), "bob".into(), 7)], input_active: false });
+}
+
+/// `Give`'s controllers are the view's owner and the recipient, so the owner alone is refused,
+/// naming the recipient, on both sides.
+#[tokio::test]
+async fn the_interface_controllers_refuse_alike_both_ways() {
+    let out = agree(mock_give(&["alice"], "bob", true), wasm_give(&["alice"], "bob", true).await, Some("bob"));
+    assert_eq!(out, Outcome::Refused);
+}
+
+/// A contract whose template has no instance of the interface is refused on both sides.
+#[tokio::test]
+async fn a_contract_without_the_instance_is_refused_alike_both_ways() {
+    let out = agree(mock_give(&["alice", "bob"], "bob", false), wasm_give(&["acme", "bob"], "bob", false).await,
+        Some("does not implement interface asset:Asset"));
+    assert_eq!(out, Outcome::Refused);
+}

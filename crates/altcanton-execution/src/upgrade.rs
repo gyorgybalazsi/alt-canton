@@ -167,7 +167,8 @@ mod tests {
             types.into_iter().map(|(k, d)| (k.to_string(), named(d, version))).collect();
         all.insert("m:T".into(), named(TyDef::Record(fields.into_iter().map(|(n, t)| (n.to_string(), t)).collect()), version));
         Schema { module: "m".into(), version: Version::parse(version).unwrap(), types: all,
-            templates: [("T".to_string(), Ty::Named("m:T".into()))].into(), choices: BTreeMap::new() }
+            templates: [("T".to_string(), Ty::Named("m:T".into()))].into(), choices: BTreeMap::new(),
+            interfaces: BTreeMap::new(), instances: BTreeMap::new() }
     }
 
     fn fields(fs: Vec<(&str, Value)>) -> FieldMap { FieldMap(fs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()) }

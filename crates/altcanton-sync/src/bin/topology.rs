@@ -390,7 +390,8 @@ mod tests {
     /// A schema with nothing in it but its module and version.
     fn schema_of(module: &str, version: &str) -> Schema {
         Schema { module: module.into(), version: Version::parse(version).unwrap(), types: Default::default(),
-            templates: Default::default(), choices: Default::default() }
+            templates: Default::default(), choices: Default::default(),
+            interfaces: Default::default(), instances: Default::default() }
     }
 
     const COUNTER: &str = "../altcanton-execution/tests/fixtures/counter.wasm";

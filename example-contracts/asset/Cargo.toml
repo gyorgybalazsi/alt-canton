@@ -1,0 +1,16 @@
+[package]
+name = "asset-guest"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+altcanton-contract = { path = "../../crates/altcanton-contract" }
+asset-lib = { path = "../asset-lib" }
+
+[package.metadata.altcanton]
+guest = true
+fixture = "asset"

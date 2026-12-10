@@ -140,6 +140,7 @@ fn create_counter(owner: &PartyId, seed: u8) -> SubmitCommandsRequest {
             arguments: Some(Arguments { fields: vec![entry("owner", altcanton_model::Value::Party(owner.0.clone())),
                 entry("count", altcanton_model::Value::Int64(0))] }),
         })) }],
+        user_id: String::new(),
     }
 }
 

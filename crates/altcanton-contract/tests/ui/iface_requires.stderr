@@ -1,0 +1,5 @@
+error: an interface names no supertrait; `requires` is not built yet
+  --> tests/ui/iface_requires.rs:15:20
+   |
+15 | pub trait Derived: Base {}
+   |                    ^^^^

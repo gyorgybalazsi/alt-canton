@@ -10,8 +10,10 @@
 //! ```
 //!
 //! **Issue #317: `--ca <pem>` checks an `https://` participant's certificate**, and
-//! `--client-cert <pem>` with `--client-key <pem>` answer its `--tls-client-ca`. They may stand
-//! anywhere on the line.
+//! `--client-cert <pem>` with `--client-key <pem>` answer its `--tls-client-ca`.
+//! **`--token-file <path>`** (stage A2) sends the token in that file as
+//! `authorization: Bearer <token>` on every call, for a participant run with `--auth`; the
+//! request then runs under the token's user. They may stand anywhere on the line.
 //!
 //! `just party` runs it, and adds `register`. A keypair file is a Solana CLI keypair file for an
 //! Ed25519 key, or `ml-dsa-65:<seed hex>` for an ML-DSA-65 one (#285, stage B), which
@@ -28,6 +30,7 @@
 //! the count after the point: `12.50` is scale 2). A contract's party field needs `:party`, because
 //! a payload reads a party and a text strictly apart. A nested value has no command-line form.
 
+use altcanton_auth::layer::Bearer;
 use altcanton_auth::tls::{ClientTls, TOOL_FLAGS};
 use altcanton_model::value::{Numeric, Value};
 use altcanton_model::PartyId;
@@ -50,7 +53,8 @@ const USAGE: &str = "usage: altcanton-wallet keygen [--scheme ed25519|ml-dsa-65]
     altcanton-wallet submit <participant-url> <keypair-file>[,<keypair-file>]... <name> --exercise <contract-id> <choice> [field[:kind]=value]...\n       \
     altcanton-wallet reassign <participant-url> <keypair-file>[,<keypair-file>]... <name> <contract-id> <target-domain>\n\n\
     Over TLS, give an https:// url and --ca <pem>, with --client-cert <pem> --client-key <pem>\n\
-    when the participant requires a client certificate.";
+    when the participant requires a client certificate. With --auth on the participant, give\n\
+    --token-file <path>.";
 
 fn read(path: &str) -> Result<SigningKey, BoxError> {
     Ok(SigningKey::read_key_file(std::path::Path::new(path))?)
@@ -171,7 +175,7 @@ fn keygen(scheme: &str, path: &str) -> Result<(), BoxError> {
     Ok(())
 }
 
-async fn run(args: &[String], tls: Option<&ClientTls>) -> Result<(), BoxError> {
+async fn run(args: &[String], tls: Option<&ClientTls>, token: Option<&Bearer>) -> Result<(), BoxError> {
     match args {
         [cmd, path] if cmd == "keygen" => keygen("ed25519", path)?,
         [cmd, flag, scheme, path] if cmd == "keygen" && flag == "--scheme" => keygen(scheme, path)?,
@@ -188,9 +192,11 @@ async fn run(args: &[String], tls: Option<&ClientTls>) -> Result<(), BoxError> {
                 seed: Keypair::new().secret_bytes().to_vec(),
                 commands: vec![command_of(rest)?],
                 domain: None,
+                // Empty: the participant takes the token's user (#317, D7).
+                user_id: String::new(),
             };
             let mut client = connect(url, tls).await?;
-            let (reviewed, response) = wallet::submit(&mut client, request, &party, &keys).await?;
+            let (reviewed, response) = wallet::submit_with(&mut client, request, &party, &keys, token).await?;
             println!("prepared on domain {}, root hash {} (recomputed from {} views), ledger time {} µs",
                 reviewed.domain, reviewed.root_hash, reviewed.views.len(), reviewed.ledger_time);
             for line in wallet::summary(&reviewed) {
@@ -204,9 +210,9 @@ async fn run(args: &[String], tls: Option<&ClientTls>) -> Result<(), BoxError> {
             let (party, keys) = keys_of(name, path)?;
             let keys: Vec<&SigningKey> = keys.iter().collect();
             let request = ReassignRequest { submitter: party.0.clone(), contract_id: contract.clone(),
-                target: target.clone(), seed: Keypair::new().secret_bytes().to_vec() };
+                target: target.clone(), seed: Keypair::new().secret_bytes().to_vec(), user_id: String::new() };
             let mut client = connect(url, tls).await?;
-            let (reviewed, response) = wallet::reassign(&mut client, request, &party, &keys).await?;
+            let (reviewed, response) = wallet::reassign_with(&mut client, request, &party, &keys, token).await?;
             println!("prepared the unassignment of {} from {} to {}, root hash {} (recomputed)",
                 contract, reviewed.domain, target, reviewed.root_hash);
             let half = |h: Option<altcanton_proto::participant::HalfOutcome>| h.map_or("not sent".to_string(),
@@ -219,13 +225,32 @@ async fn run(args: &[String], tls: Option<&ClientTls>) -> Result<(), BoxError> {
     Ok(())
 }
 
+/// `--token-file <path>` taken out of `args`, wherever it stands.
+fn take_token(args: Vec<String>) -> Result<(Vec<String>, Option<Bearer>), String> {
+    let (mut rest, mut token) = (Vec::new(), None);
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == "--token-file" {
+            let path = it.next().ok_or("--token-file needs a value")?;
+            if token.is_some() { return Err("--token-file is given twice".into()); }
+            token = Some(Bearer::from_file(std::path::Path::new(&path))?);
+        } else {
+            rest.push(a);
+        }
+    }
+    Ok((rest, token))
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
-    let outcome = match altcanton_auth::tls::take_client_flags(std::env::args().skip(1), TOOL_FLAGS) {
-        // Only `submit` and `reassign` dial; a TLS flag on any other command would go unused.
-        Ok((args, Some(_))) if !matches!(args.first().map(String::as_str), Some("submit" | "reassign")) =>
-            Err("--ca, --client-cert and --client-key apply only to submit and reassign".into()),
-        Ok((args, tls)) => run(&args, tls.as_ref()).await,
+    let outcome = match altcanton_auth::tls::take_client_flags(std::env::args().skip(1), TOOL_FLAGS)
+        .and_then(|(args, tls)| take_token(args).map(|(args, token)| (args, tls, token)))
+    {
+        // Only `submit` and `reassign` dial; a TLS flag or a token on any other command would go unused.
+        Ok((args, tls, token)) if (tls.is_some() || token.is_some())
+            && !matches!(args.first().map(String::as_str), Some("submit" | "reassign")) =>
+            Err("--ca, --client-cert, --client-key and --token-file apply only to submit and reassign".into()),
+        Ok((args, tls, token)) => run(&args, tls.as_ref(), token.as_ref()).await,
         Err(e) => Err(e.into()),
     };
     match outcome {

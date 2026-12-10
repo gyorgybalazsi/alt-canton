@@ -159,7 +159,7 @@ async fn start_hooked(nodes: &[&str], map_b: &str, hook: Option<altcanton_partic
 }
 
 fn request(party: &str, domain: Option<&str>, seed: u8, commands: Vec<Command>) -> SubmitCommandsRequest {
-    SubmitCommandsRequest { disclosed_contracts: vec![], command_id: altcanton_participant::dedup::fresh_command_id(),
+    SubmitCommandsRequest { disclosed_contracts: vec![], user_id: String::new(), command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: domain.map(String::from), act_as: vec![party.into()], seed: vec![seed; 32], commands }
 }
 
@@ -251,7 +251,7 @@ async fn wait_update(n: &mut Node, id: &str) {
 }
 
 async fn reassign(n: &mut Node, party: &str, id: &str, target: &str, seed: u8) {
-    let r = n.submit.reassign(ReassignRequest { submitter: party.into(), contract_id: id.into(),
+    let r = n.submit.reassign(ReassignRequest { user_id: String::new(), submitter: party.into(), contract_id: id.into(),
         target: target.into(), seed: vec![seed; 32] }).await.unwrap().into_inner();
     let (un, assign) = (r.unassign.unwrap(), r.assign.unwrap());
     assert_eq!((Outcome::try_from(un.outcome).unwrap(), Outcome::try_from(assign.outcome).unwrap()),
@@ -451,7 +451,7 @@ async fn a_consumed_disclosed_contract_declares_the_disclosed_counter() {
     req.disclosed_contracts = vec![d];
     let prepared = bob.submit.prepare(req).await.unwrap().into_inner();
     assert_eq!(prepared.domain, "b");
-    let r = bob.submit.execute(ExecuteRequest { domain: prepared.domain, root_hash: prepared.root_hash,
+    let r = bob.submit.execute(ExecuteRequest { user_id: String::new(), domain: prepared.domain, root_hash: prepared.root_hash,
         party_signatures: vec![] }).await.unwrap().into_inner();
     assert_eq!(outcome(&r), Outcome::Applied, "{}", r.reason);
     assert_eq!(bobs_tickets(bob).await, 1);

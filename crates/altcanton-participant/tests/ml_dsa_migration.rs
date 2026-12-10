@@ -134,6 +134,7 @@ fn create_counter(owner: &PartyId, seed: u8) -> SubmitCommandsRequest {
         domain: None,
         act_as: vec![owner.0.clone()],
         seed: vec![seed; 32],
+        user_id: String::new(),
         commands: vec![Command { kind: Some(Kind::Create(CreateCommand {
             code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
             arguments: Some(Arguments { fields: vec![entry("owner", altcanton_model::Value::Party(owner.0.clone())),

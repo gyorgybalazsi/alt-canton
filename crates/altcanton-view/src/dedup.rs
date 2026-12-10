@@ -1,8 +1,10 @@
 //! The participant's command deduplication table, kept in its own database.
 //!
 //! A `dedup` record is a document, not a node of the event graph: one per change,
-//! keyed `dedup:[command_id, act_as]`, with `act_as` sorted, so the same set of
-//! parties in another order names the same record. It holds:
+//! keyed `dedup:[user_id, command_id, act_as]`, with `act_as` sorted, so the same set of
+//! parties in another order names the same record. The user id joined the key with issue
+//! #317's A2 (D7), as Canton's `ChangeId` holds it; under `--auth none` it is the empty
+//! string, so every client shares one change space as before. It holds:
 //!
 //! | Field | Meaning |
 //! |---|---|
@@ -64,13 +66,14 @@ pub enum Recorded {
     Accepted { domain: String, offset: u64 },
 }
 
-fn record(s: &mut Script, command_id: &str, act_as: &[String]) -> String {
+fn record(s: &mut Script, user_id: &str, command_id: &str, act_as: &[String]) -> String {
     let mut sorted = act_as.to_vec();
     sorted.sort();
     sorted.dedup();
+    let u = s.bind(string(user_id));
     let c = s.bind(string(command_id));
     let a = s.bind(strings(sorted));
-    s.let_var(format!("type::record('dedup', [{c}, {a}])"))
+    s.let_var(format!("type::record('dedup', [{u}, {c}, {a}])"))
 }
 
 /// Microseconds since the Unix epoch, on this node's clock.
@@ -82,11 +85,11 @@ pub fn now_micros() -> i64 {
 /// What the table holds for the change, ignoring a record written at or before
 /// `cutoff`, microseconds since the epoch. It only reads, so it never conflicts
 /// with a concurrent write; [`prune`] deletes what it ignores.
-pub async fn lookup(store: &SurrealStore, command_id: &str, act_as: &[String], cutoff: i64)
+pub async fn lookup(store: &SurrealStore, user_id: &str, command_id: &str, act_as: &[String], cutoff: i64)
     -> Result<Option<Recorded>, StoreError>
 {
     let mut s = Script::new();
-    let r = record(&mut s, command_id, act_as);
+    let r = record(&mut s, user_id, command_id, act_as);
     let w = s.let_var(format!("type::record('counter', ['applied_seq', {r}.domain])"));
     let i = s.stmt(format!(
         "RETURN {{ state: {r}.state, domain: {r}.domain, sequence: {r}.sequence, at: {r}.at, \
@@ -147,18 +150,19 @@ pub async fn prune(store: &SurrealStore, cutoff: i64) -> Result<(), StoreError> 
 /// replaces whatever record the change had, which [`lookup`] has just found absent
 /// or settled.
 #[allow(clippy::too_many_arguments)]
-pub async fn record_pending(store: &SurrealStore, command_id: &str, act_as: &[String],
+pub async fn record_pending(store: &SurrealStore, user_id: &str, command_id: &str, act_as: &[String],
     domain: &str, root_hash: &[u8; 32], max_record_time: Option<i64>, at: i64) -> Result<(), StoreError>
 {
     let mut s = Script::new();
-    let r = record(&mut s, command_id, act_as);
+    let r = record(&mut s, user_id, command_id, act_as);
+    let u = s.bind(string(user_id));
     let c = s.bind(string(command_id));
     let d = s.bind(string(domain));
     let h = s.bind(bytes(root_hash.to_vec()));
     let m = s.bind(max_record_time.map(int).unwrap_or(surrealdb::types::Value::None));
     let at = s.bind(int(at));
     s.stmt(format!(
-        "UPSERT {r} CONTENT {{ state: 'pending', command_id: {c}, domain: {d}, root_hash: {h}, max_record_time: {m}, \
+        "UPSERT {r} CONTENT {{ state: 'pending', user_id: {u}, command_id: {c}, domain: {d}, root_hash: {h}, max_record_time: {m}, \
          watermark: type::record('counter', ['applied_seq', {d}]).value, at: {at} }} RETURN NONE"));
     store.run(s).await.map(|_| ())
 }
@@ -166,11 +170,11 @@ pub async fn record_pending(store: &SurrealStore, command_id: &str, act_as: &[St
 /// Marks the change accepted at `offset`, at `at`, as the apply path already
 /// has. It matters only where the apply path wrote nothing for this request.
 /// The window runs from the acceptance, as Canton's runs from the completion.
-pub async fn record_accepted(store: &SurrealStore, command_id: &str, act_as: &[String],
+pub async fn record_accepted(store: &SurrealStore, user_id: &str, command_id: &str, act_as: &[String],
     offset: u64, at: i64) -> Result<(), StoreError>
 {
     let mut s = Script::new();
-    let r = record(&mut s, command_id, act_as);
+    let r = record(&mut s, user_id, command_id, act_as);
     let off = s.bind(int(offset as i64));
     let at = s.bind(int(at));
     s.stmt(format!("UPDATE {r} SET state = 'accepted', sequence = {off}, at = {at} RETURN NONE"));
@@ -180,11 +184,11 @@ pub async fn record_accepted(store: &SurrealStore, command_id: &str, act_as: &[S
 /// The request may have been ordered, and its answer never arrived: the change
 /// stays refused as unknown, at `sequence` when one is known. It applies only to
 /// a record still `pending`, so an acceptance the apply path wrote meanwhile stays.
-pub async fn record_unknown(store: &SurrealStore, command_id: &str, act_as: &[String],
+pub async fn record_unknown(store: &SurrealStore, user_id: &str, command_id: &str, act_as: &[String],
     sequence: Option<u64>) -> Result<(), StoreError>
 {
     let mut s = Script::new();
-    let r = record(&mut s, command_id, act_as);
+    let r = record(&mut s, user_id, command_id, act_as);
     let n = s.bind(sequence.map(|n| int(n as i64)).unwrap_or(surrealdb::types::Value::None));
     s.stmt(format!(
         "UPDATE {r} SET state = 'unknown', sequence = {n} WHERE state = 'pending' RETURN NONE"));
@@ -192,11 +196,11 @@ pub async fn record_unknown(store: &SurrealStore, command_id: &str, act_as: &[St
 }
 
 /// The request was rejected, or was never ordered: the change is free for a retry.
-pub async fn record_rejected(store: &SurrealStore, command_id: &str, act_as: &[String])
+pub async fn record_rejected(store: &SurrealStore, user_id: &str, command_id: &str, act_as: &[String])
     -> Result<(), StoreError>
 {
     let mut s = Script::new();
-    let r = record(&mut s, command_id, act_as);
+    let r = record(&mut s, user_id, command_id, act_as);
     s.stmt(format!("DELETE {r} WHERE state = 'pending' RETURN NONE"));
     store.run(s).await.map(|_| ())
 }

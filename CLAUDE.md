@@ -4,18 +4,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Goal
 
-`alt-canton` is an **alternative implementation of the Canton ledger model** built in **Rust**, using **SurrealDB** as the underlying store. The Canton ledger model describes a multi-party, privacy-aware distributed ledger: contracts, parties, sub-transactions, and the causality/authorization rules that govern how transactions commit across participants. This project re-implements that model. From Layer 3 onward it runs as **independent OS processes** — participant nodes and a synchronizer — communicating over a **real gRPC transport**; that transport is deliberately minimal and local (plaintext localhost by default, with optional TLS since #317 A1; no token auth yet, no service discovery or production hardening). The focus remains the Canton **ledger model**, not a production networking stack.
+`alt-canton` is an **alternative implementation of the Canton ledger model** built in **Rust**, using **SurrealDB** as the underlying store. The Canton ledger model describes a multi-party, privacy-aware distributed ledger: contracts, parties, sub-transactions, and the causality/authorization rules that govern how transactions commit across participants. This project re-implements that model. From Layer 3 onward it runs as **independent OS processes** — participant nodes and a synchronizer — communicating over a **real gRPC transport**; that transport is deliberately minimal and local (plaintext localhost by default, with optional TLS since #317 A1 and optional JWT users and rights on the participant since A2; no service discovery or production hardening). The focus remains the Canton **ledger model**, not a production networking stack.
 
 The graph database choice is central: Canton's data (contracts, their creation/archival, exercise trees, and the causal ordering between them) is naturally a directed graph, and SurrealDB's graph edges make that structure explicit rather than encoding it in relational tables. The store was Neo4j until the migration to SurrealDB, which followed `canton-event-graph-syncer`'s.
 
 ## Key Decisions
 
-- **Multi-crate Cargo workspace** — fifteen focused crates under `crates/` rather than one, plus the eleven guest crates as members. See Architecture Notes for what each owns.
+- **Multi-crate Cargo workspace** — fifteen focused crates under `crates/` rather than one, plus the fifteen guest crates as members. See Architecture Notes for what each owns.
 - **The `surrealdb` client with a typed query layer** — store access goes through the `surrealdb` crate over WebSocket, wrapped in a typed query layer (`altcanton_store::script`) so callers work with domain types rather than raw SurrealQL strings and untyped rows. SurrealQL is confined to `altcanton-store` and `altcanton-view`, and every value in it is a bound parameter.
 
 ## Status
 
-**Layers 1, 2 and 3 are built and merged.** The repo holds fifteen crates under `crates/`, eleven
+**Layers 1, 2 and 3 are built and merged.** The repo holds fifteen crates under `crates/`, fifteen
 guest crates, and a Layer 3 demo. The demo runs two participant processes against a real gRPC
 synchronizer. The Solana ordering program and its test probe sit under `solana-programs/ordering/`, in a Cargo workspace of its own.
 
@@ -150,9 +150,9 @@ repository, and without a `cd`, run `just --justfile <repo>/justfile <task>`. Ev
 from the repository root.
 
 - Build: `cargo build --workspace`
-- Lint: `just lint` — clippy at `-D warnings` over the workspace, which includes the eleven guest
+- Lint: `just lint` — clippy at `-D warnings` over the workspace, which includes the fifteen guest
   crates, and over the Anchor programs.
-- Guest fixtures: `just build-contracts` — builds the eight `no_std` WASM components for
+- Guest fixtures: `just build-contracts` — builds the ten `no_std` WASM components for
   `wasm32-unknown-unknown` with plain `cargo build` (no `cargo component`), with the toolchain's
   `wasm-component-ld` as the linker and `overflow-checks` on, and copies them into
   `crates/altcanton-execution/tests/fixtures/`. It builds `counter` once more with
@@ -201,7 +201,7 @@ from the repository root.
   `altcanton-contract`, `altcanton-contract-macros` or WIT differs from the files the tool's
   `build.rs` recorded, another crate that takes their names, a file outside every member crate,
   and any build script or proc macro that `cargo metadata` finds in the publisher's crates. So a tool
-  verifies only bundles packed at the same `Cargo.lock`, pin and platform crates. CI's `fixtures` job packs and verifies all eight components. A pack
+  verifies only bundles packed at the same `Cargo.lock`, pin and platform crates. CI's `fixtures` job packs and verifies all ten components. A pack
   vendors the registry sources, about 55 MB, and takes about 20 s.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
@@ -245,7 +245,7 @@ Ctrl-C does not stop it first. Cleanup can take 20 s after a SIGINT to the whole
 after a killed run, wait 30 s and check `pgrep -fl solana-test-validator`; the watchdog's own command
 line also matches that pattern.
 
-**The workspace group runs the eleven guest crates' tests too.** `just test-contracts` runs them
+**The workspace group runs the fifteen guest crates' tests too.** `just test-contracts` runs them
 alone, and it is not a suite group.
 
 **The store tests need the `surreal` program, not Docker.** `altcanton_store::testing::TestServer`,
@@ -417,8 +417,9 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   (`--log-rolling`, `--log-compress`, `--log-keep`). The two node binaries and the four participant
   demos call `logging::init` and hold what it returns for the whole of `main`. A test that starts
   a node binary passes `--log-file` into a temporary folder, or the run leaves `log/` in the
-  crate's folder. `altcanton-sync` and `altcanton-participant` each
-  hold a copy of `logging.rs`, because neither may depend on the other, and
+  crate's folder, and CI's `No file left in the checkout` step fails (issue #403). That step
+  lists ignored files too, because `.gitignore` hides `crates/*/log/` from a plain `git status`.
+  `altcanton-sync` and `altcanton-participant` each hold a copy of `logging.rs`, because neither may depend on the other, and
   `the_two_copies_of_the_logging_module_agree` keeps them identical.
 - **A node never waits on its stderr reader or its disk** (issues #62 and #363). `logging` writes
   each sink through its own lossy background queue of 16,384 lines: a reader that stops draining
@@ -467,7 +468,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `hostile/counter_without_self.wasm` is `counter` as main built it at f82628e, before
   `exercise-choice` took `cid` (#284); never rebuild it. `hostile/counter_without_schema.wasm` is
   `counter` as main built it at 063eb1e, before the `version` and `schema` exports (#332, U1
-  and U2); never rebuild it.
+  and U2); never rebuild it. `hostile/counter_without_interfaces.wasm` is `counter` as main built
+  it at e731bbb, before the interface exports (#264, I-2); never rebuild it.
 - **A guest's limits are per transaction.** `altcanton-execution::limits` holds the transaction's
   shared fuel, node, memory and deadline budget; a store charges its fuel after every call.
   `tests/guest_limits.rs` drives each through a probe choice, so a regression fails a test.
@@ -517,6 +519,22 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   failure is `ExErr::Upgrade`, which aborts the transaction and which a confirmer reports as
   `upgrade_validation`. The id is authenticated before the translation (T3). Until U6 carries
   the target in the request, only tests set one.
+- **An interface is a module of its own, and its values are host handles** (#264, I-2,
+  `altcanton_execution::interp::run_interface_exercise`). An interface module's component lists
+  `interfaces:` and their choices and no template; a template's component lists `instances:`.
+  The schema (`altcanton-schema-v2`) carries both, and the registry refuses at load an instance
+  whose view or method types differ, deep, from a loaded build of its interface module
+  (`schema::check_instance`). An exercise or fetch through an interface checks the target's
+  build declares the instance before any interface code runs, resolves the interface's build as
+  a create's is (a confirmer reruns the recorded one), and records both on the action. An
+  `Iface` is a `u32` naming an entry of `InterpCtx`'s handle table, numbered per store: `this` is
+  0 and each `fetch-interface` answers the next, so a confirmer's core sees the numbers the
+  submitter's run saw, and any number the store was not given traps. Whether a method is an
+  update is read from the interface build's schema, never from the guest; an update method
+  that fails aborts the transaction, since its actions sit in the caller's frame.
+  `tests/interfaces.rs` pins the rules and `adversarial-guests/iface-probe` breaks each.
+  `MockLedger` needs `.with_instance::<T, dyn I>()` for each instance a test reaches, and is
+  laxer than the host in the three ways its documentation lists.
 - **A vetting names the source bundle its package was rebuilt from** (the overflow guarantee
   design, O2). `VettedPackage` carries `source`, a `SourceId`, which the topology key and the
   participant sign, the wire requires at 32 bytes, and the store keeps. The fold refuses an
@@ -630,7 +648,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 ## Architecture Notes
 
-**Workspace layout.** Fifteen crates under `crates/`, roughly by layer. The eleven guest crates are workspace members too, and this table does not list them:
+**Workspace layout.** Fifteen crates under `crates/`, roughly by layer. The fifteen guest crates are workspace members too, and this table does not list them:
 
 | Crate | Owns |
 |---|---|
@@ -645,7 +663,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 | `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It holds the ordering program's address and the program's LiteSVM tests, which load the committed `.so`. `altcanton_chain::relay` holds what the Solana ordering design's relay and its members agree on: the bytes each one signs, the member-key map, and the wire's conversions to the batch commitment. `altcanton_chain::solana` holds the Solana submitter, `SolanaOrderer`, and `initialize`. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
 | `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-participant::wallet` and the `altcanton-wallet` binary are an external party's wallet: it recomputes the root hash `Prepare` answers with and signs it for `Execute`. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, serves a member its own leaf and the broadcast leaf, keeps the members' acknowledgements, deletes orphans and compacts ordered batches behind the prune point (#128). `altcanton-sync::on_chain::start` starts a chain domain: the counter, the mediator reading the chain, and the relay. The binary's `--ordering solana` and `altcanton_sync::testing::ChainDomain` both call it. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
-| `altcanton-auth` | Issue #317's API authentication. Stage A1 holds TLS: the listener's config (TLS 1.3 only, the client CA required on every call or only by `AdminGate` on the admin service), the handshake loop `tls::serve` runs, and the client's `endpoint`, where TLS follows the URL's scheme. Its `rustls` provider is named, never the process default, because `ring` and `aws-lc-rs` both resolve here. |
+| `altcanton-auth` | Issue #317's API authentication. Stage A2 adds `jwt` (the four verifiers and Canton's audience-based token), `layer` (the tower layer that verifies every call's token before any service sees it) and `rights` (the rights, Canton's containments and `authorize`); the participant's `auth` and `users` modules hold the rights cache and the user service. Stage A1 holds TLS: the listener's config (TLS 1.3 only, the client CA required on every call or only by `AdminGate` on the admin service), the handshake loop `tls::serve` runs, and the client's `endpoint`, where TLS follows the URL's scheme. Its `rustls` provider is named, never the process default, because `ring` and `aws-lc-rs` both resolve here. |
 | `altcanton-bundle` | The overflow guarantee design's O2: a guest's source bundle (its path crates, the WIT, a pruned lockfile, vendored registry sources, the toolchain pin), its `SourceId`, and the offline rebuild that must reproduce the published component byte for byte. The `altcanton-bundle` binary packs, builds and verifies one. |
 
 **Confirmation's three modules.** `altcanton_validation::confirmation` holds the model types,

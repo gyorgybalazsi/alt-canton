@@ -90,6 +90,7 @@ fn counter() -> SubmitCommandsRequest {
             code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
             arguments: Some(Arguments { fields: vec![field("owner", altcanton_model::Value::Party("alice".into())),
                 field("count", altcanton_model::Value::Int64(0))] }) })) }],
+        user_id: String::new(),
     }
 }
 
@@ -189,6 +190,7 @@ fn increment(target: &str) -> SubmitCommandsRequest {
         commands: vec![Command { kind: Some(Kind::Exercise(ExerciseCommand {
             target: target.into(), choice: "Increment".into(),
             argument: Some(Arguments { fields: vec![] }), code_ref: None })) }],
+        user_id: String::new(),
     }
 }
 

@@ -118,6 +118,7 @@ async fn create(client: &mut SubmissionClient<Channel>, seed: u8, module: &str, 
             code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
             arguments: Some(Arguments { fields }),
         })) }],
+        user_id: String::new(),
     }).await.unwrap().into_inner()
 }
 

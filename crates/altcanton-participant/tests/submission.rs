@@ -31,6 +31,7 @@ fn req(act_as: &[&str], seed_len: usize, commands: Vec<Command>) -> SubmitComman
         act_as: act_as.iter().map(|s| s.to_string()).collect(),
         seed: vec![0u8; seed_len],
         commands,
+        user_id: String::new(),
     }
 }
 
@@ -161,6 +162,7 @@ fn a_request_built_without_the_contract_crate_validates() {
                 }),
             })),
         }],
+        user_id: String::new(),
     };
     let (_, _, commands) = validate_request(hand_built, HOSTED).unwrap();
     assert_eq!(commands.len(), 1);

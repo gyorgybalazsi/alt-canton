@@ -212,6 +212,7 @@ async fn deliveries_this_node_cannot_apply_do_not_read_as_a_gap() {
             act_as: vec!["alice".into()],
             seed: vec![7u8; 32],
             commands: vec![create_counter("alice", 0)],
+            user_id: String::new(),
         })
         .await
         .unwrap()
@@ -242,6 +243,7 @@ async fn deliveries_this_node_cannot_apply_do_not_read_as_a_gap() {
             act_as: vec!["alice".into()],
             seed: vec![8u8; 32],
             commands: vec![create_counter("alice", 1)],
+            user_id: String::new(),
         })
         .await
         .unwrap()
@@ -417,6 +419,7 @@ async fn a_second_command_targets_what_the_first_created() {
             act_as: vec!["alice".into()],
             seed: vec![1u8; 32],
             commands: vec![create_counter("alice", 0)],
+            user_id: String::new(),
         })
         .await
         .unwrap()
@@ -441,6 +444,7 @@ async fn a_second_command_targets_what_the_first_created() {
             act_as: vec!["alice".into()],
             seed: vec![2u8; 32],
             commands: vec![exercise_increment(&id)],
+            user_id: String::new(),
         })
         .await
         .unwrap()
@@ -470,6 +474,7 @@ async fn a_reused_client_seed_still_creates_a_fresh_contract() {
                 act_as: vec!["alice".into()],
                 seed: vec![9u8; 32],
                 commands: vec![create_counter("alice", 0)],
+                user_id: String::new(),
             })
             .await
             .unwrap_or_else(|e| panic!("submission {attempt} failed: {e}"))
@@ -501,6 +506,7 @@ async fn a_resent_command_is_refused_as_a_duplicate() {
         act_as: vec!["alice".into()],
         seed: vec![9u8; 32],
         commands: vec![create_counter("alice", 0)],
+        user_id: String::new(),
     };
     let first = client.submit_commands(request.clone()).await.unwrap().into_inner();
     assert_eq!(first.outcome, altcanton_proto::participant::Outcome::Applied as i32);
@@ -531,6 +537,7 @@ async fn a_restarted_participant_still_refuses_an_accepted_command() {
         act_as: vec!["alice".into()],
         seed: vec![9u8; 32],
         commands: vec![create_counter("alice", 0)],
+        user_id: String::new(),
     };
     let first = client.submit_commands(request.clone()).await.unwrap().into_inner();
     assert_eq!(first.outcome, altcanton_proto::participant::Outcome::Applied as i32);
@@ -573,6 +580,7 @@ async fn a_consume_of_a_contract_another_request_holds_is_refused_as_a_conflict(
             act_as: vec!["alice".into()],
             seed: vec![1u8; 32],
             commands: vec![create_counter("alice", 0)],
+            user_id: String::new(),
         })
         .await
         .unwrap()
@@ -591,6 +599,7 @@ async fn a_consume_of_a_contract_another_request_holds_is_refused_as_a_conflict(
             act_as: vec!["alice".into()],
             seed: vec![2u8; 32],
             commands: vec![exercise_increment(&id)],
+            user_id: String::new(),
         })
         .await
         .expect_err("the rival holds the contract, so nothing is ordered");
@@ -634,7 +643,7 @@ async fn a_consume_ordered_without_its_nullifier_is_rejected_by_the_holder() {
 
     let req = |seed: u8, command| altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
-        domain: None, act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command] };
+        domain: None, act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command], user_id: String::new() };
     let resp = client.submit_commands(req(1, create_counter("alice", 0))).await.unwrap().into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32,
         "a create consumes nothing, so it declares nothing and applies");
@@ -687,7 +696,7 @@ async fn an_input_unlike_the_holders_record_is_rejected_by_the_holder() {
 
     let req = |seed: u8, command| altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
-        domain: None, act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command] };
+        domain: None, act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command], user_id: String::new() };
     let resp = client.submit_commands(req(1, create_counter("alice", 0))).await.unwrap().into_inner();
     assert_eq!(resp.outcome, altcanton_proto::participant::Outcome::Applied as i32,
         "a create consumes nothing, so its order leaves the store alone: {}", resp.reason);
@@ -717,6 +726,7 @@ async fn archiving_twice_is_rejected_with_layer_ones_reason() {
             act_as: vec!["alice".into()],
             seed: vec![3u8; 32],
             commands: vec![create_counter("alice", 0)],
+            user_id: String::new(),
         })
         .await
         .unwrap()
@@ -733,6 +743,7 @@ async fn archiving_twice_is_rejected_with_layer_ones_reason() {
             act_as: vec!["alice".into()],
             seed: vec![4u8; 32],
             commands: vec![exercise_increment(&id)],
+            user_id: String::new(),
         })
         .await
         .unwrap()
@@ -752,6 +763,7 @@ async fn archiving_twice_is_rejected_with_layer_ones_reason() {
             act_as: vec!["alice".into()],
             seed: vec![5u8; 32],
             commands: vec![exercise_increment(&id)],
+            user_id: String::new(),
         })
         .await
         .unwrap()
@@ -815,6 +827,7 @@ async fn a_reserved_field_name_is_rejected_on_the_clients_route() {
             act_as: vec!["alice".into()],
             seed: vec![7u8; 32],
             commands: vec![create_with_a_reserved_field("alice")],
+            user_id: String::new(),
         })
         .await
         .expect_err("a reserved field name must not reach the sequencer");
@@ -846,6 +859,7 @@ async fn a_stopped_apply_loop_aborts_the_request() {
             act_as: vec!["alice".into()],
             seed: vec![8u8; 32],
             commands: vec![create_counter("alice", 0)],
+            user_id: String::new(),
         }),
     )
     .await
@@ -926,6 +940,7 @@ async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
                 act_as: vec!["alice".into()],
                 seed: vec![9u8; 32],
                 commands: vec![create_counter("alice", 0)],
+                user_id: String::new(),
             })
             .await
     });
@@ -1093,6 +1108,7 @@ async fn a_response_still_ordering_does_not_hold_the_apply_loop() {
                 act_as: vec!["alice".into()],
                 seed: vec![10u8; 32],
                 commands: vec![create_counter("alice", 0)],
+                user_id: String::new(),
             })
             .await
     });
@@ -1221,6 +1237,7 @@ async fn an_applied_verdict_writes_its_cursor() {
             act_as: vec!["alice".into()],
             seed: vec![11u8; 32],
             commands: vec![create_counter("alice", 0)],
+            user_id: String::new(),
         })
         .await
         .unwrap()
@@ -1561,6 +1578,7 @@ async fn a_verdict_under_another_domains_mediator_name_is_not_honoured() {
             act_as: vec!["alice".into()],
             seed: vec![12u8; 32],
             commands: vec![create_counter("alice", 0)],
+            user_id: String::new(),
         }).await
     });
     let response = tokio::time::timeout(std::time::Duration::from_secs(60), async {
@@ -1697,6 +1715,7 @@ async fn two_domains_route_each_request_and_move_its_inputs() {
         act_as: vec!["bob".into()],
         seed: vec![9; 32],
         commands: vec![create_counter("bob", 0)],
+        user_id: String::new(),
     }).await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
     assert!(err.message().contains("party bob on domain domain-a"), "{err}");
@@ -1707,6 +1726,7 @@ async fn two_domains_route_each_request_and_move_its_inputs() {
         act_as: vec!["alice".into()],
         seed: vec![seed; 32],
         commands: vec![command],
+        user_id: String::new(),
     };
 
     // A create names its domain, and the answer names it back.
@@ -1814,6 +1834,7 @@ async fn a_verdict_or_notice_whose_signature_fails_is_not_applied() {
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None, act_as: vec!["alice".into()], seed: vec![13u8; 32],
             commands: vec![create_counter("alice", 0)],
+            user_id: String::new(),
         }).await
     });
     let response = tokio::time::timeout(std::time::Duration::from_secs(60), async {
@@ -1882,6 +1903,7 @@ async fn a_verdict_for_a_request_after_a_rotation_is_the_new_keys() {
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None, act_as: vec!["alice".into()], seed: vec![14u8; 32],
             commands: vec![create_counter("alice", 0)],
+            user_id: String::new(),
         }).await
     });
     let response = tokio::time::timeout(std::time::Duration::from_secs(60), async {
@@ -1937,6 +1959,7 @@ async fn a_verdict_for_a_request_before_a_rotation_stays_the_old_keys() {
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None, act_as: vec!["alice".into()], seed: vec![15u8; 32],
             commands: vec![create_counter("alice", 0)],
+            user_id: String::new(),
         }).await
     });
     let response = tokio::time::timeout(std::time::Duration::from_secs(60), async {
@@ -2086,7 +2109,7 @@ async fn stamp_through(offsets: Vec<i64>) -> (i32, i64, i64, i64) {
     let field = |k: &str, v: altcanton_model::Value| tx::FieldEntry { key: k.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) };
     let submit = |seed: u8, command: Command| SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
-        act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command] };
+        act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command], user_id: String::new() };
 
     let ticker = Command { kind: Some(Kind::Create(CreateCommand {
         code_ref: Some(tx::CodeRef { module: "probes".into(), name: "Ticker".into() }),
@@ -2223,6 +2246,7 @@ fn create_request(command_id: &str) -> altcanton_proto::participant::SubmitComma
     altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: command_id.into(), domain: None, act_as: vec!["alice".into()],
         seed: vec![3u8; 32], commands: vec![create_counter("alice", 0)],
+        user_id: String::new(),
     }
 }
 

@@ -202,6 +202,7 @@ fn submit(commands: Vec<altcanton_proto::participant::Command>, seed: u8)
         act_as: vec!["alice".into()],
         seed: vec![seed; 32],
         commands,
+        user_id: String::new(),
     }
 }
 

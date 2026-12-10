@@ -253,14 +253,23 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 name = "altcanton-auth"
 version = "0.1.0"
 dependencies = [
+ "altcanton-auth",
  "altcanton-proto",
+ "base64 0.22.1",
+ "http",
+ "jsonwebtoken",
  "rcgen",
+ "reqwest 0.12.28",
  "rustls",
  "rustls-pki-types",
+ "serde",
+ "serde_json",
  "tokio",
  "tokio-rustls",
  "tokio-stream",
  "tonic",
+ "tower-layer",
+ "tower-service",
  "tracing",
 ]
 
@@ -346,6 +355,7 @@ dependencies = [
  "altcanton-testkit",
  "altcanton-validation",
  "anyhow",
+ "asset-lib",
  "async-trait",
  "pollster",
  "serde_json",
@@ -914,6 +924,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b34d609dfbaf33d6889b2b7106d3ca345eacad44200913df5ba02bfd31d2ba9"
 
 [[package]]
+name = "asset-guest"
+version = "0.1.0"
+dependencies = [
+ "altcanton-contract",
+ "asset-lib",
+]
+
+[[package]]
+name = "asset-lib"
+version = "0.1.0"
+dependencies = [
+ "altcanton-contract",
+]
+
+[[package]]
 name = "async-channel"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -987,6 +1012,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
 dependencies = [
  "aws-lc-sys",
+ "untrusted 0.7.1",
  "zeroize",
 ]
 
@@ -3509,6 +3535,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "iface-probe-guest"
+version = "0.1.0"
+dependencies = [
+ "altcanton-contract",
+ "iface-probe-lib",
+]
+
+[[package]]
+name = "iface-probe-lib"
+version = "0.1.0"
+dependencies = [
+ "altcanton-contract",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3547,6 +3588,7 @@ name = "iou-guest"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
+ "asset-lib",
 ]
 
 [[package]]
@@ -3700,6 +3742,24 @@ dependencies = [
  "serde",
  "serde_derive",
  "serde_json",
+]
+
+[[package]]
+name = "jsonwebtoken"
+version = "12.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f347a975eb5fa8f5c4eadce6c1152c11c326cf32cf839fb64ff12d5cb8f4ce8b"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "getrandom 0.4.3",
+ "js-sys",
+ "pem 4.0.0",
+ "serde",
+ "serde_json",
+ "signature 3.0.0",
+ "simple_asn1",
+ "zeroize",
 ]
 
 [[package]]
@@ -3984,6 +4044,7 @@ name = "market-guest"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
+ "asset-lib",
  "token-lib",
 ]
 
@@ -4790,6 +4851,7 @@ name = "probes-guest"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
+ "iface-probe-lib",
 ]
 
 [[package]]
@@ -5283,6 +5345,7 @@ version = "0.14.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "583c44c2a24fa99b42f798a62fb22a13ec819d1d381d58a424453ebfda8e724e"
 dependencies = [
+ "aws-lc-rs",
  "pem 4.0.0",
  "ring",
  "rustls-pki-types",
@@ -5503,7 +5566,7 @@ dependencies = [
  "cfg-if",
  "getrandom 0.2.17",
  "libc",
- "untrusted",
+ "untrusted 0.9.0",
  "windows-sys 0.52.0",
 ]
 
@@ -5730,7 +5793,7 @@ dependencies = [
  "aws-lc-rs",
  "ring",
  "rustls-pki-types",
- "untrusted",
+ "untrusted 0.9.0",
 ]
 
 [[package]]
@@ -6083,6 +6146,18 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "simple_asn1"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d585997b0ac10be3c5ee635f1bab02d512760d14b7c468801ac8a01d9ae5f1d"
+dependencies = [
+ "num-bigint 0.4.8",
+ "num-traits",
+ "thiserror 2.0.21",
+ "time",
+]
 
 [[package]]
 name = "siphasher"
@@ -9021,6 +9096,7 @@ name = "token-guest"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
+ "asset-lib",
  "token-lib",
 ]
 
@@ -9029,6 +9105,7 @@ name = "token-lib"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
+ "asset-lib",
 ]
 
 [[package]]
@@ -9555,6 +9632,12 @@ checksum = "382810877fe448991dfc7f0dd6e3ae5d58088fd0ea5e35189655f84e6814fa56"
 dependencies = [
  "void",
 ]
+
+[[package]]
+name = "untrusted"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
 
 [[package]]
 name = "untrusted"
@@ -10546,6 +10629,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202"
 dependencies = [
  "asn1-rs",
+ "aws-lc-rs",
  "data-encoding",
  "der-parser",
  "lazy_static",

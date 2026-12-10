@@ -5,6 +5,7 @@
 pub mod acknowledge;
 pub mod admin;
 pub mod apply;
+pub mod auth;
 pub mod auto_assign;
 pub mod client;
 pub mod commitment;
@@ -21,4 +22,5 @@ pub mod router;
 pub mod run;
 pub mod submission;
 pub mod topology;
+pub mod users;
 pub mod wallet;

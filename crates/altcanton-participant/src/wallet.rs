@@ -10,6 +10,7 @@
 //! piece 5 design, section 11). It does not re-interpret the commands, so it cannot tell whether
 //! those views are what the commands produce.
 
+use altcanton_auth::layer::Bearer;
 use altcanton_model::{DomainId, PartyId};
 use altcanton_proto::confirmation::{decode_full_view, encode_party_signature};
 use altcanton_proto::participant::submission_client::SubmissionClient;
@@ -93,6 +94,8 @@ pub fn execute_request(reviewed: &Reviewed, party: &PartyId, keys: &[&SigningKey
         root_hash: reviewed.root_hash.0.to_vec(),
         domain: reviewed.domain.as_str().to_string(),
         party_signatures: signatures(&reviewed.domain, &reviewed.root_hash, party, keys),
+        // Empty: the participant takes the token's user (#317, D7).
+        user_id: String::new(),
     })
 }
 
@@ -144,10 +147,18 @@ pub fn summary(reviewed: &Reviewed) -> Vec<String> {
 pub async fn submit(client: &mut SubmissionClient<Channel>, request: SubmitCommandsRequest,
     party: &PartyId, keys: &[&SigningKey]) -> Result<(Reviewed, SubmitCommandsResponse), WalletError>
 {
-    let prepared = client.prepare(request).await.map_err(WalletError::Refused)?.into_inner();
+    submit_with(client, request, party, keys, None).await
+}
+
+/// [`submit`], with a bearer token on both calls (#317, `--token-file`).
+pub async fn submit_with(client: &mut SubmissionClient<Channel>, request: SubmitCommandsRequest,
+    party: &PartyId, keys: &[&SigningKey], token: Option<&Bearer>)
+    -> Result<(Reviewed, SubmitCommandsResponse), WalletError>
+{
+    let prepared = client.prepare(Bearer::request(token, request)).await.map_err(WalletError::Refused)?.into_inner();
     let reviewed = review(&prepared)?;
     let execute = execute_request(&reviewed, party, keys)?;
-    let response = client.execute(execute).await.map_err(WalletError::Refused)?.into_inner();
+    let response = client.execute(Bearer::request(token, execute)).await.map_err(WalletError::Refused)?.into_inner();
     Ok((reviewed, response))
 }
 
@@ -192,6 +203,8 @@ pub fn execute_reassign_request(reviewed: &ReviewedReassign, party: &PartyId, ke
         root_hash: reviewed.root_hash.0.to_vec(),
         domain: reviewed.domain.as_str().to_string(),
         party_signatures: signatures(&reviewed.domain, &reviewed.root_hash, party, keys),
+        // Empty: the participant takes the token's user (#317, D7).
+        user_id: String::new(),
     })
 }
 
@@ -199,10 +212,20 @@ pub fn execute_reassign_request(reviewed: &ReviewedReassign, party: &PartyId, ke
 pub async fn reassign(client: &mut SubmissionClient<Channel>, request: ReassignRequest,
     party: &PartyId, keys: &[&SigningKey]) -> Result<(ReviewedReassign, ReassignResponse), WalletError>
 {
-    let prepared = client.prepare_reassign(request).await.map_err(WalletError::Refused)?.into_inner();
+    reassign_with(client, request, party, keys, None).await
+}
+
+/// [`reassign`], with a bearer token on both calls (#317, `--token-file`).
+pub async fn reassign_with(client: &mut SubmissionClient<Channel>, request: ReassignRequest,
+    party: &PartyId, keys: &[&SigningKey], token: Option<&Bearer>)
+    -> Result<(ReviewedReassign, ReassignResponse), WalletError>
+{
+    let prepared = client.prepare_reassign(Bearer::request(token, request)).await
+        .map_err(WalletError::Refused)?.into_inner();
     let reviewed = review_reassign(&prepared)?;
     let execute = execute_reassign_request(&reviewed, party, keys)?;
-    let response = client.execute_reassign(execute).await.map_err(WalletError::Refused)?.into_inner();
+    let response = client.execute_reassign(Bearer::request(token, execute)).await
+        .map_err(WalletError::Refused)?.into_inner();
     Ok((reviewed, response))
 }
 
