@@ -98,7 +98,8 @@ pub struct TicketAgreement {
     pub owner: Party,
 }
 
-/// An organizer's standing terms for an event: anyone may buy a ticket at `price` (#316, the
+/// An organizer's standing terms for an event: anyone may buy a ticket at `price`, paid in cash
+/// `bank` issued (#316, the
 /// explicit disclosure design's Q3). The organizer signs it and **nobody observes it**, so no
 /// buyer's participant stores it. A buyer uses it through explicit disclosure: the organizer reads
 /// its blob from its own active contracts and hands it over off-ledger, and the buyer attaches it
@@ -107,6 +108,7 @@ pub struct TicketAgreement {
 #[derive(Debug, PartialEq)]
 pub struct TicketRules {
     pub organizer: Party,
+    pub bank: Party,
     pub price: Decimal,
 }
 
@@ -125,6 +127,7 @@ impl Choice for Purchase {
     fn exercise(self, l: &dyn Ledger, r: TicketRules) -> Update<ContractId<TicketAgreement>> {
         let cash = l.fetch(&self.cash_id)?;
         ensure!(cash.owner == self.buyer, "the cash belongs to {}, not to the buyer", cash.owner.0);
+        ensure!(cash.issuer == r.bank, "the cash was issued by {}, and the rules take {}'s", cash.issuer.0, r.bank.0);
         ensure!(cash.amount == r.price, "the cash holds {}, but the ticket costs {}", cash.amount, r.price);
         l.exercise(&self.cash_id, Transfer { new_owner: r.organizer.clone() })?;
         l.create(&TicketAgreement { organizer: r.organizer, owner: self.buyer })
@@ -175,19 +178,24 @@ mod tests {
     }
 
     /// #316: a buyer that is no stakeholder of the rules buys under them, and the rules stay to
-    /// serve the next buyer. Cash of another amount, or another party's cash, is refused.
+    /// serve the next buyer. Cash of another amount, or cash another bank issued, is refused.
     #[test]
     fn a_buyer_purchases_under_rules_it_does_not_observe() {
         const { assert!(!<Purchase as Choice>::CONSUMING) };
         let l = MockLedger::new();
         let (bank, wizard, alice) = (p("ScroogeBank"), p("TicketWizard"), p("Alice"));
         let rules = l.create_as(std::slice::from_ref(&wizard),
-            &TicketRules { organizer: wizard.clone(), price: dec(10) }).unwrap();
+            &TicketRules { organizer: wizard.clone(), bank: bank.clone(), price: dec(10) }).unwrap();
         let wrong = l.create_as(std::slice::from_ref(&bank),
             &Cash { issuer: bank.clone(), owner: alice.clone(), amount: dec(9) }).unwrap();
         let err = l.exercise_as(std::slice::from_ref(&alice), &rules,
             Purchase { buyer: alice.clone(), cash_id: wrong.clone() }).unwrap_err();
         assert_eq!(err, "the cash holds 9.0000000000, but the ticket costs 10.0000000000");
+        let own = l.create_as(std::slice::from_ref(&alice),
+            &Cash { issuer: alice.clone(), owner: alice.clone(), amount: dec(10) }).unwrap();
+        let err = l.exercise_as(std::slice::from_ref(&alice), &rules,
+            Purchase { buyer: alice.clone(), cash_id: own }).unwrap_err();
+        assert_eq!(err, "the cash was issued by Alice, and the rules take ScroogeBank's");
         let cash = l.create_as(std::slice::from_ref(&bank),
             &Cash { issuer: bank.clone(), owner: alice.clone(), amount: dec(10) }).unwrap();
         let ticket = l.exercise_as(std::slice::from_ref(&alice), &rules,

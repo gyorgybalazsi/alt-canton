@@ -63,8 +63,27 @@ async fn start_domain(domain: &str, mediator: &str, map: &Topology) -> String {
     format!("http://{addr}")
 }
 
+/// carol, an external party on bob-node: her wallet holds the only copy of her key (D12).
+fn carol_key() -> altcanton_validation::topology::SigningKey {
+    altcanton_validation::testing::member_key("carol's wallet")
+}
+
+fn carol() -> altcanton_model::PartyId {
+    altcanton_model::PartyId::with_fingerprint("carol", &altcanton_validation::signature::public_key(&carol_key()))
+}
+
+/// The map, keyed and vetted, with carol's key and her hosting on bob-node folded at 0, so they
+/// take effect from 1: a test that uses carol orders something on her domain first.
 fn keyed(t: Topology) -> Topology {
-    altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(t))
+    use altcanton_model::topology::{Mapping, Op, PartyKeys, TopologyTransaction};
+    let mut t = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(t));
+    for mapping in [Mapping::PartyKey { party: carol(),
+            keys: PartyKeys::single(altcanton_validation::signature::public_key(&carol_key())) },
+        Mapping::single_host(carol(), "bob-node")]
+    {
+        t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1, mapping }).unwrap();
+    }
+    t
 }
 
 /// One participant's three clients.
@@ -204,7 +223,7 @@ async fn rules_and_cash(alice: &mut Node, bob: &mut Node, domain: &str, price: i
     -> (ContractId<TicketRules>, ContractId<Cash>)
 {
     let (_, t) = submit_tx(alice, "alice", Some(domain), seed, lc::create_command(&TicketRules {
-        organizer: "alice".into(), price: dec(price) }), Some(ledger_effects_for(["alice"]))).await;
+        organizer: "alice".into(), bank: "alice".into(), price: dec(price) }), Some(ledger_effects_for(["alice"]))).await;
     let rules = lc::created::<TicketRules>(&t.unwrap()).unwrap()[0].0.clone();
     let (r, t) = submit_tx(alice, "alice", Some(domain), seed.wrapping_add(100), lc::create_command(&Cash {
         issuer: "alice".into(), owner: "bob".into(), amount: dec(price) }), Some(ledger_effects_for(["alice"]))).await;
@@ -337,7 +356,7 @@ async fn a_forged_blob_is_refused_before_ordering() {
     // forged copy interprets cleanly and only its id gives it away.
     let mut d = lc::disclose(entry(&alice_acs::<TicketRules>(alice).await, rules.as_str())).unwrap();
     let (_, t) = submit_tx(alice, "alice", Some("a"), 9, lc::create_command(&TicketRules {
-        organizer: "alice".into(), price: dec(1) }), Some(ledger_effects_for(["alice"]))).await;
+        organizer: "alice".into(), bank: "alice".into(), price: dec(1) }), Some(ledger_effects_for(["alice"]))).await;
     let cheap = lc::created::<TicketRules>(&t.unwrap()).unwrap()[0].0.clone();
     let cheap = lc::disclose(entry(&alice_acs::<TicketRules>(alice).await, cheap.as_str())).unwrap();
     let mut forged = decode_contract_blob(&d.created_event_blob).unwrap();
@@ -466,7 +485,7 @@ async fn a_disclosed_domain_prescribes_the_request_and_pulls_held_inputs_to_it()
     // holds it: a move of cash alice-node co-holds can lose a race the router does not wait
     // out (issue #419), which this test is not about.
     let (_, t) = submit_tx(alice, "alice", Some("b"), 6, lc::create_command(&TicketRules {
-        organizer: "alice".into(), price: dec(10) }), Some(ledger_effects_for(["alice"]))).await;
+        organizer: "alice".into(), bank: "bob".into(), price: dec(10) }), Some(ledger_effects_for(["alice"]))).await;
     let rules_b = lc::created::<TicketRules>(&t.unwrap()).unwrap()[0].0.clone();
     let (_, t) = submit_tx(bob, "bob", Some("a"), 8, lc::create_command(&Cash {
         issuer: "bob".into(), owner: "bob".into(), amount: dec(10) }), Some(ledger_effects_for(["bob"]))).await;
@@ -526,5 +545,131 @@ async fn disclosures_are_checked_on_arrival() {
         assert!(err.message().contains(why), "{why}: {err}");
     }
     let (r, _) = submit_with(bob, "bob", None, 3, vec![purchase(&rules, &cash)], vec![d.clone(), d]).await.unwrap();
+    assert_eq!(outcome(&r), Outcome::Applied, "{}", r.reason);
+}
+
+/// The contract ids every view of a prepared request carries as an input, subviews included.
+fn prepared_inputs(p: &altcanton_proto::participant::PrepareResponse) -> Vec<String> {
+    p.views.iter().flat_map(|v| altcanton_proto::confirmation::decode_full_view(v).unwrap().inputs_deep())
+        .map(|c| c.contract_id.0).collect()
+}
+
+/// §7 and D6/D7: an unused disclosure changes nothing. An authentic voucher disclosed on `b`,
+/// which the commands never read, neither steers the request (it routes to `a`, where the rules
+/// and the cash sit) nor reaches any view; the used rules do reach them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unused_disclosure_steers_nothing_and_reaches_no_view() {
+    let (_s, mut nodes) = start(&["alice-node", "bob-node"]).await;
+    let (alice, rest) = nodes.split_first_mut().unwrap();
+    let bob = &mut rest[0];
+    let (rules, cash) = rules_and_cash(alice, bob, "a", 10, 1).await;
+    let (_, t) = submit_tx(alice, "alice", Some("b"), 3, lc::create_command(&TicketVoucher {
+        organizer: "alice".into() }), Some(ledger_effects_for(["alice"]))).await;
+    let voucher = lc::created::<TicketVoucher>(&t.unwrap()).unwrap()[0].0.clone();
+    let unused = lc::disclose(entry(&alice_acs::<TicketVoucher>(alice).await, voucher.as_str())).unwrap();
+    assert_eq!(unused.domain.as_deref(), Some("b"));
+    let used = lc::disclose(entry(&alice_acs::<TicketRules>(alice).await, rules.as_str())).unwrap();
+    let mut req = request("bob", None, 4, vec![purchase(&rules, &cash)]);
+    req.disclosed_contracts = vec![unused, used];
+    let prepared = bob.submit.prepare(req).await.unwrap().into_inner();
+    assert_eq!(prepared.domain, "a", "the unused disclosure on b does not steer");
+    let inputs = prepared_inputs(&prepared);
+    assert!(inputs.contains(&rules.as_str().to_string()), "the used disclosure is in a view: {inputs:?}");
+    assert!(!inputs.contains(&voucher.as_str().to_string()), "the unused one is in none: {inputs:?}");
+}
+
+/// §7, the ledger-time floor (D6): a disclosed contract created after the domain's current time
+/// raises the request's ledger time to its creation, as a held input does, so no recipient would
+/// refuse it as `InputFromTheFuture`. The rules are minted 10 s ahead of now, within the 60 s
+/// tolerance's half, and only prepared, never executed (they were never created, so the
+/// signatory's host would reject them). Sabotage row (PR body): the floor over held inputs alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disclosed_contract_created_ahead_raises_the_ledger_time() {
+    let (_s, mut nodes) = start(&["alice-node", "bob-node"]).await;
+    let (alice, rest) = nodes.split_first_mut().unwrap();
+    let bob = &mut rest[0];
+    let (rules, cash) = rules_and_cash(alice, bob, "a", 10, 1).await;
+    let d = lc::disclose(entry(&alice_acs::<TicketRules>(alice).await, rules.as_str())).unwrap();
+    let mut ahead = decode_contract_blob(&d.created_event_blob).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as i64;
+    ahead.created_at = now + 10_000_000;
+    let ahead = altcanton_validation::testing::authentic(ahead);
+    let fake: ContractId<TicketRules> = ContractId::new(ahead.contract_id.0.clone());
+    let disclosed = DisclosedContract { created_event_blob: encode_contract_blob(&ahead),
+        contract_id: ahead.contract_id.0.clone(), ..d };
+    let mut req = request("bob", None, 2, vec![purchase(&fake, &cash)]);
+    req.disclosed_contracts = vec![disclosed];
+    let prepared = bob.submit.prepare(req).await.unwrap().into_inner();
+    assert!(prepared.ledger_time.unwrap() >= ahead.created_at,
+        "ledger time {:?} below the disclosed creation {}", prepared.ledger_time, ahead.created_at);
+}
+
+/// D7 and D4, the refusals the other tests do not reach: a used disclosure naming a domain this
+/// participant does not order on, and one contract disclosed twice with identical blobs but a
+/// different reassignment counter (ours: Canton compares payloads only). Both `INVALID_ARGUMENT`.
+/// An empty domain reads as unset, as Canton reads an empty `synchronizer_id`.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unordered_domain_and_a_conflicting_repeat_are_refused() {
+    let (_s, mut nodes) = start(&["alice-node", "bob-node"]).await;
+    let (alice, rest) = nodes.split_first_mut().unwrap();
+    let bob = &mut rest[0];
+    let (rules, cash) = rules_and_cash(alice, bob, "a", 10, 1).await;
+    let d = lc::disclose(entry(&alice_acs::<TicketRules>(alice).await, rules.as_str())).unwrap();
+    let elsewhere = DisclosedContract { domain: Some("c".into()), ..d.clone() };
+    let err = submit_with(bob, "bob", None, 2, vec![purchase(&rules, &cash)], vec![elsewhere]).await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
+    assert!(err.message().contains("does not order on it"), "{err}");
+    let recounted = DisclosedContract { reassignment_counter: Some(5), ..d.clone() };
+    let err = submit_with(bob, "bob", None, 3, vec![purchase(&rules, &cash)], vec![d.clone(), recounted])
+        .await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
+    assert!(err.message().contains("different domain or reassignment counter"), "{err}");
+    let unset = DisclosedContract { domain: Some(String::new()), ..d };
+    let (r, _) = submit_with(bob, "bob", None, 4, vec![purchase(&rules, &cash)], vec![unset]).await.unwrap();
+    assert_eq!(outcome(&r), Outcome::Applied, "{}", r.reason);
+}
+
+/// Concurrency: alice and bob redeem one voucher at once, bob through its disclosure. Both
+/// declare the same nullifier (domain `a`, counter 0), so exactly one commits, and the voucher
+/// yields one ticket.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_redeemers_of_one_disclosed_voucher_commit_once() {
+    let (_s, mut nodes) = start(&["alice-node", "bob-node"]).await;
+    let (alice, rest) = nodes.split_first_mut().unwrap();
+    let bob = &mut rest[0];
+    let (_, t) = submit_tx(alice, "alice", Some("a"), 1, lc::create_command(&TicketVoucher {
+        organizer: "alice".into() }), Some(ledger_effects_for(["alice"]))).await;
+    let voucher = lc::created::<TicketVoucher>(&t.unwrap()).unwrap()[0].0.clone();
+    let d = lc::disclose(entry(&alice_acs::<TicketVoucher>(alice).await, voucher.as_str())).unwrap();
+    let (a, b) = tokio::join!(
+        submit_with(alice, "alice", Some("a"), 2,
+            vec![lc::exercise_command(&voucher, &Redeem { holder: "alice".into() })], vec![]),
+        submit_with(bob, "bob", None, 3,
+            vec![lc::exercise_command(&voucher, &Redeem { holder: "bob".into() })], vec![d]));
+    let applied = [a, b].into_iter().filter(|r| matches!(r, Ok((r, _)) if outcome(r) == Outcome::Applied)).count();
+    assert_eq!(applied, 1, "one voucher, one redemption");
+}
+
+/// D12: an external party submits with a disclosure through `Prepare` and `Execute`. carol, whose
+/// key only her wallet holds, redeems alice's voucher, which bob-node, her host, does not store.
+/// The prepared views carry the disclosed copy, the wallet recomputes the root hash over them
+/// and signs, and the request commits.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_external_party_uses_a_disclosed_contract_through_prepare_and_execute() {
+    let (_s, mut nodes) = start(&["alice-node", "bob-node"]).await;
+    let (alice, rest) = nodes.split_first_mut().unwrap();
+    let bob = &mut rest[0];
+    let (_, t) = submit_tx(alice, "alice", Some("a"), 1, lc::create_command(&TicketVoucher {
+        organizer: "alice".into() }), Some(ledger_effects_for(["alice"]))).await;
+    let voucher = lc::created::<TicketVoucher>(&t.unwrap()).unwrap()[0].0.clone();
+    let d = lc::disclose(entry(&alice_acs::<TicketVoucher>(alice).await, voucher.as_str())).unwrap();
+    let mut req = request(&carol().0, None, 2,
+        vec![lc::exercise_command(&voucher, &Redeem { holder: carol().0.as_str().into() })]);
+    req.disclosed_contracts = vec![d];
+    let prepared = bob.submit.prepare(req).await.unwrap().into_inner();
+    assert!(prepared_inputs(&prepared).contains(&voucher.as_str().to_string()));
+    let reviewed = altcanton_participant::wallet::review(&prepared).unwrap();
+    let execute = altcanton_participant::wallet::execute_request(&reviewed, &carol(), &[&carol_key()]).unwrap();
+    let r = bob.submit.execute(execute).await.unwrap().into_inner();
     assert_eq!(outcome(&r), Outcome::Applied, "{}", r.reason);
 }

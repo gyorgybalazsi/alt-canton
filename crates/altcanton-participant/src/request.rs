@@ -99,6 +99,10 @@ pub async fn contract_index(
         }
         let Some(row) = store.resolve_contract(target).await.map_err(IndexError::Store)? else {
             let d = disclosed.get(target).ok_or_else(|| IndexError::Missing(target.clone()))?;
+            // Interpretation read every target through the disclosed reader, which answers no
+            // copy that fails authentication, so a copy here is authentic. A later read path that
+            // skips the reader would break that, and this says so in a debug build.
+            debug_assert!(d.authentic, "contract {} reached the index unauthenticated", target.0);
             index.insert(d.contract.clone());
             continue;
         };

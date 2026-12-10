@@ -349,7 +349,8 @@ async fn disclosed_purchase(apis: &mut BTreeMap<&str, Api>, bank: &PartyId, wiza
     let amount = Decimal::from_int(Int::new(RULES_PRICE));
     println!("ticket 4, price {amount}, bought under rules Alice's participant does not hold (#316)");
     let (published, t) = submit(apis.get_mut("organizer").expect("a node"), wizard,
-        lc::create_command(&TicketRules { organizer: wizard.0.as_str().into(), price: amount })).await?;
+        lc::create_command(&TicketRules { organizer: wizard.0.as_str().into(), bank: bank.0.as_str().into(),
+            price: amount })).await?;
     let rules = lc::created::<TicketRules>(&t)?.pop().ok_or("no TicketRules created")?.0;
     println!("  {} TicketWizard publishes TicketRules at {amount}, through organizer; it names no observer",
         published.update_id);
