@@ -26,6 +26,7 @@
 - [Several synchronizers](pieces/several-synchronizers.md)
 - [Reassignment between domains](pieces/reassignment.md)
 - [The topology ledger](pieces/topology.md)
+- [Allocating parties at runtime](pieces/party-allocation.md)
 - [Order-time conflicts](pieces/order-time-conflicts.md)
 - [Party keys and signing](pieces/party-keys.md)
 - [Multi-host parties](pieces/multi-host-parties.md)

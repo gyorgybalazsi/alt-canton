@@ -68,6 +68,7 @@ use altcanton_proto::{codec, SequencerServer};
 use altcanton_store::{StoreConfig, SurrealStore};
 use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::on_chain::{self, ChainDomainConfig, Running};
+use altcanton_participant::admin::PartyAdmin;
 use altcanton_sync::topology::{describe as topology_line, order_remote};
 use altcanton_sync::{SequencerHandle, SequencerService, SharedTopology, TopologyAdminService,
     TopologyKey};
@@ -664,25 +665,26 @@ async fn start_submission<O: Orderer + Clone + Send + Sync + 'static>(
     Ok(format!("http://{addr}"))
 }
 
-/// Order every member and hosting `map` holds through the admin call at `url`, then wait until
-/// every node in `nodes` has folded the last of them. The admin call returns once the mediator
-/// has folded a transaction; each participant folds on its own stream, in its own time.
+/// Order every member `map` holds through the admin call at `url`, then have each participant
+/// allocate its own parties through its party management (issue #315), and wait until every node
+/// in `nodes` has folded the last of them. The admin call returns once the mediator has folded a
+/// transaction; each participant folds on its own stream, in its own time.
 ///
-/// **The map names each party plainly, and this derives its id** (K12): `name::fingerprint`, under
-/// the member key of the participant that first hosts it. The ids come back, keyed by name.
+/// **The map names each party plainly, and the participant derives its id** (K12):
+/// `name::fingerprint`, under its own member key. The ids come back, keyed by name.
 ///
 /// Piece 5-3: `carol` is external. Her own key, which only her wallet holds, names her and
 /// consents to her key and to her hosting on alice's participant.
 async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], carol: &Keypair,
-    components: &[(String, PathBuf)])
+    components: &[(String, PathBuf)], party_admins: &std::collections::BTreeMap<String, PartyAdmin>)
     -> Result<std::collections::BTreeMap<String, PartyId>, BoxError>
 {
     let url = &admin.url;
     let domain = DomainId::default_domain();
     let members: Vec<String> = map.members(0).into_keys().collect();
     println!("topology: the domain starts empty, so order its members, the code each runs, and its");
-    println!("hostings. Each is signed");
-    println!("by the topology key and co-signed by the participant it names, its consent.");
+    println!("parties. A member is signed by the topology key and co-signed by its own key; a vetting");
+    println!("by the participant it names alone. Each participant then allocates its own parties.");
     // Piece 5: every member has a key (K2), and it signs that member's requests and responses.
     // On the chain it is the participant's Solana key.
     let keys: std::collections::BTreeMap<String, Arc<Keypair>> = members.iter()
@@ -707,13 +709,6 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         }
     }
     let mut parties = std::collections::BTreeMap::new();
-    for id in &members {
-        for named in map.parties_of(id, 0) {
-            let party = PartyId::with_fingerprint(&named.0, &altcanton_model::PublicKey::ed25519(keys[id].pubkey().to_bytes()));
-            parties.insert(named.0, party.clone());
-            mappings.push((Mapping::single_host(party, id.clone()), keys[id].as_ref()));
-        }
-    }
     // The ACS commitments design, section 7: a short reconciliation interval, so the demo sees
     // the participants compare their shared contracts within seconds rather than a minute.
     // The topology key alone sets a domain's parameters.
@@ -726,6 +721,24 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
     for (mapping, consent) in &mappings {
         let (seq, serial) = order_remote(url, None, Op::Replace, mapping, &[*consent]).await?;
         println!("  {} at sequence {seq}, serial {serial}", topology_line(mapping));
+    }
+    // A participant orders its parties under its own admission, so it waits until it has folded
+    // every member: on the chain its reader attributes an order by the members as of its sequence.
+    for node in nodes {
+        while members.iter().any(|m| !node.read()[&domain].members(LATEST).contains_key(m)) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    // Issue #315: no synchronizer call. Each participant signs its party's hosting with its own
+    // member key, orders it, and answers once it has folded it.
+    println!("each participant allocates its own parties, through its party management:");
+    for id in &members {
+        for named in map.parties_of(id, 0) {
+            let allocated = party_admins[id].allocate_party(&named.0, "").await
+                .map_err(|e| format!("{id} allocating {}: {e:?}", named.0))?;
+            println!("  {id} allocated {} at sequence {}", allocated.party.0, allocated.sequence);
+            parties.insert(named.0, allocated.party);
+        }
     }
     println!("and carol, an external party: her own key names her, and co-signs her key and her hosting.");
     let carol_id = PartyId::with_fingerprint("carol", &altcanton_model::PublicKey::ed25519(carol.pubkey().to_bytes()));
@@ -1103,8 +1116,15 @@ where
 
     // Carol's wallet key. The demo plays her wallet too, and no participant is given it.
     let carol_key = Keypair::new();
+    // Issue #315: each participant's party management, ordering through its own orderer.
+    let party_admins = std::collections::BTreeMap::from([
+        ("alice-node".to_string(), PartyAdmin::new("alice-node".into(), std::collections::BTreeMap::from([
+            (DomainId::default_domain(), (alice_orderer.clone(), signer("alice-node")))]), alice_topologies.clone())),
+        ("bob-node".to_string(), PartyAdmin::new("bob-node".into(), std::collections::BTreeMap::from([
+            (DomainId::default_domain(), (bob_orderer.clone(), signer("bob-node")))]), bob_topologies.clone())),
+    ]);
     let parties = order_topology(&admin, &map, &[&alice_topologies, &bob_topologies], &carol_key,
-        &components).await?;
+        &components, &party_admins).await?;
 
     let alice_orderer_tick = alice_orderer.clone();
     let alice_submission_addr = start_submission(
