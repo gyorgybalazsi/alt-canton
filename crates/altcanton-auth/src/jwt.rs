@@ -239,6 +239,23 @@ enum Keys {
     Jwks(Arc<Jwks>),
 }
 
+/// A token an `--auth unsafe-hmac256` verifier over the same `secret` accepts: HS256, `sub` =
+/// `user`, `aud` = `audience`, and `exp` when given. For demos and `just token` (issue #317's
+/// design, section 6): anyone who holds the secret can mint any user's token, which is why the
+/// verifier's name says `unsafe`, as Canton's does.
+pub fn mint_unsafe_hmac256(secret: &[u8], user: &str, audience: &str, exp: Option<i64>) -> Result<String, String> {
+    #[derive(serde::Serialize)]
+    struct Minted<'a> {
+        sub: &'a str,
+        aud: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        exp: Option<i64>,
+    }
+    let key = jsonwebtoken::EncodingKey::from_secret(secret).map_err(|_| "the secret is empty".to_string())?;
+    jsonwebtoken::encode(&jsonwebtoken::Header::new(Algorithm::HS256), &Minted { sub: user, aud: audience, exp }, &key)
+        .map_err(|e| e.to_string())
+}
+
 /// A loaded verifier: its keys, the audience it requires, and its lifetime rules.
 pub struct Verifier {
     keys: Keys,
@@ -283,20 +300,10 @@ impl Verifier {
             audience: audience.to_string(), max_token_lifetime: None, leeway: 0 }
     }
 
-    /// A token [`Verifier::hmac_for_tests`] over the same `secret` accepts: HS256, `sub` = `user`,
-    /// `aud` = `audience`, and `exp` when given.
+    /// A token [`Verifier::hmac_for_tests`] over the same `secret` accepts: [`mint_unsafe_hmac256`].
     #[cfg(feature = "testing")]
     pub fn hmac_token_for_tests(secret: &[u8], user: &str, audience: &str, exp: Option<i64>) -> String {
-        #[derive(serde::Serialize)]
-        struct Minted<'a> {
-            sub: &'a str,
-            aud: &'a str,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            exp: Option<i64>,
-        }
-        jsonwebtoken::encode(&jsonwebtoken::Header::new(Algorithm::HS256), &Minted { sub: user, aud: audience, exp },
-            &jsonwebtoken::EncodingKey::from_secret(secret).expect("a test secret is not empty"))
-            .expect("a test token encodes")
+        mint_unsafe_hmac256(secret, user, audience, exp).expect("a test secret is not empty")
     }
 
     /// The leeway a stream's expiry check applies (D9).
