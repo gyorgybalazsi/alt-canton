@@ -789,8 +789,9 @@ async fn acs_page(store: &ParticipantStore, at: i64, after: Option<&AcsCursor>, 
 }
 
 /// The activation records the ACS read at `at` walks, in pages of `limit`, for #338's
-/// measurement and its test. Counted, not observed: SurrealDB 4.0.1's `EXPLAIN FULL`
-/// reports the rows a plan's filter passes, not the rows its scan reads. A page's scan
+/// measurement and its test. Counted, not observed: SurrealDB's `EXPLAIN FULL` (4.0.1, and
+/// 4.1.0 as measured on 2026-12-10) reports the rows a plan's filter passes, not the rows its
+/// scan reads. A page's scan
 /// walks its key range in order and stops at its `limit`th match (its plan is
 /// `Limit`, `Filter`, `RecordIdScan`), so it walks every record from where it starts to the
 /// last one it takes, or to the end of the range when it takes fewer; an open page also

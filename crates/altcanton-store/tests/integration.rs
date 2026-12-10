@@ -427,8 +427,8 @@ async fn the_projection_has_the_syncers_shapes() {
 }
 
 /// A payload at the depth limit, through each kind of container, a gen map's two levels
-/// (`[{ key, value }]`) included. SurrealDB 4.0.1 hangs on a write nested about 97 levels
-/// deep, and a hang is a store error, which stops the node, so the projection stops at
+/// (`[{ key, value }]`) included. SurrealDB hangs on a write nested about 99 levels
+/// deep (4.1.0; 97 on 4.0.1), and a hang is a store error, which stops the node, so the projection stops at
 /// `PROJECTION_LEVELS` and the bytes keep the rest.
 #[tokio::test]
 async fn a_payload_at_the_depth_limit_is_stored_and_read_back() {
