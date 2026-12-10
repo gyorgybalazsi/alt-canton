@@ -155,7 +155,7 @@ pub fn stages() -> Vec<Stage> {
             let locks = LockRegistry::new();
             let mut passed = Vec::new();
             for top in &f.envelope.tops {
-                assert!(check_view_conflict(&top.view, &locks, f.envelope.root_hash, &f.s.store)
+                assert!(check_view_conflict(&top.view, &locks, &altcanton_model::DomainId::new("bench").unwrap(), f.envelope.root_hash, &f.s.store)
                     .unwrap().is_ok());
                 assert!(check_top_grounding(top, &f.hosted[1]).is_ok());
                 passed.push(top.view.subtree().unwrap());

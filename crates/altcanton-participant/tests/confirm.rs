@@ -672,7 +672,7 @@ async fn a_subview_declaring_a_wrong_informee_set_fails_that_subview_alone() {
 async fn a_locked_contract_reports_conflict_and_not_consistency() {
     let (env, interp, store) = a_two_view_envelope().await;
     let mut locks = LockRegistry::new();
-    locks.take(Hash([9; 32]), vec![the_consumed_contract()]).expect("a fresh registry");
+    locks.take(Hash([9; 32]), &dom(), vec![the_consumed_contract()]).expect("a fresh registry");
     let out = validate_envelope(&env, &dom(), &interp, &InMemoryContracts::new(), &hosted(&["alice"]), &locks, &store, None, None).await
         .expect("the store is sound");
     assert_eq!(code_of(&out[0]), ReasonCode::Conflict);

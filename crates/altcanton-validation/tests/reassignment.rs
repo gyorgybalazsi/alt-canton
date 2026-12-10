@@ -229,7 +229,7 @@ fn a_copy_that_differs_only_in_its_package_is_refused() {
 fn a_contract_locked_by_another_request_is_a_conflict() {
     let env = unassign(1);
     let mut locks = LockRegistry::new();
-    locks.take(Hash([9; 32]), vec![c1()]).unwrap();
+    locks.take(Hash([9; 32]), &dom("a"), vec![c1()]).unwrap();
     let d = dom("a");
     let m = both();
     let got = check_reassignment(&env, root_hash_of(&env), &judge("p1", &d, &m, &locks),
@@ -276,6 +276,27 @@ fn an_assignment_ahead_of_its_unassignment_abstains() {
     assert!(got.unwrap().is_abstain());
     assert_eq!(check(&assign(1, 5), "p1", "b", &both(), &ReassignmentState::unknown()),
         Some(ReasonCode::UnassignmentUnknown));
+}
+
+/// Issue #419: the same, while this node still holds the unassignment's lock on
+/// the source, because it has answered the unassignment and not yet applied its
+/// verdict. A lock belongs to its own domain, so the assignment on `b` abstains
+/// and is retried, rather than being rejected as a conflict. A lock on `b` itself
+/// is still one.
+#[test]
+fn an_assignment_while_its_unassignment_is_in_flight_here_abstains() {
+    let env = assign(1, 5);
+    let (a, b, m) = (dom("a"), dom("b"), both());
+    let mut locks = LockRegistry::new();
+    locks.take(Hash([9; 32]), &a, vec![c1()]).unwrap();
+    let got = check_reassignment(&env, root_hash_of(&env), &judge("p1", &b, &m, &locks),
+        &held(ContractStatus::Active, "a", 0));
+    assert_eq!(code(got), Some(ReasonCode::UnassignmentUnknown));
+    let mut on_b = LockRegistry::new();
+    on_b.take(Hash([9; 32]), &b, vec![c1()]).unwrap();
+    let got = check_reassignment(&env, root_hash_of(&env), &judge("p1", &b, &m, &on_b),
+        &held(ContractStatus::Active, "a", 0));
+    assert_eq!(code(got), Some(ReasonCode::Conflict));
 }
 
 /// The abstain covers exactly the counter before. A contract active on the

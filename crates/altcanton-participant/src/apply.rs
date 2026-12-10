@@ -289,7 +289,7 @@ impl ApplyState {
         // §11: it locks for the views it would apply. `take` also records this
         // root as pending even when it locks nothing, which is what lets
         // `release` run one way at verdict time.
-        if let Err(r) = self.locks.take(env.root_hash, lock_ids) {
+        if let Err(r) = self.locks.take(env.root_hash, domain, lock_ids) {
             // Unreachable while check 8 runs before this and the duplicate
             // guard above has already returned: check 8 rejects a view
             // consuming a contract another root holds. Rejected rather than
@@ -438,7 +438,7 @@ impl ApplyState {
         } else {
             Vec::new()
         };
-        if let Err(r) = self.locks.take(root, lock_ids) {
+        if let Err(r) = self.locks.take(root, domain, lock_ids) {
             return answer(&Err(r));
         }
         // Piece 6, H10: each confirming stakeholder's rule on the delivering

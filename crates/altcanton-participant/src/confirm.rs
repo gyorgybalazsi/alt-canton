@@ -198,7 +198,7 @@ pub async fn validate_envelope_with_results(
         }
         // Check 8 reads the whole subtree through `collect_consumed`, so it runs
         // once per top and folds into that top's views.
-        if let Err(r) = check_view_conflict(&top.view, locks, env.root_hash, store)? {
+        if let Err(r) = check_view_conflict(&top.view, locks, domain, env.root_hash, store)? {
             for verdict in &mut out[first..] { fail(verdict, &r); }
         }
         // Piece 4, N7: every consume of a contract this participant holds was

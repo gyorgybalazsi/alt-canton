@@ -8,57 +8,75 @@
 //! holds**. Locking is what makes a verdict mean something: without it two
 //! conflicting requests both confirm, and the conflict appears only after the
 //! mediator has approved one.
+//!
+//! **A lock belongs to the domain that ordered its request** (issue #419). Canton
+//! keeps one conflict detector per synchronizer, over that synchronizer's own
+//! active contract store (`SyncEphemeralState.requestTracker`, read at 3694e3f on
+//! 2026-12-10), so an unassignment in flight on its source never blocks the
+//! assignment on its target. Keyed on the contract alone, the source's lock refused
+//! a co-holder's answer to the assignment as a conflict whenever that co-holder had
+//! not yet applied the unassignment's verdict, and the router's move failed. The
+//! co-holder now reaches `check_reassignment`'s state check, which abstains as
+//! `unassignment_unknown`, and the assignment is retried.
 
 use crate::hash::Hash;
 use crate::reason::{ReasonCode, ViewRejection};
 use crate::store::{ContractStatus, LedgerStore, StoreError};
 use crate::view::{CoreKind, View};
-use altcanton_model::ContractId;
+use altcanton_model::{ContractId, DomainId};
 use std::collections::BTreeMap;
 
 #[derive(Default, Debug)]
 pub struct LockRegistry {
-    /// Contract id to the root hash holding it.
-    held: BTreeMap<ContractId, Hash>,
-    /// Every root hash with state in flight, including one that locked nothing.
-    pending: BTreeMap<Hash, Vec<ContractId>>,
+    /// A contract on one domain, to the root hash holding it there.
+    held: BTreeMap<(DomainId, ContractId), Hash>,
+    /// Every root hash with state in flight, including one that locked nothing,
+    /// with the domain it locked on.
+    pending: BTreeMap<Hash, (DomainId, Vec<ContractId>)>,
 }
 
 impl LockRegistry {
     pub fn new() -> LockRegistry { LockRegistry::default() }
 
-    pub fn holder(&self, id: &ContractId) -> Option<Hash> { self.held.get(id).copied() }
+    /// The root holding `id` on `domain`, the domain a request was ordered on.
+    pub fn holder(&self, domain: &DomainId, id: &ContractId) -> Option<Hash> {
+        self.held.get(&(domain.clone(), id.clone())).copied()
+    }
 
+    /// **Keyed by root alone, across domains**, which `on_envelope` relies on to
+    /// refuse a second copy of a root ordered on another domain.
     pub fn is_pending(&self, root: Hash) -> bool { self.pending.contains_key(&root) }
 
-    /// Take the locks for one request. **A root hash already pending is
-    /// rejected rather than overwritten**, per §11: two in-flight requests can
-    /// share a root hash, because §6.6 makes it content-addressed and a
-    /// submitter that reuses its seed on the same commands produces it twice.
+    /// Take the locks for one request ordered on `domain`. **A root hash already
+    /// pending is rejected rather than overwritten**, per §11: two in-flight
+    /// requests can share a root hash, because §6.6 makes it content-addressed and
+    /// a submitter that reuses its seed on the same commands produces it twice.
     /// Issue #54 holds the command id that would give a submitter a better
     /// answer than a rejection.
     ///
     /// A failure takes nothing. The first request's state is untouched.
-    pub fn take(&mut self, root: Hash, contracts: Vec<ContractId>) -> Result<(), ViewRejection> {
+    pub fn take(&mut self, root: Hash, domain: &DomainId, contracts: Vec<ContractId>)
+        -> Result<(), ViewRejection>
+    {
         if self.pending.contains_key(&root) {
             return Err(ViewRejection::new(ReasonCode::DuplicateRequest,
                 format!("root {root} is already in flight on this participant")));
         }
         for id in &contracts {
-            if let Some(other) = self.held.get(id) {
+            if let Some(other) = self.holder(domain, id) {
                 return Err(ViewRejection::new(ReasonCode::Conflict,
                     format!("contract {} is locked by root {other}", id.0)));
             }
         }
-        for id in &contracts { self.held.insert(id.clone(), root); }
-        self.pending.insert(root, contracts);
+        for id in &contracts { self.held.insert((domain.clone(), id.clone()), root); }
+        self.pending.insert(root, (domain.clone(), contracts));
         Ok(())
     }
 
     /// Release one request's locks, whichever way its verdict went.
     pub fn release(&mut self, root: Hash) {
-        if let Some(contracts) = self.pending.remove(&root) {
-            for id in contracts { self.held.remove(&id); }
+        if let Some((domain, contracts)) = self.pending.remove(&root) {
+            for id in contracts { self.held.remove(&(domain.clone(), id)); }
         }
     }
 }
@@ -87,16 +105,18 @@ fn collect_consumed(v: &View, out: &mut Vec<ContractId>) {
 }
 
 /// §9's check 8. Reject a view consuming a contract this participant has already
-/// locked for another request in flight, under its own reason code.
+/// locked for another request in flight on `domain`, the domain that ordered this
+/// view's request, under its own reason code.
 ///
 /// **A store failure is not a rejection**, per §19's eighth point. It leaves as a
 /// `StoreError` and stops the node: nothing conflicted, and a participant whose
 /// store is broken cannot judge the request at all.
-pub fn check_view_conflict(v: &View, locks: &LockRegistry, root: Hash, store: &dyn LedgerStore)
+pub fn check_view_conflict(v: &View, locks: &LockRegistry, domain: &DomainId, root: Hash,
+    store: &dyn LedgerStore)
     -> Result<Result<(), ViewRejection>, StoreError>
 {
     for id in consumed_and_held(v, store)? {
-        if let Some(other) = locks.holder(&id)
+        if let Some(other) = locks.holder(domain, &id)
             && other != root
         {
             return Ok(Err(ViewRejection::new(ReasonCode::Conflict,
@@ -118,6 +138,7 @@ mod tests {
     fn p(s: &str) -> PartyId { PartyId(s.into()) }
     fn h(b: u8) -> Hash { Hash([b; 32]) }
     fn cid(s: &str) -> ContractId { ContractId(s.into()) }
+    fn d(s: &str) -> DomainId { DomainId::new(s).unwrap() }
 
     // A local fake rather than `altcanton_testkit::FakeStore`: that crate is a
     // dev-dependency that itself depends on this one, and pulling it into this
@@ -180,8 +201,8 @@ mod tests {
     fn a_second_request_consuming_a_locked_contract_is_rejected() {
         let store = store_with(&["t"]);
         let mut locks = LockRegistry::new();
-        locks.take(h(1), vec![cid("t")]).unwrap();
-        let err = check_view_conflict(&view_consuming("t"), &locks, h(2), &store)
+        locks.take(h(1), &d("a"), vec![cid("t")]).unwrap();
+        let err = check_view_conflict(&view_consuming("t"), &locks, &d("a"), h(2), &store)
             .expect("the fake store never fails").unwrap_err();
         assert_eq!(err.code, ReasonCode::Conflict);
     }
@@ -197,8 +218,8 @@ mod tests {
         let subtree = v.subtree().unwrap();
         assert_eq!(check_view_consistency(&subtree, &store).expect("the store answers"), Ok(()));
         let mut locks = LockRegistry::new();
-        locks.take(h(1), vec![cid("t")]).unwrap();
-        assert!(check_view_conflict(&v, &locks, h(2), &store)
+        locks.take(h(1), &d("a"), vec![cid("t")]).unwrap();
+        assert!(check_view_conflict(&v, &locks, &d("a"), h(2), &store)
             .expect("the fake store never fails").is_err());
     }
 
@@ -208,8 +229,8 @@ mod tests {
     fn a_request_does_not_conflict_with_the_locks_it_holds_itself() {
         let store = store_with(&["t"]);
         let mut locks = LockRegistry::new();
-        locks.take(h(1), vec![cid("t")]).unwrap();
-        assert_eq!(check_view_conflict(&view_consuming("t"), &locks, h(1), &store)
+        locks.take(h(1), &d("a"), vec![cid("t")]).unwrap();
+        assert_eq!(check_view_conflict(&view_consuming("t"), &locks, &d("a"), h(1), &store)
             .expect("the fake store never fails"), Ok(()));
     }
 
@@ -221,8 +242,8 @@ mod tests {
         let store = store_with(&["t", "u"]);
         let mut locks = LockRegistry::new();
         // The first request kept only the view consuming `t`.
-        locks.take(h(1), vec![cid("t")]).unwrap();
-        assert_eq!(check_view_conflict(&view_consuming("u"), &locks, h(2), &store)
+        locks.take(h(1), &d("a"), vec![cid("t")]).unwrap();
+        assert_eq!(check_view_conflict(&view_consuming("u"), &locks, &d("a"), h(2), &store)
             .expect("the fake store never fails"), Ok(()));
     }
 
@@ -230,20 +251,39 @@ mod tests {
     fn releasing_a_root_frees_every_contract_it_held() {
         let store = store_with(&["t"]);
         let mut locks = LockRegistry::new();
-        locks.take(h(1), vec![cid("t")]).unwrap();
+        locks.take(h(1), &d("a"), vec![cid("t")]).unwrap();
         locks.release(h(1));
-        assert_eq!(locks.holder(&cid("t")), None);
+        assert_eq!(locks.holder(&d("a"), &cid("t")), None);
         assert!(!locks.is_pending(h(1)));
-        assert_eq!(check_view_conflict(&view_consuming("t"), &locks, h(2), &store)
+        assert_eq!(check_view_conflict(&view_consuming("t"), &locks, &d("a"), h(2), &store)
             .expect("the fake store never fails"), Ok(()));
+    }
+
+    /// Issue #419: a lock belongs to the domain that ordered its request, as
+    /// Canton's per-synchronizer conflict detector's does. An unassignment in
+    /// flight on `a` does not block the assignment on `b`, and still blocks a
+    /// second request on `a`.
+    #[test]
+    fn a_lock_on_one_domain_does_not_block_the_same_contract_on_another() {
+        let store = store_with(&["t"]);
+        let mut locks = LockRegistry::new();
+        locks.take(h(1), &d("a"), vec![cid("t")]).unwrap();
+        assert_eq!(locks.holder(&d("b"), &cid("t")), None);
+        assert_eq!(check_view_conflict(&view_consuming("t"), &locks, &d("b"), h(2), &store)
+            .expect("the fake store never fails"), Ok(()));
+        locks.take(h(2), &d("b"), vec![cid("t")]).expect("free on b");
+        assert_eq!(locks.take(h(3), &d("a"), vec![cid("t")]).unwrap_err().code, ReasonCode::Conflict);
+        // Each release frees its own domain's lock and no other.
+        locks.release(h(1));
+        assert_eq!((locks.holder(&d("a"), &cid("t")), locks.holder(&d("b"), &cid("t"))), (None, Some(h(2))));
     }
 
     /// §11's pending-key collision, under its own reason code.
     #[test]
     fn a_second_request_under_a_pending_root_hash_is_rejected() {
         let mut locks = LockRegistry::new();
-        locks.take(h(1), vec![cid("t")]).unwrap();
-        let err = locks.take(h(1), vec![cid("u")]).unwrap_err();
+        locks.take(h(1), &d("a"), vec![cid("t")]).unwrap();
+        let err = locks.take(h(1), &d("a"), vec![cid("u")]).unwrap_err();
         assert_eq!(err.code, ReasonCode::DuplicateRequest);
     }
 
@@ -251,10 +291,10 @@ mod tests {
     #[test]
     fn a_rejected_duplicate_leaves_the_first_requests_state_alone() {
         let mut locks = LockRegistry::new();
-        locks.take(h(1), vec![cid("t")]).unwrap();
-        let _ = locks.take(h(1), vec![cid("u")]);
-        assert_eq!(locks.holder(&cid("t")), Some(h(1)));
-        assert_eq!(locks.holder(&cid("u")), None);
+        locks.take(h(1), &d("a"), vec![cid("t")]).unwrap();
+        let _ = locks.take(h(1), &d("a"), vec![cid("u")]);
+        assert_eq!(locks.holder(&d("a"), &cid("t")), Some(h(1)));
+        assert_eq!(locks.holder(&d("a"), &cid("u")), None);
     }
 
     /// A conflicting `take` must leave nothing behind either, or a rejected
@@ -262,10 +302,10 @@ mod tests {
     #[test]
     fn a_conflicting_take_locks_nothing_at_all() {
         let mut locks = LockRegistry::new();
-        locks.take(h(1), vec![cid("t")]).unwrap();
-        let err = locks.take(h(2), vec![cid("u"), cid("t")]).unwrap_err();
+        locks.take(h(1), &d("a"), vec![cid("t")]).unwrap();
+        let err = locks.take(h(2), &d("a"), vec![cid("u"), cid("t")]).unwrap_err();
         assert_eq!(err.code, ReasonCode::Conflict);
-        assert_eq!(locks.holder(&cid("u")), None);
+        assert_eq!(locks.holder(&d("a"), &cid("u")), None);
         assert!(!locks.is_pending(h(2)));
     }
 
@@ -306,9 +346,9 @@ mod tests {
     #[test]
     fn releasing_a_root_that_was_never_taken_does_nothing() {
         let mut locks = LockRegistry::new();
-        locks.take(h(1), vec![cid("t")]).unwrap();
+        locks.take(h(1), &d("a"), vec![cid("t")]).unwrap();
         locks.release(h(2));
-        assert_eq!(locks.holder(&cid("t")), Some(h(1)));
+        assert_eq!(locks.holder(&d("a"), &cid("t")), Some(h(1)));
         assert!(locks.is_pending(h(1)));
         assert!(!locks.is_pending(h(2)));
     }
@@ -335,7 +375,7 @@ mod tests {
     /// mediator as a conflict that never happened.
     #[test]
     fn a_store_failure_in_check_eight_is_a_store_error_and_not_a_conflict() {
-        let err = check_view_conflict(&view_consuming("t"), &LockRegistry::new(), h(1), &FailingStore)
+        let err = check_view_conflict(&view_consuming("t"), &LockRegistry::new(), &d("a"), h(1), &FailingStore)
             .expect_err("a broken store must not be reported as a view rejection");
         assert!(matches!(err, StoreError::Backend(ref m) if m == "the back was consulted"));
     }

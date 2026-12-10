@@ -109,6 +109,57 @@ async fn start_with(nodes: &[&str], map_b: &str) -> (TestServer, Vec<Node>) {
 async fn start_hooked(nodes: &[&str], map_b: &str, hook: Option<altcanton_participant::ledger_api::AfterRead>)
     -> (TestServer, Vec<Node>)
 {
+    start_full(nodes, map_b, hook, None).await
+}
+
+/// Holds one node's mediator messages on domain `a` back, once armed, until the node has
+/// been delivered `release_after` messages from `bob-node` on domain `b` since arming (issue
+/// #419). A held message holds every later one on `a` behind it, as the stream is read in order.
+#[derive(Clone)]
+struct Gate {
+    armed: Arc<std::sync::atomic::AtomicBool>,
+    from_bob_on_b: Arc<std::sync::atomic::AtomicUsize>,
+    open: tokio::sync::watch::Sender<bool>,
+    release_after: usize,
+}
+
+impl Gate {
+    fn new(release_after: usize) -> Gate {
+        Gate { armed: Arc::default(), from_bob_on_b: Arc::default(),
+            open: tokio::sync::watch::channel(false).0, release_after }
+    }
+    fn arm(&self) { self.armed.store(true, std::sync::atomic::Ordering::SeqCst); }
+    fn armed(&self) -> bool { self.armed.load(std::sync::atomic::Ordering::SeqCst) }
+    fn released(&self) -> bool { *self.open.borrow() }
+}
+
+type Deliveries = std::pin::Pin<Box<dyn tokio_stream::Stream<Item = Result<altcanton_chain::Delivery, tonic::Status>> + Send>>;
+
+/// `stream`, the gated node's stream for domain `name`, under `gate`.
+fn gated(name: &str, stream: Deliveries, gate: Gate) -> Deliveries {
+    let on_a = name == "a";
+    Box::pin(stream.then(move |item| {
+        let gate = gate.clone();
+        async move {
+            if let Ok(d) = &item && gate.armed() {
+                if on_a && d.message.sender == "med-a" {
+                    let mut open = gate.open.subscribe();
+                    let _ = open.wait_for(|o| *o).await;
+                } else if !on_a && d.message.sender == "bob-node"
+                    && gate.from_bob_on_b.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 >= gate.release_after
+                {
+                    gate.open.send_replace(true);
+                }
+            }
+            item
+        }
+    }))
+}
+
+/// [`start_hooked`], with `gate` on the node it names.
+async fn start_full(nodes: &[&str], map_b: &str, hook: Option<altcanton_participant::ledger_api::AfterRead>,
+    gate: Option<(&str, Gate)>) -> (TestServer, Vec<Node>)
+{
     let server = TestServer::start().await;
     let map = keyed(Topology::parse(MAP).unwrap());
     let map_b = keyed(Topology::parse(map_b).unwrap());
@@ -127,7 +178,12 @@ async fn start_hooked(nodes: &[&str], map_b: &str, hook: Option<altcanton_partic
         let mut genesis = Vec::new();
         for (name, mediator, addr, map) in &domains {
             let mut c = client::connect(addr.clone()).await.unwrap();
-            let stream = run::subscribe(&mut c, node).await.unwrap().map(|i| i.map(Delivery::from));
+            let stream: Deliveries = Box::pin(run::subscribe(&mut c, node).await.unwrap()
+                .map(|i| i.map(Delivery::from)));
+            let stream = match &gate {
+                Some((n, g)) if n == node => gated(name, stream, g.clone()),
+                _ => stream,
+            };
             streams.push((named(name), stream));
             routes.insert(named(name), Route { mediator: mediator.to_string(), orderer: c.clone(),
                 topology_key: altcanton_validation::testing::topology_public(),
@@ -481,19 +537,44 @@ async fn a_disclosed_domain_prescribes_the_request_and_pulls_held_inputs_to_it()
     assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
     assert!(err.message().contains("the request names domain b"), "{err}");
 
-    // Rules on `b`; bob's cash sits on `a`. Cash bob issues himself, so that only bob-node
-    // holds it: a move of cash alice-node co-holds can lose a race the router does not wait
-    // out (issue #419), which this test is not about.
+    // Rules on `b`; bob's cash sits on `a`, and alice-node co-holds it as its issuer's host, so
+    // the move can reach alice-node on `b` before alice-node has applied the unassignment on
+    // `a`. Issue #419's race; `a_router_move_waits_out_a_co_holder_that_applies_the_unassignment_late`
+    // forces that order.
     let (_, t) = submit_tx(alice, "alice", Some("b"), 6, lc::create_command(&TicketRules {
-        organizer: "alice".into(), bank: "bob".into(), price: dec(10) }), Some(ledger_effects_for(["alice"]))).await;
+        organizer: "alice".into(), bank: "alice".into(), price: dec(10) }), Some(ledger_effects_for(["alice"]))).await;
     let rules_b = lc::created::<TicketRules>(&t.unwrap()).unwrap()[0].0.clone();
-    let (_, t) = submit_tx(bob, "bob", Some("a"), 8, lc::create_command(&Cash {
-        issuer: "bob".into(), owner: "bob".into(), amount: dec(10) }), Some(ledger_effects_for(["bob"]))).await;
-    let own = lc::created::<Cash>(&t.unwrap()).unwrap()[0].0.clone();
     let d = lc::disclose(entry(&alice_acs::<TicketRules>(alice).await, rules_b.as_str())).unwrap();
-    let (r, _) = submit_with(bob, "bob", None, 7, vec![purchase(&rules_b, &own)], vec![d]).await.unwrap();
+    let (r, _) = submit_with(bob, "bob", None, 7, vec![purchase(&rules_b, &cash)], vec![d]).await.unwrap();
     assert_eq!(outcome(&r), Outcome::Applied, "{}", r.reason);
     assert_eq!(r.domain, "b");
+}
+
+/// Issue #419: a router move of a contract another participant co-holds succeeds when that
+/// participant applies the unassignment late. alice issues cash to bob on `a`, so alice-node and
+/// bob-node both hold it. bob fetches it on `b`, so the router moves it there. alice-node's
+/// mediator messages on `a` are held back from just before the move until bob-node's second
+/// message on `b` reaches it, so alice-node answers the first assignment still holding the
+/// unassignment's lock on `a` and the contract active there. Before the fix it rejected that
+/// assignment as `conflict`, which the router does not retry, and the call failed `ABORTED`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_router_move_waits_out_a_co_holder_that_applies_the_unassignment_late() {
+    let gate = Gate::new(2);
+    let (_s, mut nodes) = start_full(&["alice-node", "bob-node"], MAP, None,
+        Some(("alice-node", gate.clone()))).await;
+    let (alice, rest) = nodes.split_first_mut().unwrap();
+    let bob = &mut rest[0];
+    let (_rules, cash) = rules_and_cash(alice, bob, "a", 10, 1).await;
+    gate.arm();
+    let fetch = Command { kind: Some(altcanton_proto::participant::command::Kind::Fetch(
+        altcanton_proto::participant::FetchCommand { target: cash.as_str().into() })) };
+    let (r, _) = submit_with(bob, "bob", Some("b"), 2, vec![fetch], vec![])
+        .await.unwrap_or_else(|s| panic!("the move failed: {s}"));
+    assert_eq!(outcome(&r), Outcome::Applied, "{}", r.reason);
+    assert_eq!(r.domain, "b");
+    // The race was forced: alice-node saw a second assignment attempt, which only follows a
+    // first one that drew no approve from it, while its unassignment verdict was held.
+    assert!(gate.released(), "alice-node's verdicts on `a` were never held past an assignment");
 }
 
 /// §7, a stale disclosure (D7): a disclosed contract this participant holds, whose disclosure
