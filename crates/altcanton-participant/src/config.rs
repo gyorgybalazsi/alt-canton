@@ -151,8 +151,11 @@ impl Block {
             "--synchronizer" => self.synchronizer = Some(it.next().ok_or("--synchronizer needs a value")?),
             "--topology-key" => {
                 let raw = it.next().ok_or("--topology-key needs a value")?;
-                self.topology_key = Some(parse_public_key(&raw)
-                    .map_err(|e| format!("--topology-key: {e}"))?);
+                let key = parse_public_key(&raw).map_err(|e| format!("--topology-key: {e}"))?;
+                // #285 stage B: the configured key is the genesis key, which no fold checks.
+                altcanton_model::topology::check_genesis_key(&key)
+                    .map_err(|e| format!("--topology-key: {e}"))?;
+                self.topology_key = Some(key);
             }
             "--mediator" => self.mediator = it.next().ok_or("--mediator needs a value")?,
             "--priority" => {
