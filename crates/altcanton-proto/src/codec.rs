@@ -40,8 +40,8 @@ pub enum CodecError {
     UnknownReasonCode(String),
     /// A domain name `DomainId::new` refuses. Carries the name.
     BadDomain(String),
-    /// A fixed-width `bytes` field of the wrong length: piece 3's member key
-    /// (32) or topology signature (64). Carries the field's path and the length.
+    /// A fixed-width `bytes` field of the wrong length, such as a hash. A key's or a
+    /// signature's length is its scheme's (#285). Carries the field's path and the length.
     BadLength { field: &'static str, len: usize },
     /// A topology op outside 1 (replace) and 2 (remove). Carries the number.
     UnknownOp(u32),

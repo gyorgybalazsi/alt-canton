@@ -1,0 +1,156 @@
+//! #254 P1 on the wire: the `PruningService` over a store written by hand, served
+//! in-process. A refused `Prune` names the domain, the bound and the largest safe offset;
+//! one the gate allows answers `UNIMPLEMENTED`, because P1 deletes nothing; the no-wait
+//! calls change what the gate waits for; and a domain no `--domain` names still counts,
+//! with its tolerance folded from the store. Needs the `surreal` program.
+
+use altcanton_model::transaction::{Action, Create};
+use altcanton_model::{fm, CodeRef, ContractId, DomainId, NonEmpty, PartyId, Topology};
+use altcanton_participant::pruning::PruningApi;
+use altcanton_participant::topology::Topologies;
+use altcanton_proto::pruning::get_safe_pruning_offset_response::Response as Safe;
+use altcanton_proto::pruning::pruning_service_client::PruningServiceClient;
+use altcanton_proto::pruning::pruning_service_server::PruningServiceServer;
+use altcanton_proto::pruning::{self as pb, SafeToPruneCommitmentState};
+use altcanton_store::testing::TestServer;
+use altcanton_validation::commitment::{Period, PeriodState};
+use altcanton_validation::Hash;
+use altcanton_view::commitment::{save_commitments, CommitmentWrite};
+use altcanton_view::{apply_views_with, ApplyMeta, ApplyOutcome, ParticipantStore};
+use tokio::net::TcpListener;
+use tokio_stream::wrappers::TcpListenerStream;
+use tonic::transport::{Channel, Server};
+use tonic::Code;
+
+const S: i64 = 1_000_000; // one second, in microseconds
+
+fn p(s: &str) -> PartyId { PartyId(s.into()) }
+fn dom(s: &str) -> DomainId { DomainId::new(s).unwrap() }
+
+async fn apply(store: &ParticipantStore, domain: &DomainId, seq: u64, record_time: i64) -> i64 {
+    let top = Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0,
+        package: altcanton_model::PackageId([7; 32]), contract_id: ContractId(format!("{domain}-{seq}")),
+        code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p("alice")), observers: vec![],
+        arguments: fm! {"v" => 1i64} });
+    let mut meta = ApplyMeta { ledger_time: Some(0), hosted: Some([p("alice")].into()), ..Default::default() };
+    meta.push_top(&top, vec![None], vec![]);
+    let (outcome, offset) = apply_views_with(store, domain, seq, Hash([seq as u8; 32]),
+        altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64])),
+        &[p("alice")], vec![top], 0, None, Some(record_time), meta).await.unwrap();
+    assert!(matches!(outcome, ApplyOutcome::Applied), "{outcome:?}");
+    offset.unwrap()
+}
+
+async fn serve(api: PruningApi) -> PruningServiceClient<Channel> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(Server::builder().add_service(PruningServiceServer::new(api))
+        .serve_with_incoming(TcpListenerStream::new(listener)));
+    PruningServiceClient::connect(format!("http://{addr}")).await.unwrap()
+}
+
+fn prune(offset: i64) -> pb::PruneRequest {
+    pb::PruneRequest { prune_up_to: offset, counter_participants_commitments_state: None }
+}
+
+fn meta(s: &tonic::Status, key: &str) -> String {
+    s.metadata().get(key).map(|v| v.to_str().unwrap().to_string()).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn the_pruning_service_gates_every_domain_and_honours_the_no_wait_list() {
+    let server = TestServer::start().await;
+    let store = ParticipantStore::connect("alice-node", &server.database("prune").await).await.unwrap();
+    store.bootstrap().await.unwrap();
+    let (a, gone) = (dom("domain-a"), dom("gone"));
+    assert_eq!(apply(&store, &a, 0, 100 * S).await, 1);
+    assert_eq!(apply(&store, &a, 1, 200 * S).await, 2);
+    assert_eq!(apply(&store, &gone, 0, 50 * S).await, 3);
+    assert_eq!(apply(&store, &a, 2, 300 * S).await, 4);
+    assert_eq!(apply(&store, &a, 3, 400 * S).await, 5);
+    assert_eq!(apply(&store, &gone, 1, 500 * S).await, 6);
+    // p2 owes domain-a a commitment from 150 s on; "gone" has a checkpoint and no peer.
+    let owed = [Period { from_exclusive: 150 * S, to_inclusive: 10_000 * S, digest: Hash([1; 32]),
+        state: PeriodState::Outstanding }];
+    save_commitments(&store.inner, &a, &CommitmentWrite { e_prev: Some(10_000 * S),
+        periods: vec![("p2".into(), &owed[..])], ..Default::default() }).await.unwrap();
+    save_commitments(&store.inner, &gone, &CommitmentWrite { e_prev: Some(10_000 * S), ..Default::default() })
+        .await.unwrap();
+
+    // Only domain-a is configured. Its tolerance and gone's are both the default 60 s, so
+    // each domain's updates within 120 s of its latest record time are unsafe.
+    let topologies = Topologies::from_genesis([(a.clone(), Topology::genesis())]);
+    let store_api = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let mut client = serve(PruningApi::new(store_api, topologies.clone())).await;
+
+    // Until the apply worker has rebuilt domain-a's topology from the store, its live state is
+    // only its genesis, whose tolerance may be stale: nothing on domain-a is safe.
+    let early = client.prune(prune(1)).await.unwrap_err();
+    assert_eq!((meta(&early, "domain"), meta(&early, "bound"), meta(&early, "largest_safe_offset")),
+        ("domain-a".into(), "ledger_time".into(), "0".into()));
+    topologies.mark_seen_for_test(&a, 3);
+
+    // domain-a's first unsafe update is offset 2, stamped 200 s, past p2's clean time 150 s.
+    let refused = client.prune(prune(2)).await.unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused:?}");
+    assert_eq!((meta(&refused, "domain"), meta(&refused, "bound"), meta(&refused, "largest_safe_offset")),
+        ("domain-a".into(), "acs_commitments".into(), "1".into()));
+    assert!(refused.message().contains("domain domain-a, bound acs_commitments, largest safe offset 1"),
+        "{}", refused.message());
+    let allowed = client.prune(prune(1)).await.unwrap_err();
+    assert_eq!(allowed.code(), Code::Unimplemented, "{allowed:?}");
+    assert_eq!(client.prune(prune(0)).await.unwrap_err().code(), Code::InvalidArgument);
+    let past = client.prune(prune(7)).await.unwrap_err();
+    assert_eq!((past.code(), meta(&past, "bound"), meta(&past, "domain")),
+        (Code::FailedPrecondition, "after_ledger_end".into(), String::new()));
+    let safe = |state: Option<SafeToPruneCommitmentState>| pb::GetSafePruningOffsetRequest {
+        before_or_at: i64::MAX, ledger_end: 6, counter_participants_commitments_state: state.map(|s| s as i32) };
+    let got = client.get_safe_pruning_offset(safe(None)).await.unwrap().into_inner().response;
+    assert_eq!(got, Some(Safe::SafePruningOffset(1)));
+    // ALL accepts p2's outstanding period: the ledger time bounds remain, domain-a's at its
+    // offset 4 (300 s is within 120 s of 400 s) and gone's at offset 6.
+    let got = client.get_safe_pruning_offset(safe(Some(SafeToPruneCommitmentState::All))).await.unwrap().into_inner();
+    assert_eq!(got.response, Some(Safe::SafePruningOffset(3)));
+    let none = pb::GetSafePruningOffsetRequest { before_or_at: 49 * S, ..safe(None) };
+    assert!(matches!(client.get_safe_pruning_offset(none).await.unwrap().into_inner().response,
+        Some(Safe::NoSafePruningOffset(_))));
+
+    // Not waiting for p2 on domain-a lifts its commitment bound. Offset 3, on "gone", is
+    // then safe only because gone's tolerance was folded from the store: without one,
+    // nothing on it would be.
+    client.set_no_wait_commitments_from(pb::SetNoWaitCommitmentsFromRequest {
+        counter_participant_ids: vec!["p2".into()], synchronizer_ids: vec!["domain-a".into()] }).await.unwrap();
+    assert_eq!(client.prune(prune(3)).await.unwrap_err().code(), Code::Unimplemented);
+    let refused = client.prune(prune(4)).await.unwrap_err();
+    assert_eq!((meta(&refused, "domain"), meta(&refused, "bound"), meta(&refused, "largest_safe_offset")),
+        ("domain-a".into(), "ledger_time".into(), "3".into()));
+
+    // The list as Canton reports it: p2 ignored on domain-a; a participant the request names
+    // on a domain it names, and not on the list, is not ignored.
+    let got = client.get_no_wait_commitments_from(pb::GetNoWaitCommitmentsFromRequest {
+        synchronizer_ids: vec![], participant_uids: vec![] }).await.unwrap().into_inner();
+    let setup = |p: &str, ds: &[&str]| pb::WaitCommitmentsSetup { counter_participant_uid: p.into(),
+        synchronizers: Some(pb::Synchronizers { synchronizer_ids: ds.iter().map(|d| d.to_string()).collect() }) };
+    assert_eq!((got.ignored_participants, got.not_ignored_participants), (vec![setup("p2", &["domain-a"])], vec![]));
+    let got = client.get_no_wait_commitments_from(pb::GetNoWaitCommitmentsFromRequest {
+        synchronizer_ids: vec!["gone".into()], participant_uids: vec!["p9".into()] }).await.unwrap().into_inner();
+    assert_eq!((got.ignored_participants, got.not_ignored_participants), (vec![], vec![setup("p9", &["gone"])]));
+
+    // Waiting for p2 again restores the refusal.
+    client.reset_no_wait_commitments_from(pb::ResetNoWaitCommitmentsFromRequest {
+        counter_participant_ids: vec!["p2".into()], synchronizer_ids: vec!["domain-a".into()] }).await.unwrap();
+    assert_eq!(meta(&client.prune(prune(3)).await.unwrap_err(), "bound"), "acs_commitments");
+    let got = client.get_no_wait_commitments_from(pb::GetNoWaitCommitmentsFromRequest {
+        synchronizer_ids: vec![], participant_uids: vec![] }).await.unwrap().into_inner();
+    assert_eq!((got.ignored_participants, got.not_ignored_participants), (vec![], vec![setup("p2", &["domain-a"])]));
+
+    // An unknown safe state is refused.
+    let bad = client.prune(pb::PruneRequest { prune_up_to: 1, counter_participants_commitments_state: Some(9) })
+        .await.unwrap_err();
+    assert_eq!(bad.code(), Code::InvalidArgument);
+
+    // A malformed domain id is refused.
+    let bad = client.set_no_wait_commitments_from(pb::SetNoWaitCommitmentsFromRequest {
+        counter_participant_ids: vec!["p2".into()], synchronizer_ids: vec!["".into()] }).await.unwrap_err();
+    assert_eq!(bad.code(), Code::InvalidArgument);
+}
