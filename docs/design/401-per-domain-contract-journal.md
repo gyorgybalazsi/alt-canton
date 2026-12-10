@@ -7,7 +7,8 @@ is stage 2: Canton's own shape, one indexed change log per domain. György asked
 2026-12-10 ("do as canton does"), after PR 424 named two departures from Canton and the cost of
 deciding at read time.
 
-**Status:** design, revised after an independent review (§9). Q1 to Q8 (§8) await György.
+**Status:** design, revised after an independent review (§9). György took the recommended answer
+to every question, Q1 to Q8 (§8), on 2026-12-10.
 
 **Sources.** The repository was read at `dd6be20` (main) and PR 424's head `1a1edc9`. Canton was
 read on 2026-12-10 at `digital-asset/canton` `3694e3f`:
@@ -307,6 +308,8 @@ Sabotage rows: swap `'d'` and `'a'`; flip `<` to `<=` in the assignment's counte
 completed-`reassignment_id` check.
 
 ## 8. Questions
+
+All eight were decided as recommended (György, 2026-12-10).
 
 **Q1. Should the lookup split into a participant-wide contract lookup and a per-domain
 activeness lookup?** Recommended: yes, as Canton splits its contract store from its ACS. A single
