@@ -479,7 +479,8 @@ async fn only_an_admin_manages_parties() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_an_admin_prunes_or_changes_the_no_wait_list() {
     let mut n = start(Duration::from_secs(5)).await;
-    user(&mut n, "operator", vec![act_as("alice"), right(R::CanReadAsAnyParty(um::right::CanReadAsAnyParty {}))]).await;
+    user(&mut n, "operator", vec![act_as("alice"), right(R::CanReadAsAnyParty(um::right::CanReadAsAnyParty {})),
+        right(R::CanExecuteAsAnyParty(um::right::CanExecuteAsAnyParty {}))]).await;
     let peers = || (vec!["a".to_string()], vec!["p2".to_string()]);
     let set = || { let (d, p) = peers(); pr::SetNoWaitCommitmentsFromRequest { synchronizer_ids: d, counter_participant_ids: p } };
     let reset = || { let (d, p) = peers(); pr::ResetNoWaitCommitmentsFromRequest { synchronizer_ids: d, counter_participant_ids: p } };

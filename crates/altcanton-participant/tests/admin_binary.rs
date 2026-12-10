@@ -138,7 +138,7 @@ async fn the_binary_allocates_a_party_on_its_admin_address() {
 /// Issue #415 at the process boundary: under `--auth`, the admin address verifies tokens, and
 /// `altcanton-parties --token-file` carries one. No token is `Unauthenticated`; a user without
 /// `ParticipantAdmin` is `PermissionDenied`; `participant_admin`, which the binary creates at
-/// startup, allocates.
+/// startup, allocates. The pruning service on `--listen` is checked the same way.
 #[tokio::test(flavor = "multi_thread")]
 async fn under_auth_the_admin_address_needs_an_admin_token() {
     use altcanton_auth::jwt::{now_secs, participant_audience, Verifier};
@@ -168,6 +168,20 @@ async fn under_auth_the_admin_address_needs_an_admin_token() {
         rights: vec![um::Right { kind: Some(um::right::Kind::CanReadAsAnyParty(um::right::CanReadAsAnyParty {})) }],
     })).await.unwrap();
     let operator = token_file("operator");
+
+    // The binary's pruning service on --listen needs the same right.
+    {
+        use altcanton_proto::pruning::{pruning_service_client::PruningServiceClient, GetNoWaitCommitmentsFromRequest};
+        let mut pruning = PruningServiceClient::connect(format!("http://{}", n.listen)).await.unwrap();
+        let get = || GetNoWaitCommitmentsFromRequest { synchronizer_ids: vec![], participant_uids: vec![] };
+        let op = Bearer::from_file(std::path::Path::new(&operator)).unwrap();
+        let e = pruning.get_no_wait_commitments_from(get()).await.unwrap_err();
+        assert_eq!(e.code(), tonic::Code::Unauthenticated, "{e}");
+        let e = pruning.get_no_wait_commitments_from(Bearer::request(Some(&op), get())).await.unwrap_err();
+        assert_eq!(e.code(), tonic::Code::PermissionDenied, "{e}");
+        pruning.get_no_wait_commitments_from(Bearer::request(Some(&bearer), get())).await
+            .expect("the admin reads the no-wait list");
+    }
 
     let url = n.admin_url.clone();
     for (args, want) in [
