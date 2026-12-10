@@ -2,12 +2,13 @@
 //! Canton's `GetSafePruningOffset`, and the no-wait list. **Nothing is deleted yet**: a
 //! `Prune` the gate allows answers `UNIMPLEMENTED` until stage P2.
 //!
-//! **Served on `--listen`, beside the Ledger API, and as open as it** (design Q6). #315's
-//! separate admin address and #317's `ParticipantAdmin` right are not built yet. Until P2
-//! nothing here deletes anything, but the no-wait list is stored: an entry any caller writes
-//! now still holds when P2 prunes, and gives up non-repudiation with that peer. P2 moves the
-//! service behind whichever of the two exists by then, and an operator should read the list
-//! (`GetNoWaitCommitmentsFrom`) before a first prune.
+//! **Served on `--listen`, beside the Ledger API, and under `--auth` every call needs
+//! `ParticipantAdmin`** (issue #415), as Canton's `ParticipantPruningServiceAuthorization` asks
+//! `RequiredClaim.Admin` for `Prune` (read 2026-12-10 at `3694e3f`). Canton serves the gate and
+//! the no-wait calls on its Admin API, which a user's rights do not reach; here they sit beside
+//! `Prune` and take the same right. Under `--auth none` every caller may call, as before. An entry
+//! in the no-wait list gives up non-repudiation with that peer, so an operator should read the
+//! list (`GetNoWaitCommitmentsFrom`) before a first prune.
 //!
 //! **Departures from Canton's calls**, besides the times and offsets being microseconds and
 //! this participant's offsets: a duplicate id in a no-wait call is accepted (the write is
@@ -21,13 +22,16 @@
 //! tolerance. That is a store read per call, which a manual call can afford; P3's schedule may
 //! want it cached.
 
+use crate::auth::Guard;
 use crate::topology::{Topologies, LATEST};
+use altcanton_auth::rights::Need;
 use altcanton_model::{DomainId, Topology};
 use altcanton_proto::pruning as pb;
 use altcanton_validation::commitment::SafeToPrune;
 use altcanton_view::prune::{self, GateParams, Refusal};
 use altcanton_view::ParticipantStore;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 use tonic::{Request, Response, Status};
 
@@ -85,13 +89,27 @@ pub struct PruningApi {
     store: ParticipantStore,
     topologies: Topologies,
     dedup_window: Duration,
+    /// Who may call (issue #415): [`Guard::wildcard`] unless [`PruningApi::with_guard`] says.
+    guard: Arc<Guard>,
 }
 
 impl PruningApi {
     /// The deduplication window is the submission service's default
     /// (`crate::dedup::DEFAULT_WINDOW`), which the binary never changes.
     pub fn new(store: ParticipantStore, topologies: Topologies) -> PruningApi {
-        PruningApi { store, topologies, dedup_window: crate::dedup::DEFAULT_WINDOW }
+        PruningApi { store, topologies, dedup_window: crate::dedup::DEFAULT_WINDOW, guard: Arc::new(Guard::wildcard()) }
+    }
+
+    /// Check every call against `guard` (issue #415): under `--auth`, each needs a token whose
+    /// user holds `ParticipantAdmin`.
+    pub fn with_guard(mut self, guard: Arc<Guard>) -> PruningApi {
+        self.guard = guard;
+        self
+    }
+
+    /// Refuse a caller that is not this participant's administrator.
+    async fn admin_only<T>(&self, request: &Request<T>) -> Result<(), Status> {
+        self.guard.authorize(request.extensions(), &[Need::Admin]).await.map(|_| ())
     }
 
     pub fn with_dedup_window(mut self, window: Duration) -> PruningApi {
@@ -136,6 +154,7 @@ impl PruningApi {
 #[tonic::async_trait]
 impl pb::pruning_service_server::PruningService for PruningApi {
     async fn prune(&self, request: Request<pb::PruneRequest>) -> Result<Response<pb::PruneResponse>, Status> {
+        self.admin_only(&request).await?;
         let r = request.into_inner();
         if r.prune_up_to <= 0 {
             return Err(Status::invalid_argument(format!("prune_up_to {} is not a ledger offset", r.prune_up_to)));
@@ -153,6 +172,7 @@ impl pb::pruning_service_server::PruningService for PruningApi {
     async fn get_safe_pruning_offset(&self, request: Request<pb::GetSafePruningOffsetRequest>)
         -> Result<Response<pb::GetSafePruningOffsetResponse>, Status>
     {
+        self.admin_only(&request).await?;
         use pb::get_safe_pruning_offset_response::{NoSafePruningOffset, Response as R};
         let r = request.into_inner();
         let params = self.params(r.counter_participants_commitments_state).await?;
@@ -167,6 +187,7 @@ impl pb::pruning_service_server::PruningService for PruningApi {
     async fn set_no_wait_commitments_from(&self, request: Request<pb::SetNoWaitCommitmentsFromRequest>)
         -> Result<Response<pb::SetNoWaitCommitmentsFromResponse>, Status>
     {
+        self.admin_only(&request).await?;
         let r = request.into_inner();
         let (domains, participants) = (domains_of(&r.synchronizer_ids)?, participants_of(&r.counter_participant_ids)?);
         prune::set_no_wait(&self.store, &domains, &participants).await.map_err(store_status)?;
@@ -177,6 +198,7 @@ impl pb::pruning_service_server::PruningService for PruningApi {
     async fn reset_no_wait_commitments_from(&self, request: Request<pb::ResetNoWaitCommitmentsFromRequest>)
         -> Result<Response<pb::ResetNoWaitCommitmentsFromResponse>, Status>
     {
+        self.admin_only(&request).await?;
         let r = request.into_inner();
         let (domains, participants) = (domains_of(&r.synchronizer_ids)?, participants_of(&r.counter_participant_ids)?);
         prune::reset_no_wait(&self.store, &domains, &participants).await.map_err(store_status)?;
@@ -187,6 +209,7 @@ impl pb::pruning_service_server::PruningService for PruningApi {
     async fn get_no_wait_commitments_from(&self, request: Request<pb::GetNoWaitCommitmentsFromRequest>)
         -> Result<Response<pb::GetNoWaitCommitmentsFromResponse>, Status>
     {
+        self.admin_only(&request).await?;
         let r = request.into_inner();
         let domains: BTreeSet<DomainId> = domains_of(&r.synchronizer_ids)?.into_iter().collect();
         let participants: BTreeSet<String> = participants_of(&r.participant_uids)?.into_iter().collect();

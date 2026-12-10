@@ -1,13 +1,16 @@
 //! Issue #317 stage A2 end to end: one participant on one in-process synchronizer, serving the
-//! submission, read and user management services behind the auth layer, under an
-//! `unsafe-hmac256` verifier whose tokens each test mints. alice and bob are both hosted on
-//! `p1`. Needs the `surreal` program and the WASM fixtures; run with `-- --test-threads=1`.
+//! submission, read, user management and pruning services behind the auth layer, and its party
+//! management on a second address behind a layer of its own, as the binary serves them (#415),
+//! under an `unsafe-hmac256` verifier whose tokens each test mints. alice and bob are both hosted
+//! on `p1`. Needs the `surreal` program and the WASM fixtures; run with `-- --test-threads=1`.
 
 use altcanton_auth::jwt::{now_secs, participant_audience, Verifier};
 use altcanton_auth::layer::{AuthLayer, Bearer};
 use altcanton_chain::Delivery;
 use altcanton_model::{DomainId, Topology};
+use altcanton_participant::admin::PartyAdmin;
 use altcanton_participant::auth::Guard;
+use altcanton_participant::pruning::PruningApi;
 use altcanton_participant::client;
 use altcanton_participant::ledger_api::LedgerApi;
 use altcanton_participant::ledger_client::{acs_delta_for, wildcard_for};
@@ -25,6 +28,10 @@ use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateComm
 use altcanton_proto::user_management::{self as um, right::Kind as R,
     user_management_service_client::UserManagementServiceClient,
     user_management_service_server::UserManagementServiceServer};
+use altcanton_proto::admin::{self as adm, party_management_service_client::PartyManagementServiceClient,
+    party_management_service_server::PartyManagementServiceServer};
+use altcanton_proto::pruning::{self as pr, pruning_service_client::PruningServiceClient,
+    pruning_service_server::PruningServiceServer};
 use altcanton_proto::SequencerServer;
 use altcanton_store::testing::TestServer;
 use altcanton_sync::config::MediatorConfig;
@@ -67,7 +74,7 @@ async fn start_domain(map: &Topology) -> String {
     format!("http://{addr}")
 }
 
-/// The participant's four clients, none carrying a token: each call takes its own.
+/// The participant's clients, none carrying a token: each call takes its own.
 struct Node {
     _server: TestServer,
     store: ParticipantStore,
@@ -75,6 +82,9 @@ struct Node {
     state: StateServiceClient<Channel>,
     updates: UpdateServiceClient<Channel>,
     users: UserManagementServiceClient<Channel>,
+    pruning: PruningServiceClient<Channel>,
+    /// On the second address, as `--admin-listen` serves it.
+    parties: PartyManagementServiceClient<Channel>,
 }
 
 /// `p1` behind the auth layer, its guard re-checking streams every `recheck`. Creates
@@ -96,6 +106,7 @@ async fn start(recheck: Duration) -> Node {
     let routes = BTreeMap::from([(named("a"), Route { mediator: "med-a".into(), orderer: c.clone(),
         topology_key: altcanton_validation::testing::topology_public(),
         signer: altcanton_validation::testing::signer(NODE) })]);
+    let admin_routes = BTreeMap::from([(named("a"), (c.clone(), altcanton_validation::testing::signer(NODE)))]);
     let submit_routes = BTreeMap::from([(named("a"), SubmitRoute { orderer: c, mediator: "med-a".into(),
         signer: altcanton_validation::testing::signer(NODE) })]);
     let topologies = Topologies::from_genesis(vec![(named("a"), map)]);
@@ -107,12 +118,20 @@ async fn start(recheck: Duration) -> Node {
     let api = Arc::new(LedgerApi::new(api_store, outcomes.subscribe()).with_guard(guard.clone()));
     let svc = SubmissionService::new(NODE.to_string(), submit_routes, svc_store.inner.clone(),
         components.clone(), outcomes.subscribe(), topologies.clone()).with_guard(guard.clone());
+    let pruning = PruningApi::new(reader(), topologies.clone()).with_guard(guard.clone());
+    let parties = PartyAdmin::new(NODE.to_string(), admin_routes, topologies.clone()).with_guard(guard.clone());
     let users = UserManagement::new(store.inner.clone(), guard);
     tokio::spawn(run::apply_stream(vec![(named("a"), stream)], store, NODE.to_string(), routes, components,
         outcomes, altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT, topologies));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
+    let admin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let admin_addr = format!("http://{}", admin_listener.local_addr().unwrap());
+    tokio::spawn(Server::builder().layer(AuthLayer::new(Some(verifier.clone())))
+        .add_service(PartyManagementServiceServer::new(parties))
+        .serve_with_incoming(TcpListenerStream::new(admin_listener)));
     tokio::spawn(Server::builder().layer(AuthLayer::new(Some(verifier)))
+        .add_service(PruningServiceServer::new(pruning))
         .add_service(UserManagementServiceServer::new(users))
         .add_service(SubmissionServer::new(svc))
         .add_service(StateServiceServer::from_arc(api.clone()))
@@ -121,7 +140,8 @@ async fn start(recheck: Duration) -> Node {
     let channel = Channel::from_shared(addr).unwrap().connect().await.unwrap();
     Node { _server: server, store: kept, submit: SubmissionClient::new(channel.clone()),
         state: StateServiceClient::new(channel.clone()), updates: UpdateServiceClient::new(channel.clone()),
-        users: UserManagementServiceClient::new(channel) }
+        users: UserManagementServiceClient::new(channel.clone()), pruning: PruningServiceClient::new(channel),
+        parties: PartyManagementServiceClient::connect(admin_addr).await.unwrap() }
 }
 
 /// A token for `user`, an hour long.
@@ -410,4 +430,91 @@ async fn a_revocation_written_elsewhere_takes_effect_within_the_cache_expiry() {
         }
     }).await.expect("the stream ends within 2 s").expect("with an error");
     assert_eq!(end.unwrap_err().code(), Code::PermissionDenied);
+}
+
+/// Issue #415: every party management call needs `ParticipantAdmin`. A call without a token is
+/// `UNAUTHENTICATED`; a user holding every party right but not `ParticipantAdmin` is
+/// `PERMISSION_DENIED`, naming the right; the administrator allocates, lists, reads and names
+/// the participant.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_admin_manages_parties() {
+    let mut n = start(Duration::from_secs(5)).await;
+    user(&mut n, "operator", vec![act_as("alice"), right(R::CanReadAsAnyParty(um::right::CanReadAsAnyParty {})),
+        right(R::CanExecuteAsAnyParty(um::right::CanExecuteAsAnyParty {}))]).await;
+    let allocate = || adm::AllocatePartyRequest { party_id_hint: "carol".into(), domain: String::new() };
+    let get = || adm::GetPartiesRequest { parties: vec!["alice".into()] };
+    let list = || adm::ListKnownPartiesRequest { page_token: String::new(), page_size: 0, filter_party: String::new() };
+    let id = || adm::GetParticipantIdRequest {};
+    for (who, want) in [(None, Code::Unauthenticated), (Some("operator"), Code::PermissionDenied)] {
+        let req = |m| Bearer::request(who.map(token).as_ref(), m);
+        let p = &mut n.parties;
+        let r = [
+            ("allocate", p.allocate_party(req(allocate())).await.map(|_| ())),
+            ("get", p.get_parties(Bearer::request(who.map(token).as_ref(), get())).await.map(|_| ())),
+            ("list", p.list_known_parties(Bearer::request(who.map(token).as_ref(), list())).await.map(|_| ())),
+            ("id", p.get_participant_id(Bearer::request(who.map(token).as_ref(), id())).await.map(|_| ())),
+        ];
+        for (call, r) in r {
+            let e = r.expect_err(call);
+            assert_eq!(e.code(), want, "{who:?} {call}: {e}");
+            if want == Code::PermissionDenied { assert!(e.message().contains("ParticipantAdmin"), "{call}: {e}"); }
+        }
+    }
+    // Nothing was allocated by the refused calls.
+    let known = n.parties.list_known_parties(with(ADMIN, list())).await.unwrap().into_inner().party_details;
+    assert!(known.iter().all(|d| !d.party.starts_with("carol::")), "{known:?}");
+
+    let carol = n.parties.allocate_party(with(ADMIN, allocate())).await.expect("the admin allocates")
+        .into_inner().party_details.unwrap().party;
+    assert!(carol.starts_with("carol::"), "{carol}");
+    let known = n.parties.list_known_parties(with(ADMIN, list())).await.unwrap().into_inner().party_details;
+    assert!(known.iter().any(|d| d.party == carol), "{known:?}");
+    n.parties.get_parties(with(ADMIN, get())).await.expect("the admin reads parties");
+    let me = n.parties.get_participant_id(with(ADMIN, id())).await.unwrap().into_inner().participant_id;
+    assert_eq!(me, NODE);
+}
+
+/// Issue #415: every pruning call needs `ParticipantAdmin`, the gate and the no-wait list as
+/// well as `Prune`. A refused `SetNoWaitCommitmentsFrom` writes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_admin_prunes_or_changes_the_no_wait_list() {
+    let mut n = start(Duration::from_secs(5)).await;
+    user(&mut n, "operator", vec![act_as("alice"), right(R::CanReadAsAnyParty(um::right::CanReadAsAnyParty {}))]).await;
+    let peers = || (vec!["a".to_string()], vec!["p2".to_string()]);
+    let set = || { let (d, p) = peers(); pr::SetNoWaitCommitmentsFromRequest { synchronizer_ids: d, counter_participant_ids: p } };
+    let reset = || { let (d, p) = peers(); pr::ResetNoWaitCommitmentsFromRequest { synchronizer_ids: d, counter_participant_ids: p } };
+    let get = || pr::GetNoWaitCommitmentsFromRequest { synchronizer_ids: vec![], participant_uids: vec![] };
+    let safe = || pr::GetSafePruningOffsetRequest { before_or_at: i64::MAX, ledger_end: 1,
+        counter_participants_commitments_state: None };
+    let prune = || pr::PruneRequest { prune_up_to: 1, counter_participants_commitments_state: None };
+    for (who, want) in [(None, Code::Unauthenticated), (Some("operator"), Code::PermissionDenied)] {
+        let t = who.map(token);
+        let p = &mut n.pruning;
+        let r = [
+            ("prune", p.prune(Bearer::request(t.as_ref(), prune())).await.map(|_| ())),
+            ("safe offset", p.get_safe_pruning_offset(Bearer::request(t.as_ref(), safe())).await.map(|_| ())),
+            ("set", p.set_no_wait_commitments_from(Bearer::request(t.as_ref(), set())).await.map(|_| ())),
+            ("reset", p.reset_no_wait_commitments_from(Bearer::request(t.as_ref(), reset())).await.map(|_| ())),
+            ("get", p.get_no_wait_commitments_from(Bearer::request(t.as_ref(), get())).await.map(|_| ())),
+        ];
+        for (call, r) in r {
+            let e = r.expect_err(call);
+            assert_eq!(e.code(), want, "{who:?} {call}: {e}");
+            if want == Code::PermissionDenied { assert!(e.message().contains("ParticipantAdmin"), "{call}: {e}"); }
+        }
+    }
+    let ignored = n.pruning.get_no_wait_commitments_from(with(ADMIN, get())).await.unwrap().into_inner().ignored_participants;
+    assert!(ignored.is_empty(), "a refused call wrote {ignored:?}");
+
+    n.pruning.set_no_wait_commitments_from(with(ADMIN, set())).await.expect("the admin sets");
+    let ignored = n.pruning.get_no_wait_commitments_from(with(ADMIN, get())).await.unwrap().into_inner().ignored_participants;
+    assert_eq!(ignored.len(), 1, "{ignored:?}");
+    n.pruning.reset_no_wait_commitments_from(with(ADMIN, reset())).await.expect("the admin resets");
+    n.pruning.get_safe_pruning_offset(with(ADMIN, safe())).await.expect("the admin reads the safe offset");
+    // The admin passes the right check; what answers is the gate (or P1's UNIMPLEMENTED), never
+    // a refusal of the caller.
+    let r = n.pruning.prune(with(ADMIN, prune())).await;
+    if let Err(e) = r {
+        assert!(!matches!(e.code(), Code::PermissionDenied | Code::Unauthenticated), "{e}");
+    }
 }

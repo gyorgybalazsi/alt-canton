@@ -182,7 +182,9 @@ from the repository root.
   fails unless `bank` sees no purchase and the other two see all three.
 - Party management (issue #315): `just parties allocate <admin-url> [<hint>] [--domain <id>]`,
   `list`, `get` or `id`, against a participant's `--admin-listen` address, which serves
-  `PartyManagementService` and nothing else.
+  `PartyManagementService` and nothing else. Under `--auth` every call there, and every
+  `PruningService` call on `--listen`, needs a `ParticipantAdmin` user's token (issue #415);
+  `--token-file <path>` sends one.
 - Explorer: `just explorer <database>` opens SurrealDB Explorer's Canton view on one demo
   database. It installs the release `explorer_tag` in `scripts/tasks.nu` pins into `.demo/`
   (gitignored), and writes each window's `config.toml` under `.demo/explorer/<database>/`.

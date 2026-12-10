@@ -87,7 +87,7 @@ party *args:
     #!/bin/sh
     exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" party "$@"
 
-# A participant's party management (issue #315), on its `--admin-listen` address: `parties allocate <admin-url> [<hint>] [--domain <id>]`, `parties list <admin-url> [--filter <prefix>]`, `parties get <admin-url> <party>...` or `parties id <admin-url>`
+# A participant's party management (issue #315), on its `--admin-listen` address: `parties allocate <admin-url> [<hint>] [--domain <id>]`, `parties list <admin-url> [--filter <prefix>]`, `parties get <admin-url> <party>...` or `parties id <admin-url>`; under `--auth`, `--token-file <path>` sends an admin's token
 [positional-arguments]
 parties *args:
     #!/bin/sh
