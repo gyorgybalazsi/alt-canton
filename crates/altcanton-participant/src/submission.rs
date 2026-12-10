@@ -61,7 +61,9 @@ pub async fn wait_for_outcome(
 }
 
 use altcanton_execution::interp::{Command, ExErr, Interpreter};
+use altcanton_execution::reader::{ContractReader, Layered};
 use altcanton_execution::store_reader::StoreReader;
+use crate::disclosure::{DisclosedReader, Disclosures};
 use altcanton_model::{CodeRef, ContractId, PartyId, Seed};
 use std::collections::{BTreeMap, BTreeSet};
 use altcanton_proto::participant::{
@@ -1076,7 +1078,11 @@ struct Prepared {
     /// The inputs the transaction consumes. Their nullifiers are read when the
     /// request is ordered, after the moves (piece 4, N6).
     consumed: Vec<ContractId>,
-    /// Every input contract, consumed or not, each checked to sit on `domain`
+    /// #316 (D8): the reassignment counter the client disclosed for each consumed input it
+    /// disclosed. A consumed input this node does not hold at order time takes its
+    /// nullifier's counter from here, since the store has none to give.
+    disclosed_counters: BTreeMap<ContractId, u64>,
+    /// Every input contract this node holds, consumed or not, each checked to sit on `domain`
     /// just before the request is ordered.
     inputs: Vec<ContractId>,
     /// The router's moves to `domain`, run before the request is ordered.
@@ -1153,13 +1159,22 @@ where
     /// One interpretation of the commands under this node's vettings on domain `on`, and where
     /// the router sends it: to `named` if the client named one, and never to a domain in
     /// `dead`, whose time cannot be read.
+    #[allow(clippy::too_many_arguments)]
     async fn interpret(&self, submitters: &[PartyId], seed: Seed, commands: &[Command],
         on: &DomainId, ledger_time: i64,
-        (named, dead): (Option<&DomainId>, &BTreeMap<DomainId, String>)) -> Result<(Routed, DomainId), Status>
+        (named, dead): (Option<&DomainId>, &BTreeMap<DomainId, String>),
+        disclosed: &Arc<Disclosures>) -> Result<(Routed, DomainId), Status>
     {
         // The interpreter awaits: a guest's `fetch` reads the store through
         // `StoreReader`, and this worker serves other requests while it waits.
-        let reader = Arc::new(StoreReader::new(Arc::new(self.store.clone())));
+        let store_reader: Arc<dyn ContractReader> = Arc::new(StoreReader::new(Arc::new(self.store.clone())));
+        // #316 (D5): the disclosed contracts first, then the store, Canton's
+        // `disclosedOrStoreLookup`. The id commits to every field a copy carries, so a
+        // disclosed copy of a contract the store also holds is the same contract.
+        let front = Arc::new(DisclosedReader::new(disclosed.clone()));
+        let reader: Arc<dyn ContractReader> = if disclosed.is_empty() { store_reader } else {
+            Arc::new(Layered { front: front.clone(), back: store_reader })
+        };
         // U1: every package that runs, an input's included, at the version this participant's own
         // vetting on `on` names (#315 R16: another member's claim binds only that member). Only
         // `on`'s, never every domain's (issue #393): each domain's topology is its own, as each
@@ -1179,8 +1194,17 @@ where
             .with_vetted(packages)
             .with_package_versions(versions)
             .with_ledger_time(ledger_time);
-        let txn = interp.run_commands(submitters.to_vec(), seed, commands).await.map_err(status_of)?;
-        let routed = self.route(txn, submitters, named, dead).await?;
+        let txn = interp.run_commands(submitters.to_vec(), seed, commands).await.map_err(|e| {
+            // Q2: a disclosed contract read and found forged fails the request as the
+            // client's error, naming it, whatever the interpreter made of the failed read.
+            match front.forged().first() {
+                Some(id) => Status::invalid_argument(format!(
+                    "disclosed contract {} does not authenticate: its id does not derive from the blob's \
+                     contents", id.0)),
+                None => status_of(e),
+            }
+        })?;
+        let routed = self.route(txn, submitters, named, dead, disclosed).await?;
         let target = routed.rank.target.clone();
         Ok((routed, target))
     }
@@ -1197,12 +1221,23 @@ where
     /// rank the domains. The index and the views name no domain and no counter
     /// (2a, D3), so the views decomposed here are the ones ordered after any move.
     async fn route(&self, txn: altcanton_model::transaction::Transaction, submitters: &[PartyId],
-        named: Option<&DomainId>, dead: &BTreeMap<DomainId, String>) -> Result<Routed, Status>
+        named: Option<&DomainId>, dead: &BTreeMap<DomainId, String>, disclosed: &Disclosures)
+        -> Result<Routed, Status>
     {
-        let index = crate::request::contract_index(&self.store, &txn)
+        // #316 (D7): the domain the used disclosed contracts name prescribes the request's,
+        // as Canton's `considerDisclosedContractsSynchronizerId` makes it the prescribed
+        // synchronizer. It must be one this node orders on, as a named domain must.
+        let disclosed_domain = disclosed.prescribed(&crate::request::input_ids(&txn), named)?;
+        if let Some(d) = &disclosed_domain && !self.routes.contains_key(d) {
+            return Err(Status::invalid_argument(format!(
+                "a disclosed contract the commands use names domain {d}, and this participant does not \
+                 order on it")));
+        }
+        let named = named.or(disclosed_domain.as_ref());
+        let index = crate::request::contract_index(&self.store, &txn, disclosed)
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
-        let inputs = crate::request::input_domains(&self.store, &txn)
+        let inputs = crate::request::input_domains(&self.store, &txn, disclosed)
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
         let inputs = held_domains(inputs)?;
@@ -1266,8 +1301,9 @@ where
     /// ordered, and the root hash is the one the request will carry.
     async fn prepare(&self, change: crate::dedup::ChangeId,
         (submitters, seed, commands): (Vec<PartyId>, Seed, Vec<Command>),
-        named: Option<DomainId>) -> Result<Prepared, Status>
+        named: Option<DomainId>, disclosed: Disclosures) -> Result<Prepared, Status>
     {
+        let disclosed = Arc::new(disclosed);
         // The client's seed is mixed in, never trusted: this participant draws its
         // own entropy per request, so a reused or guessable seed still gives fresh,
         // blinded contract ids (`derive_transaction_seed` names Canton's source).
@@ -1303,7 +1339,7 @@ where
                 loop {
                     passes += 1;
                     let (routed, domain) = self.interpret(&submitters, seed, &commands, &on,
-                        ledger_time, (named.as_ref(), &BTreeMap::new())).await?;
+                        ledger_time, (named.as_ref(), &BTreeMap::new()), &disclosed).await?;
                     // The versions too (issue #393), not only the builds: a package vetted at
                     // another version on the routed domain is checked there at that one. The
                     // whole maps, deliberately conservative: a difference in a package this
@@ -1345,7 +1381,7 @@ where
                 for d in order {
                     let Some(&ledger_time) = times.get(d) else { continue };
                     match self.interpret(&submitters, seed, &commands, d, ledger_time,
-                        (named.as_ref(), &dead)).await {
+                        (named.as_ref(), &dead), &disclosed).await {
                         Ok((routed, domain)) if &domain == d => { found = Some((routed, domain, ledger_time)); break; }
                         Ok(_) => {}
                         Err(e) => last = Some(e),
@@ -1381,7 +1417,7 @@ where
                 "the provisional ledger time does not stand; interpreting again");
             ledger_time = next;
             let (again, to) = self.interpret(&submitters, seed, &commands, &domain,
-                ledger_time, (named.as_ref(), &unreachable)).await?;
+                ledger_time, (named.as_ref(), &unreachable), &disclosed).await?;
             if to != domain {
                 return Err(Status::failed_precondition(format!(
                     "at the ledger time of domain {domain} the request's inputs route it to {to}; \
@@ -1404,9 +1440,10 @@ where
         self.wait_for_domain(&domain, ledger_time, now, tolerance).await?;
         let root_hash = altcanton_validation::informee_tree(&views, &txn.submitters, ledger_time).root_hash;
         let consumed = crate::request::consumed_inputs(&txn);
+        let disclosed_counters = disclosed.counters(&consumed);
         let max_record_time = ledger_time.saturating_add(tolerance);
         Ok(Prepared { change, request: None, domain: rank.target, root_hash, ledger_time, max_record_time, views,
-            submitters: txn.submitters, consumed, inputs, moves: rank.moves })
+            submitters: txn.submitters, consumed, disclosed_counters, inputs, moves: rank.moves })
     }
 
     /// Waits until `domain`'s time no longer needs [`wait_needed`] for `ledger_time`. A wait
@@ -1491,7 +1528,7 @@ where
         // Piece 4, N6: one nullifier per contract the transaction consumes, so
         // the ordering authority refuses a second request on the same contract.
         // Read now, after the router's moves, on the domain the request orders on.
-        let nullifiers = crate::request::nullifiers_of(&self.store, &p.consumed, &p.domain)
+        let nullifiers = crate::request::nullifiers_of(&self.store, &p.consumed, &p.domain, &p.disclosed_counters)
             .await
             .map_err(|e| Status::failed_precondition(format!("{e}")))?;
         let mut rx = self.outcomes.resubscribe();
@@ -1539,9 +1576,10 @@ where
         }
         let hosted_parties = self.topologies.hosted_anywhere(&self.id);
         let hosted: Vec<&str> = hosted_parties.iter().map(|p| p.0.as_str()).collect();
+        let disclosed = crate::disclosure::disclosures_of(&request.disclosed_contracts)?;
         let validated = validate_request(request, &hosted)?;
         let named = named_domain(named, &self.routes)?;
-        let mut p = self.prepare(change, validated, named).await?;
+        let mut p = self.prepare(change, validated, named, disclosed).await?;
         p.request = Some(original.clone());
         let response = prepare_response(&p);
         // Another `Prepare` of this change may have finished while this one ran;
@@ -1909,7 +1947,8 @@ where
             // malformed request carries, and the interpreter raises `Reject` for a
             // guest that fails a precondition or returns a bad result.
             let validated = change_of(&request)
-                .and_then(|change| Ok((change, validate_request(request, &hosted)?)))
+                .and_then(|change| Ok((change, crate::disclosure::disclosures_of(&request.disclosed_contracts)?)))
+                .and_then(|(change, disclosed)| Ok((change, validate_request(request, &hosted)?, disclosed)))
                 .and_then(|v| Ok((v, named_domain(named, &self.routes)?)));
             let from_client = validated.is_err();
             // The sequence, once one exists. `request failed` carries it as a field
@@ -1925,10 +1964,10 @@ where
 
             // Annotated: the `?`s inside leave the error type unconstrained.
             let result: Result<Response<SubmitCommandsResponse>, Status> = async {
-            let ((change, validated), named) = validated?;
+            let ((change, validated, disclosed), named) = validated?;
             // In flight from here until this request has its answer.
             let mut pending = self.dedup.begin(&change, &sequenced_at).await?;
-            let prepared = self.prepare(change, validated, named).await?;
+            let prepared = self.prepare(change, validated, named, disclosed).await?;
             // Piece 5-3 (K5): an external submitter's key never reaches this node,
             // so its request goes through Prepare and Execute, where its wallet signs.
             if let Some(party) = self.external(&prepared).first() {

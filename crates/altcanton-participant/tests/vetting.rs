@@ -76,7 +76,7 @@ fn entry(key: &str, v: altcanton_model::Value) -> tx::FieldEntry {
 }
 
 fn create(module: &str, name: &str, fields: Vec<tx::FieldEntry>) -> SubmitCommandsRequest {
-    SubmitCommandsRequest {
+    SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None,
         act_as: vec!["alice".into()],

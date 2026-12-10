@@ -252,7 +252,7 @@ fn increment(target: &str) -> Command {
 async fn submit(client: &mut SubmissionClient<Channel>, alice: &PartyId, domain: Option<&str>, seed: u8,
     command: Command) -> Result<SubmitCommandsResponse, tonic::Status>
 {
-    client.submit_commands(SubmitCommandsRequest {
+    client.submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: domain.map(String::from),
         act_as: vec![alice.0.clone()],

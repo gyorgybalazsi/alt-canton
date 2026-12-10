@@ -196,7 +196,7 @@ async fn active_contract_id(store: &ParticipantStore, module: &str, name: &str) 
 fn submit(commands: Vec<altcanton_proto::participant::Command>, seed: u8)
     -> altcanton_proto::participant::SubmitCommandsRequest
 {
-    altcanton_proto::participant::SubmitCommandsRequest {
+    altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None,
         act_as: vec!["alice".into()],
