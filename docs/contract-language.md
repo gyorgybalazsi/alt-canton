@@ -1042,7 +1042,7 @@ pinned by the exact message an author sees.
 `create_arguments` and `choice_argument` hold a projection in canton-event-graph-syncer's shapes, for
 queries and the explorer: a variant is `{constructor, value}`, a gen map a list of `{key, value}`, a
 `None` is null and a contract id a string. Nothing reads the projection back, and it stops at 64
-levels, because SurrealDB never answers a write nested about 99 levels deep (4.1.0; about 97 on
+levels, because SurrealDB never answers a write of a bound parameter nested about 99 levels deep (4.1.0; about 97 on
 4.0.1). See
 `docs/demo-surrealql.md` for the graph schema and query examples.
 

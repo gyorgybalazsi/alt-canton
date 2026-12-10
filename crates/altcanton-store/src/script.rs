@@ -153,12 +153,14 @@ pub fn timestamp_is_storable(micros: i64) -> bool {
 /// How many levels of SurrealDB objects and arrays a payload's projection may nest, the
 /// payload's own object included.
 ///
-/// **SurrealDB does not answer a write nested about 99 levels deep or more**: the call
-/// hangs until `CALL_TIMEOUT`, and a store error stops the node. Measured on 4.0.1 on
-/// 2026-12-03 with one record, list, variant or gen map wrapped around another: 96 levels
-/// stored, 98 did not. Measured again on 4.1.0 on 2026-12-10, with a bound parameter of
-/// objects and arrays in turn: 98 levels stored, 99 did not. A value may nest 100 deep (`value::MAX_DEPTH`), and a gen map entry or a variant
-/// projects as two levels or one, so the projection needs a bound of its own. 64 leaves a
+/// **SurrealDB does not answer a write of a bound parameter nested about 99 levels deep or
+/// more**: the call hangs until `CALL_TIMEOUT`, and a store error stops the node. Measured
+/// on 4.0.1 on 2026-12-03 with one record, list, variant or gen map wrapped around another:
+/// 96 levels stored, 98 did not. Measured again on 4.1.0 on 2026-12-10, with objects and
+/// arrays in turn: 98 levels stored, 99 did not. The same value written as a literal over
+/// HTTP stores at 100 levels on 4.1.0, so probe the limit through a bound parameter, as
+/// `Script` writes. A value may nest 100 deep (`value::MAX_DEPTH`), and a gen map entry or a
+/// variant projects as two levels or one, so the projection needs a bound of its own. 64 leaves a
 /// third of the measured limit as margin.
 pub const PROJECTION_LEVELS: usize = 64;
 

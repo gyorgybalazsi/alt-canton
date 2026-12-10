@@ -101,6 +101,8 @@ jobs:
       # carries no `linux-amd64.tgz` (checked 2026-12-10), where v4.0.1's did.
       - name: Install SurrealDB
         run: |
+          # An anonymous Docker Hub pull can be rate-limited: retry it before giving up.
+          for i in 1 2 3 4; do docker pull -q "surrealdb/surrealdb:${SURREAL_VERSION}" && break; sleep $((i * 15)); done
           docker create --name surreal-bin "surrealdb/surrealdb:${SURREAL_VERSION}"
           mkdir -p "$HOME/.surreal"
           docker cp surreal-bin:/surreal "$HOME/.surreal/surreal"

@@ -690,7 +690,7 @@ is canonical bytes, run through the strict decoder (`value::decode_fields`).
 those strictly. `create_arguments` and `choice_argument` are the projection, in
 canton-event-graph-syncer's shapes, for queries and the explorer; nothing reads them back. The
 projection stops at `PROJECTION_LEVELS` (64) of nesting, because SurrealDB 4.1.0 never answers
-a write nested 99 levels deep (4.0.1: about 97), and that hang would stop the node.
+a write of a bound parameter nested 99 levels deep (4.0.1: about 97), and that hang would stop the node.
 
 **Where identity is checked, and where it deliberately is not.** A payload names the type it
 came from. Compare that against an independently resolved name wherever both exist — a client

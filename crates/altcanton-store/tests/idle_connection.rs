@@ -44,14 +44,22 @@ fn connections_to(port: u16) -> BTreeSet<String> {
         .collect()
 }
 
+/// [`connections_to`] off the runtime's thread, so the client keeps answering pings while
+/// `lsof` runs.
+async fn connections(port: u16) -> BTreeSet<String> {
+    tokio::task::spawn_blocking(move || connections_to(port)).await.expect("lsof task")
+}
+
+/// A reconnect that happened to reuse the old local port would pass, but the kernel hands
+/// ports out in turn, so that needs the whole ephemeral range to wrap within the idle time.
 async fn idle_then_use(server: &TestServer, idle: Duration) {
     let store = server.store("idle").await.with_timeout(Duration::from_secs(5));
     write_then_read(&store, "before").await;
-    let before = connections_to(server.port());
+    let before = connections(server.port()).await;
     assert!(!before.is_empty(), "lsof found no connection to port {}", server.port());
     tokio::time::sleep(idle).await;
     write_then_read(&store, "after").await;
-    let after = connections_to(server.port());
+    let after = connections(server.port()).await;
     assert!(!after.is_empty(), "lsof found no connection to port {} after the idle time", server.port());
     let new: Vec<_> = after.difference(&before).collect();
     assert!(new.is_empty(), "the store reconnected while idle: new {new:?}, before {before:?}");
@@ -96,15 +104,16 @@ async fn the_server_closes_a_connection_that_answers_no_ping() {
 
 /// The issue's test: an idle store, then a write and a read on the same connection. The idle
 /// time is six intervals, twice the server's close window.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_store_keeps_its_connection_past_the_ping_timeout() {
     let server = TestServer::start_with_env(FAST_PINGS).await;
     idle_then_use(&server, Duration::from_secs(6)).await;
 }
 
 /// The same at the server's default settings, the ones a node runs against: 20 s idle, past
-/// the default close window of 15 s.
-#[tokio::test]
+/// the default close window of 15 s. Here the client's own 5 s pings would keep the
+/// connection open even without its pong answers; this is the case a node meets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_store_keeps_its_connection_at_the_default_ping_interval() {
     let server = TestServer::start().await;
     idle_then_use(&server, Duration::from_secs(20)).await;
