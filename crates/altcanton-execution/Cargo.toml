@@ -39,6 +39,8 @@ altcanton-contract = { path = "../altcanton-contract", features = ["testing"] }
 token-lib = { path = "../../example-contracts/token-lib" }
 # `mock_parity.rs` runs ticket's `Transfer`, which archives `self_id` (#284), both ways.
 ticket-lib = { path = "../../example-contracts/ticket-lib" }
+# `mock_parity.rs` runs disclosure's `Redeem`, whose controller comes from its argument (#371).
+disclosure-lib = { path = "../../example-contracts/disclosure-lib" }
 # `mock_parity.rs` runs `asset`'s interface choice `Give` on a token both ways (#264).
 asset-lib = { path = "../../example-contracts/asset-lib" }
 

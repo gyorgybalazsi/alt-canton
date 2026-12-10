@@ -357,6 +357,7 @@ dependencies = [
  "anyhow",
  "asset-lib",
  "async-trait",
+ "disclosure-lib",
  "pollster",
  "serde_json",
  "ticket-lib",

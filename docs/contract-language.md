@@ -154,6 +154,9 @@ impl Choice for Reveal {
 - `controller(..)` and `observer(..)` take the same party forms as the template's. A bare name is
   a field of the **template**; `self.x` is a field of the choice's argument. Without
   `controller(..)` the impl writes `fn controllers` itself, and writing both is refused.
+  `controller(self.holder)` lets the argument name who may exercise, as Daml's
+  `controller holder` does when `holder` is a choice parameter: `disclosure`'s `Redeem` is the
+  example, and the controller is an informee of the exercise like any other.
 - A misspelt flag is refused, never ignored: an ignored `nonconsumming` would leave the choice
   consuming.
 - `exercise` takes three parameters, or four with `self_id: ContractId<YourTemplate>` last. Any
