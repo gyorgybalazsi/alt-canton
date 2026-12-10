@@ -50,6 +50,23 @@ impl Choice for Reveal {
     }
 }
 
+/// One party in two roles: an issuer who also holds the contract, and a watcher list that may
+/// name a party twice. Daml treats signatories and observers as sets, so a party named twice is
+/// one stakeholder, and the host records it once (#382).
+#[template(signatory(issuer, owner), observer(watchers))]
+pub struct Joint { pub issuer: Party, pub owner: Party, pub watchers: Vec<Party>, pub amount: Int }
+
+/// A watcher moves the amount on. Consuming, so the input contract travels to every
+/// stakeholder's participant, each of which recomputes its id.
+#[derive(Payload)]
+pub struct Nudge;
+#[choice(controller(watchers))]
+impl Choice for Nudge {
+    fn exercise(self, l: &dyn Ledger, t: Joint) -> Update<ContractId<Joint>> {
+        l.create(&Joint { amount: t.amount + 1, ..t })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

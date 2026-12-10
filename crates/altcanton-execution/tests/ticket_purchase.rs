@@ -77,7 +77,8 @@ async fn accepting_pays_the_organizer_and_creates_the_ticket() {
     assert_eq!(paid.signatories.to_vec(), vec![PartyId("bank".into())]);
 
     assert_eq!(ticket.code_ref, CodeRef::new("ticket", "TicketAgreement"));
-    assert_eq!(ticket.signatories.to_vec(), vec![PartyId("wizard".into()), PartyId("alice".into())]);
+    // Sorted, as a set is recorded (#382), not in `signatory(organizer, owner)`'s order.
+    assert_eq!(ticket.signatories.to_vec(), vec![PartyId("alice".into()), PartyId("wizard".into())]);
 
     validate(&tx, &facts(10)).expect("the fact store never fails")
         .expect("a purchase must produce a valid Layer 1 transaction");

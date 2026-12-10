@@ -65,6 +65,8 @@ altcanton_contract::guest! {
 
 A template must name a signatory, or it does not compile. `Update<T>` is `Result<T, String>`.
 
+A party list is a set, as in Daml. The host sorts each list the party functions return and drops repeats, so a party named twice, such as an issuer who is also the owner, is one stakeholder, and the contract's id is derived over that set. `disclosure`'s `Joint` is that case. Unlike Canton, a party that is both a signatory and an observer stays in both lists.
+
 Every template also gets an implicit consuming choice named `Archive`, controlled by its signatories, with no argument and an empty body, as Daml's compiler gives every template one; `guest!` refuses a choice of your own by that name. The other examples each show one idea: `iou` fetches a contract and branches on its value, `disclosure` shows observers and divulgence, `token` has a signatory (the issuer) who is not its controller (the owner), and `market` exercises another package's choice.
 
 An **interface** lets code act on any template that implements it, as Daml's does: `asset`'s `Asset` declares a view, methods and the choice `Give`, `token` and `iou` implement it with `#[implements(Asset)]`, and `market`'s `Settle` gives either through `ContractId<dyn Asset>` without naming a template. The contract language reference's "Interfaces" section has the rules.
