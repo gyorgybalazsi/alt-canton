@@ -105,6 +105,140 @@ async fn a_contract_moves_through_transit_to_its_target() {
     assert_eq!(store.applied_seq(&dom("b")).await.unwrap(), 0);
 }
 
+/// Every field of the contract's `created` record, read raw.
+async fn created_record(store: &ParticipantStore) -> surrealdb::types::Value {
+    let mut r = store.inner.db.query("SELECT * FROM created:c1").await.unwrap();
+    r.take::<surrealdb::types::Value>(0).unwrap()
+}
+
+/// Issue #401: a `created` record is a ledger event, so no reassignment changes it, as
+/// Canton's contract store is written once (`ActiveContractStore.scala` keeps the moves
+/// apart). The contract goes away and back, so a write of any field on either half, or of
+/// the domain on its return, changes the record; the state still follows the moves.
+#[tokio::test]
+async fn no_reassignment_changes_the_created_record() {
+    let (_c, store) = start().await;
+    create_on_a(&store).await;
+    let before = created_record(&store).await;
+    assert_ne!(before, surrealdb::types::Value::Array(Default::default()), "the record exists");
+    apply_reassignment(&store, &dom("a"), 2, 1, Hash([2; 32]), &unassign(), None, None).await.unwrap();
+    assert_eq!(created_record(&store).await, before, "the unassignment changed `created`");
+    apply_reassignment(&store, &dom("b"), 0, 0, Hash([3; 32]), &assign(), None, None).await.unwrap();
+    assert_eq!(created_record(&store).await, before, "the assignment changed `created`");
+    // Back to `a` at counter 2: the domain it was created on, which a stale write would hide.
+    apply_reassignment(&store, &dom("b"), 1, 1, Hash([4; 32]),
+        &moved(ReassignmentKind::Unassign { target_topology_seq: 0 }, "b", "a", 2), None, None).await.unwrap();
+    assert_eq!(created_record(&store).await, before);
+    let state = reassignment_state(&store, &cid()).await.unwrap();
+    assert_eq!(state.status, ContractStatus::ReassignedAway { target: dom("a"), counter: 2 });
+    assert_eq!(state.domain, Some(dom("b")));
+    apply_reassignment(&store, &dom("a"), 3, 2, Hash([5; 32]),
+        &moved(ReassignmentKind::Assign { unassignment_seq: 1,
+            reassignment_id: reassignment_id(&dom("b"), &dom("a"), 1, &cid(), 2) }, "b", "a", 2), None, None).await.unwrap();
+    assert_eq!(created_record(&store).await, before);
+    let state = reassignment_state(&store, &cid()).await.unwrap();
+    assert_eq!((state.status, state.domain, state.counter), (ContractStatus::Active, Some(dom("a")), 2));
+}
+
+/// Issue #401: the ACS commitment's contracts on a domain follow the moves read off the
+/// halves, though `created.domain` stays `a` throughout. The counter is the one the
+/// commitment hashes, so it is read at 1 after the move.
+#[tokio::test]
+async fn the_commitments_contracts_follow_the_moves() {
+    let (_c, store) = start().await;
+    create_on_a(&store).await;
+    let on = |d: &'static str| {
+        let store = &store;
+        async move {
+            altcanton_view::commitment::active_contracts(store, &dom(d), None).await.unwrap()
+                .into_iter().map(|c| (c.contract.0, c.counter)).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!((on("a").await, on("b").await), (vec![("c1".into(), 0)], vec![]));
+    apply_reassignment(&store, &dom("a"), 2, 1, Hash([2; 32]), &unassign(), None, None).await.unwrap();
+    assert_eq!((on("a").await, on("b").await), (vec![], vec![]), "in transit, on neither");
+    apply_reassignment(&store, &dom("b"), 0, 0, Hash([3; 32]), &assign(), None, None).await.unwrap();
+    assert_eq!((on("a").await, on("b").await), (vec![], vec![("c1".into(), 1)]));
+    // H4's party filter reaches the moved part too: bob observes it, carol does not.
+    let of = |party: &'static str| {
+        let store = &store;
+        async move {
+            altcanton_view::commitment::active_contracts(store, &dom("b"), Some(&p(party))).await.unwrap().len()
+        }
+    };
+    assert_eq!((of("bob").await, of("carol").await), (1, 0));
+    // Away from `b` again: its assignment to `b` stays recorded, and no longer decides.
+    apply_reassignment(&store, &dom("b"), 1, 1, Hash([4; 32]),
+        &moved(ReassignmentKind::Unassign { target_topology_seq: 0 }, "b", "a", 2), None, None).await.unwrap();
+    assert_eq!((on("a").await, on("b").await), (vec![], vec![]), "in transit back to a");
+}
+
+/// Issue #401: the start-up pass's listing holds a contract while it is in transit and
+/// drops it once it arrives, though its unassignment stays recorded at the counter it
+/// holds, so reading the halves without the deciding rule would list it still.
+#[tokio::test]
+async fn the_in_transit_listing_drops_a_contract_once_it_arrives() {
+    let (_c, store) = start().await;
+    create_on_a(&store).await;
+    async fn listed(store: &ParticipantStore) -> Vec<(String, u64)> {
+        altcanton_view::in_transit(store, None, 10).await.unwrap().found
+            .into_iter().map(|u| (u.contract_id.0, u.counter)).collect()
+    }
+    assert_eq!(listed(&store).await, vec![]);
+    apply_reassignment(&store, &dom("a"), 2, 1, Hash([2; 32]), &unassign(), None, None).await.unwrap();
+    assert_eq!(listed(&store).await, vec![("c1".into(), 1)]);
+    apply_reassignment(&store, &dom("b"), 0, 0, Hash([3; 32]), &assign(), None, None).await.unwrap();
+    assert_eq!(listed(&store).await, vec![], "arrived on b");
+}
+
+/// Issue #401: a contract that entered this store through its assignment, so carries no
+/// unassignment, is on its target once, at the assignment's counter: `created.domain`
+/// names the target too, and it must not count as a contract that never moved.
+#[tokio::test]
+async fn the_commitment_counts_an_assigned_contract_once() {
+    let (_c, store) = start().await;
+    apply_reassignment(&store, &dom("b"), 0, 0, Hash([3; 32]), &assign(), None, None).await.unwrap();
+    let on_b: Vec<_> = altcanton_view::commitment::active_contracts(&store, &dom("b"), None).await.unwrap()
+        .into_iter().map(|c| (c.contract.0, c.counter)).collect();
+    assert_eq!(on_b, vec![("c1".to_string(), 1)]);
+}
+
+/// The in-transit listing reads its candidates in chunks of at least 64 (issue #401):
+/// 150 unassigned contracts, the first 100 and every third after them assigned again, paged
+/// 7 at a time, come back exactly once each, in contract-id order: the first page scans
+/// two chunks before it finds one, and later pages cross chunk boundaries.
+#[tokio::test]
+async fn the_in_transit_listing_pages_across_its_chunks() {
+    let (_c, store) = start().await;
+    let mut r = store.inner.db.query(
+        "LET $rid = <bytes> 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; \
+         FOR $i IN 0..150 { \
+           LET $id = 'k' + <string> (1000 + $i); \
+           LET $c = type::record('created', $id); \
+           CREATE $c SET contract_id = $id, domain = 'a'; \
+           LET $u = type::record('reassignment', ['a', $i]); \
+           CREATE $u SET kind = 'unassign', counter = 1, source = 'a', target = 'b', contract_id = $id, \
+             request_seq = $i, reassignment_id = $rid, ledger_offset = 2 * $i; \
+           RELATE $u->unassigns->$c; \
+           IF $i < 100 OR $i % 3 = 0 { \
+             LET $s = type::record('reassignment', ['b', $i]); \
+             CREATE $s SET kind = 'assign', counter = 1, source = 'a', target = 'b', contract_id = $id, \
+               ledger_offset = 2 * $i + 1; \
+             RELATE $s->assigns->$c; \
+           }; \
+         };").await.unwrap();
+    assert!(r.take_errors().is_empty());
+    let (mut listed, mut after) = (Vec::new(), None);
+    loop {
+        let page = altcanton_view::in_transit(&store, after.as_ref(), 7).await.unwrap();
+        assert!(page.found.len() <= 7);
+        listed.extend(page.found.into_iter().map(|u| u.contract_id.0));
+        match page.next { Some(c) => after = Some(c), None => break }
+    }
+    let expected: Vec<String> = (100..150).filter(|i| i % 3 != 0).map(|i| format!("k{}", 1000 + i)).collect();
+    assert_eq!(listed, expected);
+}
+
 /// Domain `b` ran ahead: the assignment applies before its unassignment. The
 /// contract ends on `b`, active, and the late unassignment changes nothing.
 #[tokio::test]

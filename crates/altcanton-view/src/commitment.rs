@@ -17,6 +17,7 @@
 
 use crate::store::ParticipantStore;
 use altcanton_model::{ContractId, DomainId, PartyId};
+use altcanton_store::reads::latest_move;
 use altcanton_store::script::{self, bytes, int, rows, string, Row, Script};
 use altcanton_store::SurrealStore;
 use altcanton_validation::commitment::{AcsCommitment, ActiveContract, LtHash, Period,
@@ -274,7 +275,8 @@ pub async fn received(store: &SurrealStore, domain: &DomainId) -> Result<Vec<(St
 pub async fn active_contracts(store: &ParticipantStore, domain: &DomainId, party: Option<&PartyId>)
     -> Result<Vec<ActiveContract>, StoreError>
 {
-    let mut s = Script::new();
+    // One transaction, so the two parts below read one state of the store.
+    let mut s = Script::transaction();
     let d = s.bind(string(domain.as_str()));
     let filter = match party {
         Some(p) => {
@@ -283,20 +285,35 @@ pub async fn active_contracts(store: &ParticipantStore, domain: &DomainId, party
         }
         None => String::new(),
     };
-    let i = s.stmt(format!(
-        "SELECT contract_id, reassignment_counter ?? 0 AS counter, \
-         array::distinct(->signatory->party.party_id) AS sigs, \
-         array::distinct(->observer->party.party_id) AS obs \
-         FROM created WHERE domain = {d} AND !reassigned_to AND array::len(<-consumes) = 0{filter} \
-         ORDER BY contract_id"));
+    // Issue #401: where a contract sits is read off its reassignment halves, never off
+    // `created`, which no reassignment changes. Two disjoint parts:
+    // - **never moved**: no half is linked, so it sits where it entered this store,
+    //   `created.domain`. Two edge counts per contract are all this part adds;
+    // - **moved**: only a deciding assignment to `d` places it on `d`, so the candidates
+    //   are the contracts some assignment to `d` names, and `latest_move` decides each.
+    //   This part costs the store's assignments, not its contracts.
+    let fields = "contract_id, array::distinct(->signatory->party.party_id) AS sigs, \
+        array::distinct(->observer->party.party_id) AS obs";
+    let unmoved = s.stmt(format!(
+        "SELECT {fields}, 0 AS counter FROM created WHERE domain = {d} AND array::len(<-consumes) = 0 \
+         AND array::len(<-unassigns) = 0 AND array::len(<-assigns) = 0{filter}"));
+    let to_d = s.let_var(format!("array::distinct((SELECT VALUE out FROM assigns WHERE in.target = {d}))"));
+    let moved = s.stmt(format!(
+        "SELECT contract_id, sigs, obs, mv.counter AS counter \
+         FROM (SELECT {fields}, {mv} AS mv FROM {to_d} WHERE array::len(<-consumes) = 0{filter}) \
+         WHERE mv.kind = 'assign' AND mv.target = {d}", mv = latest_move("id")));
     let mut response = store.inner.run(s).await?;
-    let v = script::take(&mut response, i)?;
-    rows(&v)?.iter().map(|r| {
+    let (unmoved, moved) = (script::take(&mut response, unmoved)?, script::take(&mut response, moved)?);
+    let (unmoved, moved) = (rows(&unmoved)?, rows(&moved)?);
+    // Sorted by contract id, as one `ORDER BY contract_id` answered before.
+    let mut out = unmoved.iter().chain(moved.iter()).map(|r| {
         let stakeholders: BTreeSet<PartyId> = r.strs("sigs")?.into_iter().chain(r.strs("obs")?)
             .map(PartyId).collect();
         Ok(ActiveContract { contract: ContractId(r.str("contract_id")?),
             counter: u64::try_from(r.i64("counter")?).map_err(backend)?, stakeholders })
-    }).collect()
+    }).collect::<Result<Vec<_>, StoreError>>()?;
+    out.sort_by(|a, b| a.contract.0.cmp(&b.contract.0));
+    Ok(out)
 }
 
 #[cfg(test)]

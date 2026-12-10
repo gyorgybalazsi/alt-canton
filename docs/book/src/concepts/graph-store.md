@@ -88,16 +88,17 @@ A participant can read several ordering authorities, called **domains**. Each nu
 - A participant's `offset` is the sequence at which **it applied** the transaction: on the confirmation path, the verdict's sequence. Join two participants' stores on `root_hash`, not on `offset`.
 - The watermark `counter:['applied_seq', domain]` holds the **next expected** sequence, so `value - 1` is the last one applied. A sequence at or below it is skipped, and one that leaves a gap stops the node, because a missed message cannot be recovered.
 
-A **reassignment** moves a contract between domains. The unassignment sets `reassigned_to` and `reassignment_counter` on the `created` record, putting the contract in transit. The assignment sets `domain` to the target and clears `reassigned_to`. So a contract's `domain` names where it **sits now**.
+A **reassignment** moves a contract between domains. Each half, the unassignment and the assignment, appends a `reassignment` record with its `kind`, `counter`, `source` and `target`, linked to the contract by an `unassigns` or `assigns` edge. The `created` record never changes, as no ledger event does: its `domain` names where the contract **entered this store**. Where it sits now is read off its halves, as Canton reads it off its append-only active contract store: the half at the highest counter decides, an assignment placing it on its target and an unassignment leaving it in transit. [`latest_move`](https://github.com/gyorgybalazsi/alt-canton/blob/main/crates/altcanton-store/src/reads.rs) holds the rule, with its two tie-breaks.
 
 ## Example queries
 
 Run these in a participant's database from `just demo-network-up` (see [Watching a running network](../guide/observing.md) for how to connect). Most also run against the ledger demo's database.
 
 ```sql
--- Active contracts, with their payload
-SELECT domain, template_module, template_name, create_arguments FROM created
-WHERE array::len(<-consumes) = 0 AND reassigned_to IS NONE ORDER BY offset;
+-- Contracts never archived, with their payload (a moved contract's halves say where it is)
+SELECT domain, template_module, template_name, create_arguments,
+       <-unassigns<-reassignment.counter AS unassigned_at, <-assigns<-reassignment.target AS assigned_to
+FROM created WHERE array::len(<-consumes) = 0 ORDER BY offset;
 
 -- What each consuming exercise archived, and what it created in its place
 SELECT out.contract_id AS archived, in.choice_name AS choice,
