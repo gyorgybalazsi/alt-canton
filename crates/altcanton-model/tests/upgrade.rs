@@ -32,6 +32,8 @@ fn base() -> Schema {
         templates: BTreeMap::from([("T".to_string(), named("m:T"))]),
         choices: BTreeMap::from([(("T".to_string(), "Go".to_string()),
             ChoiceSig { arg: named("m:Go"), result: Ty::Int64, consuming: true })]),
+        interfaces: BTreeMap::new(),
+        instances: BTreeMap::new(),
     }
 }
 

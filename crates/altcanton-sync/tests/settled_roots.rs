@@ -37,6 +37,7 @@ fn view(node: u8) -> View {
                 target: ContractId("t".into()), choice: "Do".into(),
                 actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
                 consuming: false,
+                interface: None,
             }),
         }],
         inputs: vec![],
@@ -298,31 +299,43 @@ async fn the_history_is_folded_and_never_settled() {
     use solana_signer::Signer;
 
     let signer = solana_keypair::Keypair::new();
-    // Piece 5: each member co-signs its own admission with the key it registers.
-    let member = |seq: u64, id: &str| {
-        let own = solana_keypair::Keypair::new();
-        let tx = TopologyTransaction { op: Op::Replace, serial: 1,
-            mapping: Mapping::Member { id: id.into(), key: Some(altcanton_model::PublicKey::ed25519(own.pubkey().to_bytes())) } };
+    let p8 = solana_keypair::Keypair::new();
+    // `tx` co-signed by `own`, and signed by the topology key when `signed`: every hosting before
+    // #315 P1 carried it, and the replay of such a history must keep its parties.
+    let order = |seq: u64, tx: TopologyTransaction, own: &solana_keypair::Keypair, signed: bool| {
         let hash = signing_hash(&dom(), &tx);
-        let signature = altcanton_validation::signature::sign(&SigningKey::from_bytes(signer.secret_bytes()), &hash);
+        let signature = signed.then(|| altcanton_validation::signature::sign(&SigningKey::from_bytes(signer.secret_bytes()), &hash));
         let co_signatures = vec![altcanton_validation::signature::sign(&SigningKey::from_bytes(own.secret_bytes()), &hash)];
         message(seq, "mediator", LT, vec![Envelope::broadcast(encode_topology_transaction_bytes(
             &SignedTopologyTransaction { tx, signature, co_signatures }))])
     };
+    // Piece 5: each member co-signs its own admission with the key it registers.
+    let member = |seq: u64, id: &str, own: &solana_keypair::Keypair| order(seq, TopologyTransaction { op: Op::Replace,
+        serial: 1, mapping: Mapping::Member { id: id.into(),
+            key: Some(altcanton_model::PublicKey::ed25519(own.pubkey().to_bytes())) } }, own, true);
+    let party = |name: &str| altcanton_model::PartyId::with_fingerprint(name,
+        &altcanton_model::PublicKey::ed25519(p8.pubkey().to_bytes()));
+    let hosting = |name: &str| TopologyTransaction { op: Op::Replace, serial: 1,
+        mapping: Mapping::single_host(party(name), "p8") };
     let mut cfg = config();
     cfg.topology_key = Some(TopologyKey { domain: dom(),
         key: altcanton_model::PublicKey::ed25519(signer.pubkey().to_bytes()) });
     let topology = cfg.parties.clone();
-    let mut m = Running::start(cfg, 3);
-    m.send(member(0, "p8")).await;
-    m.send(member(1, "p9")).await;
-    m.send(submit(2, LT, &tree_at(8, LT))).await;
+    let mut m = Running::start(cfg, 5);
+    m.send(member(0, "p8", &p8)).await;
+    m.send(member(1, "p9", &solana_keypair::Keypair::new())).await;
+    // #315 P1: a hosting signed by the topology key, as before P1, and one its owner ordered alone.
+    m.send(order(2, hosting("alice"), &p8, true)).await;
+    m.send(order(3, hosting("bob"), &p8, false)).await;
+    m.send(submit(4, LT, &tree_at(8, LT))).await;
     m.quiet().await;
 
     let state = topology.read();
-    assert_eq!(state.seen, Some(2), "the mediator read every sequence of the history");
-    let members: Vec<String> = state.topology.members(2).keys().cloned().collect();
+    assert_eq!(state.seen, Some(4), "the mediator read every sequence of the history");
+    let members: Vec<String> = state.topology.members(4).keys().cloned().collect();
     assert!(members.contains(&"p8".to_string()) && members.contains(&"p9".to_string()), "{members:?}");
+    assert_eq!(state.topology.hosts(&party("alice"), 5), Some("p8"), "a hosting signed before P1 re-folds");
+    assert_eq!(state.topology.hosts(&party("bob"), 5), Some("p8"));
 }
 
 /// **A verdict the previous process ordered can land after the live head**, for a tree the

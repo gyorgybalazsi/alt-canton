@@ -1,0 +1,82 @@
+syntax = "proto3";
+package altcanton.admin;
+
+// Issue #315 (the runtime party allocation design, R13): a participant's admin
+// services, shaped after Canton's Ledger API admin services
+// (`com/daml/ledger/api/v2/admin/party_management_service.proto` in
+// `digital-asset/canton` at `3694e3f`, read 2026-12-08). Service, call and field
+// names are Canton's where the field exists here. Canton's numbers for the
+// fields left out (identity providers, local metadata, users) are reserved, and
+// our own fields start at 16.
+//
+// Served only on `--admin-listen`, never on `--listen`, until #317's
+// `ParticipantAdmin` right can guard it there.
+
+service PartyManagementService {
+  // This participant's member id.
+  rpc GetParticipantId(GetParticipantIdRequest) returns (GetParticipantIdResponse);
+  // Allocate a local party, `<hint>::<fingerprint of this participant's member
+  // key>`, hosted here alone with submission rights. The participant signs the
+  // hosting itself and orders it; the call answers once its own apply loop has
+  // folded it, so the party is usable from the next sequence (R3).
+  rpc AllocateParty(AllocatePartyRequest) returns (AllocatePartyResponse);
+  // The named parties this participant's topology knows, as of now.
+  rpc GetParties(GetPartiesRequest) returns (GetPartiesResponse);
+  // Every party this participant's topology knows, by party id, in pages that
+  // all read the state the first page read (R8).
+  rpc ListKnownParties(ListKnownPartiesRequest) returns (ListKnownPartiesResponse);
+}
+
+message GetParticipantIdRequest {}
+message GetParticipantIdResponse { string participant_id = 1; }
+
+message AllocatePartyRequest {
+  // The party's name, before `::`. Empty: `party-<32 hex digits>`, Canton's
+  // `party-<UUID>`. Letters, digits, space, `:`, `-` and `_`, at most 185
+  // characters (Canton's identifier limit), and no `::`.
+  string party_id_hint = 1;
+  // Canton's removed display_name (2), local_metadata (3), identity_provider_id
+  // (4) and user_id (6). user_id waits for #317's users.
+  reserved 2, 3, 4, 6;
+  // The domain to allocate on. Empty: the participant's one domain; with
+  // several, the call is refused. Canton's `synchronizer_id`.
+  string domain = 5;
+}
+
+message AllocatePartyResponse {
+  PartyDetails party_details = 1;
+  // The sequence the hosting was ordered at. The party is usable from the next.
+  uint64 sequence = 16;
+}
+
+message PartyDetails {
+  string party = 1;
+  reserved 2, 4, 5;
+  // Whether this participant hosts the party, on any domain the entry names.
+  bool is_local = 3;
+  // The domains the party is hosted on, in id order.
+  repeated string domains = 16;
+}
+
+message GetPartiesRequest {
+  repeated string parties = 1;
+  reserved 2;
+}
+message GetPartiesResponse { repeated PartyDetails party_details = 1; }
+
+message ListKnownPartiesRequest {
+  reserved 1;
+  // Empty for the first page; then the previous page's next_page_token.
+  string page_token = 2;
+  // At most this many entries, as Canton's rule says: 0 lets the server
+  // choose (here its maximum, 10000); a negative size or one over 10000 is
+  // refused with INVALID_ARGUMENT.
+  int32 page_size = 3;
+  // Only parties whose id starts with this.
+  string filter_party = 4;
+}
+message ListKnownPartiesResponse {
+  repeated PartyDetails party_details = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}

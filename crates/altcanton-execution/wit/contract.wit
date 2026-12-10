@@ -75,6 +75,31 @@ interface ledger {
   /// would; it exists so a contract written now keeps working if a later design lets the ledger
   /// time be chosen inside bounds.
   ledger-time-before: func(t: s64) -> bool;
+
+  // Interfaces (#264, the interfaces design, I3 and I4). An interface value is a host handle: a
+  // number naming an entry in a table the host keeps for the transaction, which holds the
+  // contract, its template build and its argument. A guest never holds the payload, and a
+  // number the host did not hand to the running call traps.
+
+  /// Fetches `cid` through interface `iface`: records a `Fetch` with the interface and the
+  /// interface build, and answers a handle to the contract as that interface. Refused unless the
+  /// contract's template build declares an instance of `iface`.
+  fetch-interface: func(cid: string, iface: code-ref) -> result<u32, string>;
+  /// Exercises interface choice `choice` of `iface` on `cid`. The argument is a bare value: the
+  /// interface is named once, here, and the host checks it against the build it resolved.
+  exercise-interface: func(cid: string, iface: code-ref, choice: string, arg: value) -> result<value, string>;
+  /// The view of the contract `handle` names, computed by its template build. Allowed in a
+  /// party-set function too, as Daml's `view this` is.
+  interface-view: func(handle: u32) -> result<value, string>;
+  /// Calls `method` of the handle's interface on its contract, in its template build. `arg` is
+  /// the method's arguments as one value: unit for none, else a record `_1`, `_2`, …. A method the
+  /// interface's schema marks as an update traps in a party-set function.
+  call-method: func(handle: u32, method: string, arg: value) -> result<value, string>;
+  /// The contract `handle` names, seen as interface `to` (#264, I10): a new handle when its
+  /// template build declares an instance of `to`, else `none`. Daml's `toInterface` from an
+  /// interface to one it requires, which always answers, and `fromInterface` back to a requiring
+  /// one, which may not. Allowed in a party-set function too: it reads no contract.
+  cast-interface: func(handle: u32, to: code-ref) -> result<option<u32>, string>;
 }
 
 world contract {
@@ -104,4 +129,22 @@ world contract {
   // argument type, every choice's argument and result types and consuming flag, and the named
   // types they reach, each with the module and version that declared it.
   export schema: func() -> list<u8>;
+
+  // Interfaces (#264, I4). A template's component answers the first two for the instances it
+  // declares; an interface module's component answers the last four for its interfaces' choices.
+  // Each refuses what it does not declare.
+
+  /// The view of a contract of template `code` as interface `iface`.
+  export instance-view: func(code: code-ref, iface: code-ref, contract-arg: payload) -> result<value, string>;
+  /// Runs `method` of `iface`'s instance for template `code`.
+  export instance-method: func(code: code-ref, iface: code-ref, method: string, contract-arg: payload, arg: value) -> result<value, string>;
+  /// Whether interface choice `choice` of `iface` is consuming.
+  export interface-consuming: func(iface: code-ref, choice: string) -> result<bool, string>;
+  /// The controllers of `choice` on the contract `handle` names. `handle` reaches the contract
+  /// only through `interface-view` and `call-method`.
+  export interface-controllers: func(iface: code-ref, handle: u32, choice: string, choice-arg: value) -> result<list<string>, string>;
+  export interface-choice-observers: func(iface: code-ref, handle: u32, choice: string, choice-arg: value) -> result<list<string>, string>;
+  /// Runs the body of interface choice `choice`. `cid` is the exercised contract's id, Daml's
+  /// `self`.
+  export interface-exercise: func(iface: code-ref, cid: string, handle: u32, choice: string, choice-arg: value) -> result<value, string>;
 }

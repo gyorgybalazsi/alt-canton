@@ -130,7 +130,7 @@ async fn surreal() -> (TestServer, StoreConfig) {
 /// A counter owned by `owner`, submitted as `owner`.
 fn create_counter(owner: &PartyId, seed: u8) -> SubmitCommandsRequest {
     let entry = |key: &str, v: altcanton_model::Value| tx::FieldEntry { key: key.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) };
-    SubmitCommandsRequest {
+    SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None,
         act_as: vec![owner.0.clone()],
@@ -140,6 +140,7 @@ fn create_counter(owner: &PartyId, seed: u8) -> SubmitCommandsRequest {
             arguments: Some(Arguments { fields: vec![entry("owner", altcanton_model::Value::Party(owner.0.clone())),
                 entry("count", altcanton_model::Value::Int64(0))] }),
         })) }],
+        user_id: String::new(),
     }
 }
 

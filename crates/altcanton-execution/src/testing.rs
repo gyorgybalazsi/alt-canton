@@ -24,14 +24,17 @@ pub fn fixture_source(module: &str) -> SourceId {
     SourceId::of_files(&[("stand-in fixture source".to_string(), module.as_bytes().to_vec())])
 }
 
-/// The version every committed fixture declares (the smart contract upgrading design, U1): each
-/// guest's `guest!` or `module!` says `1.0.0`.
+/// The version every committed fixture in [`FIXTURE_MODULES`] declares (the smart contract
+/// upgrading design, U1): each guest's `guest!` or `module!` says `1.0.0`. `token_1_1`, `token`'s
+/// 1.1.0 for the upgrade tests (U4, U5), is not among them.
 pub fn fixture_version(_module: &str) -> altcanton_model::schema::Version {
     altcanton_model::schema::Version::parse("1.0.0").expect("a version")
 }
 
-/// The modules of the seven committed component fixtures.
-pub const FIXTURE_MODULES: [&str; 7] = ["counter", "disclosure", "iou", "market", "probes", "ticket", "token"];
+/// The modules of the nine committed component fixtures. `asset` and `iface_probe` are
+/// interface modules (#264).
+pub const FIXTURE_MODULES: [&str; 9] =
+    ["asset", "counter", "disclosure", "iface_probe", "iou", "market", "probes", "ticket", "token"];
 
 /// `topology` with every member it holds at its head vetting every committed fixture from
 /// genesis (code identity C5). A participant creates only under a build its topology says it

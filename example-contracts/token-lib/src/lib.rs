@@ -17,6 +17,7 @@
 #![cfg_attr(not(test), no_std)]
 
 use altcanton_contract::prelude::*;
+use asset_lib::{Asset, AssetInstance, AssetView};
 
 altcanton_contract::module!("token", "1.0.0");
 
@@ -53,6 +54,22 @@ impl Choice for Transfer {
     fn exercise(self, l: &dyn Ledger, t: Token) -> Update<ContractId<Token>> {
         // The issuer carries over. Only the holder changes, and the holder is an observer.
         l.create(&Token { issuer: t.issuer, owner: self.to, amount: t.amount })
+    }
+}
+
+/// A token is an asset (#264): the interface's view and methods, in this template's terms.
+/// `asset`'s `Give` reaches `give_to` here, with its body's authority, which holds the issuer
+/// because the issuer signs the token being given.
+#[implements(Asset)]
+impl AssetInstance for Token {
+    fn view(&self) -> AssetView {
+        AssetView { owner: self.owner.clone(), amount: self.amount }
+    }
+    fn describe(&self) -> String {
+        format!("{} tokens issued by {}", self.amount, self.issuer.0)
+    }
+    fn give_to(&self, l: &dyn Ledger, to: Party) -> Update<ContractId<dyn Asset>> {
+        Ok(l.create(&Token { issuer: self.issuer.clone(), owner: to, amount: self.amount })?.to_interface())
     }
 }
 

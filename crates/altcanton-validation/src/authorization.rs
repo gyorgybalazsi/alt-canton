@@ -193,6 +193,7 @@ mod tests {
                 consequences: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c1".into()),
                     code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p("bob")),
                     observers: vec![], arguments: fm!{} })],
+                    interface: None,
             })
         ] };
         assert!(check_authorization(&tx, &store).expect("the fake store never fails").is_ok());
@@ -206,6 +207,7 @@ mod tests {
                 target: ContractId("c1".into()), choice: "Do".into(),
                 actors: NonEmpty::one(p("carol")), choice_observers: vec![], argument: fm!{},
                 consuming: false, consequences: vec![],
+                interface: None,
             })
         ] };
         assert!(check_authorization(&tx, &store).expect("the fake store never fails").is_err());
@@ -217,7 +219,7 @@ mod tests {
         let store = SigStore(HashMap::from([("c1".to_string(), vec!["alice"])]));
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Fetch(Fetch { target: ContractId("c1".into()),
-                actors: NonEmpty::one(p("alice")) })
+                actors: NonEmpty::one(p("alice")), interface: None })
         ] };
         assert!(check_authorization(&tx, &store).expect("the fake store never fails").is_ok());
     }
@@ -228,7 +230,7 @@ mod tests {
         let store = SigStore(HashMap::from([("c1".to_string(), vec!["carol"])]));
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Fetch(Fetch { target: ContractId("c1".into()),
-                actors: NonEmpty::one(p("carol")) })
+                actors: NonEmpty::one(p("carol")), interface: None })
         ] };
         assert!(check_authorization(&tx, &store).expect("the fake store never fails").is_err());
     }
@@ -241,7 +243,7 @@ mod tests {
         let store = SigStore(HashMap::from([("c1".to_string(), vec!["bob"])]));
         let tx = Transaction { seed: altcanton_model::Seed::ZERO, submitters: vec![p("alice")], roots: vec![
             Action::Fetch(Fetch { target: ContractId("c1".into()),
-                actors: NonEmpty::one(p("alice")) })
+                actors: NonEmpty::one(p("alice")), interface: None })
         ] };
         let r = check_authorization(&tx, &store).expect("the fake store never fails");
         assert!(matches!(r, Err(Rejection { reason: RejectionReason::Unauthorized(ref m) })
@@ -256,7 +258,7 @@ mod tests {
             Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c0".into()),
                 code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p("bob")),
                 observers: vec![p("alice")], arguments: fm!{} }),
-            Action::Fetch(Fetch { target: ContractId("c0".into()), actors: NonEmpty::one(p("alice")) }),
+            Action::Fetch(Fetch { target: ContractId("c0".into()), actors: NonEmpty::one(p("alice")), interface: None }),
         ] };
         assert!(check_authorization(&tx, &SigStore(HashMap::new())).expect("the fake store never fails").is_ok());
     }
@@ -286,7 +288,9 @@ mod tests {
                     target: ContractId("c2".into()), choice: "Do".into(),
                     actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
                     consuming: false, consequences: vec![inner_create(sig)],
+                    interface: None,
                 })],
+                interface: None,
             })
         ] };
         assert!(matches!(check_authorization(&tx("bob"), &store).expect("the fake store never fails"),
@@ -319,7 +323,9 @@ mod tests {
                     consequences: vec![Action::Create(Create { salt: altcanton_model::Salt([0; 32]), created_at: 0, package: altcanton_model::PackageId([7; 32]), contract_id: ContractId("c9".into()),
                         code_ref: CodeRef::new("m", "T"), signatories: NonEmpty::one(p(sig)),
                         observers: vec![], arguments: fm!{} })],
+                        interface: None,
                 })],
+                interface: None,
             })
         ] };
         assert!(check_authorization(&tx("dave"), &store).expect("the fake store never fails").is_err(),
@@ -353,6 +359,7 @@ mod tests {
             Action::Exercise(Exercise { target: ContractId("c1".into()), choice: "Do".into(),
                 actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
                 consuming: false, consequences: vec![],
+                interface: None,
             })
         ] };
         let err = check_authorization(&tx, &FailingStore)

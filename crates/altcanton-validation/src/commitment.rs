@@ -33,7 +33,12 @@
 //! - [`match_commitment`], from `participant/commitment/ReceivedAcsCommitmentMatcher.scala`,
 //!   `matchPeriod`;
 //! - [`check_received`], from `participant/commitment/ReceivedAcsCommitmentValidator.scala`,
-//!   `validateEnvelope`.
+//!   `validateEnvelope`;
+//! - [`latest_clean`], from `participant/store/AcsCommitmentStore.scala`,
+//!   `latestCleanPeriod` (lines 416-434), and [`commitment_bound`] and [`SafeToPrune`],
+//!   from `participant/store/db/DbAcsCommitmentStore.scala`, `noOutstandingCommitments`
+//!   (lines 416-475), and `admin/participant/v30/pruning_service.proto`,
+//!   `SafeToPruneCommitmentState`, read 2026-12-09 (#254, the pruning gate).
 //!
 //! **Record times are microseconds since the Unix epoch**, as a
 //! `SequencedMessage` stamps them (the ledger time design, L1).
@@ -579,6 +584,68 @@ pub fn compact_periods(periods: &mut Vec<Period>) {
     }
 }
 
+/// Which period states a prune treats as clean: Canton's `SafeToPruneCommitmentState`
+/// (#254, the pruning design's Q5). `Match` is the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SafeToPrune {
+    /// Only matched periods are clean.
+    #[default]
+    Match,
+    /// Matched and mismatched periods are clean; an outstanding one is not.
+    MatchMismatch,
+    /// Every period is clean, whatever its state.
+    All,
+}
+
+impl SafeToPrune {
+    /// Whether a period in `state` is clean under this setting.
+    pub fn accepts(self, state: PeriodState) -> bool {
+        match self {
+            SafeToPrune::Match => state == PeriodState::Matched,
+            SafeToPrune::MatchMismatch => state != PeriodState::Outstanding,
+            SafeToPrune::All => true,
+        }
+    }
+}
+
+/// Canton's `latestCleanPeriod`: the latest time at or before `before_or_at` that no
+/// unclean period covers, a period `(from_exclusive, to_inclusive]` covering every time
+/// inside it. The walk takes the periods latest end first, stops at the first that ends
+/// before the clean point found so far, and otherwise lowers that point to the period's
+/// start. Like Canton's (its `TODO(#30039)`), it does not treat a period as cleared by a
+/// later one.
+pub fn latest_clean(before_or_at: i64, unclean: impl IntoIterator<Item = (i64, i64)>) -> i64 {
+    let mut periods: Vec<(i64, i64)> = unclean.into_iter().collect();
+    periods.sort_by_key(|p| std::cmp::Reverse(p.1));
+    let mut clean = before_or_at;
+    for (from_exclusive, to_inclusive) in periods {
+        if to_inclusive < clean {
+            break;
+        }
+        if from_exclusive < clean {
+            clean = from_exclusive;
+        }
+    }
+    clean
+}
+
+/// The pruning design's commitment bound (section 4.2, item 1), as Canton's
+/// `noOutstandingCommitments` computes it: the latest time at or before `e_prev`, the
+/// domain's last checkpoint closed, below which every period of every peer that is not on
+/// `no_wait` is clean under `accepted`. Only periods that start before `e_prev` count, as
+/// Canton's query selects them; the walk would skip the others anyway, since such a period
+/// cannot lower a clean point at or below its start, so the filter only saves work. A peer
+/// with no period shares no contract with this participant, and never blocks.
+pub fn commitment_bound(e_prev: i64, periods: &BTreeMap<String, Vec<Period>>, no_wait: &BTreeSet<String>,
+    accepted: SafeToPrune) -> i64
+{
+    latest_clean(e_prev, periods.iter()
+        .filter(|(peer, _)| !no_wait.contains(*peer))
+        .flat_map(|(_, ps)| ps.iter())
+        .filter(|p| !accepted.accepts(p.state) && p.from_exclusive < e_prev)
+        .map(|p| (p.from_exclusive, p.to_inclusive)))
+}
+
 /// A signed commitment, as one participant sends it to one
 /// counter-participant (section 4).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -641,7 +708,7 @@ pub fn check_received(c: &AcsCommitment, domain: &DomainId, me: &str, received_a
 mod tests {
     use super::*;
     use crate::signature::sign_commitment;
-    use ed25519_dalek::SigningKey;
+    use crate::signature::SigningKey;
     use proptest::prelude::*;
 
     fn p(s: &str) -> PartyId { PartyId(s.to_string()) }
@@ -1176,5 +1243,72 @@ mod tests {
             e(&mut x);
             assert!(!verify(&pk, &commitment_hash(&x), &x.signature), "edit {i} still verifies");
         }
+    }
+
+    // ---- #254, the pruning gate's commitment bound
+
+    #[test]
+    fn latest_clean_walks_back_through_overlapping_and_nested_periods() {
+        // Nothing unclean: the time itself is clean.
+        assert_eq!(latest_clean(100, []), 100);
+        // A period that ends before the time leaves it clean, one ending at it does not.
+        assert_eq!(latest_clean(100, [(10, 99)]), 100);
+        assert_eq!(latest_clean(100, [(10, 100)]), 10);
+        // Overlapping: (60, 100] lowers to 60, (40, 70] reaches past it and lowers to 40.
+        assert_eq!(latest_clean(100, [(40, 70), (60, 100)]), 40);
+        // Nested: (50, 80] inside (20, 100] changes nothing after (20, 100] lowered to 20.
+        assert_eq!(latest_clean(100, [(50, 80), (20, 100)]), 20);
+        // A gap: (60, 100] lowers to 60, and (10, 50] ends before it, so the walk stops.
+        assert_eq!(latest_clean(100, [(10, 50), (60, 100)]), 60);
+        // Touching: (30, 60] ends exactly at the clean point 60, which it covers.
+        assert_eq!(latest_clean(100, [(30, 60), (60, 100)]), 30);
+        // A period reaching past the time still lowers it.
+        assert_eq!(latest_clean(100, [(70, 150)]), 70);
+    }
+
+    #[test]
+    fn the_commitment_bound_skips_no_wait_peers_and_honours_the_safe_state() {
+        use PeriodState::*;
+        let mut periods = BTreeMap::new();
+        periods.insert("p2".to_string(), vec![period(0, 40, 0, Matched), period(40, 80, 0, Mismatched)]);
+        periods.insert("p3".to_string(), vec![period(0, 10, 0, Matched), period(10, 50, 0, Outstanding),
+            period(50, 80, 0, Matched)]);
+        // A period starting at or after the last checkpoint does not count.
+        periods.insert("p4".to_string(), vec![period(80, 100, 0, Outstanding)]);
+        let set = |ps: &[&str]| ps.iter().map(|p| p.to_string()).collect::<BTreeSet<String>>();
+        // MATCH: p2's mismatch (40, 80] lowers 80 to 40, and p3's outstanding (10, 50]
+        // covers 40, so it lowers to 10.
+        assert_eq!(commitment_bound(80, &periods, &set(&[]), SafeToPrune::Match), 10);
+        // MATCH_MISMATCH passes the mismatch, and p3's (10, 50] ends before 80.
+        assert_eq!(commitment_bound(80, &periods, &set(&[]), SafeToPrune::MatchMismatch), 80);
+        // ALL passes every state.
+        assert_eq!(commitment_bound(80, &periods, &set(&[]), SafeToPrune::All), 80);
+        // A peer on the no-wait list never blocks; the other still does.
+        assert_eq!(commitment_bound(80, &periods, &set(&["p3"]), SafeToPrune::Match), 40);
+        assert_eq!(commitment_bound(80, &periods, &set(&["p2"]), SafeToPrune::Match), 80);
+        // p4's period counts once the checkpoint passes its start.
+        assert_eq!(commitment_bound(90, &periods, &set(&["p2", "p3"]), SafeToPrune::Match), 80);
+    }
+
+    /// A commitment is a digest of the shared ACS at its period's end, so a matched later
+    /// period makes its end clean even after an earlier mismatch, as in Canton's walk.
+    #[test]
+    fn a_later_matched_snapshot_is_clean_after_an_earlier_mismatch() {
+        use PeriodState::*;
+        let mut periods = BTreeMap::new();
+        periods.insert("p2".to_string(), vec![period(0, 40, 0, Mismatched), period(40, 80, 0, Matched)]);
+        assert_eq!(commitment_bound(80, &periods, &BTreeSet::new(), SafeToPrune::Match), 80);
+    }
+
+    #[test]
+    fn the_safe_states_accept_what_canton_s_do() {
+        use PeriodState::*;
+        let table = [(SafeToPrune::Match, [true, false, false]),
+            (SafeToPrune::MatchMismatch, [true, true, false]),
+            (SafeToPrune::All, [true, true, true])];
+        for (s, want) in table {
+            assert_eq!([s.accepts(Matched), s.accepts(Mismatched), s.accepts(Outstanding)], want, "{s:?}");
+        }
+        assert_eq!(SafeToPrune::default(), SafeToPrune::Match);
     }
 }

@@ -21,6 +21,12 @@ pub trait Guest {
     fn module() -> String;
     fn version() -> String;
     fn schema() -> Vec<u8>;
+    fn instance_view(code: CodeRef, iface: CodeRef, ca: Payload) -> Result<Value, String>;
+    fn instance_method(code: CodeRef, iface: CodeRef, m: String, ca: Payload, a: Value) -> Result<Value, String>;
+    fn interface_consuming(iface: CodeRef, c: String) -> Result<bool, String>;
+    fn interface_controllers(iface: CodeRef, h: u32, c: String, a: Value) -> Result<Vec<String>, String>;
+    fn interface_choice_observers(iface: CodeRef, h: u32, c: String, a: Value) -> Result<Vec<String>, String>;
+    fn interface_exercise(iface: CodeRef, cid: String, h: u32, c: String, a: Value) -> Result<Value, String>;
 }
 
 pub mod alt { pub mod contract { pub mod ledger {
@@ -50,6 +56,11 @@ pub mod alt { pub mod contract { pub mod ledger {
     pub fn abort(_msg: &str) {}
     pub fn ledger_time() -> i64 { 0 }
     pub fn ledger_time_before(_t: i64) -> bool { false }
+    pub fn fetch_interface(_cid: &str, _i: &CodeRef) -> Result<u32, String> { Err("no fetch".into()) }
+    pub fn exercise_interface(_cid: &str, _i: &CodeRef, _c: &str, _a: &Value) -> Result<Value, String> { Err("no exercise".into()) }
+    pub fn interface_view(_h: u32) -> Result<Value, String> { Err("no view".into()) }
+    pub fn call_method(_h: u32, _m: &str, _a: &Value) -> Result<Value, String> { Err("no method".into()) }
+    pub fn cast_interface(_h: u32, _to: &CodeRef) -> Result<Option<u32>, String> { Err("no cast".into()) }
 }}}
 
 macro_rules! __stub_export { ($($t:tt)*) => {}; }

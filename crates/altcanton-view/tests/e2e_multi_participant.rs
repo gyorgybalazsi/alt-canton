@@ -127,6 +127,7 @@ fn archive(cid: &str) -> Transaction {
             argument: fm!{},
             consuming: true,
             consequences: vec![],
+            interface: None,
         })],
     }
 }

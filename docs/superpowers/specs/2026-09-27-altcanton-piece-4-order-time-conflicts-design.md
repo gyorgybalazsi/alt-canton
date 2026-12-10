@@ -48,7 +48,7 @@ ordered together with the release of its request's nullifiers, in one order item
 
 - A nullifier: its preimage, its domain separator, and who computes it (N1, N2, N6).
 - An in-flight lock set in both orderings, with take at order, release at verdict, and a
-  sequence-bounded expiry (N3, N5, N8, N9).
+  sequence-bounded expiry (N3, N5, N8, N9; record-time-bounded since issue #310).
 - A refusal at order time that the submitter reports under the existing `conflict` code (N4).
 - A participant check that the ordered nullifiers cover every consumed contract it holds (N7).
 - The program change: new `order` arguments, lock accounts, four new errors appended after
@@ -201,7 +201,7 @@ record carries none.
 request still holds every lock, so no second request consuming the same contract can have been
 ordered in between.
 
-### N9. A lock expires by sequence (György)
+### N9. A lock expires by sequence (György); by record time since issue #310
 
 **Default:** a held nullifier may be taken over by a new order once the counter has advanced `D`
 sequences past its holder: `next >= holder + D`. `D` is a domain parameter, set at `initialize` on
@@ -213,6 +213,22 @@ is safe: N8 turns that request's approve into a `timeout` reject. **It costs liv
 sequences can now pass inside the confirmation timeout, under honest load or under junk traffic,
 and a takeover then rejects a request the mediator would have approved. Moving `D` to record time
 is a follow-up of its own (issue #310).
+
+*Amended 2026-12-08 (issue #310): `D` is in record time.* A held nullifier may be taken over only by
+an order whose record time is strictly past the record time the lock was taken at plus `D`:
+`record_time > taken_at + D`, strictly past, as the mediator's deadline is. A takeover restarts
+`taken_at`. The gRPC synchronizer's flag is `--lock-ttl-ms`, **default 60 000**, twice the default
+confirmation timeout of 30 s, and it refuses a `D` that is not strictly above `--confirmation-timeout-ms`; the old
+`--lock-ttl` is refused as unknown. On Solana the counter's `lock_ttl` holds `D` in microseconds,
+each `Lock` account records `taken_at` after its bump, and a synchronizer starting against an existing
+counter refuses one whose `lock_ttl` is not strictly above its confirmation timeout. So a lock
+outlives its request's deadline, and no count of orders, honest or junk, can expire it first.
+**One residual is accepted:** an approve decided on a response stamped near the deadline is ordered
+later, by the verdict's own trip to the orderer (about 2.5 s on Solana), and a lock is safe only
+while that trip ends within `D - T` of the deadline. `D - T` is the margin, 30 s by default; a
+verdict slower than that falls back to N8's `timeout` reject, which is safe. Canton holds no locks at its sequencer;
+its participants hold theirs until the verdict or the request's timeout, which is the outcome this
+matches.
 
 **Why expiry is not optional.** The 3d accept at lines 2444-2448 already names a request whose tree
 never reaches the mediator: no aggregation starts, no verdict is ever issued, and its locks are held
@@ -359,7 +375,8 @@ pub fn order(ctx, batch_root: [u8; 32], nullifiers: Vec<[u8; 32]>, release: Opti
    accounts begin with the locks to release, and each one's `holder` equals `release`. Each is
    closed to its `payer`, whose account follows it.
 6. **Take.** For each nullifier, the next remaining account is its PDA. An absent one is created
-   with the submitter as payer; one whose `holder + lock_ttl <= next` is rewritten; any other is
+   with the submitter as payer; one whose `holder + lock_ttl <= next` is rewritten (since issue
+   #310: one whose `taken_at + lock_ttl < record_time`, in microseconds); any other is
    refused with `NullifierHeld`. A duplicate within one list is refused too.
 7. **The sequence is assigned last**, so a refusal leaves `next` unchanged.
 
@@ -481,12 +498,13 @@ N12's second check guards nothing a test can see, and issue #159's pattern appli
 - **A new public event per consumed contract.** The chain now shows a nullifier per consume, beside
   the sender graph the Solana design accepted on 2026-09-11. N2's leak to fetch witnesses is part of
   it. Bounded to a local validator, as that accept is.
-- **A member can hold a contract for `D` sequences.** Any member that knows a contract id and its
+- **A member can hold a contract for `D` sequences** (`D` of record time since issue #310). Any member that knows a contract id and its
   counter can order a nullifier with no tree behind it. Today it can lock the same contract at each
   holder with a conflicting request, which N9 bounds more tightly than the 3d accept at line 2444.
 - **A quiet network does not expire a lock by `D`** (N9), and a refused order does not advance the counter.
   N15's release-only item covers that while the mediator is up. With the mediator down, the lock
-  waits for traffic.
+  waits for traffic. *Since issue #310* the order that takes a lock over is itself the only traffic
+  expiry needs: its own record time is what passes `taken_at + D`.
 - **More than `K` consumes cannot be ordered on the chain** (N11).
 - **A `Counter` from before this piece is unreadable** (N10). A new relay key is the migration.
 - **Coverage is checked only where the contract is held**, exactly as §11's locks are.

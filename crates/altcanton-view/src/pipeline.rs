@@ -16,7 +16,7 @@
 //! roots — see the tree-wiring step below.
 
 use crate::store::ParticipantStore;
-use altcanton_store::commit::RESERVED_CREATED;
+use altcanton_store::commit::{interface_fields, RESERVED_CREATED};
 use altcanton_store::script::{bytes, creation_values, fieldmap_canon, fieldmap_to_value, int, object, opt, record,
     string, strings, value_canon, value_to_projection, Bulk, Script};
 use surrealdb::types::{Array, RecordId, Value};
@@ -724,7 +724,7 @@ async fn write_projection(
                     ("last_descendant_node_id", int(last_descendant(&nodes, n.index) as i64)),
                     ("target_stakeholders", strings(target_stakeholders[n.index].iter().map(|p| p.0.clone()))),
                     ("exercise_result", result), ("exercise_result_canon", result_canon),
-                ]));
+                ].into_iter().chain(interface_fields(&e.interface))));
                 wire_parties(&mut bulk, &id, "acted", &e.actors);
                 wire_parties(&mut bulk, &id, "choice_observer", &e.choice_observers);
                 link_target_if_held(&mut bulk, &id, &e.target, e.consuming, snapshot, &created_here)?;
@@ -734,7 +734,7 @@ async fn write_projection(
                 let id = event("fetched", n.index);
                 bulk.record("fetched", object([
                     ("id", Value::RecordId(id.clone())), ("domain", dv.clone()), ("offset", int(seq as i64)),
-                ]));
+                ].into_iter().chain(interface_fields(&f.interface))));
                 wire_parties(&mut bulk, &id, "acted", &f.actors);
                 link_target_if_held(&mut bulk, &id, &f.target, false, snapshot, &created_here)?;
                 id
@@ -775,6 +775,28 @@ async fn write_projection(
          template_name: $r.template_name ?? {tc}.template_name }}");
     bulk.write(&mut sc, &[("created", &created_extend), ("exercised", &exercised_extend),
         ("fetched", &fetched_extend)]);
+    // The ACS's activation facts (#338), after the creates so that a contract created and
+    // archived here is closed at the offset that opened it.
+    let consumed: Vec<String> = nodes.iter()
+        .filter(|n| witnessed.contains(&n.index))
+        .filter_map(|n| match n.action {
+            Action::Exercise(e) if e.consuming => Some(e.target.0.clone()),
+            _ => None,
+        })
+        .collect();
+    // A contract opens a record only where a hosted witness of its create is a stakeholder:
+    // only those see it in the ACS, and only a stakeholder is told of its archive, so a
+    // record opened for a mere witness would stay in `active` for ever.
+    let opened: Vec<String> = nodes.iter()
+        .filter(|n| witnessed.contains(&n.index))
+        .filter_map(|n| match n.action {
+            Action::Create(c) if witnesses[n.index].iter()
+                .any(|w| c.signatories.contains(w) || c.observers.contains(w)) => Some(c.contract_id.0.clone()),
+            _ => None,
+        })
+        .collect();
+    crate::acs_facts::created(&mut sc, &d, &lo, opened);
+    crate::acs_facts::deactivated(&mut sc, &d, &lo, consumed);
     // 5. the watermark (next expected sequence), in the same transaction.
     advance_watermark(&mut sc, domain, seq, cursor, record_time);
     let ret = sc.stmt(format!("RETURN {lo}"));

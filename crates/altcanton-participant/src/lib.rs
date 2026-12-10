@@ -3,19 +3,24 @@
 //! parties' view (`run`).
 
 pub mod acknowledge;
+pub mod admin;
 pub mod apply;
+pub mod auth;
 pub mod auto_assign;
 pub mod client;
 pub mod commitment;
 pub mod config;
 pub mod dedup;
+pub mod disclosure;
 pub mod ledger_api;
 pub mod ledger_client;
 pub mod logging;
 pub mod confirm;
+pub mod pruning;
 pub mod request;
 pub mod router;
 pub mod run;
 pub mod submission;
 pub mod topology;
+pub mod users;
 pub mod wallet;

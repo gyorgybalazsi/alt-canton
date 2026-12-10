@@ -76,6 +76,77 @@ pub fn wildcard_for<'a>(parties: impl IntoIterator<Item = &'a str>) -> pb::Event
     }
 }
 
+/// `format` with every filter asking for `created_event_blob` (#316, D2). A party with no
+/// filter at all, which is a wildcard, gets an explicit wildcard that asks for it.
+pub fn with_blobs(mut format: pb::EventFormat) -> pb::EventFormat {
+    use pb::cumulative_filter::IdentifierFilter as F;
+    let ask = |f: &mut pb::Filters| {
+        if f.cumulative.is_empty() {
+            f.cumulative.push(pb::CumulativeFilter { identifier_filter: None });
+        }
+        for c in &mut f.cumulative {
+            match &mut c.identifier_filter {
+                Some(F::WildcardFilter(w)) => w.include_created_event_blob = true,
+                Some(F::TemplateFilter(t)) => t.include_created_event_blob = true,
+                None => c.identifier_filter = Some(F::WildcardFilter(pb::WildcardFilter {
+                    include_created_event_blob: true })),
+            }
+        }
+    };
+    format.filters_by_party.values_mut().for_each(ask);
+    if let Some(f) = format.filters_for_any_party.as_mut() { ask(f) }
+    format
+}
+
+/// The contract a created event's `created_event_blob` discloses (#316, D14's read half):
+/// decoded strictly, and authenticated, so its id must recompute and must be the event's.
+/// Fails on an event read without the blob, naming the contract. [`disclose`] wraps a blob for
+/// a command with its domain and reassignment counter.
+pub fn blob_contract(c: &pb::CreatedEvent) -> Result<altcanton_validation::InputContract, String> {
+    if c.created_event_blob.is_empty() {
+        return Err(format!("contract {} was read without its blob: ask with include_created_event_blob",
+            c.contract_id));
+    }
+    let contract = altcanton_proto::confirmation::decode_contract_blob(&c.created_event_blob)
+        .map_err(|e| format!("contract {}: {e}", c.contract_id))?;
+    if contract.derived_id() != contract.contract_id {
+        return Err(format!("contract {}: the blob's fields do not derive its id", c.contract_id));
+    }
+    if contract.contract_id.0 != c.contract_id {
+        return Err(format!("contract {}: the blob is of contract {}", c.contract_id, contract.contract_id.0));
+    }
+    Ok(contract)
+}
+
+/// A disclosed contract for a command (#316, D14), from an active contract read with
+/// `include_created_event_blob`: its blob, id and template, and the domain and reassignment
+/// counter it sits at, which the submitter routes by and declares the nullifier with. Fails,
+/// as [`blob_contract`] does, on an event read without the blob or a blob that is not the
+/// event's.
+pub fn disclose(c: &pb::ActiveContract) -> Result<altcanton_proto::participant::DisclosedContract, String> {
+    let event = c.created_event.as_ref().ok_or("an active contract without its created event")?;
+    let mut d = disclose_created(event, &c.domain)?;
+    d.reassignment_counter = Some(c.reassignment_counter);
+    Ok(d)
+}
+
+/// [`disclose`], from a created event read off the update stream at the contract's creation on
+/// `domain`, the transaction's: its reassignment counter there is 0, which the field's default
+/// says. A contract reassigned since needs its counter from the active contracts.
+pub fn disclose_created(c: &pb::CreatedEvent, domain: &str)
+    -> Result<altcanton_proto::participant::DisclosedContract, String>
+{
+    let contract = blob_contract(c)?;
+    Ok(altcanton_proto::participant::DisclosedContract {
+        created_event_blob: c.created_event_blob.clone(),
+        contract_id: contract.contract_id.0,
+        template_id: Some(altcanton_proto::transaction::CodeRef { module: contract.code_ref.module.clone(),
+            name: contract.code_ref.name.clone() }),
+        domain: (!domain.is_empty()).then(|| domain.to_string()),
+        reassignment_counter: None,
+    })
+}
+
 /// `parties`, each filtered to template `T`.
 pub fn template_for<'a, T: Template>(parties: impl IntoIterator<Item = &'a str>) -> pb::EventFormat {
     let filter = pb::Filters { cumulative: vec![pb::CumulativeFilter { identifier_filter: Some(

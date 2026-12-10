@@ -21,13 +21,16 @@ type BoxError = Box<dyn std::error::Error>;
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // Newline-delimited JSON on stderr, through a background writer (issue #62),
-    // so a reader that stops draining a pipe drops events rather than stalling the
+    // Newline-delimited JSON to `log/<id>.log` in full and to stderr from WARN up
+    // (issue #363, Canton's layout), each through a background writer (issue
+    // #62), so a stalled reader or disk drops events rather than stalling the
     // apply loop or a request. `logging` says what that trades, and why the guard
-    // lives as long as `main`.
-    let logging = altcanton_participant::logging::init();
+    // lives as long as `main`. The configuration is parsed first, for the id that
+    // names the file; a parse error has no event to write anyway.
+    let (log, args) = altcanton_participant::logging::LogOptions::split(std::env::args().skip(1))?;
+    let mut cfg = ParticipantConfig::parse(args)?;
+    let logging = altcanton_participant::logging::init(&log, format!("log/{}.log", cfg.id))?;
 
-    let mut cfg = ParticipantConfig::parse(std::env::args().skip(1))?;
     // Joined rather than recorded with `?`, for the reason submission.rs gives:
     // `Debug` on a `Vec<String>` puts escaped Rust syntax into the JSON.
     tracing::info!(
@@ -53,6 +56,8 @@ async fn main() -> Result<(), BoxError> {
     // build their own registry later, and would otherwise first fail on a delivered envelope.
     altcanton_execution::host::ComponentRegistry::new(cfg.components.clone())
         .map_err(|e| format!("node {}: {e:#}", cfg.id))?;
+    // Issue #315, R2 and Q7: one member key on every domain, so a party has one id everywhere.
+    cfg.check_one_member_key().map_err(|e| format!("node {}: {e}", cfg.id))?;
     if cfg.store_uri.is_some() {
         return serve(cfg).await;
     }
@@ -61,8 +66,9 @@ async fn main() -> Result<(), BoxError> {
     match domain.chain {
         Some(_) => unreachable!("ParticipantConfig::parse refuses --ordering solana without --store-uri"),
         None => {
-            let synchronizer = domain.synchronizer.expect("--ordering grpc requires --synchronizer");
-            let mut c = client::connect(synchronizer).await?;
+            let synchronizer = domain.synchronizer.as_deref().expect("--ordering grpc requires --synchronizer");
+            let mut c = client::connect_with(synchronizer, domain.synchronizer_tls.as_ref()).await
+                .map_err(|e| -> BoxError { e })?;
             // Subscribe first (live-only), so the node observes its own submission in the
             // ordered stream, then report what arrives.
             let stream = c
@@ -149,10 +155,26 @@ async fn open(id: &str, store: &ParticipantStore, domain: &DomainConfig, topolog
             }
         }
         None => {
-            let synchronizer = domain.synchronizer.clone().expect("--ordering grpc requires --synchronizer");
-            Opened::Grpc { client: client::connect(synchronizer).await? }
+            let synchronizer = domain.synchronizer.as_deref().expect("--ordering grpc requires --synchronizer");
+            Opened::Grpc { client: client::connect_with(synchronizer, domain.synchronizer_tls.as_ref()).await
+                .map_err(|e| -> BoxError { e })? }
         }
     })
+}
+
+/// Canton's startup users (D4): `participant_admin` and every `--admin-user`, each created with
+/// `ParticipantAdmin` when absent and left exactly as it is when present.
+async fn ensure_admins(cfg: &ParticipantConfig, store: &SurrealStore) -> Result<(), BoxError> {
+    let mut admins = vec![altcanton_auth::rights::PARTICIPANT_ADMIN.to_string()];
+    admins.extend(cfg.admin_users.iter().cloned());
+    for admin in admins {
+        let created = altcanton_view::users::ensure_admin(store, &admin).await
+            .map_err(|e| format!("node {}: creating user {admin}: {e:?}", cfg.id))?;
+        if created {
+            tracing::info!(node = %cfg.id, user = %admin, "created an administrator user");
+        }
+    }
+    Ok(())
 }
 
 async fn connect_store(cfg: &ParticipantConfig, uri: &str) -> Result<ParticipantStore, BoxError> {
@@ -175,9 +197,24 @@ async fn connect_store(cfg: &ParticipantConfig, uri: &str) -> Result<Participant
 async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     let uri = cfg.store_uri.clone().expect("serve runs with a store");
     let store = connect_store(&cfg, &uri).await?;
+    // Issue #317, stage A2: the verifier, loaded before anything listens, so a bad key file or an
+    // unreachable JWKS URL stops the node at startup.
+    let verifier = cfg.auth.load(altcanton_auth::jwt::participant_audience(&cfg.id)).await
+        .map_err(|e| format!("node {}: {e}", cfg.id))?;
+    // Users mean something only with tokens on, so `--auth none` writes none and runs as before.
+    if verifier.is_some() {
+        ensure_admins(&cfg, &store.inner).await?;
+    }
+    let guard = Arc::new(match &verifier {
+        Some(v) => altcanton_participant::auth::Guard::users(store.inner.clone(), v.leeway()),
+        None => altcanton_participant::auth::Guard::wildcard(),
+    });
     let mut streams = Vec::new();
     let mut routes = BTreeMap::new();
     let mut submit_routes = BTreeMap::new();
+    // Issue #315: the admin service orders each domain's topology through its orderer, signed
+    // with this node's member key there.
+    let mut admin_routes = BTreeMap::new();
     // **The longest domain's bound.** It bounds how long a delivery with a cursor waits for
     // room in the one queue, and a chain domain's backlog is what that bound was set for.
     let mut queue_wait = Duration::ZERO;
@@ -199,10 +236,9 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     // Piece 5-2, K2: the key this node signs with on its gRPC domains. A chain domain signs
     // with its own `--keypair`, below.
     let grpc_signer = match &cfg.signing_keypair {
-        Some(path) => Some(Arc::new(SigningKey::from_bytes(
-            solana_keypair::read_keypair_file(path)
-                .map_err(|e| format!("--signing-keypair {}: {e}", path.display()))?
-                .secret_bytes()))),
+        // #285 stage B: a Solana keypair file for an Ed25519 key, or an `ml-dsa-65:` file.
+        Some(path) => Some(Arc::new(SigningKey::read_key_file(path)
+            .map_err(|e| format!("--signing-keypair {e}"))?)),
         None => None,
     };
     let mut opened = Vec::with_capacity(domains.len());
@@ -250,6 +286,7 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         };
         queue_wait = queue_wait.max(wait);
         streams.push((name.clone(), stream));
+        admin_routes.insert(name.clone(), (orderer.clone(), signer.clone()));
         submit_routes.insert(name.clone(), SubmitRoute {
             orderer: orderer.clone(),
             mediator: domain.mediator.clone(),
@@ -281,11 +318,23 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
             outcomes.subscribe(),
             topologies.clone(),
         )
-        .with_priorities(&priorities)));
+        .with_priorities(&priorities)
+        .with_guard(guard.clone())));
     // #260's read services, on the same address. Their receiver only wakes a stream with
     // no end; built only when something serves them.
     let ledger_api = cfg.listen.is_some().then(|| Arc::new(altcanton_participant::ledger_api::LedgerApi::new(
-        ParticipantStore { inner: store.inner.clone(), node: store.node.clone() }, outcomes.subscribe())));
+        ParticipantStore { inner: store.inner.clone(), node: store.node.clone() }, outcomes.subscribe())
+        .with_guard(guard.clone())));
+    // Issue #317: users mean something only with tokens on, and an open door here would let
+    // anyone grant themselves rights before authentication is turned on.
+    let user_management = verifier.is_some().then(|| altcanton_proto::user_management::user_management_service_server
+        ::UserManagementServiceServer::new(altcanton_participant::users::UserManagement::new(
+            store.inner.clone(), guard.clone())));
+    // #254's pruning gate (P1), on the same address. Under #317's --auth it needs a token but
+    // checks no right yet, until #315's admin services move behind ParticipantAdmin
+    // (`altcanton_participant::pruning`).
+    let pruning_api = cfg.listen.is_some().then(|| altcanton_participant::pruning::PruningApi::new(
+        ParticipantStore { inner: store.inner.clone(), node: store.node.clone() }, topologies.clone()));
     let assigner = match (&svc, cfg.auto_assign_delay) {
         (Some(svc), Some(delay)) => {
             tracing::info!(node = %cfg.id, delay_ms = delay.as_millis() as u64, "automatic assignment on");
@@ -293,6 +342,36 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
                 altcanton_participant::auto_assign::Policy::new(delay)))
         }
         _ => None,
+    };
+
+    // Issue #315 (R13): the admin services, on an address of their own. Built before the apply
+    // loop takes the topologies, and bound before it starts, so a port in use stops the node
+    // with the flag's name before it reads anything.
+    let admin = match &cfg.admin_listen {
+        Some(addr) => {
+            let admin = altcanton_participant::admin::PartyAdmin::new(cfg.id.clone(), admin_routes, topologies.clone());
+            let parsed: std::net::SocketAddr = addr.parse().map_err(|e| format!("--admin-listen {addr}: {e}"))?;
+            let listener = tokio::net::TcpListener::bind(parsed).await
+                .map_err(|e| format!("--admin-listen {addr}: {e}"))?;
+            tracing::info!(node = %cfg.id, admin_listen = %addr, "admin services starting");
+            // R13 leaves the admin port's guard to #317: until then anyone who reaches it may
+            // allocate parties, so say so when it is reachable from beyond this machine.
+            if !parsed.ip().is_loopback() {
+                tracing::warn!(node = %cfg.id, admin_listen = %addr,
+                    "the admin services are plaintext and unauthenticated, and listen beyond loopback");
+            }
+            Some((admin, listener))
+        }
+        None => None,
+    };
+    let mut admin_serving = match admin {
+        Some((admin, listener)) => {
+            let router = Server::builder().add_service(
+                altcanton_proto::admin::party_management_service_server::PartyManagementServiceServer::new(admin));
+            tokio::spawn(altcanton_auth::tls::serve(router, listener, None, cfg.id.clone()))
+        }
+        // Never finishes: a node without `--admin-listen` serves no admin call.
+        None => tokio::spawn(std::future::pending::<Result<(), tonic::transport::Error>>()),
     };
 
     let mut apply = tokio::spawn(run::apply_stream_feeding(
@@ -308,19 +387,37 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     ));
 
     let Some(listen) = cfg.listen.clone() else {
-        return apply.await?.map_err(|e| -> BoxError { e });
+        return tokio::select! {
+            applied = &mut apply => applied?.map_err(|e| -> BoxError { e }),
+            served = &mut admin_serving => { served??; Err("the admin service stopped".into()) }
+        };
     };
     let svc = svc.expect("--listen was Some, so the service was built above");
-    // Worded as a start, not a success: the bind that could still fail happens
-    // inside the spawned `serve` below, after this reports.
-    tracing::info!(node = %cfg.id, listen = %listen, "submission service starting");
-    let addr = listen.parse()?;
+    let addr: std::net::SocketAddr = listen.parse()?;
+    // Bound here rather than inside the spawned task, so a port in use stops the node with
+    // the flag's name. Issue #317 needed the listener in hand to wrap it in TLS.
+    let listener = tokio::net::TcpListener::bind(addr).await
+        .map_err(|e| format!("--listen {listen}: {e}"))?;
+    tracing::info!(node = %cfg.id, listen = %listen, tls = cfg.tls.is_some(), auth = verifier.is_some(),
+        "submission service starting");
+    // D1: tokens over plaintext can be read off the wire by anyone between client and node.
+    if verifier.is_some() && cfg.tls.is_none() && !addr.ip().is_loopback() {
+        tracing::warn!(node = %cfg.id, listen = %listen,
+            "--auth is on and --listen is plaintext on a non-loopback address: tokens cross the network in clear; \
+             give --tls-cert and --tls-key");
+    }
     let ledger_api = ledger_api.expect("--listen was Some");
-    let mut serving = tokio::spawn(Server::builder()
+    // D8: the layer verifies every call's token before any service sees it, so a service added
+    // here later is behind it too.
+    let router = Server::builder()
+        .layer(altcanton_auth::layer::AuthLayer::new(verifier.clone()))
+        .add_optional_service(user_management)
         .add_service(SubmissionServer::from_arc(svc))
         .add_service(altcanton_proto::ledger::state_service_server::StateServiceServer::from_arc(ledger_api.clone()))
         .add_service(altcanton_proto::ledger::update_service_server::UpdateServiceServer::from_arc(ledger_api))
-        .serve(addr));
+        .add_service(altcanton_proto::pruning::pruning_service_server::PruningServiceServer::new(
+            pruning_api.expect("--listen was Some")));
+    let mut serving = tokio::spawn(altcanton_auth::tls::serve(router, listener, cfg.tls.clone(), cfg.id.clone()));
 
     // A participant whose apply loop stopped would accept submissions whose
     // outcome it can never report, answering every one with Aborted. Stop
@@ -333,6 +430,11 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         served = &mut serving => {
             served??;
             Ok(())
+        }
+        // The admin server returns only when it fails, so an `Ok` is an unexplained stop.
+        served = &mut admin_serving => {
+            served??;
+            Err("the admin service stopped".into())
         }
     }
 }

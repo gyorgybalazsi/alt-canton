@@ -25,7 +25,6 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tonic::transport::server::TcpIncoming;
 use tonic::transport::Server;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -39,8 +38,9 @@ pub struct ChainDomainConfig {
     pub relay_keypair: Arc<Keypair>,
     /// Where the relay writes its batches. It must exist.
     pub batch_dir: PathBuf,
-    /// Piece 4, N9's `D`, fixed in the counter when the counter is created.
-    pub lock_ttl: u64,
+    /// Piece 4, N9's `D`, in milliseconds of record time since issue #310, fixed in the counter
+    /// (in microseconds) when the counter is created.
+    pub lock_ttl_ms: u64,
     pub confirmation_timeout_ms: u64,
     pub deadline_backstop_ms: u64,
     /// What the mediator holds at most (issue #95).
@@ -52,6 +52,8 @@ pub struct ChainDomainConfig {
     pub pruning_interval: std::time::Duration,
     /// `--retention-ms` and `--retention-min-sequences` (D6, Q5, Q8).
     pub retention: crate::relay::Retention,
+    /// `--listen`'s TLS (issue #317's design, D1). `None` serves plaintext.
+    pub tls: Option<altcanton_auth::tls::ServerTls>,
 }
 
 /// The three tasks a running chain domain is. **Each one ending stops the domain**: the relay
@@ -75,16 +77,42 @@ pub fn genesis(mediator: &str, topology_key: altcanton_model::PublicKey) -> Topo
     Topology::genesis_with_members([(mediator.to_string(), Some(topology_key))])
 }
 
+/// Issue #310: the counter's `lock_ttl`, in microseconds, must be strictly above the mediator's
+/// confirmation timeout, as `--lock-ttl-ms` must. A counter created before lock TTLs were in record
+/// time holds a count of sequences, 40 by default, which fails here.
+pub fn check_counter_lock_ttl(held_ttl_us: u64, confirmation_timeout_ms: u64) -> Result<(), String> {
+    let floor = confirmation_timeout_ms.saturating_mul(1_000);
+    if held_ttl_us <= floor {
+        return Err(format!("the ordering counter's lock TTL is {held_ttl_us} µs, not above the \
+            confirmation timeout of {floor} µs: a counter created with another --lock-ttl-ms, or \
+            before lock TTLs were in record time, needs a new relay key"));
+    }
+    Ok(())
+}
+
 /// Create the counter if it is absent, then start the mediator and serve `listener`.
 pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpListener) -> Result<Running, BoxError> {
     let relay_key = cfg.relay_keypair.pubkey();
     // Read before any task is spawned, so a failure here leaves nothing running.
     let listen = listener.local_addr()?;
     // Piece 4: the mediator orders with this process's `--keypair`, so that key alone may release
-    // locks, and `--lock-ttl` is N9's `D`. Both are fixed when the counter is created.
+    // locks, and `--lock-ttl-ms` is N9's `D`. Both are fixed when the counter is created.
     let mediator_key = chain.keypair.pubkey();
-    let created = solana::initialize_if_absent(&chain.rpc(), &cfg.relay_keypair, &mediator_key, cfg.lock_ttl)
-        .await?;
+    let created = solana::initialize_if_absent(&chain.rpc(), &cfg.relay_keypair, &mediator_key,
+        cfg.lock_ttl_ms.saturating_mul(1_000)).await?;
+    // Issue #310: a counter found keeps the `D` it was created with, so it must still cover the
+    // mediator's deadline, or a lock could be taken over while its request may yet be approved.
+    // A counter created before #310 holds 40, which read in microseconds fails here.
+    // Read at finalized, so a counter another process created first may not be visible yet:
+    // retried for up to a minute rather than refused.
+    let mut held_ttl = None;
+    for _ in 0..60 {
+        held_ttl = solana::read_counter_lock_ttl(&chain.rpc(), &relay_key).await?;
+        if held_ttl.is_some() { break; }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    let held_ttl = held_ttl.ok_or("the ordering counter could not be read back after initialize")?;
+    check_counter_lock_ttl(held_ttl, cfg.confirmation_timeout_ms)?;
     tracing::info!(node = SYNCHRONIZER, counter = %solana::counter_address(&relay_key), created,
         "the ordering counter is ready");
 
@@ -183,13 +211,14 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
         }
     });
     tracing::info!(node = SYNCHRONIZER, %listen, domain = %cfg.domain, candidates, acknowledged,
-        pruning_interval_ms = interval.as_millis() as u64, "relay listening");
-    // `serve_with_incoming` ignores the builder's TCP options, so the incoming stream sets
-    // TCP_NODELAY itself, as `serve(addr)` did by default before the listener was bound here.
-    let incoming = TcpIncoming::from(listener).with_nodelay(Some(true));
-    let serving = Server::builder().add_service(RelayServer::new(svc))
-        .add_service(TopologyAdminServer::new(admin))
-        .serve_with_incoming(incoming);
+        pruning_interval_ms = interval.as_millis() as u64, tls = cfg.tls.is_some(), "relay listening");
+    // Issue #317: under `--tls-client-ca` the admin service alone requires a client certificate;
+    // the relay takes none. `tls::serve` sets TCP_NODELAY on either path, as `serve(addr)` did by
+    // default before the listener was bound here.
+    let gate = altcanton_auth::tls::AdminGate::for_listener(cfg.tls.as_ref());
+    let router = Server::builder().add_service(RelayServer::new(svc))
+        .add_service(TopologyAdminServer::with_interceptor(admin, gate));
+    let serving = altcanton_auth::tls::serve(router, listener, cfg.tls.clone(), SYNCHRONIZER.to_string());
     // The claim and the sweep live exactly as long as this task: an abort drops both with it.
     let serving = tokio::spawn(async move {
         let (_claim, _sweeping) = (claim, AbortOnDrop(sweeping));

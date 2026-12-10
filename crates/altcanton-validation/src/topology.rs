@@ -13,6 +13,15 @@
 //! same hash, and the co-signatures present must be exactly the ones the state
 //! asks for. The topology key's own signature still runs first.
 //!
+//! **Since #315 P1 the topology key signs only the domain's own mappings** (R1, Canton's
+//! rule, `TopologyMapping.scala`'s `PartyToParticipant.requiredAuthInternal` and
+//! `VettedPackages.requiredAuth` in `digital-asset/canton` at `3694e3f`, read 2026-12-08):
+//! `Member`, `DomainParameters` and `DomainKey`. On an owner's mapping, a `Hosting`,
+//! a `PartyKey` or a `VettedPackage`, its signature is optional: verified when present and
+//! the transaction refused when it does not verify, so nothing unchecked is stored (K8).
+//! It cannot be refused outright, because every owner mapping ordered before P1 carries it
+//! and a chain mediator re-folds its whole history at every start (Q9).
+//!
 //! **Since #285 A1 every signature here is scheme-tagged and goes through
 //! `signature::verify`**, so the topology key's is `verify_strict` too, as
 //! every co-signature's already was. A co-signature carries no key: its
@@ -25,9 +34,9 @@ use crate::hash::{hash_with, Hash, TOPOLOGY_DS};
 use altcanton_model::canon::{put_bool, put_str, put_u32};
 use altcanton_model::topology::{Mapping, Op, Permission, Topology, TopologyRejection, TopologyTransaction};
 use altcanton_model::{DomainId, Fingerprint, PublicKey, Signature};
-/// Re-exported so that a caller co-signing with [`co_sign`] needs no
-/// dependency of its own on `ed25519-dalek`.
-pub use ed25519_dalek::SigningKey;
+/// Re-exported so that a caller co-signing with [`co_sign`] finds the key type
+/// beside it. It is the scheme-agnostic key of [`crate::signature`] (#285, stage B).
+pub use crate::signature::SigningKey;
 use std::fmt;
 
 /// One consenting key's signature over [`signing_hash`] (K8). Its
@@ -37,10 +46,13 @@ pub type CoSignature = Signature;
 /// A topology transaction, the domain topology key's signature over
 /// [`signing_hash`], and each consenting key's signature over the same hash
 /// (K8).
+///
+/// **`signature` is `None` only on an owner's mapping** (#315 R1): [`check_and_fold`]
+/// refuses a domain-owned mapping without it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SignedTopologyTransaction {
     pub tx: TopologyTransaction,
-    pub signature: Signature,
+    pub signature: Option<Signature>,
     pub co_signatures: Vec<CoSignature>,
 }
 
@@ -131,7 +143,14 @@ pub fn signing_hash(domain: &DomainId, tx: &TopologyTransaction) -> Hash {
 /// a chain domain's Solana keypair signs the same hash to the same bytes.
 pub fn sign(key: &SigningKey, domain: &DomainId, tx: TopologyTransaction) -> SignedTopologyTransaction {
     let signature = crate::signature::sign(key, &signing_hash(domain, &tx));
-    SignedTopologyTransaction { tx, signature, co_signatures: Vec::new() }
+    SignedTopologyTransaction { tx, signature: Some(signature), co_signatures: Vec::new() }
+}
+
+/// `tx` with no topology key signature and no co-signature yet (#315 R1): the shape an
+/// owner's mapping takes when its owners order it themselves. The owners' consent goes into
+/// `co_signatures`, through [`co_sign`].
+pub fn unsigned(tx: TopologyTransaction) -> SignedTopologyTransaction {
+    SignedTopologyTransaction { tx, signature: None, co_signatures: Vec::new() }
 }
 
 /// `key`'s consent to `tx` on `domain`: its signature over [`signing_hash`],
@@ -142,10 +161,11 @@ pub fn co_sign(key: &SigningKey, domain: &DomainId, tx: &TopologyTransaction) ->
 }
 
 /// Whether `signed` carries `topology_key`'s signature for `domain`. A key that
-/// is not a curve point verifies nothing. [`check_and_fold`] passes the key in force
-/// at the transaction's sequence.
+/// is not a curve point verifies nothing, and an absent signature is not one.
+/// [`check_and_fold`] passes the key in force at the transaction's sequence.
 pub fn verify(topology_key: &PublicKey, domain: &DomainId, signed: &SignedTopologyTransaction) -> bool {
-    crate::signature::verify(topology_key, &signing_hash(domain, &signed.tx), &signed.signature)
+    signed.signature.as_ref()
+        .is_some_and(|s| crate::signature::verify(topology_key, &signing_hash(domain, &signed.tx), s))
 }
 
 /// Why a node refused a topology transaction (T11: logged, stored nowhere).
@@ -156,8 +176,12 @@ pub enum TopologyCheckError {
     /// did not, which is Canton's stated reason.
     NotBroadcast,
     /// Check 2: the signature does not verify against the domain's topology key in
-    /// force at the transaction's sequence (A4a).
+    /// force at the transaction's sequence (A4a). Present on an owner's mapping, it must
+    /// verify all the same (#315 R1).
     BadSignature,
+    /// Check 2: a domain-owned mapping (`Member`, `DomainParameters`, `DomainKey`) without
+    /// the topology key's signature (#315 R1).
+    MissingSignature,
     /// Piece 5's step 3: a key the state requires did not co-sign.
     MissingConsent { key: Fingerprint },
     /// Piece 5's step 3: a co-signature by a key the state does not require,
@@ -182,6 +206,8 @@ impl fmt::Display for TopologyCheckError {
             TopologyCheckError::NotBroadcast => write!(f, "a topology transaction must be a broadcast"),
             TopologyCheckError::BadSignature =>
                 write!(f, "the signature does not verify against this domain's topology key"),
+            TopologyCheckError::MissingSignature =>
+                write!(f, "the domain's own mappings need its topology key's signature, and this has none"),
             TopologyCheckError::MissingConsent { key } =>
                 write!(f, "key {key} did not co-sign, and this transaction needs it"),
             TopologyCheckError::UnexpectedSignature { key } =>
@@ -214,6 +240,18 @@ pub fn consent_and_fold(
     topology: &mut Topology,
     domain: &DomainId,
     seq: u64,
+    signed: &SignedTopologyTransaction,
+) -> Result<(), TopologyCheckError> {
+    check_consent(topology, domain, signed)?;
+    topology.fold(seq, signed.tx.clone()).map_err(TopologyCheckError::Refused)
+}
+
+/// Piece 5's step 3 alone, changing nothing: [`consent_and_fold`] without the fold. The
+/// synchronizer's admin call dry-runs with it and `Topology::check_fold` against its live
+/// state, rather than a copy of the whole topology per call (#315 R7).
+pub fn check_consent(
+    topology: &Topology,
+    domain: &DomainId,
     signed: &SignedTopologyTransaction,
 ) -> Result<(), TopologyCheckError> {
     use std::collections::{BTreeMap, BTreeSet};
@@ -251,7 +289,7 @@ pub fn consent_and_fold(
             return Err(TopologyCheckError::BadCoSignature { key: fp });
         }
     }
-    topology.fold(seq, signed.tx.clone()).map_err(TopologyCheckError::Refused)
+    Ok(())
 }
 
 /// A3: `tx` leaves the domain accepting its topology key's own scheme. Only a check that
@@ -269,7 +307,8 @@ pub fn check_topology_key_scheme(topology_key: &PublicKey, tx: &TopologyTransact
 }
 
 /// The design's section 4, in order: the broadcast rule, the signature, piece
-/// 5's consent, then the fold's checks. On success `topology` holds `signed`
+/// 5's consent, then the fold's checks. The signature is required on a domain-owned
+/// mapping and verified wherever present (#315 R1). On success `topology` holds `signed`
 /// from `seq + 1`; on any failure it is unchanged.
 ///
 /// **The signature runs second, before the state checks.** Canton checks
@@ -289,8 +328,11 @@ pub fn check_and_fold(
     broadcast: bool,
 ) -> Result<(), TopologyCheckError> {
     if !broadcast { return Err(TopologyCheckError::NotBroadcast); }
-    if !verify(&topology.topology_key(genesis_key, seq), domain, signed) {
-        return Err(TopologyCheckError::BadSignature);
+    match &signed.signature {
+        Some(_) if !verify(&topology.topology_key(genesis_key, seq), domain, signed) =>
+            return Err(TopologyCheckError::BadSignature),
+        None if signed.tx.mapping.domain_owned() => return Err(TopologyCheckError::MissingSignature),
+        _ => {}
     }
     check_topology_key_scheme(&topology.topology_key_latest(genesis_key), &signed.tx)?;
     consent_and_fold(topology, domain, seq, signed)
@@ -711,5 +753,88 @@ mod tests {
         let s = SignedTopologyTransaction { co_signatures: vec![co], ..sign(&key(), &d, tx) };
         assert_eq!(fold(&mut t, &d, 2, &s), Err(TopologyCheckError::BadCoSignature { key: bad.fingerprint() }));
         assert_eq!(t.party_keys(&p("bob"), 3), None);
+    }
+
+    /// `tx` co-signed by `co`, with no topology key signature (#315 R1).
+    fn owners_only(d: &DomainId, tx: TopologyTransaction, co: &[&SigningKey]) -> SignedTopologyTransaction {
+        let co_signatures = co.iter().map(|k| co_sign(k, d, &tx)).collect();
+        SignedTopologyTransaction { co_signatures, ..unsigned(tx) }
+    }
+
+    /// #315 R1: an owner's mapping folds on its owners' consent alone. A participant
+    /// allocates a local party, vets a package and unhosts the party, and an external party
+    /// sets its key, none of them signed by the topology key.
+    #[test]
+    fn an_owners_mapping_folds_without_the_topology_key() {
+        let d = domain("a");
+        let mut t = ledger(&d);
+        fold(&mut t, &d, 2, &owners_only(&d, hosting(Op::Replace, 1, "carol", "p1"), &[&own(11)])).unwrap();
+        assert_eq!(t.hosts(&p("carol"), 3), Some("p1"));
+        let vet = TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::VettedPackage {
+            participant: "p1".into(), module: "counter".into(), package: PackageId([7; 32]),
+            version: v("1.0.0"), source: SourceId([9; 32]) } };
+        fold(&mut t, &d, 3, &owners_only(&d, vet, &[&own(11)])).unwrap();
+        assert!(t.vets("p1", "counter", &PackageId([7; 32]), 4));
+        fold(&mut t, &d, 4, &owners_only(&d, hosting(Op::Remove, 2, "carol", "p1"), &[&own(11)])).unwrap();
+        assert_eq!(t.hosts(&p("carol"), 5), None);
+        fold(&mut t, &d, 5, &owners_only(&d, party_key(Op::Replace, 1, "bob", &own(21)), &[&own(21)])).unwrap();
+        assert!(t.party_keys(&p("bob"), 6).is_some());
+    }
+
+    /// #315 R1: the domain's own mappings still need the topology key. The sabotage row that
+    /// drops the domain-owned requirement reddens this.
+    #[test]
+    fn a_domain_owned_mapping_without_the_topology_key_is_refused() {
+        let d = domain("a");
+        let mut t = ledger(&d);
+        assert_eq!(fold(&mut t, &d, 2, &owners_only(&d, member(1, "p2", &own(12)), &[&own(12)])),
+            Err(TopologyCheckError::MissingSignature));
+        let params = TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::DomainParameters {
+            ledger_time_tolerance_micros: 1, reconciliation_interval_secs: 1,
+            signing_schemes: default_signing_schemes() } };
+        assert_eq!(fold(&mut t, &d, 2, &owners_only(&d, params, &[])), Err(TopologyCheckError::MissingSignature));
+        assert_eq!(fold(&mut t, &d, 2, &owners_only(&d, domain_key(1, &own(30)), &[&own(30)])),
+            Err(TopologyCheckError::MissingSignature));
+        assert_eq!(t.head(), Some(1), "nothing folded");
+    }
+
+    /// #315 R1: a topology signature on an owner's mapping is optional, and verified when
+    /// present, so nothing unchecked is stored. The sabotage row that skips verifying a present
+    /// signature on an owner's mapping reddens this.
+    #[test]
+    fn an_owners_mapping_whose_present_signature_fails_is_refused() {
+        let d = domain("a");
+        let mut t = ledger(&d);
+        let other = SigningKey::from_bytes(&[4; 32]);
+        let tx = hosting(Op::Replace, 1, "carol", "p1");
+        let s = SignedTopologyTransaction { signature: sign(&other, &d, tx.clone()).signature,
+            ..owners_only(&d, tx.clone(), &[&own(11)]) };
+        assert_eq!(fold(&mut t, &d, 2, &s), Err(TopologyCheckError::BadSignature));
+        // Signed for another domain: refused too.
+        let s = SignedTopologyTransaction { signature: sign(&key(), &domain("b"), tx.clone()).signature,
+            ..owners_only(&d, tx.clone(), &[&own(11)]) };
+        assert_eq!(fold(&mut t, &d, 2, &s), Err(TopologyCheckError::BadSignature));
+        assert_eq!(t.hosts(&p("carol"), 3), None);
+        // The topology key's own signature still folds, so a history ordered before P1 re-folds.
+        fold(&mut t, &d, 2, &signed(&d, tx, &[&own(11)])).unwrap();
+        assert_eq!(t.hosts(&p("carol"), 3), Some("p1"));
+    }
+
+    /// #315 R7: `check_consent` and `check_fold` answer as the fold would and change nothing,
+    /// so the admin call's dry run needs no copy of the topology.
+    #[test]
+    fn a_dry_run_answers_as_the_fold_and_changes_nothing() {
+        let d = domain("a");
+        let t = ledger(&d);
+        let ok = owners_only(&d, hosting(Op::Replace, 1, "carol", "p1"), &[&own(11)]);
+        assert_eq!(check_consent(&t, &d, &ok), Ok(()));
+        assert_eq!(t.check_fold(2, &ok.tx), Ok(()));
+        let unconsented = owners_only(&d, hosting(Op::Replace, 1, "carol", "p1"), &[]);
+        assert!(matches!(check_consent(&t, &d, &unconsented), Err(TopologyCheckError::MissingConsent { .. })));
+        let bad_serial = owners_only(&d, hosting(Op::Replace, 2, "carol", "p1"), &[&own(11)]);
+        assert_eq!(t.check_fold(2, &bad_serial.tx),
+            Err(TopologyRejection::BadSerial { expected: 1, got: 2 }));
+        assert_eq!(t.hosts(&p("carol"), u64::MAX), None);
+        assert_eq!(t.head(), Some(1));
     }
 }

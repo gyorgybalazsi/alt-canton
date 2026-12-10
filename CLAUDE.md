@@ -4,18 +4,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Goal
 
-`alt-canton` is an **alternative implementation of the Canton ledger model** built in **Rust**, using **SurrealDB** as the underlying store. The Canton ledger model describes a multi-party, privacy-aware distributed ledger: contracts, parties, sub-transactions, and the causality/authorization rules that govern how transactions commit across participants. This project re-implements that model. From Layer 3 onward it runs as **independent OS processes** — participant nodes and a synchronizer — communicating over a **real gRPC transport**; that transport is deliberately minimal and local (plaintext localhost, no TLS/auth/service-discovery/production hardening). The focus remains the Canton **ledger model**, not a production networking stack.
+`alt-canton` is an **alternative implementation of the Canton ledger model** built in **Rust**, using **SurrealDB** as the underlying store. The Canton ledger model describes a multi-party, privacy-aware distributed ledger: contracts, parties, sub-transactions, and the causality/authorization rules that govern how transactions commit across participants. This project re-implements that model. From Layer 3 onward it runs as **independent OS processes** — participant nodes and a synchronizer — communicating over a **real gRPC transport**; that transport is deliberately minimal and local (plaintext localhost by default, with optional TLS since #317 A1 and optional JWT users and rights on the participant since A2; no service discovery or production hardening). The focus remains the Canton **ledger model**, not a production networking stack.
 
 The graph database choice is central: Canton's data (contracts, their creation/archival, exercise trees, and the causal ordering between them) is naturally a directed graph, and SurrealDB's graph edges make that structure explicit rather than encoding it in relational tables. The store was Neo4j until the migration to SurrealDB, which followed `canton-event-graph-syncer`'s.
 
 ## Key Decisions
 
-- **Multi-crate Cargo workspace** — fourteen focused crates under `crates/` rather than one, plus the ten guest crates as members. See Architecture Notes for what each owns.
+- **Multi-crate Cargo workspace** — fifteen focused crates under `crates/` rather than one, plus the fifteen guest crates as members. See Architecture Notes for what each owns.
 - **The `surrealdb` client with a typed query layer** — store access goes through the `surrealdb` crate over WebSocket, wrapped in a typed query layer (`altcanton_store::script`) so callers work with domain types rather than raw SurrealQL strings and untyped rows. SurrealQL is confined to `altcanton-store` and `altcanton-view`, and every value in it is a bound parameter.
 
 ## Status
 
-**Layers 1, 2 and 3 are built and merged.** The repo holds fourteen crates under `crates/`, ten
+**Layers 1, 2 and 3 are built and merged.** The repo holds fifteen crates under `crates/`, fifteen
 guest crates, and a Layer 3 demo. The demo runs two participant processes against a real gRPC
 synchronizer. The Solana ordering program and its test probe sit under `solana-programs/ordering/`, in a Cargo workspace of its own.
 
@@ -59,16 +59,29 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   desktop app open) during the shift. A night shift needs it by default, so say explicitly when one
   does not, and when a day shift does.
 - A night shift gets only well-specified issues with clear acceptance criteria, which need no
-  question to György. Exploratory or judgment-heavy work goes to a day shift, and an issue
-  labelled `design decision` counts as judgment-heavy.
+  question to György, because nobody is awake to answer one. Exploratory or judgment-heavy work
+  goes to a day shift, and an issue labelled `design decision` counts as judgment-heavy.
 - A day shift is not design-only. Besides its designs, fill it with well-specified builds, so
   the whole of 9 am to 4 pm is used.
-- An approved scope is closed. Nothing is added to it, and only György can break it. Never decide
-  on your own that something is urgent enough to add.
+- An approved scope is closed. Nothing is added to it, and only György can break it, because he
+  sized his review time to the scope he approved. Urgency judged by Claude does not open it.
 
 **Running a shift**
 - Start every milestone issue that is not blocked by unfinished work and does not touch the same
-  files, modules or branch as a running task. Hold back the rest until they are clear.
+  files, modules or branch as a running task. Hold back the rest until they are clear. One thread
+  per issue is the default, because György asks a thread about its work; small related issues may
+  share a thread, which is then titled after its current issue. A thread decides for itself
+  whether to use subagents; independent review (one reviewer, two for a high-risk PR) is the only
+  required delegation.
+- A session that hits a problem with its environment or its task, such as a missing tool, a
+  credential that fails, a quota that runs out, or a tool that fails without an error, appends one
+  line to the problem log, `shift-problems.md` in the project's memory, outside the repo. The
+  end-of-shift summary lists what the log gained. Nobody is awake to hear about it at night, and
+  the log shows which parts of the setup keep failing.
+- Every thread's brief states when the shift ends, in Budapest time. Use the time that is left:
+  finish, test and polish a PR rather than stop early, and do not start a PR that cannot be
+  ready before the shift ends. An issue held back for that stays in the summary under what was
+  descoped, and why.
 - One PR per issue, linked to its issue and its milestone. The body names the issue on a line of
   its own near the top. `Closes #N` when merging the PR completes the issue. `Part of #N` when the
   issue stays open after it: a design document, whose issue stays open for its build, or one stage
@@ -80,6 +93,18 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
 - A PR body is short: what changed and why, how it was tested, and what György should look at
   closely. No long change log, no restated code. The sabotage rows and the `CHANGELOG.md` entry
   that "Working in this repo" asks for still go in.
+- **A PR body answers the reviewer's questions before they are asked** (György, 2026-12-09, from
+  the review of PR 365). Before the findings and sabotage tables it has four short sections:
+  - **Problem.** What can go wrong today, and for whom, in plain terms. Lead with the problem,
+    not with the design or issue the work came from.
+  - **Idea.** How the change works, in one sentence, not only what it adds.
+  - **Risk and where to look.** Whether the change is high-impact and why; the one function to
+    read closely; the ways it could go wrong, and which test or sabotage row guards each.
+  - **Canton and limits.** What matches Canton, naming the Canton file, and every departure. What
+    the tests cannot catch, and why it holds today; file an issue where it does not.
+  Say exactly what each key word means, in the code's sense ("input contract (a contract the
+  transaction exercises or fetches)"). Jargon is fine, but explain it in brackets at first use
+  ("the salt is free (the submitter can pick any salt)").
 - A working thread is titled after its current work: `#<issue> <short name>`, such as
   `#42 Add retry to sync client`. A reused thread is renamed for its new work; where it cannot be
   renamed, start a new thread.
@@ -91,27 +116,30 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   - **The reviewer answers a fixed checklist**, besides its own findings: Does each acceptance
     criterion have a test? Does every bug fix have a test that fails without the fix? Is every
     departure from Canton named in the PR? Are the error, restart and concurrency paths covered?
-  - **Re-check the blockers.** After the fixes, a second quick look, reading only the fix,
-    confirms that each blocker is closed.
+  - **Re-check a blocker only when its fix changes code the finding did not name.** A fix
+    confined to the named code is confirmed by its test, where it has one, and CI. Any other fix
+    gets a second quick look, reading only the fix.
   - **A high-risk PR gets a second independent reviewer.** High risk means consensus or mediator
     logic, crypto or keys, or a change to an on-disk or wire format. Every other PR keeps one.
   - **The PR body lists the findings and their status.**
 - Watch each PR's CI until it passes, and fix failures.
-- **Never merge a PR.** György reviews and merges every one.
+- György merges every PR, because he reviews each one. Claude does not merge.
 - An issue that gets stuck or grows much bigger than expected goes back to the backlog with a
   note saying why. Scope can shrink, never grow.
 - If the shift's work finishes early, stop. Grooming and the next proposal are fine; new work is
-  not.
+  not. Finishing and polishing a PR the shift already started is not new work.
 
 **At the end of each shift**, write György a short summary:
-- what is done, with PR links and each PR's review findings and CI status;
+- what is done, organised by thread: one bullet per working thread, led by a link to that
+  thread, then its PRs with links, each PR's review findings and its CI status, so he can ask
+  that thread about its work;
 - what was descoped, and why;
 - anything you were unsure about;
-- the next shift's scope proposal;
-- an estimate of the tokens the shift used, from Claude Code's local session logs (for example
-  with `ccusage`), labelled as an estimate that does not show how much of the plan's limit is left;
-- for the first few night shifts, a reminder to check how much of the plan's usage the shift
-  took, so night shifts can be sized to fit.
+- the problems the shift logged;
+- the next shift's scope proposal.
+
+No token estimate: each thread runs in its own container, so no session's logs cover the shift.
+György reads usage on his plan's usage page.
 
 ## Commands
 
@@ -122,9 +150,9 @@ repository, and without a `cd`, run `just --justfile <repo>/justfile <task>`. Ev
 from the repository root.
 
 - Build: `cargo build --workspace`
-- Lint: `just lint` — clippy at `-D warnings` over the workspace, which includes the ten guest
+- Lint: `just lint` — clippy at `-D warnings` over the workspace, which includes the fifteen guest
   crates, and over the Anchor programs.
-- Guest fixtures: `just build-contracts` — builds the seven `no_std` WASM components for
+- Guest fixtures: `just build-contracts` — builds the ten `no_std` WASM components for
   `wasm32-unknown-unknown` with plain `cargo build` (no `cargo component`), with the toolchain's
   `wasm-component-ld` as the linker and `overflow-checks` on, and copies them into
   `crates/altcanton-execution/tests/fixtures/`. It builds `counter` once more with
@@ -152,6 +180,9 @@ from the repository root.
   `organizer` and `buyer`, one party each, playing three purchases. It runs the explorer's ticket
   query, in alt-canton's shapes (`template_name`, not `template.entity_name`), on each store, and
   fails unless `bank` sees no purchase and the other two see all three.
+- Party management (issue #315): `just parties allocate <admin-url> [<hint>] [--domain <id>]`,
+  `list`, `get` or `id`, against a participant's `--admin-listen` address, which serves
+  `PartyManagementService` and nothing else.
 - Explorer: `just explorer <database>` opens SurrealDB Explorer's Canton view on one demo
   database. It installs the release `explorer_tag` in `scripts/tasks.nu` pins into `.demo/`
   (gitignored), and writes each window's `config.toml` under `.demo/explorer/<database>/`.
@@ -170,7 +201,7 @@ from the repository root.
   `altcanton-contract`, `altcanton-contract-macros` or WIT differs from the files the tool's
   `build.rs` recorded, another crate that takes their names, a file outside every member crate,
   and any build script or proc macro that `cargo metadata` finds in the publisher's crates. So a tool
-  verifies only bundles packed at the same `Cargo.lock`, pin and platform crates. CI's `fixtures` job packs and verifies all seven components. A pack
+  verifies only bundles packed at the same `Cargo.lock`, pin and platform crates. CI's `fixtures` job packs and verifies all ten components. A pack
   vendors the registry sources, about 55 MB, and takes about 20 s.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
@@ -214,7 +245,7 @@ Ctrl-C does not stop it first. Cleanup can take 20 s after a SIGINT to the whole
 after a killed run, wait 30 s and check `pgrep -fl solana-test-validator`; the watchdog's own command
 line also matches that pattern.
 
-**The workspace group runs the ten guest crates' tests too.** `just test-contracts` runs them
+**The workspace group runs the fifteen guest crates' tests too.** `just test-contracts` runs them
 alone, and it is not a suite group.
 
 **The store tests need the `surreal` program, not Docker.** `altcanton_store::testing::TestServer`,
@@ -377,19 +408,28 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **Every store call is bounded by `CALL_TIMEOUT`, 30 s.** A killed server refuses the connection
   and the call fails at once, but a frozen one leaves it waiting forever without the bound.
   `with_timeout` shortens it for a test, and `a_call_to_a_frozen_store_fails_at_its_bound` pins it.
-- **Logging is `tracing`, and the stream is JSON on stderr.** `RUST_LOG` selects the level and
-  the default is `info`, so an unconfigured run reports what each node did as well as what went
-  wrong. A node that says nothing did nothing. The two node binaries and the four participant demos call
-  `logging::init()` and hold what it returns for the whole of `main`. `altcanton-sync` and `altcanton-participant` each
-  hold a copy of `logging.rs`, because neither may depend on the other, and
+- **Logging is `tracing`, and the stream is JSON in a log file, as Canton's is** (issue #363).
+  `RUST_LOG` selects the file's level and the default is `info`, so an unconfigured run reports
+  what each node did as well as what went wrong. A node that says nothing did nothing. stderr
+  carries WARN and up (`--log-level-stderr`, or `LOG_LEVEL_STDERR`, Canton's `LOG_LEVEL_STDOUT`).
+  The file is `log/synchronizer.log` or `log/<id>.log` under the working folder (`--log-file`),
+  and a demo's is `.demo/log/<demo>.log`; it rolls daily, gzips the rolled file and keeps 12
+  (`--log-rolling`, `--log-compress`, `--log-keep`). The two node binaries and the four participant
+  demos call `logging::init` and hold what it returns for the whole of `main`. A test that starts
+  a node binary passes `--log-file` into a temporary folder, or the run leaves `log/` in the
+  crate's folder, and CI's `No file left in the checkout` step fails (issue #403). That step
+  lists ignored files too, because `.gitignore` hides `crates/*/log/` from a plain `git status`.
+  `altcanton-sync` and `altcanton-participant` each hold a copy of `logging.rs`, because neither may depend on the other, and
   `the_two_copies_of_the_logging_module_agree` keeps them identical.
-- **A node never waits on its stderr reader** (issue #62). `logging` writes through a lossy
-  background queue of 16,384 lines: a reader that stops draining a pipe loses events, never
-  ordering, applies or requests, and a WARN `events dropped: the stderr reader fell behind`
-  reports the running total once there is room. A test that installs its own synchronous writer
+- **A node never waits on its stderr reader or its disk** (issues #62 and #363). `logging` writes
+  each sink through its own lossy background queue of 16,384 lines: a reader that stops draining
+  a pipe, or a disk that stalls, loses events, never ordering, applies or requests, and a WARN
+  `events dropped: the stderr reader fell behind` or `... the log file writer fell behind`
+  reports the sink's running total once there is room. Canton never drops; this does. A test that installs its own synchronous writer
   brings the stall back, which is fine for a test and wrong for a binary.
-- **The demo's narration is stdout; the events are stderr.** In a terminal the two interleave.
-  `just demo-network-up 2>/dev/null` reads the story alone; `1>/dev/null` reads the events alone.
+- **The demo's narration is stdout; the events are in `.demo/log/<demo>.log`.** stderr carries
+  only WARN and up beside the story. `LOG_LEVEL_STDERR=info just demo-network-up` puts the whole
+  stream back in the terminal.
 - **A span is a convenience, not a guarantee of identity. The field is the guarantee.** Every
   event that has a node in scope carries `node` as a field of its own — at every level, not
   only WARN and ERROR — `altcanton-view`'s included, which is why `ParticipantStore` holds the node it belongs to. A filter that names
@@ -428,7 +468,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `hostile/counter_without_self.wasm` is `counter` as main built it at f82628e, before
   `exercise-choice` took `cid` (#284); never rebuild it. `hostile/counter_without_schema.wasm` is
   `counter` as main built it at 063eb1e, before the `version` and `schema` exports (#332, U1
-  and U2); never rebuild it.
+  and U2); never rebuild it. `hostile/counter_without_interfaces.wasm` is `counter` as main built
+  it at e731bbb, before the interface exports (#264, I-2); never rebuild it.
 - **A guest's limits are per transaction.** `altcanton-execution::limits` holds the transaction's
   shared fuel, node, memory and deadline budget; a store charges its fuel after every call.
   `tests/guest_limits.rs` drives each through a probe choice, so a regression fails a test.
@@ -467,7 +508,42 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   `schema::check_lineage`): each an upgrade of the one below it, and two at one version only
   with equal schemas, as `counter` and `counter_unchecked` are. A test that needs another build
   of a module patches `counter.wasm`'s data at equal length (`package_id.rs`'s `patched`) rather
-  than adding a guest.
+  than adding a guest. `token-1-1` (fixture `token_1_1`) is the one exception: `token` 1.1.0,
+  with an optional `memo` appended to `Token` and an `Annotate` choice, which
+  `tests/upgrade.rs` needs as a real upgrade.
+- **An existing contract can run under another build of its module** (#332 U4 and U5,
+  `altcanton_execution::upgrade`). `Interpreter::with_targets` names the build; the host
+  translates the stored argument from the creation build's schema to the target's (an absent
+  optional field reads as `None`; a field the target lacks is dropped only when `None`), then
+  reruns the target's precondition, signatories and observers against the recorded ones. A
+  failure is `ExErr::Upgrade`, which aborts the transaction and which a confirmer reports as
+  `upgrade_validation`. The id is authenticated before the translation (T3). Until U6 carries
+  the target in the request, only tests set one.
+- **An interface is a module of its own, and its values are host handles** (#264, I-2,
+  `altcanton_execution::interp::run_interface_exercise`). An interface module's component lists
+  `interfaces:` and their choices and no template; a template's component lists `instances:`.
+  The schema (`altcanton-schema-v3`, which adds each interface's `requires`) carries both, and
+  the registry refuses at load an instance whose view or method types differ, deep, from a
+  loaded build of its interface module, or which lacks an instance its interface requires
+  (`schema::check_instance`). The decoder refuses a schema with templates and interfaces both
+  (I-3), and the lineage check refuses an interface module whose later build changes an
+  interface (`TriedToUpgradeIface`) and a template build that drops an instance
+  (`MissingImplementation`). An exercise or fetch through an interface checks the target's
+  build declares the instance before any interface code runs, resolves the interface's build as
+  a create's is (a confirmer reruns the recorded one, which with vettings must be the one the
+  sender's vettings resolve to, #432), and records both on the action; the recorded interface
+  build joins the vetting check's packages (I8). An
+  `Iface` is a `u32` naming an entry of `InterpCtx`'s handle table, numbered per store: `this` is
+  0 and each `fetch-interface` or `cast-interface` (`to_required`, `from_requiring`) answers the
+  next, so a confirmer's core sees the numbers the
+  submitter's run saw, and any number the store was not given traps. Whether a method is an
+  update is read from the interface build's schema, never from the guest; an update method
+  that fails aborts the transaction, since its actions sit in the caller's frame.
+  `tests/interfaces.rs` and `tests/interface_upgrades.rs` pin the rules, and
+  `adversarial-guests/iface-probe` breaks each. A test that needs another build of an interface
+  module patches `asset.wasm` as `interface_upgrades.rs` does: its version sits in two strings.
+  `MockLedger` needs `.with_instance::<T, dyn I>()` for each instance a test reaches, and is
+  laxer than the host in the three ways its documentation lists.
 - **A vetting names the source bundle its package was rebuilt from** (the overflow guarantee
   design, O2). `VettedPackage` carries `source`, a `SourceId`, which the topology key and the
   participant sign, the wire requires at 32 bytes, and the store keeps. The fold refuses an
@@ -581,11 +657,11 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 ## Architecture Notes
 
-**Workspace layout.** Fourteen crates under `crates/`, roughly by layer. The ten guest crates are workspace members too, and this table does not list them:
+**Workspace layout.** Fifteen crates under `crates/`, roughly by layer. The fifteen guest crates are workspace members too, and this table does not list them:
 
 | Crate | Owns |
 |---|---|
-| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, party ids (`name::fingerprint`, piece 5's K12: `fingerprint`, `PartyId::split`), `canon` (the canonical byte convention every hash goes through), `value` (a payload `Value`, its canonical encoding, the strict decoder and `validate`) and `topology` (a domain's topology ledger: `Member`, `Hosting`, `PartyKey`, `VettedPackage`, `DomainParameters` and `DomainKey` transactions folded into a history that `hosts`, `parties_of`, `members`, `party_keys` (A4b: a key set with a threshold), `owner_member` (A4b: the member that created a local party), `vets`, `vetted_modules`, `ledger_time_tolerance`, `reconciliation_interval` and `topology_key` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), `domain` (`DomainId`, the configured name of one ordering authority), `schema` (#332 U1–U2: a build's `Version` and the strict decoder of its `schema()` export, whose types are `altcanton-contract`'s `schema::Ty`; U3: `check_upgrade` and `check_lineage`, Canton's upgrade rules), and `crypto` (#285 A1–A2: `SigningScheme`, the scheme-tagged `PublicKey` and `Signature`, and the scheme-bound `Fingerprint`; `altcanton-validation::signature::verify` dispatches on the scheme, and refuses ML-DSA-65 until stage B). A3's `signing_schemes` domain parameter is in `topology`, and its `testing` feature adds `Topology::fold_unchecked`, for a history no fold reaches yet. No I/O. |
+| `altcanton-model` | The transaction tree, `FieldMap`, contract-id derivation, party ids (`name::fingerprint`, piece 5's K12: `fingerprint`, `PartyId::split`), `canon` (the canonical byte convention every hash goes through), `value` (a payload `Value`, its canonical encoding, the strict decoder and `validate`) and `topology` (a domain's topology ledger: `Member`, `Hosting`, `PartyKey`, `VettedPackage`, `DomainParameters` and `DomainKey` transactions folded into a history that `hosts`, `parties_of`, `members`, `party_keys` (A4b: a key set with a threshold), `owner_member` (A4b: the member that created a local party), `vets`, `vetted_modules`, `ledger_time_tolerance`, `reconciliation_interval` and `topology_key` read as of a sequence, with the fold's checks and `consent`, the keys each transaction needs co-signed), `domain` (`DomainId`, the configured name of one ordering authority), `schema` (#332 U1–U2: a build's `Version` and the strict decoder of its `schema()` export, whose types are `altcanton-contract`'s `schema::Ty`; U3: `check_upgrade` and `check_lineage`, Canton's upgrade rules), and `crypto` (#285 A1–A2: `SigningScheme`, the scheme-tagged `PublicKey` and `Signature`, and the scheme-bound `Fingerprint`; `altcanton-validation::signature::verify` dispatches on the scheme; stage B's ML-DSA-65, RustCrypto's `ml-dsa`, lives in that file alone, with the scheme-agnostic `SigningKey`). A3's `signing_schemes` domain parameter is in `topology`, and its `testing` feature adds `Topology::fold_unchecked`, for a test that wants in one step a state the fold reaches only through several. No I/O. |
 | `altcanton-validation` | Layer 1: consistency, authorization, projection. Also 3d's view tree (`view`, `decompose`, `seeds`) and its wire-facing half: `hash` (the four field hashes and the view hash), `spine` (the inclusion spine and §9's check 1), `checks` (§9's checks 4, 5 and 7, piece 5-2's check 0: the request signature and the sender hosting every submitter, and the ledger time design's L5, `check_ledger_time`), `signature` (piece 5-2: the hashes a request, a response, a verdict and a settlement notice are signed over, each binding its domain), `grounding` (§9's check 6), `locks` (the in-flight lock registry and §9's check 8), `informee` (the mediator's tree and its shape checks), `reason` (§7.2's closed reason-code set), `topology` (piece 3: the hash a domain's topology key signs, the ed25519 check, and the broadcast rule before the fold; piece 5: the co-signature check against `consent`), `testing` (behind the `testing` feature: deterministic member keys and signed fixtures for tests), `commitment` (the ACS commitments design's pure half: `LtHash16Blake3`, the per-party and per-participant digests, the record-time grid, period matching and the check a received commitment passes), and `batch` (the Solana ordering design's per-member Merkle commitment, with a salted leaf for every configured member, and its delivery proofs). It carries payloads and reads one in a single place, where `seeds` hashes a create's arguments to re-derive its id. |
 | `altcanton-contract` | The contract-author surface: `Template`, `Choice`, `Ledger`, the payload traits, `guest!`. Compiled into every guest, so it stays small and must **never** depend on `altcanton-model`. |
 | `altcanton-contract-macros` | `#[template]`, `#[choice]`, `#[derive(Payload)]`. |
@@ -596,6 +672,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 | `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It holds the ordering program's address and the program's LiteSVM tests, which load the committed `.so`. `altcanton_chain::relay` holds what the Solana ordering design's relay and its members agree on: the bytes each one signs, the member-key map, and the wire's conversions to the batch commitment. `altcanton_chain::solana` holds the Solana submitter, `SolanaOrderer`, and `initialize`. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
 | `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-participant::wallet` and the `altcanton-wallet` binary are an external party's wallet: it recomputes the root hash `Prepare` answers with and signs it for `Execute`. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, serves a member its own leaf and the broadcast leaf, keeps the members' acknowledgements, deletes orphans and compacts ordered batches behind the prune point (#128). `altcanton-sync::on_chain::start` starts a chain domain: the counter, the mediator reading the chain, and the relay. The binary's `--ordering solana` and `altcanton_sync::testing::ChainDomain` both call it. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
+| `altcanton-auth` | Issue #317's API authentication. Stage A2 adds `jwt` (the four verifiers and Canton's audience-based token), `layer` (the tower layer that verifies every call's token before any service sees it) and `rights` (the rights, Canton's containments and `authorize`); the participant's `auth` and `users` modules hold the rights cache and the user service. Stage A1 holds TLS: the listener's config (TLS 1.3 only, the client CA required on every call or only by `AdminGate` on the admin service), the handshake loop `tls::serve` runs, and the client's `endpoint`, where TLS follows the URL's scheme. Its `rustls` provider is named, never the process default, because `ring` and `aws-lc-rs` both resolve here. |
 | `altcanton-bundle` | The overflow guarantee design's O2: a guest's source bundle (its path crates, the WIT, a pruned lockfile, vendored registry sources, the toolchain pin), its `SourceId`, and the offline rebuild that must reproduce the published component byte for byte. The `altcanton-bundle` binary packs, builds and verifies one. |
 
 **Confirmation's three modules.** `altcanton_validation::confirmation` holds the model types,
@@ -667,3 +744,10 @@ and snapshot reads, so both layers write the same record and edge shapes.
 ## Reference
 
 For Canton ledger model semantics, the authoritative source is the Daml/Canton documentation and the Canton ledger model spec. Prefer grounding domain decisions in those definitions over ad hoc interpretations.
+
+**Read Canton's documentation at https://docs.canton.network**, which the project's network
+settings allow. Add `.md` to a page's URL for plain text, as in
+`https://docs.canton.network/global-synchronizer/reference/security-configuration.md`. The older
+docs.digitalasset.com is blocked from cloud sessions, so never report the documentation as
+unreachable on that account: read the same page on docs.canton.network. For Canton's code, use a
+blob-less sparse clone of `digital-asset/canton`.

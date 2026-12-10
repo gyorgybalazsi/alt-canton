@@ -3,7 +3,7 @@ use crate::host::{fresh_store, refund, ComponentRegistry, Contract, HostState, M
 use crate::limits::Budget;
 use crate::reader::{ContractReader, InMemoryContracts, Layered, ReadError};
 use crate::wire::{check_agreement, parse_ref, payload_to_wit, to_wit, Claim};
-use altcanton_model::transaction::{Action, Transaction};
+use altcanton_model::transaction::{Action, InterfaceRef, Transaction};
 use altcanton_model::fieldmap::FieldMap;
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, Value};
 use altcanton_validation::view::InputContract;
@@ -19,7 +19,12 @@ pub const MAX_DEPTH: u32 = 100;
 /// transaction, so it must not become a rejection: §19's eighth point says a store
 /// failure stops the node (safety report, finding 10).
 #[derive(Debug)]
-pub enum ExErr { Reject(String), Trap(anyhow::Error), NotFound(String), MissingModule(String), Store(String) }
+///
+/// `Upgrade` is a contract that cannot run under the build chosen for it (the smart contract
+/// upgrading design, U4 and U5): its argument does not translate, or the build gives it other
+/// stakeholders or a failing precondition. Like an authorization failure it aborts the whole
+/// transaction, and a confirmer reports it as `upgrade_validation`.
+pub enum ExErr { Reject(String), Trap(anyhow::Error), NotFound(String), MissingModule(String), Store(String), Upgrade(String) }
 
 // wasmtime 45 made `wasmtime::Error` a distinct type from `anyhow::Error` (no longer a type
 // alias), so bindgen-generated call results (`wasmtime::Result<T>`) need an explicit conversion
@@ -186,6 +191,39 @@ pub struct InterpCtx {
     /// recover from it. The host traps on it, and the top level reports this message as
     /// `ExErr::Reject` whatever the guest made of the trap.
     pub auth_failure: Arc<Mutex<Option<String>>>,
+    /// The build each module's existing contracts run under, when it is not their creation
+    /// build (the smart contract upgrading design, U4). `None`, or a module absent from it,
+    /// runs every contract under the build it was created under.
+    pub targets: Option<Arc<BTreeMap<String, PackageId>>>,
+    /// Each contract's argument, translated to a target build and checked there (U4, U5), so a
+    /// contract the transaction reaches twice is checked once. One per transaction at the
+    /// submitter, and one per envelope at a confirmer, shared by its cores as `core_budget` is,
+    /// so a confirmer never spends more fuel on the checks than the submitter did.
+    pub upgraded: Arc<Mutex<BTreeMap<(ContractId, PackageId), FieldMap>>>,
+    /// Set by the first upgrade failure under any call of this transaction. Like
+    /// `auth_failure`, it is what the top level reports, as `ExErr::Upgrade`, whatever the
+    /// guest made of the trap.
+    pub upgrade_failure: Arc<Mutex<Option<String>>>,
+    /// The transaction's interface handles (#264, I3): each names a contract reached through an
+    /// interface, the template build that runs it, and the interface build. A guest holds only
+    /// the number, and a store may use only the numbers handed to it.
+    pub handles: Arc<Mutex<Vec<HandleEntry>>>,
+}
+
+/// One interface handle (#264, I3).
+#[derive(Clone, Debug)]
+pub struct HandleEntry {
+    pub target: ContractId,
+    /// The contract's template.
+    pub code_ref: CodeRef,
+    /// The template build its view and methods run in: the build the exercise or fetch that made
+    /// the handle runs the contract under.
+    pub package: PackageId,
+    /// The contract's argument, in that build's shape.
+    pub arguments: FieldMap,
+    pub iface: CodeRef,
+    /// The interface module's build, whose schema says which methods are updates.
+    pub iface_package: PackageId,
 }
 
 impl InterpCtx {
@@ -201,14 +239,31 @@ impl InterpCtx {
         builder: Arc<Mutex<PartialTx>>, budget: Arc<Budget>) -> Self
     {
         Self { registry, reader, builder, packages: None, versions: None, depth: Arc::new(AtomicU32::new(0)),
-            budget, store_failure: Arc::default(), ledger_time: None, auth_failure: Arc::default() }
+            budget, store_failure: Arc::default(), ledger_time: None, auth_failure: Arc::default(),
+            targets: None, upgraded: Arc::default(), upgrade_failure: Arc::default(), handles: Arc::default() }
     }
 
-    /// `r`, or `ExErr::Store` when the store failed anywhere under it, or else `ExErr::Reject`
-    /// when an authorization check failed anywhere under it.
+    /// Enters `e` in the handle table and answers its number.
+    pub fn new_handle(&self, e: HandleEntry) -> u32 {
+        let mut t = self.handles.lock().expect("handle table lock poisoned");
+        t.push(e);
+        (t.len() - 1) as u32
+    }
+
+    /// The entry handle `h` names.
+    pub fn handle(&self, h: u32) -> Option<HandleEntry> {
+        self.handles.lock().expect("handle table lock poisoned").get(h as usize).cloned()
+    }
+
+    /// `r`, or `ExErr::Store` when the store failed anywhere under it, or else `ExErr::Upgrade`
+    /// when a contract could not run under its target build, or else `ExErr::Reject` when an
+    /// authorization check failed anywhere under it.
     fn surface_store_failure<T>(&self, r: Result<T, ExErr>) -> Result<T, ExErr> {
         if let Some(m) = self.store_failure.lock().expect("store failure lock poisoned").take() {
             return Err(ExErr::Store(m));
+        }
+        if let Some(m) = self.upgrade_failure.lock().expect("upgrade failure lock poisoned").take() {
+            return Err(ExErr::Upgrade(m));
         }
         match self.auth_failure.lock().expect("auth failure lock poisoned").take() {
             Some(m) => Err(ExErr::Reject(m)),
@@ -220,6 +275,12 @@ impl InterpCtx {
     fn unauthorized(&self, m: String) -> ExErr {
         self.auth_failure.lock().expect("auth failure lock poisoned").get_or_insert_with(|| m.clone());
         ExErr::Reject(m)
+    }
+
+    /// Records an upgrade failure, the first one only, and returns it.
+    fn upgrade_failed(&self, m: String) -> ExErr {
+        self.upgrade_failure.lock().expect("upgrade failure lock poisoned").get_or_insert_with(|| m.clone());
+        ExErr::Upgrade(m)
     }
 
     /// Whether an authorization check has failed under this transaction.
@@ -282,7 +343,24 @@ pub async fn party_list_export(ctx: &InterpCtx, package: &PackageId, code_ref: &
     // answers all of them or none, so the earlier call fails first. Do not read
     // the absence of a test for those two wordings as an oversight.
     let raw = raw.map_err(|msg| ExErr::Reject(format!("{which:?} on {code_ref} failed: {msg}")))?;
-    Ok(raw.into_iter().map(PartyId).collect())
+    Ok(party_set(raw))
+}
+
+/// A guest's party list as the set it stands for: sorted, each party once (#382). Daml reads
+/// every one of these four lists into a set (Canton's `SBuiltinFun.extractParties`, which
+/// builds a `TreeSet`, read 2026-12-09), so `[alice, alice]` is the one stakeholder `alice`.
+/// Kept as a list, a repeat reached the contract id while the store, which writes one edge per
+/// party, gave every later reader `[alice]`, and no copy read back recomputed the id.
+///
+/// One departure stays, deliberately outside #382: a party that is both a signatory and an
+/// observer is kept in both lists, and the id hashes both. Canton's `UnicumGenerator` hashes
+/// the observers as `stakeholders -- signatories` instead. It round-trips here, because the
+/// store keeps the two edge tables apart, and changing it would move ids.
+pub(crate) fn party_set(raw: Vec<String>) -> Vec<PartyId> {
+    let mut parties: Vec<PartyId> = raw.into_iter().map(PartyId).collect();
+    parties.sort();
+    parties.dedup();
+    parties
 }
 
 /// `party_list_export` for a set that must not be empty. Signatories and
@@ -410,12 +488,68 @@ pub async fn do_create(ctx: &InterpCtx, authorizers: &[PartyId], code_ref: &Code
 pub async fn do_fetch(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str) -> Result<(CodeRef, FieldMap), ExErr> {
     ctx.count_node()?;
     let r = resolve(ctx, cid).await?;
+    // Before the authorization check, as Canton imports the contract before `insertFetch`.
+    let (_, arguments) = under_target(ctx, &r).await?;
     let actors = fetch_actors(authorizers, &r.signatories, &r.observers);
     let actors = NonEmpty::new(actors).map_err(|_| ctx.unauthorized(format!(
         "Fetch of {cid} is not authorized: none of {} is a stakeholder of it",
         names(authorizers))))?;
     ctx.builder().record_fetch(r.target, actors);
-    Ok((r.code_ref, r.arguments))
+    Ok((r.code_ref, arguments))
+}
+
+/// The build `r` runs under, and its argument in that build's shape (the smart contract
+/// upgrading design, U4 and U5). Without a target for its module, or when the target is its
+/// creation build, that is the creation build and the stored argument, as before U4.
+///
+/// Otherwise the argument is translated from the creation build's schema to the target's (U4),
+/// and the target recomputes the contract's precondition, signatories and observers (U5):
+/// Canton's `checkContractUpgradable`, without keys. Any failure is `ExErr::Upgrade`, which
+/// aborts the transaction. The contract id was authenticated against the creation build and
+/// the stored argument before this runs (T3), so the translation never touches what the id
+/// commits to: a deliberate departure from Canton, whose typed-normal-form hash authenticates
+/// after the translation. Both builds must be loaded; a missing one is `MissingModule`.
+async fn under_target(ctx: &InterpCtx, r: &Resolved) -> Result<(PackageId, FieldMap), ExErr> {
+    let Some(target) = ctx.targets.as_ref().and_then(|t| t.get(&r.code_ref.module)).copied() else {
+        return Ok((r.package, r.arguments.clone()));
+    };
+    if target == r.package {
+        return Ok((r.package, r.arguments.clone()));
+    }
+    let key = (r.target.clone(), target);
+    if let Some(a) = ctx.upgraded.lock().expect("upgrade cache lock poisoned").get(&key) {
+        return Ok((target, a.clone()));
+    }
+    let module = &r.code_ref.module;
+    for p in [r.package, target] {
+        if ctx.registry.component(&p).is_none() {
+            return Err(ExErr::MissingModule(format!("{module} (package {p})")));
+        }
+    }
+    let from = identity_of(&ctx.registry, r.package).map_err(ExErr::Trap)?;
+    let to = identity_of(&ctx.registry, target).map_err(ExErr::Trap)?;
+    if &to.module != module {
+        return Err(ExErr::MissingModule(format!("{module} (package {target} serves module {})", to.module)));
+    }
+    let fail = |m: String| ctx.upgrade_failed(format!(
+        "Contract {} of {} cannot run under {module} {} (package {target}): {m}", r.target.0, r.code_ref, to.version));
+    let args = crate::upgrade::translate(&r.arguments, &r.code_ref.name, &from.schema, &to.schema).map_err(fail)?;
+    // Appended `None`s can take a value past a payload's size limits, and the guest gets it next.
+    altcanton_model::value::validate(&args.0).map_err(|e| fail(format!("the translated argument: {e}")))?;
+    // A guest's refusal is the verdict here; a trap or a store failure stays what it is. Canton
+    // reports any failure while it evaluates the target's metadata as a failed upgrade; a trap
+    // here stays a trap, a named departure, because fuel exhaustion is a trap too and must not
+    // read as a verdict on the contract.
+    let verdict = |e: ExErr| match e { ExErr::Reject(m) => fail(m), e => e };
+    precond(ctx, &target, &r.code_ref, &args).await.map_err(verdict)?;
+    let empty = FieldMap::default();
+    let sigs = party_list_export(ctx, &target, &r.code_ref, PartyExport::Signatories, &args, "", &empty).await
+        .map_err(verdict)?;
+    let obs = party_list_export(ctx, &target, &r.code_ref, PartyExport::Observers, &args, "", &empty).await
+        .map_err(verdict)?;
+    crate::upgrade::same_stakeholders(&r.signatories, &r.observers, &sigs, &obs).map_err(fail)?;
+    ctx.upgraded.lock().expect("upgrade cache lock poisoned").insert(key, args.clone());
+    Ok((target, args))
 }
 
 /// The authorizers that are stakeholders of a contract with these signatories and
@@ -447,10 +581,11 @@ pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, c
         // Before any wasm call, so a wrong-target command never reaches contract code.
         check_agreement(&code_ref, claim.code_ref.as_ref(), choice, claim.choice.as_deref())
             .map_err(ExErr::Reject)?;
-        let contract_args = r.arguments.clone();
         // An existing contract runs the build it was created under, never whatever the
-        // module's newest component is (design C4: no contract changes code under its holders).
-        let package = r.package;
+        // module's newest component is (design C4: no contract changes code under its holders),
+        // unless a target build is set for its module, which it is translated to and checked
+        // against first (U4, U5).
+        let (package, contract_args) = under_target(ctx, &r).await?;
         let consuming = consuming_of(ctx, &package, &code_ref, choice).await?;
         let actors = required_parties(ctx, &package, &code_ref, PartyExport::Controllers, &contract_args, choice, &arg).await?;
         let cobs = party_list_export(ctx, &package, &code_ref, PartyExport::ChoiceObservers, &contract_args, choice, &arg).await?;
@@ -481,6 +616,256 @@ pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, c
     }).await;
     ctx.depth.store(d, Ordering::Relaxed);
     out
+}
+
+/// The build of interface module `iface.module` an action through `iface` runs (#264, I1 and I6):
+/// `recorded`, the build a recorded action names, when a confirmer re-runs it, else the build its
+/// submitting participant vetted most recently, resolved as a create's build is. Either must
+/// declare the interface.
+fn interface_package(ctx: &InterpCtx, iface: &CodeRef, recorded: Option<PackageId>) -> Result<PackageId, ExErr> {
+    let package = match recorded {
+        Some(p) => {
+            if ctx.registry.component(&p).is_none() {
+                return Err(ExErr::MissingModule(format!("{} (package {p})", iface.module)));
+            }
+            let served = identity_of(&ctx.registry, p).map_err(ExErr::Trap)?;
+            // The design's I6: a recorded interface build of another module is refused.
+            if served.module != iface.module {
+                return Err(ExErr::Reject(format!(
+                    "the action through interface {iface} records package {p}, which serves module {}",
+                    served.module)));
+            }
+            check_version(ctx, &p, &iface.module)?;
+            // #432: with vettings, the recorded build is the one the sender's vettings resolve
+            // to, as a create's is. Without this a submitter could make a confirmer run any build
+            // of the interface module it has loaded, vetted or not.
+            if ctx.packages.is_some() {
+                let resolved = package_for_create(ctx, iface)?;
+                if resolved != p {
+                    return Err(ExErr::Reject(format!(
+                        "the action through interface {iface} records package {p}, and the submitting \
+                         participant's vettings resolve the module to {resolved}")));
+                }
+            }
+            p
+        }
+        None => package_for_create(ctx, iface)?,
+    };
+    let identity = identity_of(&ctx.registry, package).map_err(ExErr::Trap)?;
+    if !identity.schema.interfaces.contains_key(&iface.name) {
+        return Err(ExErr::Reject(format!(
+            "module {} (package {package}) declares no interface {}", iface.module, iface.name)));
+    }
+    Ok(package)
+}
+
+/// The contract `cid`, the build it runs under, and its argument in that build's shape, refused
+/// unless that build declares an instance of `iface`: Daml's `ContractDoesNotImplementInterface`
+/// (#264, I5 step 2). It runs before any interface code.
+async fn reach_by_interface(ctx: &InterpCtx, cid: &str, iface: &CodeRef)
+    -> Result<(Resolved, PackageId, FieldMap), ExErr>
+{
+    let r = resolve(ctx, cid).await?;
+    implementing(ctx, r, cid, iface).await
+}
+
+/// `reach_by_interface` for a contract already resolved.
+async fn implementing(ctx: &InterpCtx, r: Resolved, cid: &str, iface: &CodeRef)
+    -> Result<(Resolved, PackageId, FieldMap), ExErr>
+{
+    let (package, arguments) = under_target(ctx, &r).await?;
+    if ctx.registry.component(&package).is_none() {
+        return Err(ExErr::MissingModule(format!("{} (package {package})", r.code_ref.module)));
+    }
+    let identity = identity_of(&ctx.registry, package).map_err(ExErr::Trap)?;
+    if identity.schema.instance(&r.code_ref.name, &iface.module, &iface.name).is_none() {
+        return Err(ExErr::Reject(format!(
+            "contract {cid} is a {}, which does not implement interface {}:{}",
+            r.code_ref, iface.module, iface.name)));
+    }
+    Ok((r, package, arguments))
+}
+
+/// A store for an interface export, allowed to use handle `h`, which its guest knows as 0.
+fn store_with_handle(ctx: &InterpCtx, mode: Mode, authorizers: Vec<PartyId>, h: u32)
+    -> Result<wasmtime::Store<HostState>, ExErr>
+{
+    let mut store = store_for(ctx, mode, authorizers)?;
+    store.data_mut().handles.push(h);
+    Ok(store)
+}
+
+fn record_value(arg: &FieldMap) -> Value { Value::Record(arg.0.clone()) }
+
+async fn interface_consuming(ctx: &InterpCtx, package: &PackageId, iface: &CodeRef, choice: &str) -> Result<bool, ExErr> {
+    let comp = component(ctx, package, iface)?;
+    let mut store = store_for(ctx, Mode::Pure, vec![])?;
+    let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
+    let r = b.call_interface_consuming(&mut store, &to_wit(iface), choice).await;
+    metered(&store, r)?
+        .map_err(|msg| ExErr::Reject(format!("Consuming on interface {iface} failed: {msg}")))
+}
+
+async fn interface_parties(ctx: &InterpCtx, package: &PackageId, iface: &CodeRef, h: u32, which: PartyExport,
+    choice: &str, arg: &FieldMap) -> Result<Vec<PartyId>, ExErr>
+{
+    let comp = component(ctx, package, iface)?;
+    let mut store = store_with_handle(ctx, Mode::Pure, vec![], h)?;
+    let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
+    let a = crate::wire::value_to_wit(&record_value(arg));
+    let raw = match which {
+        PartyExport::ChoiceObservers => b.call_interface_choice_observers(&mut store, &to_wit(iface), 0, choice, &a).await,
+        _ => b.call_interface_controllers(&mut store, &to_wit(iface), 0, choice, &a).await,
+    };
+    let raw = metered(&store, raw)?
+        .map_err(|msg| ExErr::Reject(format!("{which:?} on interface {iface} failed: {msg}")))?;
+    Ok(raw.into_iter().map(PartyId).collect())
+}
+
+/// Exercises interface choice `choice` of `iface` on `cid` (#264, I5). `recorded` is the
+/// interface build a recorded action names, when a confirmer re-runs one; `None` resolves it as a
+/// create's build is resolved.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_interface_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, iface: &CodeRef,
+    recorded: Option<PackageId>, choice: &str, arg: FieldMap) -> Result<Value, ExErr>
+{
+    let d = ctx.depth.load(Ordering::Relaxed);
+    if d >= MAX_DEPTH { return Err(ExErr::Trap(anyhow!("max exercise depth {MAX_DEPTH} exceeded"))); }
+    ctx.count_node()?;
+    ctx.depth.store(d + 1, Ordering::Relaxed);
+    let out: Result<Value, ExErr> = Box::pin(async {
+        // Steps 1 and 2: the contract, its build, and the instance check, before any interface
+        // code runs.
+        let (r, package, contract_args) = reach_by_interface(ctx, cid, iface).await?;
+        // Step 3: the interface's build.
+        let ipkg = interface_package(ctx, iface, recorded)?;
+        let h = ctx.new_handle(HandleEntry { target: r.target.clone(), code_ref: r.code_ref.clone(), package,
+            arguments: contract_args, iface: iface.clone(), iface_package: ipkg });
+        // Step 4: the interface's consuming flag, controllers and observers, then the check.
+        let consuming = interface_consuming(ctx, &ipkg, iface, choice).await?;
+        let actors = interface_parties(ctx, &ipkg, iface, h, PartyExport::Controllers, choice, &arg).await?;
+        let actors = NonEmpty::new(actors).map_err(|_| ExErr::Reject(format!(
+            "Controllers on interface {iface} returned no parties")))?;
+        let cobs = interface_parties(ctx, &ipkg, iface, h, PartyExport::ChoiceObservers, choice, &arg).await?;
+        if let Some(m) = missing(&actors, authorizers) {
+            return Err(ctx.unauthorized(format!(
+                "Exercise of {choice} through interface {iface} on {} is not authorized: its controllers need the authority of {}, which this context lacks",
+                r.code_ref, names(&m))));
+        }
+        // Step 5: the body, in the interface's build, with one-level authority.
+        let body_auth = altcanton_validation::projection::exercise_authority(&r.signatories, &actors);
+        ctx.builder().push_frame();
+        let body = run_interface_body(ctx, &ipkg, iface, &r.target, h, choice, &arg, body_auth).await;
+        let (consequences, derived_at) = ctx.builder().pop_frame();
+        let result = body?;
+        // Step 6: the exercise, with its interface and the interface build.
+        {
+            let mut b = ctx.builder();
+            b.record_exercise(r.target, choice.to_string(), actors, cobs, arg, consuming, consequences, derived_at);
+            b.mark_interface(InterfaceRef { code_ref: iface.clone(), package: ipkg });
+            b.record_result(result.clone());
+        }
+        Ok(result)
+    }).await;
+    ctx.depth.store(d, Ordering::Relaxed);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_interface_body(ctx: &InterpCtx, package: &PackageId, iface: &CodeRef, target: &ContractId, h: u32,
+    choice: &str, arg: &FieldMap, authorizers: Vec<PartyId>) -> Result<Value, ExErr>
+{
+    let comp = component(ctx, package, iface)?;
+    let mut store = store_with_handle(ctx, Mode::Update, authorizers, h)?;
+    let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
+    let a = crate::wire::value_to_wit(&record_value(arg));
+    let r = b.call_interface_exercise(&mut store, &to_wit(iface), &target.0, 0, choice, &a).await;
+    match metered(&store, r)? {
+        Ok(v) => crate::wire::value_from_wit(v)
+            .map_err(|e| ExErr::Reject(format!("Exercise through interface {iface} returned a bad result: {e}"))),
+        Err(msg) => Err(ExErr::Reject(format!("Exercise through interface {iface} failed: {msg}"))),
+    }
+}
+
+/// Fetches `cid` through `iface` (#264, I7): records a `Fetch` with the interface and its build,
+/// and answers a handle. The actors are `do_fetch`'s.
+pub async fn do_fetch_interface(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, iface: &CodeRef,
+    recorded: Option<PackageId>) -> Result<u32, ExErr>
+{
+    ctx.count_node()?;
+    // The stakeholder rule first, as `do_fetch` checks it before the template: a body that may
+    // not see the contract learns nothing about its template, and its fetch aborts rather than
+    // failing as a refusal it could catch.
+    let r = resolve(ctx, cid).await?;
+    let actors = fetch_actors(authorizers, &r.signatories, &r.observers);
+    let actors = NonEmpty::new(actors).map_err(|_| ctx.unauthorized(format!(
+        "Fetch of {cid} is not authorized: none of {} is a stakeholder of it",
+        names(authorizers))))?;
+    let (r, package, arguments) = implementing(ctx, r, cid, iface).await?;
+    let ipkg = interface_package(ctx, iface, recorded)?;
+    {
+        let mut b = ctx.builder();
+        b.record_fetch(r.target.clone(), actors);
+        b.mark_interface(InterfaceRef { code_ref: iface.clone(), package: ipkg });
+    }
+    Ok(ctx.new_handle(HandleEntry { target: r.target, code_ref: r.code_ref, package, arguments,
+        iface: iface.clone(), iface_package: ipkg }))
+}
+
+/// Handle `e`'s contract as interface `to` (#264, I10): a new entry, for the same contract and
+/// template build, when that build declares an instance of `to`; `None` when it does not. The
+/// entry's interface build supplies only the method flags, read from its schema, so it is resolved
+/// as a create's is, and runs no code: every build of an interface module declares the same
+/// interfaces (I1, `TriedToUpgradeIface`), so any one answers alike.
+pub fn cast_interface(ctx: &InterpCtx, e: &HandleEntry, to: &CodeRef) -> Result<Option<u32>, ExErr> {
+    let identity = identity_of(&ctx.registry, e.package).map_err(ExErr::Trap)?;
+    if identity.schema.instance(&e.code_ref.name, &to.module, &to.name).is_none() {
+        return Ok(None);
+    }
+    let iface_package = interface_package(ctx, to, None)?;
+    Ok(Some(ctx.new_handle(HandleEntry { iface: to.clone(), iface_package, ..e.clone() })))
+}
+
+/// The view of the contract `e` names, by its template build's `instance-view`, with no ledger.
+pub async fn instance_view(ctx: &InterpCtx, e: &HandleEntry) -> Result<Value, ExErr> {
+    let comp = component(ctx, &e.package, &e.code_ref)?;
+    let ca = out(&e.code_ref, None, &e.arguments)?;
+    let mut store = store_for(ctx, Mode::Pure, vec![])?;
+    let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
+    let r = b.call_instance_view(&mut store, &to_wit(&e.code_ref), &to_wit(&e.iface), &ca).await;
+    match metered(&store, r)? {
+        Ok(v) => crate::wire::value_from_wit(v)
+            .map_err(|m| ExErr::Reject(format!("the view of {} as {} is refused: {m}", e.code_ref, e.iface))),
+        Err(m) => Err(ExErr::Reject(format!("the view of {} as {} failed: {m}", e.code_ref, e.iface))),
+    }
+}
+
+/// Whether `method` of the handle's interface is an update method, from the interface build's
+/// schema, never from the guest (#264, I3). `None` for a method the interface lacks.
+pub fn method_is_update(ctx: &InterpCtx, e: &HandleEntry, method: &str) -> Result<Option<bool>, ExErr> {
+    let identity = identity_of(&ctx.registry, e.iface_package).map_err(ExErr::Trap)?;
+    Ok(identity.schema.interfaces.get(&e.iface.name)
+        .and_then(|i| i.methods.get(method)).map(|m| m.update))
+}
+
+/// Runs `method` of `e`'s instance in its template build (#264, I3). An update method runs in
+/// `Mode::Update` with `authorizers`, the calling body's: what it does lands in the caller's open
+/// frame, and it adds no exercise of its own. A pure one runs in `Mode::Pure`.
+pub async fn instance_method(ctx: &InterpCtx, update: bool, authorizers: Vec<PartyId>, e: &HandleEntry,
+    method: &str, arg: &Value) -> Result<Value, ExErr>
+{
+    let comp = component(ctx, &e.package, &e.code_ref)?;
+    let ca = out(&e.code_ref, None, &e.arguments)?;
+    let (mode, auth) = if update { (Mode::Update, authorizers) } else { (Mode::Pure, vec![]) };
+    let mut store = store_for(ctx, mode, auth)?;
+    let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
+    let a = crate::wire::value_to_wit(arg);
+    let r = b.call_instance_method(&mut store, &to_wit(&e.code_ref), &to_wit(&e.iface), method, &ca, &a).await;
+    match metered(&store, r)? {
+        Ok(v) => crate::wire::value_from_wit(v)
+            .map_err(|m| ExErr::Reject(format!("method {method} of {} returned a bad result: {m}", e.code_ref))),
+        Err(m) => Err(ExErr::Reject(format!("method {method} of {} as {} failed: {m}", e.code_ref, e.iface))),
+    }
 }
 
 /// `target` is the contract the choice is exercised on, as `resolve` found it. The body gets it
@@ -524,11 +909,19 @@ async fn run_one(ctx: &InterpCtx, authorizers: &[PartyId], cmd: &Command) -> Res
     }
     match cmd {
         Command::Create { code_ref, args } => { do_create(ctx, authorizers, code_ref, args.clone()).await?; }
-        Command::Exercise { target, code_ref, choice, arg } => {
+        // #264, I5: through an interface, the recorded interface build runs. A template claim
+        // beside it would name the template, which an interface command does not know.
+        Command::Exercise { target, code_ref: _, choice, arg, interface: Some(i) } => {
+            run_interface_exercise(ctx, authorizers, target, &i.code_ref, Some(i.package), choice, arg.clone()).await?;
+        }
+        Command::Exercise { target, code_ref, choice, arg, interface: None } => {
             let claim = Claim { code_ref: code_ref.clone(), choice: None };
             run_exercise(ctx, authorizers, target, &claim, choice, arg.clone()).await?;
         }
-        Command::Fetch { target } => { do_fetch(ctx, authorizers, target).await?; }
+        Command::Fetch { target, interface: Some(i) } => {
+            do_fetch_interface(ctx, authorizers, target, &i.code_ref, Some(i.package)).await?;
+        }
+        Command::Fetch { target, interface: None } => { do_fetch(ctx, authorizers, target).await?; }
     }
     Ok(())
 }
@@ -545,9 +938,16 @@ pub enum Command {
     /// `code_ref` names the choice's **template**, which `exercise_args` supplies. It
     /// is optional because `reinterpret` rebuilds commands from a recorded tree, and
     /// an `Exercise` action does not record one. `None` asserts nothing.
-    Exercise { target: String, code_ref: Option<CodeRef>, choice: String, arg: FieldMap },
-    /// Names no actors: they are the root context's stakeholders of the target.
-    Fetch { target: String },
+    ///
+    /// `interface` names the interface the choice is exercised through, and the build of the
+    /// interface's module that runs it (#264, I6). `reinterpret` and a confirmer's core run copy
+    /// it from the recorded action, so the re-run dispatches as the submitter's did, and runs
+    /// the recorded interface build. `code_ref` is ignored beside it.
+    Exercise { target: String, code_ref: Option<CodeRef>, choice: String, arg: FieldMap,
+        interface: Option<InterfaceRef> },
+    /// Names no actors: they are the root context's stakeholders of the target. `interface`
+    /// is as `Exercise`'s.
+    Fetch { target: String, interface: Option<InterfaceRef> },
 }
 
 /// One per envelope on a validating participant: every `run_core` on it shares
@@ -557,14 +957,18 @@ pub struct Interpreter {
     reader: Arc<dyn ContractReader>,
     packages: Option<Arc<BTreeMap<String, PackageId>>>,
     versions: Option<Arc<BTreeMap<PackageId, Version>>>,
+    targets: Option<Arc<BTreeMap<String, PackageId>>>,
     core_budget: Arc<Budget>,
+    /// The upgrade cache every `run_core` on this interpreter shares, as it shares `core_budget`.
+    core_upgraded: Arc<Mutex<BTreeMap<(ContractId, PackageId), FieldMap>>>,
     ledger_time: Option<i64>,
 }
 
 impl Interpreter {
     pub fn new(components: Vec<(String, std::path::PathBuf)>) -> anyhow::Result<Self> {
         Ok(Self { registry: Arc::new(ComponentRegistry::new(components)?), reader: Arc::new(EmptyReader),
-            packages: None, versions: None, core_budget: Arc::new(Budget::new()), ledger_time: None })
+            packages: None, versions: None, targets: None, core_budget: Arc::new(Budget::new()),
+            core_upgraded: Arc::default(), ledger_time: None })
     }
     pub fn with_reader(mut self, reader: Arc<dyn ContractReader>) -> Self { self.reader = reader; self }
 
@@ -594,6 +998,22 @@ impl Interpreter {
         self
     }
 
+    /// Existing contracts of each module in `targets` run under that build rather than their
+    /// creation build, translated and checked first (the smart contract upgrading design, U4 and
+    /// U5). Until U6 carries the build each module runs in the request, only tests set this, and
+    /// every node runs each contract under its creation build.
+    pub fn with_targets(mut self, targets: BTreeMap<String, PackageId>) -> Self {
+        self.targets = Some(Arc::new(targets));
+        self
+    }
+
+    /// How many (contract, target) pairs the cores run on this interpreter have translated and
+    /// checked: one per pair, however many cores reach it.
+    #[cfg(feature = "testing")]
+    pub fn core_upgrades_checked(&self) -> usize {
+        self.core_upgraded.lock().expect("upgrade cache lock poisoned").len()
+    }
+
     /// Every transaction this interpreter runs sees `micros` as its ledger time (the
     /// ledger time design, L2 and L6): the submitter's choice when it submits, and the
     /// envelope's when a confirmer re-runs a view. Without it, a guest that asks for the
@@ -609,6 +1029,7 @@ impl Interpreter {
         let mut ctx = InterpCtx::new(self.registry.clone(), self.reader.clone(), builder.clone());
         ctx.packages = self.packages.clone();
         ctx.versions = self.versions.clone();
+        ctx.targets = self.targets.clone();
         ctx.ledger_time = self.ledger_time;
         ctx.builder().push_frame(); // root frame
         (ctx, builder)
@@ -647,7 +1068,7 @@ impl Interpreter {
     /// Names no template, so the target's own code ref stands. A caller that knows
     /// the choice's template builds a `Command::Exercise` and gets the check.
     pub async fn run_exercise_command(&self, submitters: Vec<PartyId>, seed: altcanton_model::Seed, target: &str, choice: &str, arg: FieldMap) -> Result<Transaction, ExErr> {
-        self.run_commands(submitters, seed, &[Command::Exercise { target: target.to_string(), code_ref: None, choice: choice.to_string(), arg }]).await
+        self.run_commands(submitters, seed, &[Command::Exercise { target: target.to_string(), code_ref: None, choice: choice.to_string(), arg, interface: None }]).await
     }
 
     /// Re-runs `tx`'s root actions from their **command inputs only** — `code_ref`/`args` for
@@ -666,8 +1087,9 @@ impl Interpreter {
             // No code ref: an `Exercise` action does not record the target's template,
             // so replay has no independent source to claim one from. The original
             // command already passed that check when it ran.
-            Action::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(), code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone() },
-            Action::Fetch(f) => Command::Fetch { target: f.target.0.clone() },
+            Action::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(), code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone(),
+                interface: ex.interface.clone() },
+            Action::Fetch(f) => Command::Fetch { target: f.target.0.clone(), interface: f.interface.clone() },
         }).collect();
         self.run_commands(tx.submitters.clone(), tx.seed, &cmds).await
     }
@@ -709,8 +1131,10 @@ impl Interpreter {
         });
         let mut ctx = InterpCtx::with_budget(self.registry.clone(), reader, builder.clone(),
             self.core_budget.clone());
+        ctx.upgraded = self.core_upgraded.clone();
         ctx.packages = self.packages.clone();
         ctx.versions = self.versions.clone();
+        ctx.targets = self.targets.clone();
         ctx.ledger_time = self.ledger_time;
         ctx.builder().push_frame();
         let r = run_one(&ctx, authorizers, command).await;

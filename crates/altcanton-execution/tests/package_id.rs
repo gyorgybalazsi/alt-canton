@@ -186,7 +186,8 @@ async fn a_create_under_a_vetting_of_another_version_is_refused() {
 }
 
 /// U1 and U2: every committed fixture reports its module, its version and a schema that reads
-/// back, at the version it declares, listing the templates it serves.
+/// back, at the version it declares, listing the templates it serves, or for an interface module
+/// its interfaces.
 #[test]
 fn every_fixture_declares_its_version_and_a_schema() {
     use altcanton_execution::testing::{fixture_path, fixture_version, FIXTURE_MODULES};
@@ -195,7 +196,8 @@ fn every_fixture_declares_its_version_and_a_schema() {
         let package = registry.package_of(module).unwrap();
         let id = altcanton_execution::interp::identity_of(&registry, package).unwrap();
         assert_eq!((id.module.as_str(), &id.version), (module, &fixture_version(module)));
-        assert!(!id.schema.templates.is_empty(), "{module} lists no template");
+        // An interface module lists interfaces and no template (#264, I1).
+        assert!(!id.schema.templates.is_empty() || !id.schema.interfaces.is_empty(), "{module} lists nothing");
     }
     // `market` uses `token`'s types, so `token` 1.0.0 is its declared dependency.
     let registry = std::sync::Arc::new(ComponentRegistry::new(vec![("market".into(), fixture_path("market").into())]).unwrap());
@@ -214,7 +216,7 @@ async fn an_existing_contract_keeps_its_build_under_any_vetting() {
     let tx = two_builds().with_packages([("counter".to_string(), counter_package())].into())
         .with_reader(Arc::new(reader))
         .run_commands(vec![PartyId("alice".into())], Seed([3u8; 32]), &[
-            Command::Exercise { target: "c0".into(), code_ref: None, choice: "Increment".into(), arg: fm!{} }])
+            Command::Exercise { target: "c0".into(), code_ref: None, choice: "Increment".into(), arg: fm!{}, interface: None }])
         .await.unwrap();
     let Action::Exercise(ex) = &tx.roots[0] else { panic!("expected an exercise") };
     let created: Vec<PackageId> = ex.consequences.iter().filter_map(|a| match a {
@@ -238,7 +240,7 @@ async fn an_exercise_under_a_build_vetted_at_another_version_is_refused() {
             .with_reader(Arc::new(reader))
             .run_commands(vec![PartyId("alice".into())], Seed([3u8; 32]), &[Command::Exercise {
                 target: "c0".into(), code_ref: None, choice: "IncrementOther".into(),
-                arg: fm!{"other" => altcanton_model::Value::ContractId("c0".into())} }])
+                arg: fm!{"other" => altcanton_model::Value::ContractId("c0".into())}, interface: None }])
             .await
     };
     let err = run("2.0.0").await.unwrap_err();

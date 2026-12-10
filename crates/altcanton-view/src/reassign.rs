@@ -290,6 +290,13 @@ pub async fn apply_reassignment_with(
                UPDATE {cv} SET domain = {d}, reassignment_counter = {n}, reassigned_to = NONE RETURN NONE; \
              }}"));
     }
+    // The ACS's activation facts (#338). They follow R6, not the counters above: an
+    // unassignment closes the contract on its source, an assignment opens it on its target.
+    if v.is_unassign() {
+        crate::acs_facts::deactivated(&mut sc, &src, &lo, vec![c.contract_id.0.clone()]);
+    } else {
+        crate::acs_facts::assigned(&mut sc, &tgt, &lo, &cid, &n);
+    }
     advance_watermark(&mut sc, domain, seq, cursor, record_time);
     let ret = sc.stmt(format!("RETURN {lo}"));
     let mut response = store.inner.run(sc).await?;

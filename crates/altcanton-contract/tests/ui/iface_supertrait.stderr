@@ -1,0 +1,5 @@
+error: an interface names no supertrait; write `#[interface(view = .., requires(OtherInterface))]` for Daml's `requires`
+  --> tests/ui/iface_supertrait.rs:16:20
+   |
+16 | pub trait Derived: Base {}
+   |                    ^^^^

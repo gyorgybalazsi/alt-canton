@@ -6,7 +6,8 @@
 //! component crate's it cannot. They cover each rule the mock claims to apply: a consuming choice
 //! that archives and creates, a controller who is not an authorizer, a precondition, and a create
 //! whose signatory the submitter is not. One is `ticket-lib`'s: a nonconsuming choice that
-//! archives the contract it runs on through `self_id` (#284).
+//! archives the contract it runs on through `self_id` (#284). One is `disclosure-lib`'s: a choice
+//! whose controller comes from its argument, not from the contract (#371).
 //!
 //! An outcome is what an author would assert on: whether the command committed, the token each
 //! created, whether the input survived, and for a refusal, the cause the contract or the rule names.
@@ -89,6 +90,7 @@ async fn wasm_transfer(by: &str, to: &str) -> (Outcome, Option<String>) {
         code_ref: Some(CodeRef::new(module, name)),
         choice: choice.into(),
         arg: altcanton_model::FieldMap::from_guest(fields).unwrap(),
+        interface: None,
     });
     match interpreter().with_reader(Arc::new(facts()))
         .run_commands(vec![PartyId(by.into())], Seed::ZERO, &[cmd]).await
@@ -193,6 +195,7 @@ async fn a_nonconsuming_choice_archives_self_alike_both_ways() {
         code_ref: Some(CodeRef::new(module, name)),
         choice: choice.into(),
         arg: altcanton_model::FieldMap::from_guest(fields).unwrap(),
+        interface: None,
     });
     let tx = Interpreter::new(vec![("ticket".into(), "tests/fixtures/ticket.wasm".into())]).unwrap()
         .with_reader(Arc::new(facts()))
@@ -211,4 +214,150 @@ async fn a_nonconsuming_choice_archives_self_alike_both_ways() {
 
     let out = agree(mock, wasm, None);
     assert_eq!(out, Outcome::Committed { created: vec![("bank".into(), "bob".into(), 3)], input_active: false });
+}
+
+/// `disclosure`'s `Redeem` names its controller in the argument (#371). acme issues a voucher whose
+/// fields name no holder, and `by` redeems it for `holder`. Both sides must read the controller
+/// from the argument: the mock through `Choice::controllers(&self, ..)`, the interpreter through
+/// the guest's `controllers` export, which receives the argument.
+async fn redeem_both_ways(by: &str, holder: &str) -> ((Outcome, Option<String>), (Outcome, Option<String>)) {
+    use disclosure_lib::{Private, Redeem, Voucher};
+    let voucher = Voucher { issuer: "acme".into(), amount: Int::new(5) };
+    // `Private` has no issuer, so the first place of a `Held` is empty on both sides.
+    let owned = |p: Private| (String::new(), p.owner.0, p.amount.get());
+
+    let l = MockLedger::new();
+    let v = l.create_as(&["acme".into()], &voucher).unwrap();
+    let mock = match l.exercise_as(&[by.into()], &v, Redeem { holder: holder.into() }) {
+        Ok(p) => (Outcome::Committed { created: vec![owned(l.get::<Private>(&p).unwrap())], input_active: l.is_active(&v) }, None),
+        Err(e) => (Outcome::Refused, Some(e)),
+    };
+
+    let facts = {
+        let mut r = InMemoryContracts::new();
+        let args = create_args(&voucher, |_, _, fields| altcanton_model::FieldMap::from_guest(fields).unwrap());
+        r.insert(fixture_package("disclosure"), "2#0", CodeRef::new("disclosure", "Voucher"), args, &["acme"], &[]);
+        r
+    };
+    let cmd = exercise_args(&Redeem { holder: holder.into() }, |module, name, choice, fields| Command::Exercise {
+        target: "2#0".into(),
+        code_ref: Some(CodeRef::new(module, name)),
+        choice: choice.into(),
+        arg: altcanton_model::FieldMap::from_guest(fields).unwrap(),
+        interface: None,
+    });
+    let wasm = match Interpreter::new(vec![("disclosure".into(), "tests/fixtures/disclosure.wasm".into())]).unwrap()
+        .with_reader(Arc::new(facts))
+        .run_commands(vec![PartyId(by.into())], Seed::ZERO, &[cmd]).await
+    {
+        Ok(tx) => {
+            let created = match &tx.roots[0] {
+                Action::Exercise(e) => e.consequences.iter().map(|a| {
+                    let Action::Create(c) = a else { panic!("expected a create, got {a:?}") };
+                    let Value::Party(owner) = &c.arguments.0["owner"] else { panic!("owner") };
+                    let Value::Int64(n) = c.arguments.0["amount"] else { panic!("amount") };
+                    (String::new(), owner.clone(), n)
+                }).collect(),
+                a => panic!("expected an exercise root, got {a:?}"),
+            };
+            (Outcome::Committed { created, input_active: !consumed_input(&tx) }, None)
+        }
+        Err(e) => (Outcome::Refused, Some(format!("{e:?}"))),
+    };
+    (mock, wasm)
+}
+
+#[tokio::test]
+async fn the_arguments_controller_redeems_alike_both_ways() {
+    let (mock, wasm) = redeem_both_ways("bob", "bob").await;
+    let out = agree(mock, wasm, None);
+    assert_eq!(out, Outcome::Committed { created: vec![(String::new(), "bob".into(), 5)], input_active: false });
+}
+
+/// The issuer signs the voucher, but the argument names bob, so both sides refuse acme and name bob.
+/// Each side must refuse the exercise itself, not the `Private` it would create for bob: that
+/// create also lacks bob's authority, so a refusal that merely names bob could come from it.
+#[tokio::test]
+async fn the_issuer_cannot_redeem_for_the_arguments_controller_either_way() {
+    let (mock, wasm) = redeem_both_ways("acme", "bob").await;
+    let (mock_msg, wasm_msg) = (mock.1.clone().unwrap_or_default(), wasm.1.clone().unwrap_or_default());
+    let out = agree(mock, wasm, Some("bob"));
+    assert_eq!(out, Outcome::Refused);
+    assert!(mock_msg.contains("controller bob not authorized"), "the mock refuses the exercise: {mock_msg}");
+    assert!(wasm_msg.contains("Exercise of Redeem"), "the interpreter refuses the exercise: {wasm_msg}");
+}
+
+// --- #264: interfaces ----------------------------------------------------------------------
+//
+// `asset`'s `Give` on the seed token, through `ContractId<dyn Asset>`, both ways. The mock needs
+// the token's instance named (`with_instance`); the interpreter reads it from `token`'s schema.
+// Where the two still differ is listed on `MockLedger`: its handles are not scoped per call, and
+// an update method called from a party-set function, or one that fails after acting, is a
+// catchable error there but aborts here. No scenario below reaches those.
+
+fn iface_interpreter() -> Interpreter {
+    Interpreter::new(vec![("token".into(), "tests/fixtures/token.wasm".into()),
+        ("asset".into(), "tests/fixtures/asset.wasm".into()),
+        ("market".into(), "tests/fixtures/market.wasm".into())]).unwrap()
+}
+
+/// `Give { to }` on the seed token through the interface, submitted by `by`, through the mock.
+/// `with_instance` false leaves the token without its instance, as a template that never
+/// implemented `Asset` would be.
+fn mock_give(by: &[&str], to: &str, with_instance: bool) -> (Outcome, Option<String>) {
+    use altcanton_contract::ContractId;
+    use asset_lib::{Asset, Give};
+    let l = if with_instance { MockLedger::new().with_instance::<Token, dyn Asset>() } else { MockLedger::new() };
+    let t = l.create_as(&["acme".into()], &seed_token()).unwrap();
+    let asset: ContractId<dyn Asset> = t.clone().coerce();
+    let by: Vec<_> = by.iter().map(|p| (*p).into()).collect();
+    match l.exercise_interface_as(&by, &asset, Give { to: to.into() }) {
+        Ok(moved) => (Outcome::Committed {
+            created: vec![held(l.get::<Token>(&moved.coerce()).unwrap())],
+            input_active: l.is_active(&t),
+        }, None),
+        Err(e) => (Outcome::Refused, Some(e)),
+    }
+}
+
+async fn wasm_give(by: &[&str], to: &str, with_instance: bool) -> (Outcome, Option<String>) {
+    let interface = Some(altcanton_model::transaction::InterfaceRef {
+        code_ref: CodeRef::new("asset", "Asset"), package: fixture_package("asset") });
+    // A listing stands in for a template without the instance: its build declares none.
+    let (target, facts) = if with_instance { ("2#0", facts()) } else {
+        let mut r = facts();
+        r.insert(fixture_package("market"), "1#0", CodeRef::new("market", "Listing"),
+            fm!{"seller" => Value::Party("acme".into())}, &["acme"], &[]);
+        ("1#0", r)
+    };
+    let cmd = Command::Exercise { target: target.into(), code_ref: None, choice: "Give".into(),
+        arg: fm!{"to" => Value::Party(to.into())}, interface };
+    match iface_interpreter().with_reader(Arc::new(facts))
+        .run_commands(by.iter().map(|p| PartyId((*p).into())).collect(), Seed::ZERO, &[cmd]).await
+    {
+        Ok(tx) => (Outcome::Committed { created: creates(&tx), input_active: !consumed_input(&tx) }, None),
+        Err(e) => (Outcome::Refused, Some(format!("{e:?}"))),
+    }
+}
+
+#[tokio::test]
+async fn an_asset_is_given_through_the_interface_alike_both_ways() {
+    let out = agree(mock_give(&["alice", "bob"], "bob", true), wasm_give(&["alice", "bob"], "bob", true).await, None);
+    assert_eq!(out, Outcome::Committed { created: vec![("acme".into(), "bob".into(), 7)], input_active: false });
+}
+
+/// `Give`'s controllers are the view's owner and the recipient, so the owner alone is refused,
+/// naming the recipient, on both sides.
+#[tokio::test]
+async fn the_interface_controllers_refuse_alike_both_ways() {
+    let out = agree(mock_give(&["alice"], "bob", true), wasm_give(&["alice"], "bob", true).await, Some("bob"));
+    assert_eq!(out, Outcome::Refused);
+}
+
+/// A contract whose template has no instance of the interface is refused on both sides.
+#[tokio::test]
+async fn a_contract_without_the_instance_is_refused_alike_both_ways() {
+    let out = agree(mock_give(&["alice", "bob"], "bob", false), wasm_give(&["acme", "bob"], "bob", false).await,
+        Some("does not implement interface asset:Asset"));
+    assert_eq!(out, Outcome::Refused);
 }

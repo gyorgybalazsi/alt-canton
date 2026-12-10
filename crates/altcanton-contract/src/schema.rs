@@ -13,9 +13,10 @@
 //! package's types it was compiled against, its declared dependency.
 
 use crate::prelude::*;
+use crate::interface::{Implements, Interface, InterfaceChoice, MethodDesc};
 
 /// The schema format's tag, the first field of every schema.
-pub const SCHEMA_TAG: &str = "altcanton-schema-v1";
+pub const SCHEMA_TAG: &str = "altcanton-schema-v3";
 
 /// One type, as a field or an argument names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +42,8 @@ pub enum Ty {
     Named(String),
     /// A tuple, which crosses as a record of `_1`, `_2`, … and has no name.
     Record(Vec<(String, Ty)>),
+    /// An interface, by its code ref `module:Name` (#264): the `I` of `ContractId<dyn I>`.
+    Interface(String),
 }
 
 impl Ty {
@@ -61,6 +64,7 @@ impl Ty {
             Ty::TextMap(t) => format!("text-map({})", t.render()),
             Ty::GenMap(k, v) => format!("gen-map({},{})", k.render(), v.render()),
             Ty::Named(n) => n.clone(),
+            Ty::Interface(k) => format!("interface({k})"),
             Ty::Record(fs) => {
                 let inner: Vec<String> = fs.iter().map(|(n, t)| format!("{n}:{}", t.render())).collect();
                 format!("{{{}}}", inner.join(","))
@@ -85,6 +89,7 @@ impl Ty {
             Ty::GenMap(k, v) => { out.push(12); k.encode(out); v.encode(out); }
             Ty::Named(n) => { out.push(13); put_str(out, n); }
             Ty::Record(fs) => { out.push(14); put_fields(out, fs); }
+            Ty::Interface(k) => { out.push(15); put_str(out, k); }
         }
     }
 }
@@ -166,17 +171,12 @@ impl SchemaBuilder {
     pub fn ty<T: PayloadType + ?Sized>(&mut self) -> Ty { T::describe(self) }
 
     /// The package's schema: its module and version, the named types, each template's
-    /// argument type and each choice's argument type, result type and consuming flag.
+    /// argument type and each choice's argument type, result type and consuming flag, then each
+    /// interface the package declares and each instance it implements (#264, I9).
     ///
     /// Panics when two Rust types claim one key, which the guest reports as a trap from
     /// `schema()`, so the host refuses the component at load.
-    pub fn encode(
-        self,
-        module: &str,
-        version: &str,
-        templates: &[(&str, Ty)],
-        choices: &[(&str, &str, Ty, Ty, bool)],
-    ) -> Vec<u8> {
+    pub fn encode(self, module: &str, version: &str, parts: &Parts) -> Vec<u8> {
         if let Some(c) = self.clash {
             panic!("schema: {c}");
         }
@@ -191,24 +191,100 @@ impl SchemaBuilder {
             put_str(&mut out, e.version);
             e.def.as_ref().expect("every entered type is defined once its description returns").encode(&mut out);
         }
-        let mut tpls: Vec<&(&str, Ty)> = templates.iter().collect();
+        let mut tpls: Vec<&(&str, Ty)> = parts.templates.iter().collect();
         tpls.sort_by(|a, b| a.0.cmp(b.0));
         put_u32(&mut out, tpls.len() as u32);
         for (name, arg) in tpls {
             put_str(&mut out, name);
             arg.encode(&mut out);
         }
-        let mut chs: Vec<&(&str, &str, Ty, Ty, bool)> = choices.iter().collect();
-        chs.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
-        put_u32(&mut out, chs.len() as u32);
-        for (tpl, name, arg, result, consuming) in chs {
-            put_str(&mut out, tpl);
-            put_str(&mut out, name);
-            arg.encode(&mut out);
-            result.encode(&mut out);
-            out.push(*consuming as u8);
+        put_choices(&mut out, &parts.choices);
+        let mut ifs: Vec<&IfaceDesc> = parts.interfaces.iter().collect();
+        ifs.sort_by(|a, b| a.name.cmp(b.name));
+        put_u32(&mut out, ifs.len() as u32);
+        for i in ifs {
+            put_str(&mut out, i.name);
+            i.view.encode(&mut out);
+            put_methods(&mut out, &i.methods);
+            // `requires` (I10), as code refs, sorted and once each.
+            let reqs: BTreeSet<String> = i.requires.iter().map(|(m, n)| format!("{m}:{n}")).collect();
+            put_u32(&mut out, reqs.len() as u32);
+            reqs.iter().for_each(|r| put_str(&mut out, r));
+        }
+        put_choices(&mut out, &parts.interface_choices);
+        let mut ins: Vec<&Instance> = parts.instances.iter().collect();
+        ins.sort_by(|a, b| (a.template, a.module, a.name).cmp(&(b.template, b.module, b.name)));
+        put_u32(&mut out, ins.len() as u32);
+        for i in ins {
+            put_str(&mut out, i.template);
+            put_str(&mut out, i.module);
+            put_str(&mut out, i.name);
+            put_str(&mut out, i.version);
+            i.view.encode(&mut out);
+            put_methods(&mut out, &i.methods);
         }
         out
+    }
+}
+
+/// What a package lists, beside its named types.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Parts {
+    pub templates: Vec<(&'static str, Ty)>,
+    /// Template (or, for an interface choice, interface) name, choice name, argument, result,
+    /// consuming.
+    pub choices: Vec<(&'static str, &'static str, Ty, Ty, bool)>,
+    /// Each interface this package declares.
+    pub interfaces: Vec<IfaceDesc>,
+    pub interface_choices: Vec<(&'static str, &'static str, Ty, Ty, bool)>,
+    pub instances: Vec<Instance>,
+}
+
+/// An interface a package declares: its name, its view type, its methods and the interfaces it
+/// requires (#264, I9 and I10).
+#[doc(hidden)]
+pub struct IfaceDesc {
+    pub name: &'static str,
+    pub view: Ty,
+    pub methods: Vec<MethodDesc>,
+    pub requires: &'static [(&'static str, &'static str)],
+}
+
+/// An instance a template build implements, with the interface's view and method types as this
+/// build was compiled against them, so a host can compare them with the interface's own (I9).
+#[doc(hidden)]
+pub struct Instance {
+    pub template: &'static str,
+    pub module: &'static str,
+    pub name: &'static str,
+    pub version: &'static str,
+    pub view: Ty,
+    pub methods: Vec<MethodDesc>,
+}
+
+fn put_choices(out: &mut Vec<u8>, choices: &[(&str, &str, Ty, Ty, bool)]) {
+    let mut chs: Vec<&(&str, &str, Ty, Ty, bool)> = choices.iter().collect();
+    chs.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    put_u32(out, chs.len() as u32);
+    for (tpl, name, arg, result, consuming) in chs {
+        put_str(out, tpl);
+        put_str(out, name);
+        arg.encode(out);
+        result.encode(out);
+        out.push(*consuming as u8);
+    }
+}
+
+fn put_methods(out: &mut Vec<u8>, methods: &[MethodDesc]) {
+    let mut ms: Vec<&MethodDesc> = methods.iter().collect();
+    ms.sort_by(|a, b| a.name.cmp(b.name));
+    put_u32(out, ms.len() as u32);
+    for m in ms {
+        put_str(out, m.name);
+        m.arg.encode(out);
+        m.result.encode(out);
+        out.push(m.update as u8);
     }
 }
 
@@ -316,7 +392,7 @@ leaf!(crate::Date, Ty::Date);
 leaf!(crate::PartyId, Ty::Party);
 // `T: PayloadType`, not `T: Template`, so a generic payload such as `Link<T>`, whose derived
 // impl bounds `T` by `PayloadType`, still describes itself. A template derives it.
-impl<T: PayloadType> PayloadType for crate::ContractId<T> {
+impl<T: PayloadType + ?Sized> PayloadType for crate::ContractId<T> {
     fn describe(b: &mut SchemaBuilder) -> Ty { Ty::ContractId(Box::new(T::describe(b))) }
 }
 impl<const S: u8> PayloadType for crate::Numeric<S> {
@@ -356,13 +432,12 @@ tuple!(A "_1", B "_2", C "_3");
 tuple!(A "_1", B "_2", C "_3", D "_4");
 tuple!(A "_1", B "_2", C "_3", D "_4", E "_5");
 
-/// The schema of a package that lists `templates` and `choices`. `guest!` calls it with its
-/// lists; a test can call it directly.
+/// The schema of a package that lists `templates` and `choices`, or `interfaces` and their
+/// choices, and its instances. `guest!` calls it with its lists; a test can call it directly.
 #[doc(hidden)]
 pub struct Assembly {
     pub builder: SchemaBuilder,
-    pub templates: Vec<(&'static str, Ty)>,
-    pub choices: Vec<(&'static str, &'static str, Ty, Ty, bool)>,
+    pub parts: Parts,
 }
 
 impl Default for Assembly {
@@ -370,10 +445,10 @@ impl Default for Assembly {
 }
 
 impl Assembly {
-    pub fn new() -> Self { Assembly { builder: SchemaBuilder::new(), templates: Vec::new(), choices: Vec::new() } }
+    pub fn new() -> Self { Assembly { builder: SchemaBuilder::new(), parts: Parts::default() } }
     pub fn template<T: crate::Template + PayloadType>(&mut self) {
         let t = T::describe(&mut self.builder);
-        self.templates.push((T::NAME, t));
+        self.parts.templates.push((T::NAME, t));
     }
     pub fn choice<C: crate::Choice + PayloadType>(&mut self)
     where
@@ -381,9 +456,32 @@ impl Assembly {
     {
         let a = C::describe(&mut self.builder);
         let r = <C::Result as PayloadType>::describe(&mut self.builder);
-        self.choices.push((<C::Tpl as crate::Template>::NAME, C::NAME, a, r, C::CONSUMING));
+        self.parts.choices.push((<C::Tpl as crate::Template>::NAME, C::NAME, a, r, C::CONSUMING));
+    }
+    /// An interface this package declares (#264, I9).
+    pub fn interface<I: Interface + ?Sized>(&mut self) {
+        let v = <I::View as PayloadType>::describe(&mut self.builder);
+        let ms = I::describe_methods(&mut self.builder);
+        self.parts.interfaces.push(IfaceDesc { name: I::NAME, view: v, methods: ms, requires: I::REQUIRES });
+    }
+    /// A choice of an interface this package declares.
+    pub fn interface_choice<C: InterfaceChoice + PayloadType>(&mut self)
+    where
+        C::Result: PayloadType,
+    {
+        let a = C::describe(&mut self.builder);
+        let r = <C::Result as PayloadType>::describe(&mut self.builder);
+        self.parts.interface_choices.push((<C::Iface as Interface>::NAME, C::NAME, a, r, C::CONSUMING));
+    }
+    /// An instance of `I` this package's template `T` implements.
+    pub fn instance<T: Implements<I>, I: Interface + ?Sized>(&mut self) {
+        let view = <I::View as PayloadType>::describe(&mut self.builder);
+        let methods = I::describe_methods(&mut self.builder);
+        self.parts.instances.push(Instance {
+            template: T::NAME, module: I::MODULE, name: I::NAME, version: I::VERSION, view, methods,
+        });
     }
     pub fn encode(self, module: &str, version: &str) -> Vec<u8> {
-        self.builder.encode(module, version, &self.templates, &self.choices)
+        self.builder.encode(module, version, &self.parts)
     }
 }

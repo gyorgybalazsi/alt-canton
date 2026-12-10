@@ -15,7 +15,7 @@ use crate::transaction as tx;
 use altcanton_model::arena::{self, Node};
 use altcanton_model::fieldmap::{canonical_bytes, FieldMap};
 use altcanton_model::value::{Value, ValueError};
-use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
+use altcanton_model::transaction::{Action, Create, Exercise, Fetch, InterfaceRef, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, Salt, Seed};
 
 /// Why a wire `Transaction` could not become a model `Transaction`.
@@ -40,8 +40,8 @@ pub enum CodecError {
     UnknownReasonCode(String),
     /// A domain name `DomainId::new` refuses. Carries the name.
     BadDomain(String),
-    /// A fixed-width `bytes` field of the wrong length: piece 3's member key
-    /// (32) or topology signature (64). Carries the field's path and the length.
+    /// A fixed-width `bytes` field of the wrong length, such as a hash. A key's or a
+    /// signature's length is its scheme's (#285). Carries the field's path and the length.
     BadLength { field: &'static str, len: usize },
     /// A topology op outside 1 (replace) and 2 (remove). Carries the number.
     UnknownOp(u32),
@@ -70,6 +70,12 @@ pub enum CodecError {
     /// A version that is not dot-separated non-negative integers in their one spelling (the
     /// smart contract upgrading design, U1). A dropped field reads as empty and lands here.
     BadVersion { field: &'static str, value: String },
+    /// A `ContractBlob` of a version this build does not read (#316, D1). A dropped field
+    /// reads as 0 and lands here. Carries the version.
+    UnknownBlobVersion(u32),
+    /// A `ContractBlob` whose bytes are not the one encoding of what they decode to: an
+    /// unknown field, or a field repeated or out of order (#316).
+    NonCanonicalBlob,
 }
 
 impl std::fmt::Display for CodecError {
@@ -95,6 +101,8 @@ impl std::fmt::Display for CodecError {
             CodecError::UnknownScheme { field, tag } => write!(f, "{field} names scheme {tag}, which is no signing scheme"),
             CodecError::DuplicateScheme { tag } => write!(f, "the domain's signing schemes name scheme {tag} twice"),
             CodecError::BadVersion { field, value } => write!(f, "{field} is {value:?}, which is not a version"),
+            CodecError::UnknownBlobVersion(v) => write!(f, "contract blob version {v} is not 1"),
+            CodecError::NonCanonicalBlob => write!(f, "contract blob is not in its one encoding"),
         }
     }
 }
@@ -246,6 +254,26 @@ pub(crate) fn created_at_of(micros: i64, field: &'static str) -> Result<i64, Cod
     else { Err(CodecError::UnstorableLedgerTime { field, micros }) }
 }
 
+/// An action's interface (#264, I6). Absent on the wire is `None`; present, both its code ref
+/// and its 32-byte package are required, so a dropped package fails here rather than decoding
+/// to a default build.
+pub(crate) fn interface_to_proto(i: &Option<InterfaceRef>) -> Option<tx::InterfaceRef> {
+    i.as_ref().map(|i| tx::InterfaceRef {
+        code_ref: Some(tx::CodeRef { module: i.code_ref.module.clone(), name: i.code_ref.name.clone() }),
+        package: i.package.0.to_vec(),
+    })
+}
+
+pub(crate) fn interface_of(p: &Option<tx::InterfaceRef>, code_ref_field: &'static str,
+    package_field: &'static str) -> Result<Option<InterfaceRef>, CodecError> {
+    let Some(p) = p else { return Ok(None) };
+    let cr = p.code_ref.as_ref().ok_or(CodecError::MissingField(code_ref_field))?;
+    Ok(Some(InterfaceRef {
+        code_ref: CodeRef::new(cr.module.clone(), cr.name.clone()),
+        package: package_of(&p.package, package_field)?,
+    }))
+}
+
 fn action_to_proto(a: &Action) -> tx::Action {
     let kind = match a {
         Action::Create(c) => tx::action::Kind::Create(tx::Create {
@@ -269,10 +297,12 @@ fn action_to_proto(a: &Action) -> tx::Action {
             argument: args_to_bytes(&e.argument),
             consuming: e.consuming,
             consequences: e.consequences.iter().map(action_to_proto).collect(),
+            interface: interface_to_proto(&e.interface),
         }),
         Action::Fetch(f) => tx::action::Kind::Fetch(tx::Fetch {
             target: f.target.0.clone(),
             actors: ps(&f.actors),
+            interface: interface_to_proto(&f.interface),
         }),
     };
     tx::Action { kind: Some(kind) }
@@ -300,10 +330,13 @@ fn proto_to_action(a: &tx::Action) -> Result<Action, CodecError> {
             argument: args_from_bytes(&e.argument, "Exercise.argument")?,
             consuming: e.consuming,
             consequences: e.consequences.iter().map(proto_to_action).collect::<Result<_, _>>()?,
+            interface: interface_of(&e.interface, "Exercise.interface.code_ref",
+                "Exercise.interface.package")?,
         }),
         tx::action::Kind::Fetch(f) => Action::Fetch(Fetch {
             target: ContractId(f.target.clone()),
             actors: sp_required(&f.actors, "Fetch.actors")?,
+            interface: interface_of(&f.interface, "Fetch.interface.code_ref", "Fetch.interface.package")?,
         }),
     })
 }

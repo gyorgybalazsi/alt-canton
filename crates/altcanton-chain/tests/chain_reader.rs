@@ -77,8 +77,8 @@ async fn net_with(initialized: bool) -> Net {
     Net { relay, p1, p2, keys, relay_url, dir }
 }
 
-/// N9's `D` at its default.
-const LOCK_TTL: u64 = 40;
+/// N9's `D` at its default, 60 s in microseconds of record time (issue #310).
+const LOCK_TTL: u64 = 60_000_000;
 
 const TIMING: Timing = Timing { finality_timeout: Duration::from_secs(60), poll_interval: Duration::from_millis(50) };
 /// The design's seventh group, this repository's sixth, passes `--poll-interval-ms 50`.
@@ -93,7 +93,7 @@ async fn orderer(net: &Net, id: &str, key: &Keypair) -> SolanaOrderer {
 
 fn config(net: &Net, id: &str, key: &Keypair, relay_url: &str) -> ReaderConfig {
     ReaderConfig { id: id.into(), keypair: key.insecure_clone(), relay_key: net.relay.pubkey(),
-        members: MemberView::fixed(net.keys.clone()), relay_uri: relay_url.into(), rpc_url: String::new(),
+        members: MemberView::fixed(net.keys.clone()), relay_uri: relay_url.into(), relay_tls: None, rpc_url: String::new(),
         poll_interval: POLL, fetch_timeout: FETCH_TIMEOUT, domain: "domain-a".into(), own_leaves_from: 0 }
 }
 

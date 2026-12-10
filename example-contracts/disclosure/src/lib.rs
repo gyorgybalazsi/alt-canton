@@ -11,7 +11,7 @@
 
 // No `altcanton_contract` trait imports: `guest!` resolves everything it needs through `$crate`,
 // and this crate defines nothing of its own.
-use disclosure_lib::{Private, Reveal, Revealed, Shared};
+use disclosure_lib::{Joint, Nudge, Private, Redeem, Reveal, Revealed, Shared, Voucher};
 
 // Guard 1 reads `module:`. A component crate declares the package it serves even when every
 // template it lists is defined elsewhere, so the dispatch table cannot silently belong to another
@@ -19,8 +19,8 @@ use disclosure_lib::{Private, Reveal, Revealed, Shared};
 altcanton_contract::guest! {
     module:    "disclosure",
     version:   "1.0.0",
-    templates: [Shared, Private, Revealed],
-    choices:   [Reveal],
+    templates: [Shared, Private, Revealed, Joint, Voucher],
+    choices:   [Reveal, Nudge, Redeem],
 }
 
 #[cfg(test)]
@@ -70,5 +70,13 @@ mod tests {
 
         let revealed = wit(&payload_of(&Revealed { owner: party("alice"), amount: altcanton_contract::Int::new(7) }));
         assert_eq!(Component::signatories(code("Revealed"), revealed), Ok(vec!["alice".to_string()]));
+
+        // `Redeem`'s controller is the argument's party, which no field of the voucher names (#371).
+        let voucher = || wit(&payload_of(&Voucher { issuer: party("alice"), amount: altcanton_contract::Int::new(5) }));
+        assert_eq!(
+            Component::controllers(code("Voucher"), voucher(), "Redeem".into(),
+                                   wit(&choice_payload(&Redeem { holder: party("bob") }))),
+            Ok(vec!["bob".to_string()])
+        );
     }
 }

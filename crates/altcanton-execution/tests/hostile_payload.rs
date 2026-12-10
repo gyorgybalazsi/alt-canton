@@ -31,6 +31,7 @@ async fn malformed(which: i64) -> String {
             code_ref: Some(CodeRef::new("probes", "Ticker")),
             choice: "Malformed".into(),
             arg: fm!{"which" => which},
+            interface: None,
         }],
     ).await.unwrap_err();
     format!("{err:?}")
@@ -104,6 +105,7 @@ async fn the_same_hand_built_path_succeeds_on_a_well_formed_payload() {
             code_ref: Some(CodeRef::new("probes", "Ticker")),
             choice: "Malformed".into(),
             arg: fm!{"which" => 99i64},
+            interface: None,
         }],
     ).await;
     assert!(tx.is_ok(), "a well-formed hand-built payload must commit: {tx:?}");

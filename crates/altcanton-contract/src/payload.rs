@@ -86,35 +86,38 @@ pub struct PartyId(pub String);
 ///
 /// The text is private and no `From` conversion exists, so an id changes template only through
 /// [`coerce`](Self::coerce) or [`new`](Self::new), both of which a reader can find.
-pub struct ContractId<T>(pub(crate) String, core::marker::PhantomData<fn() -> T>);
+///
+/// `T` may be `dyn I` for an interface `I` (#264): an id that names a contract through the
+/// interface, without saying which template it is.
+pub struct ContractId<T: ?Sized>(pub(crate) String, core::marker::PhantomData<fn() -> *const T>);
 
-impl<T> ContractId<T> {
+impl<T: ?Sized> ContractId<T> {
     /// The id `s`, claimed to name a `T`. Nothing is checked until the ledger is asked.
     pub fn new(s: impl Into<String>) -> Self { ContractId(s.into(), core::marker::PhantomData) }
     /// The same id, claimed to name a `U`, as Daml's `coerceContractId`. A `fetch` through it
     /// is refused unless the contract really is a `U`.
-    pub fn coerce<U>(self) -> ContractId<U> { ContractId::new(self.0) }
+    pub fn coerce<U: ?Sized>(self) -> ContractId<U> { ContractId::new(self.0) }
     /// The id's text.
     pub fn as_str(&self) -> &str { &self.0 }
 }
 
 // Written out rather than derived, because a derive would bound `T` too, and a template need
 // be neither `Clone` nor `Ord` for its ids to be.
-impl<T> Clone for ContractId<T> { fn clone(&self) -> Self { ContractId::new(self.0.clone()) } }
-impl<T> core::fmt::Debug for ContractId<T> {
+impl<T: ?Sized> Clone for ContractId<T> { fn clone(&self) -> Self { ContractId::new(self.0.clone()) } }
+impl<T: ?Sized> core::fmt::Debug for ContractId<T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple("ContractId").field(&self.0).finish()
     }
 }
-impl<T> core::fmt::Display for ContractId<T> {
+impl<T: ?Sized> core::fmt::Display for ContractId<T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.write_str(&self.0) }
 }
-impl<T> PartialEq for ContractId<T> { fn eq(&self, o: &Self) -> bool { self.0 == o.0 } }
-impl<T> Eq for ContractId<T> {}
-impl<T> PartialOrd for ContractId<T> {
+impl<T: ?Sized> PartialEq for ContractId<T> { fn eq(&self, o: &Self) -> bool { self.0 == o.0 } }
+impl<T: ?Sized> Eq for ContractId<T> {}
+impl<T: ?Sized> PartialOrd for ContractId<T> {
     fn partial_cmp(&self, o: &Self) -> Option<core::cmp::Ordering> { Some(self.cmp(o)) }
 }
-impl<T> Ord for ContractId<T> { fn cmp(&self, o: &Self) -> core::cmp::Ordering { self.0.cmp(&o.0) } }
+impl<T: ?Sized> Ord for ContractId<T> { fn cmp(&self, o: &Self) -> core::cmp::Ordering { self.0.cmp(&o.0) } }
 pub use crate::time::{Date, Timestamp};
 pub use crate::numeric::Numeric;
 
@@ -226,13 +229,13 @@ leaf_kind!(bool, Bool, "bool", |s| *s, |v| Ok(v));
 // `Int`, not `i64`: a ledger integer fails on overflow whatever the build profile says.
 leaf_kind!(crate::Int, Int64, "int64", |s| s.get(), |v| Ok(crate::Int::new(v)));
 leaf_kind!(PartyId, Party, "party", |s| s.0.clone(), |v| Ok(PartyId(v)));
-impl<T> ToValue for ContractId<T> { fn to_value(&self) -> Value { Value::ContractId(self.0.clone()) } }
-impl<T> FromValue for ContractId<T> {
+impl<T: ?Sized> ToValue for ContractId<T> { fn to_value(&self) -> Value { Value::ContractId(self.0.clone()) } }
+impl<T: ?Sized> FromValue for ContractId<T> {
     fn from_value(v: Value) -> Result<Self, String> {
         match v { Value::ContractId(c) => Ok(ContractId::new(c)), other => Err(expected("contract id", &other)) }
     }
 }
-impl<T> MapKey for ContractId<T> {}
+impl<T: ?Sized> MapKey for ContractId<T> {}
 leaf_kind!(Timestamp, Timestamp, "timestamp", |s| s.micros(), |v| Timestamp::checked_from_micros(v)
     .ok_or_else(|| format!("timestamp {v} µs is outside the storable range")));
 leaf_kind!(Date, Date, "date", |s| s.days(), |v| Date::checked_from_days(v)

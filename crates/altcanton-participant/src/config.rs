@@ -33,13 +33,40 @@
 //! `automaticAssignmentDelay`; fractions are allowed, and 0 fires at once. `--no-auto-assign`
 //! turns it off, as Canton's `enableAutomaticAssignment = false`.
 //!
+//! `--admin-listen <host:port>` binds the participant's admin services, its party management
+//! today (issue #315's design, R13). Requires `--store-uri`. **Never the `--listen` address**: the
+//! admin calls change the domain's shared state, and nothing authenticates a caller until #317's
+//! `ParticipantAdmin` right exists, so they get an address of their own, which the demos bind to
+//! loopback. Without it nothing serves them.
+//!
 //! **`--domain <id>` opens a block** (piece 2a). The flags after it, until the next `--domain`,
 //! belong to that domain: `--synchronizer` or the chain flags, `--mediator`, `--topology-key` and
 //! `--priority`, the domain's routing priority (an integer, 0 by default, higher wins: the router's
 //! G2, Canton's per-connection `priority`).
 //! Every other flag is the node's own. **A command line with no `--domain` is one domain named
 //! `default`**, so every command line written before 2a behaves as it did.
+//!
+//! **TLS** (issue #317's design, D1, stage A1). `--tls-cert <pem>` and `--tls-key <pem>` put TLS
+//! on `--listen`, and `--tls-client-ca <pem>` then requires every client to present a certificate
+//! that CA signed. Inside a `--domain` block, `--synchronizer-ca <pem>` is the CA an `https://`
+//! `--synchronizer` is checked by, with an optional `--synchronizer-client-cert` and
+//! `--synchronizer-client-key`; `--relay-ca` does the same for a chain domain's `--relay`.
+//! Without them every connection is plaintext, as before.
+//!
+//! **Authentication** (issue #317's design, D2 to D4, stage A2). `--auth <verifier>` turns on
+//! bearer tokens on `--listen`: `none` (the default, Canton's `Wildcard`),
+//! `unsafe-hmac256=<secret file>`, `rs256-crt=<pem>`, `es256-crt=<pem>` or `jwks=<url>`.
+//! `--auth-target-audience <aud>` replaces the default audience,
+//! `https://daml.com/jwt/aud/participant/<id>`; `--auth-max-token-lifetime <seconds>` bounds `exp`,
+//! which is required, 24 h when the flag is absent, and `none` makes it optional;
+//! `--auth-leeway <seconds>` tolerates clock skew. With `--auth` on, the
+//! node also serves `UserManagementService` on `--listen`. `--admin-user <id>`, repeatable,
+//! creates one more user with `ParticipantAdmin` at startup beside `participant_admin`, when
+//! absent (Canton's `additional-admin-user-id`).
 
+use altcanton_auth::jwt::{AuthFlags, AuthKind};
+use altcanton_auth::tls::{ClientCertificates, ClientTls, ClientTlsFlags, ServerTls, ServerTlsFlags,
+    SYNCHRONIZER_FLAGS};
 use altcanton_chain::config::{ChainConfig, ChainOptions, Ordering};
 use altcanton_model::DomainId;
 use solana_address::Address;
@@ -65,6 +92,10 @@ pub struct ParticipantConfig {
     /// The address the submission service binds (3c). A bare `host:port`, matching
     /// the synchronizer's `--listen` rather than `--synchronizer`, which is a URI.
     pub listen: Option<String>,
+    /// `--listen`'s TLS (issue #317's design, D1). `None` serves plaintext.
+    pub tls: Option<ServerTls>,
+    /// The address the admin services bind (issue #315's design, R13). A bare `host:port`.
+    pub admin_listen: Option<String>,
     /// One package and the wasm component that serves it, repeatable (3c). Feeds
     /// `Interpreter::new` directly.
     pub components: Vec<(String, std::path::PathBuf)>,
@@ -78,6 +109,11 @@ pub struct ParticipantConfig {
     /// `--ack-interval-ms`: how often this node acknowledges its watermark to each chain domain's
     /// relay (issue #128's design, D4).
     pub ack_interval: std::time::Duration,
+    /// `--auth*` (issue #317, stage A2): the verifier, loaded at startup. `--auth none` by default.
+    pub auth: AuthFlags,
+    /// `--admin-user`: users created with `ParticipantAdmin` at startup when absent, beside
+    /// `participant_admin`.
+    pub admin_users: Vec<String>,
 }
 
 /// One `--domain` block: one ordering authority and what this node needs to use it.
@@ -87,6 +123,8 @@ pub struct DomainConfig {
     /// The synchronizer's gRPC endpoint. **`None` under `--ordering solana`**, where this node
     /// talks to the relay and the chain instead and the synchronizer runs no sequencer.
     pub synchronizer: Option<String>,
+    /// The synchronizer's TLS, for an `https://` `synchronizer` (issue #317's design, D1).
+    pub synchronizer_tls: Option<ClientTls>,
     /// Which ordering path this domain runs. `grpc` is the default.
     pub ordering: Ordering,
     /// Everything `--ordering solana` needs, and `None` under `--ordering grpc`.
@@ -109,6 +147,7 @@ struct Block {
     /// `None` for the implicit block a command line with no `--domain` fills.
     id: Option<DomainId>,
     synchronizer: Option<String>,
+    synchronizer_tls: ClientTlsFlags,
     topology_key: Option<altcanton_model::PublicKey>,
     mediator: String,
     priority: i32,
@@ -122,6 +161,7 @@ impl Block {
         Block {
             id,
             synchronizer: None,
+            synchronizer_tls: ClientTlsFlags::new(SYNCHRONIZER_FLAGS),
             topology_key: None,
             mediator: "mediator".to_string(),
             priority: 0,
@@ -136,8 +176,11 @@ impl Block {
             "--synchronizer" => self.synchronizer = Some(it.next().ok_or("--synchronizer needs a value")?),
             "--topology-key" => {
                 let raw = it.next().ok_or("--topology-key needs a value")?;
-                self.topology_key = Some(parse_public_key(&raw)
-                    .map_err(|e| format!("--topology-key: {e}"))?);
+                let key = parse_public_key(&raw).map_err(|e| format!("--topology-key: {e}"))?;
+                // #285 stage B: the configured key is the genesis key, which no fold checks.
+                altcanton_model::topology::check_genesis_key(&key)
+                    .map_err(|e| format!("--topology-key: {e}"))?;
+                self.topology_key = Some(key);
             }
             "--mediator" => self.mediator = it.next().ok_or("--mediator needs a value")?,
             "--priority" => {
@@ -147,7 +190,7 @@ impl Block {
             // The Solana ordering design's nine shared flags. `altcanton-sync` hands its own
             // unrecognised flags to the same parser, so the two binaries cannot drift.
             other => {
-                if !self.chain.parse_arg(other, it)? {
+                if !self.synchronizer_tls.parse_arg(other, it)? && !self.chain.parse_arg(other, it)? {
                     return Ok(false);
                 }
             }
@@ -184,13 +227,24 @@ impl Block {
         // Under `--ordering solana` the synchronizer starts no sequencer, so there is nothing to
         // dial. Refused rather than ignored: a node given both would look connected to a process
         // it never talks to.
-        let synchronizer = match ordering {
-            Ordering::Grpc => Some(self.synchronizer.ok_or("--synchronizer is required")?),
+        let (synchronizer, synchronizer_tls) = match ordering {
+            Ordering::Grpc => {
+                let synchronizer = self.synchronizer.ok_or("--synchronizer is required")?;
+                let tls = self.synchronizer_tls.resolve()?;
+                // Issue #317: TLS follows the URL's scheme, checked here so a CA given for an
+                // `http://` synchronizer fails at startup rather than going unused.
+                altcanton_auth::tls::endpoint(&synchronizer, tls.as_ref())
+                    .map_err(|e| format!("--synchronizer: {e}"))?;
+                (Some(synchronizer), tls)
+            }
             Ordering::Solana => {
                 if self.synchronizer.is_some() {
                     return Err("--synchronizer is not supported with --ordering solana: this node reads the chain and fetches from the relay".into());
                 }
-                None
+                if let Some(flag) = self.synchronizer_tls.given() {
+                    return Err(format!("{flag} is not supported with --ordering solana: this node dials no synchronizer"));
+                }
+                (None, None)
             }
         };
         // The same silent drop as `SyncConfig::parse` refuses. `--synchronizer is required`
@@ -211,6 +265,7 @@ impl Block {
         Ok(DomainConfig {
             id: self.id.unwrap_or_else(DomainId::default_domain),
             synchronizer,
+            synchronizer_tls,
             ordering,
             chain,
             topology_key: self.topology_key,
@@ -231,14 +286,23 @@ impl ParticipantConfig {
         let mut store_ns = None;
         let mut store_db = None;
         let mut listen = None;
+        let mut admin_listen = None;
+        let mut tls = ServerTlsFlags::default();
         let mut components: Vec<(String, std::path::PathBuf)> = Vec::new();
         let mut signing_keypair = None;
         let mut auto_assign_delay = Some(crate::auto_assign::DEFAULT_DELAY);
         let mut no_auto_assign = false;
         let mut ack_interval = crate::acknowledge::DEFAULT_ACK_INTERVAL;
+        let mut auth = AuthFlags::default();
+        let mut admin_users: Vec<String> = Vec::new();
         let mut blocks = vec![Block::new(None)];
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
+            // The node's own listener's TLS and auth, before the domain flags: none of these is
+            // per domain.
+            if tls.parse_arg(&a, &mut it)? || auth.parse_arg(&a, &mut it)? {
+                continue;
+            }
             match a.as_str() {
                 "--id" => id = Some(it.next().ok_or("--id needs a value")?),
                 "--submit" => submit = Some(it.next().ok_or("--submit needs a value")?),
@@ -248,6 +312,7 @@ impl ParticipantConfig {
                 "--store-ns" => store_ns = Some(it.next().ok_or("--store-ns needs a value")?),
                 "--store-db" => store_db = Some(it.next().ok_or("--store-db needs a value")?),
                 "--listen" => listen = Some(it.next().ok_or("--listen needs a value")?),
+                "--admin-listen" => admin_listen = Some(it.next().ok_or("--admin-listen needs a value")?),
                 "--signing-keypair" => signing_keypair = Some(std::path::PathBuf::from(
                     it.next().ok_or("--signing-keypair needs a value")?)),
                 "--auto-assign-delay" => {
@@ -258,6 +323,11 @@ impl ParticipantConfig {
                         .map_err(|e| format!("--auto-assign-delay: {e}"))?);
                 }
                 "--no-auto-assign" => no_auto_assign = true,
+                "--admin-user" => {
+                    let raw = it.next().ok_or("--admin-user needs a value")?;
+                    altcanton_auth::rights::check_user_id(&raw).map_err(|e| format!("--admin-user: {e}"))?;
+                    if !admin_users.contains(&raw) { admin_users.push(raw); }
+                }
                 "--ack-interval-ms" => {
                     let raw = it.next().ok_or("--ack-interval-ms needs a value")?;
                     let ms: u64 = raw.parse().map_err(|_| format!("--ack-interval-ms: not a number: {raw}"))?;
@@ -314,6 +384,29 @@ impl ParticipantConfig {
         }
         // The submission service interprets against the participant's own store, and a
         // participant with no component can interpret nothing.
+        let tls_given = tls.cert.is_some() || tls.key.is_some() || tls.client_ca.is_some();
+        if tls_given && listen.is_none() {
+            return Err("--tls-cert, --tls-key and --tls-client-ca need --listen: they configure its TLS".into());
+        }
+        if auth.kind != AuthKind::None && listen.is_none() {
+            return Err("--auth needs --listen: it guards the services served there".into());
+        }
+        if auth.tuning_without_verifier() {
+            return Err("--auth-target-audience, --auth-max-token-lifetime and --auth-leeway need --auth".into());
+        }
+        if !admin_users.is_empty() && auth.kind == AuthKind::None {
+            return Err("--admin-user needs --auth: users mean nothing without tokens".into());
+        }
+        if admin_listen.is_some() {
+            if store_uri.is_none() {
+                return Err("--admin-listen requires --store-uri: a party is allocated through the topology the apply loop folds".into());
+            }
+            let parsed = |flag: &str, a: &str| a.parse::<std::net::SocketAddr>().map_err(|e| format!("{flag} {a}: {e}"));
+            let admin: std::net::SocketAddr = parsed("--admin-listen", admin_listen.as_deref().unwrap_or_default())?;
+            if let Some(l) = &listen && parsed("--listen", l)? == admin {
+                return Err("--admin-listen must differ from --listen: the admin services get an address of their own".into());
+            }
+        }
         if listen.is_some() {
             if store_uri.is_none() {
                 return Err("--listen requires --store-uri: the service interprets against this participant's store".into());
@@ -362,6 +455,8 @@ impl ParticipantConfig {
             return Err("--store-uri requires --signing-keypair on a gRPC domain: every request and \
                 response this node sends is signed by its member key".into());
         }
+        // Read last, so a node with a bad flag elsewhere reports that one without reading a file.
+        let tls = tls.resolve(ClientCertificates::Required)?;
         Ok(ParticipantConfig {
             id,
             submit,
@@ -371,12 +466,51 @@ impl ParticipantConfig {
             store_ns,
             store_db,
             listen,
+            tls,
+            admin_listen,
             components,
             domains,
             signing_keypair,
             auto_assign_delay: if no_auto_assign { None } else { auto_assign_delay },
             ack_interval,
+            auth,
+            admin_users,
         })
+    }
+}
+
+impl ParticipantConfig {
+    /// **This node's member key is one key on every domain** (issue #315's design, R2 and Q7). A
+    /// local party's id names its creator's key, so a node signing with two keys would give one
+    /// hint two ids, and its second domain would refuse the party's hosting as K12's
+    /// `FingerprintMismatch`. Canton gets this from the participant's one namespace. A gRPC
+    /// domain signs with `--signing-keypair` and a chain domain with its own `--keypair`, so they
+    /// must name the same key. **Reads the `--signing-keypair` file**, which `parse` never does,
+    /// so `main` calls this before it starts anything.
+    pub fn check_one_member_key(&self) -> Result<(), String> {
+        // Compared as scheme-tagged keys: since #306 B a gRPC member key may be ML-DSA-65,
+        // while a chain domain's relay key is always Ed25519, so those two never match.
+        let mut keys: Vec<(String, altcanton_model::PublicKey)> = Vec::new();
+        if let Some(path) = &self.signing_keypair
+            && self.domains.iter().any(|d| d.chain.is_none())
+        {
+            let key = altcanton_validation::signature::SigningKey::read_key_file(path)
+                .map_err(|e| format!("--signing-keypair {e}"))?;
+            keys.push(("--signing-keypair".into(), key.public_key().clone()));
+        }
+        for d in &self.domains {
+            if let Some(chain) = &d.chain {
+                keys.push((format!("--domain {}'s --keypair", d.id),
+                    altcanton_model::PublicKey::ed25519(solana_signer::Signer::pubkey(&chain.keypair).to_bytes())));
+            }
+        }
+        if let Some((first, key)) = keys.first()
+            && let Some((other, _)) = keys.iter().find(|(_, k)| k != key)
+        {
+            return Err(format!("{first} and {other} name different keys: this node's member key must be one key \
+                on every domain, so that a party it allocates has one id everywhere"));
+        }
+        Ok(())
     }
 }
 

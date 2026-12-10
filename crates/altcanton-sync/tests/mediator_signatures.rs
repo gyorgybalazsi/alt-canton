@@ -30,7 +30,7 @@ fn tree_of(seed: u8) -> InformeeTree {
         core: vec![CoreAction { node_seed: Seed([seed; 32]), parent: None,
             kind: CoreKind::Exercise(CoreExercise { target: ContractId("t".into()), choice: "Do".into(),
                 actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm!{},
-                consuming: false }) }],
+                consuming: false, interface: None }) }],
         inputs: vec![],
         informees: vec![Informee { party: p("alice"), role: Role::Confirming }],
         threshold: 1,

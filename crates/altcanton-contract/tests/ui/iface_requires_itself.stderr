@@ -1,0 +1,5 @@
+error: an interface does not require itself
+  --> tests/ui/iface_requires_itself.rs:10:32
+   |
+10 | #[interface(view = V, requires(Base))]
+   |                                ^^^^

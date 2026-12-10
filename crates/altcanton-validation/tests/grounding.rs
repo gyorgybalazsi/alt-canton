@@ -39,6 +39,7 @@ fn ex_kind(target: &str, actor: &str) -> CoreKind {
         target: ContractId(target.into()), choice: "Do".into(),
         actors: NonEmpty::one(p(actor)), choice_observers: vec![], argument: fm!{},
         consuming: false,
+        interface: None,
     })
 }
 
@@ -110,7 +111,7 @@ fn required_authorizers_are_the_actors_and_not_the_target_signatories() {
     let ex = Action::Exercise(Exercise {
         target: ContractId("t".into()), choice: "Do".into(),
         actors: NonEmpty::one(p("bob")), choice_observers: vec![], argument: fm!{},
-        consuming: false, consequences: vec![] });
+        consuming: false, consequences: vec![], interface: None });
     assert_eq!(required_authorizers(&ex), vec![p("bob")]);
 }
 
@@ -130,7 +131,7 @@ fn required_authorizers_of_a_create_are_its_signatories() {
 /// authority the model never requires here either.
 #[test]
 fn required_authorizers_of_a_fetch_are_its_actors() {
-    let fetch = Action::Fetch(Fetch { target: ContractId("t".into()), actors: NonEmpty::one(p("bob")) });
+    let fetch = Action::Fetch(Fetch { target: ContractId("t".into()), actors: NonEmpty::one(p("bob")), interface: None });
     assert_eq!(required_authorizers(&fetch), vec![p("bob")]);
 }
 

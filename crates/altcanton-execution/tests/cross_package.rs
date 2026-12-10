@@ -238,6 +238,7 @@ async fn a_client_builds_an_exercise_command_from_the_choice_type() {
             code_ref: Some(CodeRef::new(module, name)),
             choice: choice.into(),
             arg: altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values"),
+            interface: None,
         },
     );
     let Command::Exercise { choice, code_ref, .. } = &cmd else { panic!("expected an exercise command") };
@@ -272,6 +273,7 @@ async fn a_choice_aimed_at_another_packages_contract_is_rejected() {
             code_ref: Some(CodeRef::new(module, name)),
             choice: choice.into(),
             arg: altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values"),
+            interface: None,
         },
     );
     let err = Interpreter::new(both_components())

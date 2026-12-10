@@ -1,4 +1,4 @@
-use altcanton_model::transaction::{Action, Create, Exercise, Fetch, Transaction};
+use altcanton_model::transaction::{Action, Create, Exercise, Fetch, InterfaceRef, Transaction};
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PartyId, Seed};
 use altcanton_proto::codec::{decode_bytes, encode_bytes, CodecError};
 use altcanton_proto::transaction as pb;
@@ -29,7 +29,13 @@ fn round_trip_every_scalar_kind_and_consequences() {
                 consequences: vec![Action::Fetch(Fetch {
                     target: ContractId("c1".into()),
                     actors: NonEmpty::one(PartyId("bob".into())),
+                    // Set on both actions, with distinct non-zero builds (#264 I6): a `None`
+                    // fixture is what a dropped field decodes to, so it would hide one.
+                    interface: Some(InterfaceRef { code_ref: CodeRef::new("asset", "Holding"),
+                        package: altcanton_model::PackageId([10; 32]) }),
                 })],
+                interface: Some(InterfaceRef { code_ref: CodeRef::new("asset", "Asset"),
+                    package: altcanton_model::PackageId([9; 32]) }),
             }),
         ],
     };
@@ -144,6 +150,7 @@ fn exercise_with(argument: Vec<u8>) -> pb::Transaction {
                 consuming: true,
                 consequences: vec![],
                 argument,
+                interface: None,
             })),
         }],
     }
@@ -273,6 +280,7 @@ fn an_exercise_with_no_actor_is_rejected_on_decode() {
                 argument: vec![0, 0, 0, 0], // an empty payload: its count, zero
                 consuming: false,
                 consequences: vec![],
+                interface: None,
             })),
         }],
     };
@@ -292,6 +300,7 @@ fn a_fetch_with_no_actor_is_rejected_on_decode() {
             kind: Some(pb::action::Kind::Fetch(pb::Fetch {
                 target: "c0".into(),
                 actors: vec![],            // the fault under test
+                interface: None,
             })),
         }],
     };
@@ -443,4 +452,35 @@ fn a_create_with_a_bad_salt_or_an_unstorable_creation_time_is_rejected_on_decode
         assert_eq!(with(vec![3; 32], t).unwrap_err(),
             CodecError::UnstorableLedgerTime { field: "Create.created_at", micros: t });
     }
+}
+
+/// #264 I6 on the transaction codec's own path: a present interface needs its code ref and a
+/// 32-byte package, on an exercise and on a fetch, as the confirmation codec's does.
+#[test]
+fn a_malformed_interface_is_rejected_on_decode() {
+    let iref = |code_ref: Option<pb::CodeRef>, package: Vec<u8>| Some(pb::InterfaceRef { code_ref, package });
+    let asset = || Some(pb::CodeRef { module: "asset".into(), name: "Asset".into() });
+    let with_exercise = |interface| {
+        let mut p = exercise_with(vec![0, 0, 0, 0]);
+        match p.roots[0].kind.as_mut().unwrap() { pb::action::Kind::Exercise(e) => e.interface = interface, _ => unreachable!() }
+        p
+    };
+    let with_fetch = |interface| pb::Transaction {
+        seed: vec![0u8; 32],
+        submitters: vec!["alice".to_string()],
+        roots: vec![pb::Action { kind: Some(pb::action::Kind::Fetch(pb::Fetch {
+            target: "c0".into(), actors: vec!["alice".into()], interface })) }],
+    };
+    let err = |p: &pb::Transaction| altcanton_proto::codec::decode(p).unwrap_err();
+    assert!(matches!(err(&with_exercise(iref(asset(), vec![9; 31]))),
+        CodecError::BadLength { field: "Exercise.interface.package", len: 31 }));
+    assert!(matches!(err(&with_exercise(iref(None, vec![9; 32]))),
+        CodecError::MissingField("Exercise.interface.code_ref")));
+    assert!(matches!(err(&with_fetch(iref(asset(), vec![]))),
+        CodecError::BadLength { field: "Fetch.interface.package", len: 0 }));
+    assert!(matches!(err(&with_fetch(iref(None, vec![9; 32]))),
+        CodecError::MissingField("Fetch.interface.code_ref")));
+    // The controls: the same messages with a well-formed interface decode.
+    altcanton_proto::codec::decode(&with_exercise(iref(asset(), vec![9; 32]))).unwrap();
+    altcanton_proto::codec::decode(&with_fetch(iref(asset(), vec![9; 32]))).unwrap();
 }

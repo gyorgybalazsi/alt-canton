@@ -31,6 +31,10 @@ pub enum ConformanceError {
     /// A contract the view declares as an input differs from this participant's own
     /// record of it. The string names the contract and the first field that differs.
     InputMismatch(String),
+    /// Re-interpretation ran a contract under a build it cannot run under: its argument did not
+    /// translate, or the build gave it other stakeholders or a failing precondition (the smart
+    /// contract upgrading design, U4 and U5). A confirmer reports it as `upgrade_validation`.
+    Upgrade(String),
 }
 
 /// One mapping for both conformance entry points. `check_conformance` runs a
@@ -44,6 +48,7 @@ fn error_of(e: ExErr) -> ConformanceError {
         ExErr::Trap(e) => ConformanceError::Interp(format!("{e:#}")),
         // Not a verdict: the caller stops the node on it (§19 point 18).
         ExErr::Store(m) => ConformanceError::Store(altcanton_validation::StoreError::Backend(m)),
+        ExErr::Upgrade(m) => ConformanceError::Upgrade(m),
     }
 }
 
@@ -122,8 +127,9 @@ pub async fn check_view_conformance_with_results(interp: &Interpreter, view: &Vi
         // No code ref: an exercise records no template, so replay has no
         // independent source to claim one from. `reinterpret` says the same.
         CoreKind::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(),
-            code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone() },
-        CoreKind::Fetch(f) => Command::Fetch { target: f.target.0.clone() },
+            code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone(),
+            interface: ex.interface.clone() },
+        CoreKind::Fetch(f) => Command::Fetch { target: f.target.0.clone(), interface: f.interface.clone() },
     };
     match interp.run_core_with_results(action.node_seed, &command, &authorizers, &view.inputs_deep()).await {
         Ok((produced, results)) if produced == expected => Ok(results),

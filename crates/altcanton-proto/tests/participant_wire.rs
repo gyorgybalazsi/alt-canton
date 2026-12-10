@@ -17,7 +17,7 @@ fn entry(key: &str, i: i64) -> tx::FieldEntry {
 
 #[test]
 fn a_create_command_round_trips() {
-    let req = SubmitCommandsRequest {
+    let req = SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: "wire-test".into(),
         domain: None,
         act_as: vec!["alice".into()],
@@ -28,6 +28,7 @@ fn a_create_command_round_trips() {
                 arguments: Some(Arguments { fields: vec![entry("count", 1)] }),
             })),
         }],
+        user_id: String::new(),
     };
     let back = SubmitCommandsRequest::decode(req.encode_to_vec().as_slice()).unwrap();
     assert_eq!(back, req);

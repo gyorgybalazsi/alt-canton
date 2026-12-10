@@ -84,7 +84,7 @@ async fn a_fetch_by_a_non_stakeholder_is_rejected() {
         .run_commands(
             vec![PartyId("bob".into())],
             altcanton_model::Seed::ZERO,
-            &[Command::Fetch { target: "t0".into() }],
+            &[Command::Fetch { target: "t0".into(), interface: None }],
         ).await
         .unwrap_err();
     match err {

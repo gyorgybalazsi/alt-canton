@@ -18,6 +18,16 @@ impl ledger::Host for S {
     async fn abort(&mut self, m: String) -> wasmtime::Result<()> { Err(wasmtime::Error::msg(m)) }
     async fn ledger_time(&mut self) -> wasmtime::Result<i64> { Err(wasmtime::Error::msg("no")) }
     async fn ledger_time_before(&mut self, _t: i64) -> wasmtime::Result<bool> { Err(wasmtime::Error::msg("no")) }
+    async fn fetch_interface(&mut self, _c: String, _i: ledger::CodeRef) -> wasmtime::Result<Result<u32, String>> { Err(wasmtime::Error::msg("no")) }
+    async fn exercise_interface(&mut self, _c: String, _i: ledger::CodeRef, _ch: String, _a: ledger::Value)
+        -> wasmtime::Result<Result<ledger::Value, String>> { Err(wasmtime::Error::msg("no")) }
+    async fn interface_view(&mut self, _h: u32) -> wasmtime::Result<Result<ledger::Value, String>> { Err(wasmtime::Error::msg("no")) }
+    async fn call_method(&mut self, _h: u32, _m: String, _a: ledger::Value) -> wasmtime::Result<Result<ledger::Value, String>> {
+        Err(wasmtime::Error::msg("no"))
+    }
+    async fn cast_interface(&mut self, _h: u32, _to: ledger::CodeRef) -> wasmtime::Result<Result<Option<u32>, String>> {
+        Err(wasmtime::Error::msg("no"))
+    }
 }
 
 #[test]

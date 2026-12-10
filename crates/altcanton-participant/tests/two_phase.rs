@@ -83,6 +83,7 @@ fn reveal(target: &str, to: &str) -> Command {
         code_ref: None,
         choice: "Reveal".to_string(),
         arg: fm! {"to" => altcanton_model::Value::Party(to.into())},
+        interface: None,
     }
 }
 
@@ -220,6 +221,7 @@ async fn token_views() -> (Vec<View>, ContractId) {
                 code_ref: None,
                 choice: "Transfer".to_string(),
                 arg: fm! {"to" => altcanton_model::Value::Party("bob".into())},
+                interface: None,
             },
         ]).await
         .expect("root 1 consumes what root 0 minted");

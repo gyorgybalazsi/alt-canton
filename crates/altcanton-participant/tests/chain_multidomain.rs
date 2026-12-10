@@ -63,6 +63,8 @@ struct Node {
     serving: JoinHandle<()>,
     client: SubmissionClient<Channel>,
     topologies: Topologies,
+    /// Issue #315: the node's own party management, ordering on each domain's chain.
+    admin: altcanton_participant::admin::PartyAdmin,
 }
 
 impl Node {
@@ -112,6 +114,7 @@ impl Net {
         let mut streams = Vec::new();
         let mut routes = BTreeMap::new();
         let mut submit_routes = BTreeMap::new();
+        let mut admin_routes = BTreeMap::new();
         for d in &self.domains {
             let config = d.config(self.node_key.insecure_clone());
             let members = topologies.members(&d.domain);
@@ -122,6 +125,7 @@ impl Net {
             streams.push((d.domain.clone(), stream));
             routes.insert(d.domain.clone(), Route { mediator: d.mediator.clone(), orderer: orderer.clone(),
                 topology_key: d.topology_key.clone(), signer: signer.clone() });
+            admin_routes.insert(d.domain.clone(), (orderer.clone(), signer.clone()));
             submit_routes.insert(d.domain.clone(), SubmitRoute { orderer, mediator: d.mediator.clone(),
                 signer: signer.clone() });
         }
@@ -149,28 +153,35 @@ impl Net {
                 .serve_with_incoming(TcpListenerStream::new(listener)).await.unwrap();
         });
         let client = SubmissionClient::connect(format!("http://{addr}")).await.unwrap();
-        Node { apply, serving, client, topologies }
+        let admin = altcanton_participant::admin::PartyAdmin::new(NODE.to_string(), admin_routes, topologies.clone());
+        Node { apply, serving, client, topologies, admin }
     }
 
-    /// Admit the node, host `alice` and vet the counter on both domains, through each domain's
-    /// admin call, and wait until the node has folded them.
+    /// Admit the node and vet the counter on both domains, through each domain's admin call, then
+    /// **allocate `alice` through the node's own party management** (issue #315), which orders her
+    /// hosting on the chain itself and answers once the node has folded it.
     async fn admit(&self, node: &Node, alice: &PartyId) {
         for d in &self.domains {
             let member = Mapping::Member { id: NODE.to_string(), key: Some(altcanton_model::PublicKey::ed25519(self.node_key.pubkey().to_bytes())) };
-            let hosting = Mapping::single_host(alice.clone(), NODE.to_string());
             // Code identity C5: the node creates only under a build it vetted.
             let vetting = Mapping::VettedPackage { participant: NODE.to_string(), module: "counter".into(),
                 package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM).unwrap()),
                 version: altcanton_execution::testing::fixture_version("counter"),
                 source: altcanton_execution::testing::fixture_source("counter") };
-            for mapping in [member, vetting, hosting] {
-                order_remote(&d.relay_url, Op::Replace, &mapping, &[&self.node_key]).await.unwrap();
+            for mapping in [member, vetting] {
+                order_remote(&d.relay_url, None, Op::Replace, &mapping, &[&self.node_key]).await.unwrap();
             }
+            // The member must be folded before the node orders under it: the chain reader
+            // attributes the hosting's order by the members as of its sequence.
             let started = Instant::now();
-            while node.topologies.hosts(&d.domain, alice, LATEST).is_none() {
-                assert!(started.elapsed() < Duration::from_secs(60), "{NODE} never folded alice on {}", d.domain);
+            while !node.topologies.read()[&d.domain].members(LATEST).contains_key(NODE) {
+                assert!(started.elapsed() < Duration::from_secs(60), "{NODE} never folded its admission on {}", d.domain);
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
+            let allocated = node.admin.allocate_party("alice", d.domain.as_str()).await.unwrap();
+            assert_eq!(&allocated.party, alice);
+            assert_eq!(node.topologies.hosts(&d.domain, alice, LATEST).as_deref(), Some(NODE),
+                "folded when the call answers");
         }
     }
 
@@ -241,12 +252,13 @@ fn increment(target: &str) -> Command {
 async fn submit(client: &mut SubmissionClient<Channel>, alice: &PartyId, domain: Option<&str>, seed: u8,
     command: Command) -> Result<SubmitCommandsResponse, tonic::Status>
 {
-    client.submit_commands(SubmitCommandsRequest {
+    client.submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: domain.map(String::from),
         act_as: vec![alice.0.clone()],
         seed: vec![seed; 32],
         commands: vec![command],
+        user_id: String::new(),
     }).await.map(|r| r.into_inner())
 }
 
@@ -307,7 +319,7 @@ async fn two_chain_domains_route_reassign_and_resume() {
     // 4. Reassign domain-a's counter to domain-b, and exercise it where it arrived.
     let moving = net.active_id("domain-a", None).await;
     let r = node.client.reassign(ReassignRequest { submitter: alice.0.clone(), contract_id: moving.clone(),
-        target: "domain-b".into(), seed: vec![5; 32] }).await.unwrap().into_inner();
+        target: "domain-b".into(), seed: vec![5; 32], user_id: String::new() }).await.unwrap().into_inner();
     assert_half_applied(&r.unassign, "domain-a");
     assert_half_applied(&r.assign, "domain-b");
     let r = submit(&mut node.client, &alice, None, 6, increment(&moving)).await.unwrap();

@@ -555,13 +555,28 @@ fn the_signing_keypair_takes_the_value_its_flag_carries() {
 #[test]
 fn a_component_under_another_modules_name_stops_the_node_at_startup() {
     let counter = concat!(env!("CARGO_MANIFEST_DIR"), "/../altcanton-execution/tests/fixtures/counter.wasm");
+    // No `--log-file`: the node writes its default, `log/<id>.log`, under its
+    // working folder, which is a temporary one.
+    let dir = std::env::temp_dir().join(format!("altcanton-config-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("log/p1.log");
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_altcanton-participant"))
+        .current_dir(&dir)
         .args(["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--component", &format!("token={counter}")])
+        .env_remove("RUST_LOG")
+        .env_remove("LOG_LEVEL_STDERR")
         .output()
         .expect("the participant binary runs");
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("configured as module token, but the component serves module counter"), "{stderr}");
+    // Issue #363: the INFO events went to the file, and none to stderr.
+    let file = std::fs::read_to_string(&log).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(file.lines().any(|l| l.contains(r#""message":"participant starting""#) && l.contains(r#""node":"p1""#)),
+        "{file}");
+    assert!(!stderr.contains(r#""level":"INFO""#), "{stderr}");
 }
 
 /// Issue #245: automatic assignment is on at Canton's 60 s by default, `--auto-assign-delay`
@@ -606,4 +621,191 @@ fn a_topology_key_names_its_scheme() {
     let err = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x",
         "--topology-key", &format!("ml-dsa-65:{}", "07".repeat(32))])).unwrap_err();
     assert!(err.contains("--topology-key"), "{err}");
+}
+
+/// #285 stage B: `--topology-key` is the domain's genesis key, which no fold checks, so a key
+/// of a scheme a domain does not accept at genesis is refused here. A domain reaches an
+/// ML-DSA-65 topology key by rotating to it once it accepts that scheme.
+#[test]
+fn an_ml_dsa_65_topology_key_is_refused_at_genesis() {
+    let key = altcanton_model::PublicKey::new(altcanton_model::SigningScheme::MlDsa65, vec![7; 1952]).unwrap();
+    let err = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x",
+        "--topology-key", &key.to_string()])).unwrap_err();
+    assert!(err.contains("--topology-key") && err.contains("at genesis") && err.contains("ml-dsa-65"), "{err}");
+}
+
+/// Issue #317, A1: a directory holding a CA and a server certificate it signed, as PEM files.
+fn tls_files(tag: &str) -> std::path::PathBuf {
+    use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+    let dir = std::env::temp_dir().join(format!("altcanton-config-tls-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
+    std::fs::write(dir.join("ca.pem"), ca.pem()).unwrap();
+    let key = KeyPair::generate().unwrap();
+    let cert = CertificateParams::new(vec!["localhost".to_string()]).unwrap().signed_by(&key, &ca).unwrap();
+    std::fs::write(dir.join("cert.pem"), cert.pem()).unwrap();
+    std::fs::write(dir.join("key.pem"), key.serialize_pem()).unwrap();
+    dir
+}
+
+/// Issue #317, A1: no TLS flag leaves every connection plaintext, as before.
+#[test]
+fn without_tls_flags_every_connection_is_plaintext() {
+    let cfg = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x"])).unwrap();
+    assert!(cfg.tls.is_none());
+    assert!(cfg.domains[0].synchronizer_tls.is_none());
+}
+
+/// Issue #317, A1: the listener's TLS needs `--listen`, and loads its files at parse time.
+#[test]
+fn the_listeners_tls_needs_listen_and_loads_its_files() {
+    let dir = tls_files("listen");
+    let f = |n: &str| dir.join(n).to_str().unwrap().to_string();
+    let e = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x",
+        "--tls-cert", &f("cert.pem"), "--tls-key", &f("key.pem")])).unwrap_err();
+    assert!(e.contains("need --listen"), "{e}");
+    let serving = |extra: &[&str]| {
+        let mut v = args(&["--id", "p1", "--synchronizer", "http://x", "--store-uri", "ws://s",
+            "--store-pass", "pw", "--component", "counter=c.wasm", "--topology-key", KEY,
+            "--signing-keypair", "k.json", "--listen", "127.0.0.1:0"]);
+        v.extend(args(extra));
+        ParticipantConfig::parse(v)
+    };
+    let cfg = serving(&["--tls-cert", &f("cert.pem"), "--tls-key", &f("key.pem"),
+        "--tls-client-ca", &f("ca.pem")]).unwrap();
+    assert!(cfg.tls.is_some());
+    // A node flag after a `--domain` is still the node's.
+    let cfg = ParticipantConfig::parse(args(&["--id", "p1", "--store-uri", "ws://s", "--store-pass", "pw",
+        "--component", "counter=c.wasm", "--signing-keypair", "k.json", "--listen", "127.0.0.1:0",
+        "--domain", "d1", "--synchronizer", "http://y", "--topology-key", KEY,
+        "--tls-cert", &f("cert.pem"), "--tls-key", &f("key.pem")]));
+    assert!(cfg.unwrap().tls.is_some());
+    let e = serving(&["--tls-cert", &f("cert.pem")]).unwrap_err();
+    assert_eq!(e, "--tls-cert needs --tls-key");
+    let e = serving(&["--tls-cert", &f("missing.pem"), "--tls-key", &f("key.pem")]).unwrap_err();
+    assert!(e.starts_with("--tls-cert: ") && e.contains("missing.pem"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Issue #317, A1: the synchronizer client's TLS follows its URL's scheme, per domain.
+#[test]
+fn the_synchronizers_tls_follows_its_scheme() {
+    let dir = tls_files("client");
+    let ca = dir.join("ca.pem").to_str().unwrap().to_string();
+    let cfg = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "https://x:1",
+        "--synchronizer-ca", &ca])).unwrap();
+    assert!(cfg.domains[0].synchronizer_tls.is_some());
+    let e = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "https://x:1"])).unwrap_err();
+    assert!(e.starts_with("--synchronizer: ") && e.contains("needs a CA certificate"), "{e}");
+    let e = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x:1",
+        "--synchronizer-ca", &ca])).unwrap_err();
+    assert!(e.contains("not https://"), "{e}");
+    let e = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "https://x:1",
+        "--synchronizer-ca", &ca, "--synchronizer-client-key", &ca])).unwrap_err();
+    assert_eq!(e, "--synchronizer-client-key needs --synchronizer-client-cert");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Issue #317, A1: each ordering path refuses the other's TLS flag rather than ignoring it.
+#[test]
+fn a_tls_flag_for_the_other_ordering_path_is_refused() {
+    let e = ParticipantConfig::parse(args(&["--id", "p1", "--synchronizer", "http://x", "--relay-ca", "ca.pem"]))
+        .unwrap_err();
+    assert_eq!(e, "--relay-ca needs --ordering solana; under grpc it is ignored");
+    let e = ParticipantConfig::parse(args(&["--id", "p1", "--ordering", "solana", "--synchronizer-ca", "ca.pem"]))
+        .unwrap_err();
+    assert!(e.starts_with("--synchronizer-ca is not supported with --ordering solana"), "{e}");
+}
+
+/// Issue #317, A2: `--auth` and its tuning flags parse, and each refuses what it cannot guard.
+#[test]
+fn the_auth_flags_parse_and_refuse_what_they_cannot_guard() {
+    use altcanton_auth::jwt::AuthKind;
+    let base = ["--id", "p1", "--synchronizer", "http://x", "--store-uri", "ws://x", "--component", "counter=c.wasm",
+        "--signing-keypair", "k.json", "--topology-key", KEY, "--store-pass", "pw"];
+    let with = |extra: &[&str]| ParticipantConfig::parse(args(&[&base[..], extra].concat()));
+    let cfg = with(&["--listen", "127.0.0.1:0", "--auth", "unsafe-hmac256=s.txt", "--auth-leeway", "5",
+        "--auth-max-token-lifetime", "600", "--auth-target-audience", "aud", "--admin-user", "ops",
+        "--admin-user", "ops"]).unwrap();
+    assert_eq!(cfg.auth.kind, AuthKind::UnsafeHmac256("s.txt".into()));
+    assert_eq!((cfg.auth.leeway, cfg.auth.max_token_lifetime, cfg.auth.target_audience.as_deref()),
+        (5, altcanton_auth::jwt::TokenLifetime::Max(600), Some("aud")));
+    assert_eq!(cfg.admin_users, vec!["ops".to_string()], "a repeated admin is one admin");
+    assert_eq!(with(&[]).unwrap().auth.kind, AuthKind::None, "auth is off by default");
+
+    let e = with(&["--auth", "jwks=https://idp/certs"]).unwrap_err();
+    assert!(e.starts_with("--auth needs --listen"), "{e}");
+    let e = with(&["--listen", "127.0.0.1:0", "--auth-leeway", "5"]).unwrap_err();
+    assert!(e.contains("need --auth"), "{e}");
+    let e = with(&["--listen", "127.0.0.1:0", "--auth", "hs256=s.txt"]).unwrap_err();
+    assert!(e.contains("hs256"), "{e}");
+    let e = with(&["--listen", "127.0.0.1:0", "--auth", "none", "--auth-max-token-lifetime", "0"]).unwrap_err();
+    assert!(e.contains("above 0"), "{e}");
+    let e = with(&["--admin-user", "not a user"]).unwrap_err();
+    assert!(e.starts_with("--admin-user: "), "{e}");
+    let e = with(&["--listen", "127.0.0.1:0", "--admin-user", "ops"]).unwrap_err();
+    assert!(e.starts_with("--admin-user needs --auth"), "{e}");
+}
+
+// ---- Issue #315: `--admin-listen` and one member key on every domain ----
+
+fn store_args(extra: &[&str]) -> Vec<String> {
+    let mut v = args(&["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--topology-key", KEY,
+        "--store-uri", "ws://x", "--signing-keypair", "k.json", "--component", "c=/a.wasm"]);
+    v.extend(extra.iter().map(|s| s.to_string()));
+    v
+}
+
+#[test]
+fn admin_listen_is_read_and_is_off_by_default() {
+    assert_eq!(ParticipantConfig::parse(store_args(&[])).unwrap().admin_listen, None);
+    let cfg = ParticipantConfig::parse(store_args(&["--admin-listen", "127.0.0.1:50070"])).unwrap();
+    assert_eq!(cfg.admin_listen.as_deref(), Some("127.0.0.1:50070"));
+}
+
+#[test]
+fn admin_listen_needs_a_store_and_an_address_of_its_own() {
+    let e = parse_err(&["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--admin-listen", "127.0.0.1:1"]);
+    assert!(e.starts_with("--admin-listen requires --store-uri"), "{e}");
+    let e = ParticipantConfig::parse(store_args(&["--listen", "127.0.0.1:2", "--admin-listen", "127.0.0.1:2"]))
+        .unwrap_err();
+    assert!(e.starts_with("--admin-listen must differ from --listen"), "{e}");
+}
+
+/// R2 and Q7: a gRPC domain signs with `--signing-keypair` and a chain domain with its own
+/// `--keypair`; a node whose two keys differ would give one party hint two ids.
+#[test]
+fn a_node_signing_with_two_keys_across_its_domains_is_refused() {
+    let dir = tempdir("participant-config-one-key");
+    let (grpc, chain) = (write_keypair(&dir, "grpc.json"), write_keypair(&dir, "chain.json"));
+    let with = |chain_key: &std::path::Path| -> ParticipantConfig {
+        let v = args(&["--id", "p1", "--store-uri", "ws://x", "--signing-keypair", grpc.to_str().unwrap(),
+            "--component", "c=/a.wasm",
+            "--domain", "domain-a", "--synchronizer", "http://a", "--mediator", "m1", "--topology-key", KEY,
+            "--domain", "domain-b", "--mediator", "m2", "--ordering", "solana",
+            "--rpc-url", "http://127.0.0.1:8899", "--relay", "http://127.0.0.1:50051",
+            "--relay-key", "11111111111111111111111111111114",
+            "--keypair", chain_key.to_str().unwrap(), "--topology-key", KEY]);
+        ParticipantConfig::parse(v).unwrap()
+    };
+    let e = with(&chain).check_one_member_key().unwrap_err();
+    assert!(e.contains("--signing-keypair") && e.contains("--domain domain-b's --keypair")
+        && e.contains("different keys"), "{e}");
+    with(&grpc).check_one_member_key().expect("one key on both domains");
+    // A gRPC-only node never reads the file twice over: one key, nothing to compare.
+    let v = args(&["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--topology-key", KEY,
+        "--store-uri", "ws://x", "--signing-keypair", grpc.to_str().unwrap(), "--component", "c=/a.wasm"]);
+    ParticipantConfig::parse(v).unwrap().check_one_member_key().unwrap();
+    // #306 B: an ML-DSA-65 member key reads, and alone it is one key; beside a chain domain,
+    // whose relay key is Ed25519, it is two.
+    let ml_dsa = dir.join("ml-dsa.key");
+    std::fs::write(&ml_dsa, format!("ml-dsa-65:{}\n", "07".repeat(32))).unwrap();
+    let v = args(&["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--topology-key", KEY,
+        "--store-uri", "ws://x", "--signing-keypair", ml_dsa.to_str().unwrap(), "--component", "c=/a.wasm"]);
+    ParticipantConfig::parse(v).unwrap().check_one_member_key().expect("an ML-DSA-65 key alone is one key");
+    let mut mixed = with(&grpc);
+    mixed.signing_keypair = Some(ml_dsa);
+    assert!(mixed.check_one_member_key().unwrap_err().contains("different keys"));
 }

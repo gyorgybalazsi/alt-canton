@@ -169,7 +169,7 @@ async fn a_view_whose_topmost_action_is_a_fetch_conforms() {
     own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
     let tx = interp().with_reader(Arc::new(own))
         .run_commands(vec![p("alice")], Seed([7u8; 32]), &[Command::Fetch {
-            target: "5#0".into() }]).await.unwrap();
+            target: "5#0".into(), interface: None }]).await.unwrap();
     let mut ix = ContractIndex::new();
     ix.insert(input("5#0", "alice", 0));
     let views = decompose(&tx, &ix).unwrap();
@@ -187,7 +187,7 @@ async fn a_fetch_on_top_naming_a_non_stakeholder_actor_does_not_conform() {
     own.insert(fixture_package("counter"), "5#0", CodeRef::new("counter", "Counter"), counter_args("alice", 0), &["alice"], &[]);
     let tx = interp().with_reader(Arc::new(own))
         .run_commands(vec![p("alice")], Seed([7u8; 32]), &[Command::Fetch {
-            target: "5#0".into() }]).await.unwrap();
+            target: "5#0".into(), interface: None }]).await.unwrap();
     let mut ix = ContractIndex::new();
     ix.insert(input("5#0", "alice", 0));
     let mut views = decompose(&tx, &ix).unwrap();
@@ -282,6 +282,7 @@ async fn a_view_whose_exercise_recurses_without_bound_reports_interp() {
                 choice_observers: vec![],
                 argument: fm!{},
                 consuming: false,
+                interface: None,
             }),
         }],
         inputs: vec![input("9#0", "alice", 0)],
@@ -319,4 +320,24 @@ async fn a_store_failure_under_re_interpretation_is_a_store_error() {
         .await.unwrap_err();
     assert!(matches!(&err, ConformanceError::Store(altcanton_validation::StoreError::Backend(m))
         if m == "the store is down"), "got {err:?}");
+}
+
+/// #264 I6: a confirmer re-runs a core with the interface the view recorded, so a view whose
+/// exercise names an interface dispatches through it. The target has no instance of `asset`'s
+/// `Asset`, so the re-run is refused naming the interface. A re-run that dropped the recorded
+/// interface would run the template choice and come back `ViewNonconformant` instead, which
+/// is what this test tells apart.
+#[tokio::test]
+async fn a_recorded_interface_reaches_the_confirmers_rerun() {
+    let (_tx, views) = transaction_and_views().await;
+    let mut inner = views[0].subviews[0].view.clone();
+    match &mut inner.core[0].kind {
+        CoreKind::Exercise(ex) => ex.interface = Some(altcanton_model::transaction::InterfaceRef {
+            code_ref: CodeRef::new("asset", "Asset"), package: altcanton_model::PackageId([9; 32]) }),
+        other => panic!("expected the inner exercise, got {other:?}"),
+    }
+    match check_view_conformance(&interp(), &inner).await {
+        Err(ConformanceError::NonconformantReject(m)) => assert!(m.contains("does not implement interface asset:Asset"), "{m}"),
+        other => panic!("expected the interface refusal, got {other:?}"),
+    }
 }

@@ -14,14 +14,16 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // Newline-delimited JSON on stderr, through a background writer (issue #62),
-    // so a reader that stops draining a pipe drops events rather than stalling
+    // Newline-delimited JSON to `log/synchronizer.log` in full and to stderr from
+    // WARN up (issue #363, Canton's layout), each through a background writer
+    // (issue #62), so a stalled reader or disk drops events rather than stalling
     // the ordering actor. `logging` says what that trades, and why the guard
     // lives as long as `main`.
-    let logging = altcanton_sync::logging::init();
+    let (log, args) = altcanton_sync::logging::LogOptions::split(std::env::args().skip(1))?;
+    let logging = altcanton_sync::logging::init(&log, format!("log/{SYNCHRONIZER}.log"))?;
     logging.report_drops(SYNCHRONIZER);
 
-    let mut cfg = SyncConfig::parse(std::env::args().skip(1))?;
+    let mut cfg = SyncConfig::parse(args)?;
     match cfg.ordering {
         Ordering::Grpc => on_grpc(cfg).await,
         Ordering::Solana => {
@@ -35,14 +37,16 @@ async fn main() -> Result<(), BoxError> {
 async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
     let addr = cfg.listen.parse()?;
     let path = cfg.topology_keypair.as_ref().expect("--ordering grpc requires it");
-    let topology_keypair = Arc::new(solana_keypair::read_keypair_file(path)
-        .map_err(|e| format!("--topology-keypair {}: {e}", path.display()))?);
+    // #285 stage B: a Solana keypair file for an Ed25519 key, or an `ml-dsa-65:` file.
+    let genesis_key = SigningKey::read_key_file(path).map_err(|e| format!("--topology-keypair {e}"))?;
+    altcanton_model::topology::check_genesis_key(genesis_key.public_key())
+        .map_err(|e| format!("--topology-keypair {}: {e}", path.display()))?;
     // Piece 3: the domain starts empty, and every member and hosting arrives as a
     // topology transaction this process orders and folds.
     let topology = SharedTopology::new(Topology::genesis());
     // Piece 4: the sequencer holds the in-flight lock set, and only this mediator releases.
     let handle = SequencerHandle::spawn_with(cfg.domain.clone(), INBOX,
-        altcanton_sync::order_locks::OrderLocks::new(cfg.mediator.clone(), cfg.lock_ttl));
+        altcanton_sync::order_locks::OrderLocks::new(cfg.mediator.clone(), cfg.lock_ttl_ms));
     // Subscribe, then spawn. Delivery is live-only, so a mediator that subscribed
     // inside its own spawned future could miss a tree submitted meanwhile: the
     // rule `altcanton_participant::run::subscribe` states, applied here. The event
@@ -51,11 +55,9 @@ async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
     // #306 A4a: every key the topology key may rotate to, beside the genesis key.
     let mut next = Vec::new();
     for path in &cfg.next_topology_keypairs {
-        let k = solana_keypair::read_keypair_file(path)
-            .map_err(|e| format!("--next-topology-keypair {}: {e}", path.display()))?;
-        next.push(SigningKey::from_bytes(k.secret_bytes()));
+        next.push(SigningKey::read_key_file(path).map_err(|e| format!("--next-topology-keypair {e}"))?);
     }
-    let signers = TopologySigners::new(SigningKey::from_bytes(topology_keypair.secret_bytes()), next);
+    let signers = TopologySigners::new(genesis_key, next);
     let mediator_cfg = cfg.mediator_config(topology.clone(), signers.clone());
     let inbox = handle.subscribe(mediator_cfg.mediator.clone()).await;
     tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, "mediator subscribed");
@@ -66,10 +68,15 @@ async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
         signers, domain: cfg.domain.clone(), state: topology };
     // `node` here too. This event is outside the actor, so it has no span, and it
     // is the one event a reader of this binary's stream sees first.
+    let listener = tokio::net::TcpListener::bind::<std::net::SocketAddr>(addr).await
+        .map_err(|e| format!("--listen {}: {e}", cfg.listen))?;
     tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, domain = %cfg.domain,
-        "sequencer listening");
-    let serving = Server::builder().add_service(SequencerServer::new(svc))
-        .add_service(TopologyAdminServer::new(admin)).serve(addr);
+        tls = cfg.tls.is_some(), "sequencer listening");
+    // Issue #317: under `--tls-client-ca` the admin service alone requires a client certificate.
+    let gate = altcanton_auth::tls::AdminGate::for_listener(cfg.tls.as_ref());
+    let router = Server::builder().add_service(SequencerServer::new(svc))
+        .add_service(TopologyAdminServer::with_interceptor(admin, gate));
+    let serving = altcanton_auth::tls::serve(router, listener, cfg.tls.clone(), SYNCHRONIZER.to_string());
     // **A stopped mediator stops the binary.** It returns when a verdict fails to
     // order, which can strand every recipient's locks, or when its inbox closes. The
     // inbox closes when the sequencer drops the mediator as a slow subscriber (§7),
@@ -111,8 +118,8 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
         .map_err(|e| format!("--listen {}: {e}", cfg.listen))?;
 
     let domain = ChainDomainConfig { mediator: cfg.mediator.clone(), domain: cfg.domain.clone(),
-        relay_keypair, batch_dir, lock_ttl: cfg.lock_ttl, confirmation_timeout_ms: cfg.confirmation_timeout_ms,
-        deadline_backstop_ms: cfg.deadline_backstop_ms, limits: cfg.limits,
+        relay_keypair, batch_dir, lock_ttl_ms: cfg.lock_ttl_ms, confirmation_timeout_ms: cfg.confirmation_timeout_ms,
+        deadline_backstop_ms: cfg.deadline_backstop_ms, limits: cfg.limits, tls: cfg.tls.clone(),
         receipt_ttl: std::time::Duration::from_millis(cfg.receipt_ttl_ms),
         pruning_interval: std::time::Duration::from_millis(cfg.pruning_interval_ms),
         retention: altcanton_sync::relay::Retention { period: std::time::Duration::from_millis(cfg.retention_ms),

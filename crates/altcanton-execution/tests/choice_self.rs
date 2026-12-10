@@ -40,7 +40,7 @@ fn create() -> Command {
 
 fn exercise(target: &str, choice: &str) -> Command {
     Command::Exercise { target: target.into(), code_ref: Some(CodeRef::new("probes", "Ticker")),
-        choice: choice.into(), arg: fm!{} }
+        choice: choice.into(), arg: fm!{}, interface: None }
 }
 
 /// The id the first create of a transaction under `Seed::ZERO` gets. A contract id is final when

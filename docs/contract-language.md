@@ -154,6 +154,9 @@ impl Choice for Reveal {
 - `controller(..)` and `observer(..)` take the same party forms as the template's. A bare name is
   a field of the **template**; `self.x` is a field of the choice's argument. Without
   `controller(..)` the impl writes `fn controllers` itself, and writing both is refused.
+  `controller(self.holder)` lets the argument name who may exercise, as Daml's
+  `controller holder` does when `holder` is a choice parameter: `disclosure`'s `Redeem` is the
+  example, and the controller is an informee of the exercise like any other.
 - A misspelt flag is refused, never ignored: an ignored `nonconsumming` would leave the choice
   consuming.
 - `exercise` takes three parameters, or four with `self_id: ContractId<YourTemplate>` last. Any
@@ -722,6 +725,125 @@ submits commands built from its types. If a submitter is going to use `create_ar
 package, it needs a library crate for the same reason an importing package does.
 
 Split when either is true, and not before.
+
+## Interfaces
+
+An interface (Daml's `interface`, issue #264, stages I-1 to I-3 of
+[the interfaces design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/264-interfaces.md)) lets code act on "any asset" without naming the
+asset's template. `example-contracts/asset-lib` writes one; `token-lib` and `iou` implement it;
+`market`'s `Settle` gives either through it.
+
+**An interface lives in a module of its own, with no template** (design I1). Its view, its
+methods and its choices are written once, in a library crate, and its component lists them:
+
+```rust
+altcanton_contract::module!("asset", "1.0.0");
+
+#[derive(Payload, Clone, Debug, PartialEq)]
+pub struct AssetView { pub owner: Party, pub amount: Int }
+
+#[interface(view = AssetView)]
+pub trait Asset {
+    fn describe(&self) -> String;                                        // a pure method
+    fn give_to(&self, l: &dyn Ledger, to: Party) -> Update<ContractId<dyn Asset>>; // an update method
+}
+
+#[derive(Payload)]
+pub struct Give { pub to: Party }
+#[choice]                                                    // consuming by default, as a template's
+impl InterfaceChoice for Give {
+    fn controllers(&self, this: &Iface<dyn Asset>) -> Update<Vec<Party>> {
+        Ok(vec![this.view()?.owner, self.to.clone()])
+    }
+    fn exercise(self, l: &dyn Ledger, this: Iface<dyn Asset>) -> Update<ContractId<dyn Asset>> {
+        this.give_to(l, self.to)
+    }
+}
+
+// in the `asset` component crate:
+altcanton_contract::guest! { module: "asset", version: "1.0.0", interfaces: [Asset], choices: [Give, Describe] }
+```
+
+An interface choice's controllers, observers and body live in the interface, as Daml's do
+(Canton's `Compiler.translateInterfaceChoiceBody`); a template cannot override them. A method that
+takes `l: &dyn Ledger` right after `&self` is an **update method**: it may create, fetch and
+exercise, it runs with the authority of the body that calls it, and what it does lands under that
+body's exercise, adding no node of its own. Any other method is **pure**. `#[interface]` refuses a
+supertrait (write `requires`, below), a generic interface and a method named `view`, which every
+interface declares itself.
+
+**One interface may require another**, Daml's `requires` (design I10):
+`#[interface(view = V, requires(Asset))]` on `trait Lockable` says every template that implements
+`Lockable` implements `Asset` too. The list is transitively closed, as Daml's: an interface that
+requires `Lockable` lists `Asset` as well, and `#[interface]` refuses a list that misses one, or
+that names the interface itself. rustc refuses an `#[implements(Lockable)]` for a template without
+its `Asset` instance, and `guest!` refuses `instances: [T: Lockable]` without `T: Asset` (guard 7).
+Inside the code, `this.to_required::<dyn Asset>()` turns an `Iface<dyn Lockable>` into the same
+contract's `Iface<dyn Asset>`, and `asset.from_requiring::<dyn Lockable>()` goes back, answering
+`None` for a contract whose template does not implement `Lockable`; both are pure, so a controllers
+function may call them. `adversarial-guests/iface-probe-lib`'s `Badge` requires its `Probe`.
+
+**A template implements it with `#[implements]`**, beside the template, and its component lists the
+instance:
+
+```rust
+#[implements(Asset)]
+impl AssetInstance for Token {
+    fn view(&self) -> AssetView { AssetView { owner: self.owner.clone(), amount: self.amount } }
+    fn describe(&self) -> String { format!("{} tokens issued by {}", self.amount, self.issuer.0) }
+    fn give_to(&self, l: &dyn Ledger, to: Party) -> Update<ContractId<dyn Asset>> {
+        Ok(l.create(&Token { issuer: self.issuer.clone(), owner: to, amount: self.amount })?.to_interface())
+    }
+}
+
+altcanton_contract::guest! { module: "token", version: "1.0.0", templates: [Token], choices: [Transfer],
+    instances: [Token: Asset] }
+```
+
+`guest!` refuses an instance whose template it does not list (guard 6), and an instance listed
+twice.
+
+**A caller holds a `ContractId<dyn Asset>`** (`cid.to_interface()` from a `ContractId<Token>`) and
+calls `l.exercise_interface(&cid, Give { to })`, `l.fetch_view(&cid)`, `l.fetch_interface(&cid)`,
+which answers an `Iface<dyn Asset>`, or `l.fetch_from_interface::<Token, dyn Asset>(&cid)`, which
+answers `None` for a contract of another template. An `Iface` is a host handle, not the contract's
+data (design Q9): its view and methods run in the template's build, inside the host, so an
+interface's code never reads a template's fields. A handle is valid only in the call it was given
+to, and numbered there: `this` is 0 and each `fetch_interface`, `to_required` or `from_requiring`
+answers the next number, so the
+numbers do not depend on what ran before. Any other number traps. An update method's actions
+land in the calling body's frame, so an update method that fails aborts the transaction, even
+when the body would catch its error.
+
+**What the host checks.** An exercise or fetch through an interface first resolves the contract
+and refuses one whose build declares no instance of the interface, Daml's
+`ContractDoesNotImplementInterface`, before any interface code runs. The interface's build is the
+one its submitter vetted most recently for the interface's module, resolved as a create's build is;
+the exercise or fetch records it with the interface (I-1), and a confirmer re-runs exactly that
+build, refusing a recorded build of another module. Whether a method is an update method is read
+from the interface build's schema, never from the guest, and an update method called from a
+controllers or observers function traps; a pure method runs with no ledger at all. At load, the
+registry compares every instance's view and method types, deep, against each loaded build of its
+interface module and refuses a component compiled against another shape, or one whose template
+implements an interface without the interfaces it requires. `tests/interfaces.rs` and
+`tests/interface_upgrades.rs` pin each rule, and `adversarial-guests/iface-probe` breaks each on
+purpose.
+
+**Vetting and upgrades** (stage I-3). The interface build an exercise or a fetch through an
+interface records is a package the view runs, so every host of every informee must have vetted
+it, or the view is rejected as `unvetted_package`, as Canton's `packageIds` names the interface's
+package beside the template's. With vettings, a recorded interface build must also be the one the
+submitting participant's vettings resolve to, as a create's build must (#432). An interface
+module's builds never change their interfaces: a later build with another view type, method,
+`requires` or choice signature, or with an interface added or removed, is no upgrade
+(`TriedToUpgradeIface`), so it may change only the choices' bodies. This is the documentation's
+rule, stricter than Canton's code at `3694e3f`, which builds that error and discards it. A schema
+that declares templates and interfaces both is refused at load, where Daml's compiler only warns.
+A later template build keeps every instance of the earlier one (`MissingImplementation`), and may
+change how it implements one.
+
+**Not built yet.** Clients and the read API naming an interface (I-4). `fetch_from_interface`
+records a fetch by template, where Canton records the interface.
 
 ## The boundary: a typed ABI carrying a typed payload
 

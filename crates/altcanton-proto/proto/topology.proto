@@ -6,6 +6,12 @@ import "crypto.proto";
 // Piece 3. A topology transaction, broadcast on its domain's own stream and
 // signed by that domain's topology key (the topology ledger design, section 4).
 //
+// #315 R1: signature (field 6) is required only on the domain's own mappings,
+// member, domain_parameters and domain_key. On an owner's mapping, a hosting,
+// a party_key or a vetted_package, it may be absent: the owners' co_signatures
+// are its authority, as in Canton. Present, it must verify. The fold, not the
+// decoder, refuses a domain-owned mapping without it.
+//
 // **kind is always "topology", and it is what keeps this from decoding as any
 // other payload**, for the reason SettlementNotice.kind gives: a ViewEnvelope's
 // and a Verdict's field 1 is a 32-byte root hash, and a SettlementNotice's and a
@@ -64,7 +70,8 @@ message DomainKey { altcanton.crypto.PublicKey key = 1; }
 
 // Piece 3's admin call (T6). The synchronizer holds its domain's topology key,
 // so it fills the serial, signs, and orders the transaction as a broadcast on
-// its own stream. It answers once its own mediator has folded that sequence,
+// its own stream. Since #315 P1 it signs only the domain's own mappings, and
+// orders an owner's mapping with the client's co-signatures alone. It answers once its own mediator has folded that sequence,
 // so a caller that sees Ok knows the transaction took effect from sequence + 1.
 //
 // **No authentication**, as §17 ships none: whoever reaches the synchronizer's

@@ -16,16 +16,16 @@ use altcanton_execution::conformance::{check_view_conformance_with_results, chec
 use altcanton_execution::interp::Interpreter;
 use altcanton_execution::reader::ContractReader;
 use altcanton_model::topology::Topology;
-use altcanton_model::{DomainId, PartyId};
+use altcanton_model::DomainId;
 use altcanton_validation::hash::view_hash;
-use altcanton_validation::{check_envelope_consistency, check_inclusion, check_input_contracts, check_ledger_time, check_seeds_and_ids,
+use altcanton_validation::{check_envelope_consistency, check_envelope_inputs_held, check_inclusion, check_input_contracts, check_ledger_time, check_seeds_and_ids,
     check_top_grounding, check_view_conflict, check_view_consistency, check_view_coverage,
     check_view_domain,
     check_view_informees,
     check_view_root_authorization, check_view_vetting, Hash, LedgerStore, LockRegistry, ReasonCode, StoreError,
     View, ViewEnvelope, ViewRejection};
 use altcanton_model::transaction::Action;
-use std::collections::BTreeSet;
+use crate::apply::Hosted;
 
 /// Where and when a request was ordered: the delivering domain's topology, the
 /// request's sequence, and the record time the ordering authority stamped on it
@@ -70,6 +70,10 @@ fn fail(v: &mut ViewVerdict, r: &ViewRejection) {
 /// `domain` is the domain that delivered `env`. Piece 2a's domain check reads
 /// it, beside check 4.
 ///
+/// `hosted` is what this participant hosts on `domain`: the gap rule (check 6) reads
+/// every hosted party, and D9's inactive-input rule only the confirming ones. A plain
+/// party set converts to a host confirming for every party in it.
+///
 /// `own` reads this participant's own copy of a contract, which issue #71's input
 /// check compares each declared input against. It is not `interp`'s reader: the
 /// validating interpreter reads the view's inputs alone.
@@ -87,7 +91,7 @@ pub async fn validate_envelope(
     domain: &DomainId,
     interp: &Interpreter,
     own: &dyn ContractReader,
-    hosted: &BTreeSet<PartyId>,
+    hosted: impl Into<Hosted>,
     locks: &LockRegistry,
     store: &(dyn LedgerStore + Sync),
     declared: Option<&[Hash]>,
@@ -108,12 +112,13 @@ pub async fn validate_envelope_with_results(
     domain: &DomainId,
     interp: &Interpreter,
     own: &dyn ContractReader,
-    hosted: &BTreeSet<PartyId>,
+    hosted: impl Into<Hosted>,
     locks: &LockRegistry,
     store: &(dyn LedgerStore + Sync),
     declared: Option<&[Hash]>,
     ordered: Option<Ordered<'_>>,
 ) -> Result<(Vec<ViewVerdict>, TopResults), StoreError> {
+    let hosted: Hosted = hosted.into();
     let mut results: TopResults = vec![Vec::new(); env.tops.len()];
     // Check 1 is per envelope, and it fails the whole envelope: without it no
     // view hash below is bound to the root hash, so a per-view answer would be
@@ -221,7 +226,7 @@ pub async fn validate_envelope_with_results(
         // point 11 asks for: a failure applies to every view below it, not to
         // every view in the envelope.
         let passing = out[first..].iter().all(|v| v.outcome.is_ok());
-        if passing && let Err(r) = check_top_grounding(top, hosted) {
+        if passing && let Err(r) = check_top_grounding(top, &hosted.all) {
             // The same `is_ok` guard check 8 uses above. It is a no-op while
             // `passing` holds, and it is here for the day #90 narrows the gate:
             // a per-view gate lets check 6 run beside a check-7 rejection, and
@@ -257,6 +262,16 @@ pub async fn validate_envelope_with_results(
     // passed contribute, because a top already rejected has its answer.
     if let Err(r) = check_envelope_consistency(&passed_subtrees, store)? {
         for verdict in &mut out { fail(verdict, &r); }
+    }
+
+    // The explicit disclosure design's D9 (#364): a contract a view uses that this
+    // participant should hold, because a confirming party it hosts is a stakeholder,
+    // and does not hold as active rejects that view, as Canton's `InactiveContracts`
+    // does. Every received view's creates are exempt, so a contract one top creates
+    // and another consumes passes. `received` is in `out`'s order, view for view.
+    let received: Vec<&View> = env.tops.iter().flat_map(|t| views_in_order(&t.view)).collect();
+    for (i, r) in check_envelope_inputs_held(&received, store, &hosted.confirming)? {
+        fail(&mut out[i], &r);
     }
     Ok((out, results))
 }
@@ -321,7 +336,7 @@ async fn whole_subtree_checks(
     *results = match check_view_conformance_with_results(interp, v).await {
         Ok(results) => results,
         Err(ConformanceError::Store(e)) => return Err(e),
-        Err(e) => return Ok(Err(ViewRejection::new(ReasonCode::Conformance, format!("{e:?}")))),
+        Err(e) => return Ok(Err(conformance_rejection(e))),
     };
     // 4. Consistency, against this participant's own store.
     //
@@ -346,6 +361,16 @@ async fn whole_subtree_checks(
 
 /// Every view of this subtree, parent before its own subviews — `push_view`'s
 /// order in `informee.rs`, which is what makes the two lists line up.
+/// Check 3's verdict on a failed re-interpretation that is not a store failure. A contract that
+/// cannot run under the build the view runs it with is `upgrade_validation` (the smart contract
+/// upgrading design, U4 and U5); every other failure is `conformance`.
+pub fn conformance_rejection(e: ConformanceError) -> ViewRejection {
+    match e {
+        ConformanceError::Upgrade(m) => ViewRejection::new(ReasonCode::UpgradeValidation, m),
+        e => ViewRejection::new(ReasonCode::Conformance, format!("{e:?}")),
+    }
+}
+
 pub fn views_in_order(v: &View) -> Vec<&View> {
     let mut out = vec![v];
     for s in &v.subviews { out.extend(views_in_order(&s.view)); }

@@ -348,7 +348,7 @@ where
             // against its active contracts, and the sends owed before a restart.
             let mut commitments = crate::commitment::Commitments::load(&store, &id, &seen, &topologies).await?;
             commitments.resend(&store, &routes).await?;
-            while let Some((domain, Delivery { message: msg, cursor, .. })) = rx.recv().await {
+            while let Some((domain, Delivery { message: mut msg, cursor, .. })) = rx.recv().await {
                 // Every write of the watermark below writes the cursor beside it.
                 let cursor = cursor.as_deref();
                 let domain = &domain;
@@ -359,19 +359,42 @@ where
                 commitments.before_delivery(&store, domain, msg.sequence, msg.record_time, &topologies, route)
                     .await?;
                 // Piece 3. A delivery carrying topology transactions is folded and
-                // stored in one step, and carries nothing else this node reads:
-                // the synchronizer orders each one in a batch of its own.
+                // stored in one step, and carries nothing else this node reads.
                 let topology: Vec<_> = msg.envelopes.iter()
                     .filter_map(|e| decode_topology_transaction_bytes(&e.payload).ok()
                         .map(|t| (t, e.recipients.is_empty())))
                     .collect();
-                if !topology.is_empty() {
+                // **A topology transaction must travel alone** (#315 R1). Any member may
+                // order an owner's mapping now, so a message whose broadcast envelopes carry
+                // topology beside anything else is refused here as the mediator refuses it
+                // (`altcanton_proto::topology::mixes_topology`), and both fold the same. Its
+                // other envelopes are read as any delivery's, as the mediator reads them.
+                // **Broadcast envelopes only**, because they are the ones every node
+                // receives: an addressed envelope reaches its recipients alone (§7.1), so
+                // a rule that counted it would fold on one node and refuse on another.
+                if altcanton_proto::topology::mixes_topology(&msg.envelopes) {
+                    tracing::warn!(node = %id, %domain, seq = msg.sequence, sender = %msg.sender,
+                        topology = topology.len(),
+                        "refused the topology transactions of a message that broadcasts anything else; \
+                         a topology transaction must travel alone");
+                    msg.envelopes.retain(|e| decode_topology_transaction_bytes(&e.payload).is_err());
+                    // #315 R3: a caller that ordered one of them learns why it never folded.
+                    topologies.record_outcomes(domain, msg.sequence, topology.into_iter()
+                        .map(|(signed, _)| (signed.tx, crate::topology::TopologyOutcome::Refused(
+                            "a topology transaction must travel alone".into())))
+                        .collect());
+                } else if !topology.is_empty() {
+                    // Only envelopes addressed to this node can sit beside the topology here,
+                    // and they are the sender's own to lose: nothing else of the delivery is read.
                     let others = msg.envelopes.len() - topology.len();
                     if others > 0 {
                         tracing::warn!(node = %id, %domain, seq = msg.sequence, others,
-                            "a delivery mixed topology with other envelopes; only the topology is read");
+                            "a delivery mixed topology with addressed envelopes; only the topology is read");
                     }
                     let mut accepted = Vec::new();
+                    // #315 R3: every transaction's outcome, recorded once the accepted ones are
+                    // stored, for a caller that ordered one.
+                    let mut outcomes = Vec::with_capacity(topology.len());
                     let mut hosting_changed = BTreeSet::new();
                     {
                         let mut all = topologies.write();
@@ -385,13 +408,18 @@ where
                                     if let altcanton_model::topology::Mapping::Hosting { party, .. } = &signed.tx.mapping {
                                         hosting_changed.insert(party.clone());
                                     }
+                                    outcomes.push((signed.tx.clone(), crate::topology::TopologyOutcome::Folded));
                                     accepted.push(signed);
                                 }
                                 // T11: logged, stored nowhere.
-                                Err(e) => tracing::warn!(node = %id, %domain, seq = msg.sequence,
-                                    sender = %msg.sender, op = signed.tx.op.as_str(),
-                                    serial = signed.tx.serial, reason = %e,
-                                    "refused a topology transaction"),
+                                Err(e) => {
+                                    tracing::warn!(node = %id, %domain, seq = msg.sequence,
+                                        sender = %msg.sender, op = signed.tx.op.as_str(),
+                                        serial = signed.tx.serial, reason = %e,
+                                        "refused a topology transaction");
+                                    outcomes.push((signed.tx,
+                                        crate::topology::TopologyOutcome::Refused(e.to_string())));
+                                }
                             }
                         }
                     }
@@ -408,6 +436,9 @@ where
                     // H4: the digests follow every hosting change it folded.
                     commitments.hosting_changes(&store, domain, msg.sequence, msg.record_time,
                         &hosting_changed, &topologies).await?;
+                    // **After the store write**, so a caller told "folded" holds a fold that a
+                    // restart rebuilds.
+                    topologies.record_outcomes(domain, msg.sequence, outcomes);
                     continue;
                 }
                 topologies.mark_seen(domain, msg.sequence);
@@ -811,14 +842,9 @@ where
                     // sender vetted last for the module, as of the request's sequence, so
                     // this node re-derives the same package the sender recorded.
                     let topology = topologies.snapshot(domain);
-                    let interp = Interpreter::new(components.clone())
-                        .map_err(|e| format!("[{id}] no interpreter: {e:#}"))?
-                        .with_vetted(topology.vetted_builds(&msg.sender, msg.sequence))
-                        // U1: an input's package, too, runs only at the version vetted for it.
-                        .with_package_versions(topology.package_versions(msg.sequence))
-                        // The ledger time design, L2: every view re-runs at the time the
-                        // submitter chose, which the root hash binds and check 1 verifies.
-                        .with_ledger_time(decoded.ledger_time);
+                    let interp = confirmer_interpreter(components.clone(), &topology, &id, &msg.sender,
+                            msg.sequence, decoded.ledger_time)
+                        .map_err(|e| format!("[{id}] no interpreter: {e}"))?;
                     // This node's own copies, for the input check (issue #71). Not
                     // the interpreter's reader, which reads the view's inputs alone.
                     let own = altcanton_execution::store_reader::StoreReader::new(
@@ -1022,4 +1048,22 @@ where
         // a clean end.
         None => Err("the apply loop stopped with no stream ended and no worker error".into()),
     }
+}
+
+/// The interpreter a confirmer re-runs a request from `sender` with, at the request's sequence
+/// `seq`: a create runs the build the sender vetted last for its module (C4(b): a create runs the
+/// sender's choice), and every package runs at the version **this node** vetted it at, never the
+/// sender's or another member's (#315 R16). The fold pins a package's module and version per
+/// participant since P1, so another member's claim binds only that member; `with_package_versions`
+/// comes after `with_vetted`, so this node's version wins wherever the two differ. The ledger time
+/// design, L2: every view re-runs at the time the submitter chose, which the root hash binds and
+/// check 1 verifies. The apply loop calls this and nothing else, so `tests/topology_apply.rs`
+/// drives the interpreter the loop builds.
+pub fn confirmer_interpreter(components: Vec<(String, std::path::PathBuf)>, topology: &altcanton_model::Topology,
+    node: &str, sender: &str, seq: u64, ledger_time: i64) -> Result<Interpreter, String>
+{
+    Ok(Interpreter::new(components).map_err(|e| format!("{e:#}"))?
+        .with_vetted(topology.vetted_builds(sender, seq))
+        .with_package_versions(topology.package_versions(node, seq))
+        .with_ledger_time(ledger_time))
 }

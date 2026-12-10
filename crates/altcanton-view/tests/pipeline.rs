@@ -154,6 +154,7 @@ fn archive_tx(cid: &str, sig: &str) -> Transaction {
             argument: fm!{},
             consuming: true,
             consequences: vec![],
+            interface: None,
         })],
     }
 }
@@ -230,7 +231,9 @@ async fn divulged_targets_stored_without_edges() {
             consequences: vec![Action::Fetch(Fetch {
                 target: ContractId("c0".into()),      // carol does not hold c0 (witnessed via divulgence)
                 actors: NonEmpty::one(PartyId("dan".into())),
+                interface: None,
             })],
+            interface: None,
         })],
     };
     assert!(matches!(apply_sequenced(&store, &dom(), 0, &tx, &carol).await.unwrap(), ApplyOutcome::Applied));
@@ -263,6 +266,7 @@ fn create_then_consume_tx(cid: &str, sig: &str) -> Transaction {
                 argument: fm!{},
                 consuming: true,
                 consequences: vec![],
+                interface: None,
             }),
         ],
     }
@@ -368,6 +372,7 @@ async fn a_pruned_root_keeps_its_position_in_the_original_tree() {
                 observers: vec![],
                 arguments: fm!{},
             })],
+            interface: None,
         })],
     };
     assert!(matches!(apply_sequenced(&store, &dom(), 0, &tx, &bob).await.unwrap(), ApplyOutcome::Applied));
@@ -443,6 +448,7 @@ async fn an_exercise_argument_named_after_a_structural_property_is_rejected() {
             argument: fm!{"offset" => 1i64},
             consuming: false,
             consequences: vec![],
+            interface: None,
         })],
     };
     let outcome = apply_sequenced(&store, &dom(), 1, &tx, &alice).await;
@@ -486,6 +492,7 @@ async fn payload_fields_are_stored_under_the_syncers_names() {
             argument: fm!{"note" => "hi"},
             consuming: false,
             consequences: vec![],
+            interface: None,
         })],
     };
     assert!(matches!(apply_sequenced(&store, &dom(), 1, &tx, &alice).await, Ok(ApplyOutcome::Applied)));
@@ -595,6 +602,7 @@ async fn a_choice_argument_keeps_its_canonical_bytes() {
             argument: arg.clone(),
             consuming: false,
             consequences: vec![],
+            interface: None,
         })],
     };
     assert!(matches!(apply_sequenced(&store, &dom(), 1, &tx, &alice).await, Ok(ApplyOutcome::Applied)));
@@ -1055,7 +1063,7 @@ fn ev() -> altcanton_view::Evidence {
 fn exercise(cid: &str, choice: &str, consuming: bool) -> Action {
     Action::Exercise(Exercise { target: ContractId(cid.into()), choice: choice.into(),
         actors: NonEmpty::one(p("alice")), choice_observers: vec![p("bob")], argument: fm!{},
-        consuming, consequences: vec![] })
+        consuming, consequences: vec![], interface: None })
 }
 
 /// Issue #292: the bulk write keeps the store's own guard on `consumes`. `apply_views`
@@ -1100,7 +1108,7 @@ async fn the_bulk_write_stores_every_field_and_edge() {
     apply_views(&store, &dom(), 0, Hash([1; 32]), ev(), &alice, vec![create], 0, None, None).await.unwrap();
     let mut ex = exercise("c0", "Bump", false);
     if let Action::Exercise(e) = &mut ex {
-        e.consequences = vec![Action::Fetch(Fetch { target: ContractId("c0".into()), actors: NonEmpty::one(p("alice")) })];
+        e.consequences = vec![Action::Fetch(Fetch { target: ContractId("c0".into()), actors: NonEmpty::one(p("alice")), interface: None })];
     }
     apply_views(&store, &dom(), 1, Hash([2; 32]), ev(), &alice, vec![ex], 0, None, None).await.unwrap();
 
@@ -1127,4 +1135,46 @@ async fn the_bulk_write_stores_every_field_and_edge() {
     let edge = query(&store.inner, "SELECT VALUE index FROM ONLY consequence:[exercised:['default', 1, 0], fetched:['default', 1, 1]]").await;
     assert_eq!(edge, surrealdb::types::Value::Number(surrealdb::types::Number::Int(0)));
     assert_eq!(count(&store.inner, "SELECT VALUE id FROM party").await, 3);
+}
+
+/// #264 I6: the participant's own writer projects an action's interface as the store's does,
+/// on the exercise and on the fetch, each with its own interface and build.
+#[tokio::test]
+async fn an_action_through_an_interface_projects_the_interface_and_its_build() {
+    use altcanton_model::transaction::InterfaceRef;
+    let (_c, store) = start().await;
+    let alice = [PartyId("alice".into())];
+    apply_sequenced(&store, &dom(), 0, &create_tx("c0", "alice"), &alice).await.unwrap();
+    let iface = |name: &str, b: u8| Some(InterfaceRef { code_ref: CodeRef::new("asset", name),
+        package: altcanton_model::PackageId([b; 32]) });
+    let tx = Transaction {
+        seed: Seed::ZERO,
+        submitters: vec![PartyId("alice".into())],
+        roots: vec![Action::Exercise(Exercise {
+            target: ContractId("c0".into()), choice: "Give".into(), actors: NonEmpty::one(p("alice")),
+            choice_observers: vec![], argument: fm!{}, consuming: false,
+            consequences: vec![Action::Fetch(Fetch { target: ContractId("c0".into()),
+                actors: NonEmpty::one(p("alice")), interface: iface("Holding", 0xbb) })],
+            interface: iface("Asset", 0xaa),
+        }), Action::Exercise(Exercise {
+            // A template choice of the same name: it projects no interface field at all.
+            target: ContractId("c0".into()), choice: "Give".into(), actors: NonEmpty::one(p("alice")),
+            choice_observers: vec![], argument: fm!{}, consuming: false, consequences: vec![],
+            interface: None,
+        })],
+    };
+    assert!(matches!(apply_sequenced(&store, &dom(), 1, &tx, &alice).await, Ok(ApplyOutcome::Applied)));
+    let fields = "interface_module, interface_name, interface_package";
+    for (table, name, pkg) in [("exercised", "Asset", "aa"), ("fetched", "Holding", "bb")] {
+        let mut r = store.inner.db.query(format!(
+            "SELECT {fields} FROM {table} WHERE interface_name != NONE")).await.unwrap();
+        let got: Vec<surrealdb::types::Value> = r.take(0).unwrap();
+        let got: Vec<serde_json::Value> = got.into_iter().map(|v| v.into_json_value()).collect();
+        assert_eq!(got, vec![serde_json::json!({ "interface_module": "asset", "interface_name": name,
+            "interface_package": pkg.repeat(32) })], "{table}");
+    }
+    let keys = strings(&store.inner,
+        "RETURN array::flatten((SELECT VALUE object::keys($this) FROM exercised WHERE interface_name = NONE))").await;
+    assert!(keys.contains(&"choice_name".to_string()), "{keys:?}");
+    assert!(!keys.iter().any(|k| k.starts_with("interface_")), "{keys:?}");
 }

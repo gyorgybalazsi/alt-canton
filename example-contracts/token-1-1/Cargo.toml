@@ -1,0 +1,22 @@
+[package]
+name = "token-1-1-guest"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+altcanton-contract = { path = "../../crates/altcanton-contract" }
+asset-lib = { path = "../asset-lib" }
+
+[dev-dependencies]
+# The mock ledger, for this crate's tests. A dev-dependency only, so no component carries it.
+altcanton-contract = { path = "../../crates/altcanton-contract", features = ["testing"] }
+
+# Read by `scripts/tasks.nu` and CI through `cargo metadata`: this crate is a guest, and a
+# component whose `just build-contracts` fixture is `token_1_1.wasm`.
+[package.metadata.altcanton]
+guest = true
+fixture = "token_1_1"

@@ -113,7 +113,7 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, dave:
               party, on all three at 2 of 3.");
     for (id, key) in members {
         let m = Mapping::Member { id: id.to_string(), key: Some(altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes())) };
-        let (seq, _) = order_remote(url, Op::Replace, &m, &[key.as_ref()]).await?;
+        let (seq, _) = order_remote(url, None, Op::Replace, &m, &[key.as_ref()]).await?;
         println!("  {} at sequence {seq}", topology_line(&m));
     }
     // Code identity C5: every host of an informee must vet the build a view runs, so all three
@@ -126,19 +126,19 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, dave:
     for (id, key) in members {
         let v = Mapping::VettedPackage { participant: id.to_string(), module: Private::MODULE.to_string(), package,
             version: altcanton_execution::testing::fixture_version(Private::MODULE), source };
-        let (seq, _) = order_remote(url, Op::Replace, &v, &[key.as_ref()]).await?;
+        let (seq, _) = order_remote(url, None, Op::Replace, &v, &[key.as_ref()]).await?;
         println!("  {} at sequence {seq}", topology_line(&v));
     }
     let party = PartyId::with_fingerprint("dave", &altcanton_model::PublicKey::ed25519(dave.pubkey().to_bytes()));
     let key = Mapping::PartyKey { party: party.clone(), keys: altcanton_model::topology::PartyKeys::single(altcanton_model::PublicKey::ed25519(dave.pubkey().to_bytes())) };
-    let (seq, _) = order_remote(url, Op::Replace, &key, &[dave]).await?;
+    let (seq, _) = order_remote(url, None, Op::Replace, &key, &[dave]).await?;
     println!("  {} at sequence {seq}", topology_line(&key));
     // H7: a party's first hosting needs its owner and every host it names.
     let hosting = Mapping::Hosting { party: party.clone(), threshold: 2,
         hosts: HOSTS.iter().map(|h| (h.to_string(), Permission::Confirmation)).collect() };
-    let mut consent: Vec<&Keypair> = vec![dave];
-    consent.extend(members.values().map(|k| k.as_ref()));
-    let (seq, _) = order_remote(url, Op::Replace, &hosting, &consent).await?;
+    let mut consent: Vec<&dyn altcanton_sync::topology::CoSigner> = vec![dave];
+    consent.extend(members.values().map(|k| k.as_ref() as &dyn altcanton_sync::topology::CoSigner));
+    let (seq, _) = order_remote(url, None, Op::Replace, &hosting, &consent).await?;
     println!("  {} at sequence {seq}\n", topology_line(&hosting));
     for node in nodes {
         while node.hosts_of(&DomainId::default_domain(), &party, LATEST).is_none() {
@@ -162,8 +162,11 @@ async fn wait_for(store: &ParticipantStore, name: &str, target: i64) -> Result<(
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // The same subscriber as the binaries: JSON events on stderr, the story on stdout.
-    let logging = altcanton_participant::logging::init();
+    // The same subscriber as the binaries; the story stays on stdout.
+    // The full stream goes to `.demo/log/demo-multihost.log` (issue #363), at the repository
+    // root whatever the working folder, and stderr carries WARN and above.
+    let logging = altcanton_participant::logging::init(&altcanton_participant::logging::LogOptions::from_env()?,
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.demo/log/demo-multihost.log"))?;
     logging.report_drops("demo-multihost");
 
     let url = std::env::var("SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into());
@@ -229,8 +232,8 @@ async fn main() -> Result<(), BoxError> {
             code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
             arguments: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
         })) });
-    let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
-        domain: None, act_as: vec![dave.0.clone()], seed: vec![1; 32], commands: vec![create] };
+    let request = SubmitCommandsRequest { disclosed_contracts: vec![], command_id: altcanton_participant::dedup::fresh_command_id(),
+        domain: None, act_as: vec![dave.0.clone()], seed: vec![1; 32], commands: vec![create], user_id: String::new() };
     let dave_signing = SigningKey::from_bytes(dave_key.secret_bytes());
     let (_, resp) = altcanton_participant::wallet::submit(&mut submitter, request, &dave, &[&dave_signing]).await?;
     assert_eq!(resp.outcome, Outcome::Applied as i32, "dave's Private: {}", resp.reason);

@@ -62,7 +62,8 @@ impl ParticipantStore {
     /// **A store written before #260 is refused** (its Q5): a `transaction` or
     /// `reassignment` record without a participant offset has no place in the read API's
     /// order, and inventing one would invent an order across domains the store never
-    /// recorded. Start such a participant from an empty database.
+    /// recorded. Start such a participant from an empty database. **So is a store that
+    /// applied updates before #338's activation facts**, for the reason given at that check.
     pub async fn bootstrap(&self) -> Result<(), StoreError> {
         self.inner.bootstrap().await?;
         let mut s = Script::new();
@@ -70,9 +71,26 @@ impl ParticipantStore {
             + array::len((SELECT VALUE id FROM reassignment WHERE ledger_offset = NONE LIMIT 1))");
         let mut r = self.inner.run(s).await?;
         match script::take(&mut r, i)? {
-            surrealdb::types::Value::Number(surrealdb::types::Number::Int(0)) => Ok(()),
-            _ => Err(StoreError::Backend(format!(
+            surrealdb::types::Value::Number(surrealdb::types::Number::Int(0)) => {}
+            _ => return Err(StoreError::Backend(format!(
                 "the store of {} holds records written before participant offsets (#260); \
+                 start this participant from an empty database", self.node))),
+        }
+        // #338: the ACS is read from activation facts. A store that applied updates before
+        // they were written has none for its contracts, and would read an empty ACS, so it is
+        // refused as above. The mark goes on the first start, while the store is empty.
+        let mut s = Script::transaction();
+        let mark = "type::record('counter', ['acs_facts'])";
+        let old = s.let_var(format!("{mark}.value = NONE AND \
+            (array::len((SELECT VALUE id FROM transaction LIMIT 1)) \
+            + array::len((SELECT VALUE id FROM reassignment LIMIT 1))) > 0"));
+        s.stmt(format!("IF !{old} {{ UPSERT {mark} SET name = 'acs_facts', value = 1 RETURN NONE; }}"));
+        let i = s.stmt(format!("RETURN {old}"));
+        let mut r = self.inner.run(s).await?;
+        match script::take(&mut r, i)? {
+            surrealdb::types::Value::Bool(false) => Ok(()),
+            _ => Err(StoreError::Backend(format!(
+                "the store of {} holds updates applied before the ACS's activation facts (#338); \
                  start this participant from an empty database", self.node))),
         }
     }

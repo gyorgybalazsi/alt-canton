@@ -216,12 +216,13 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     let mut client = start_participant(&addr, store, components).await;
 
     let response = client
-        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".to_string()],
             seed: vec![0u8; 32],
             commands: vec![create_counter("alice", 1)],
+            user_id: String::new(),
         })
         .await
         .unwrap()
@@ -278,12 +279,13 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     // `Status`; before the review that closed this, three of the four answered the
     // client and wrote nothing at all.
     let refused = client
-        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["mallory".to_string()],
             seed: vec![0u8; 32],
             commands: vec![create_counter("mallory", 1)],
+            user_id: String::new(),
         })
         .await
         .unwrap_err();
@@ -322,12 +324,13 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     // and it must stay above the default filter. Without this, widening the
     // client-error set would drop a node fault below WARN and the suite would pass.
     let misconfigured = client
-        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".to_string()],
             seed: vec![0u8; 32],
             commands: vec![create_in_package("nosuch", "alice")],
+            user_id: String::new(),
         })
         .await
         .unwrap_err();
@@ -350,12 +353,13 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
     // carries. A create for `counter#Counter` missing its `count` field reaches that
     // path: it passes `validate_request` and fails inside the guest.
     let after_validation = client
-        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".to_string()],
             seed: vec![0u8; 32],
             commands: vec![create_in_package("counter", "alice")],
+            user_id: String::new(),
         })
         .await
         .unwrap_err();

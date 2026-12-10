@@ -10,6 +10,8 @@ rust-version.workspace = true
 testing = ["dep:solana-client", "dep:solana-commitment-config"]
 
 [dependencies]
+# Issue #317: TLS on `--listen`, and the admin tool's TLS client.
+altcanton-auth = { path = "../altcanton-auth" }
 altcanton-bundle = { path = "../altcanton-bundle" }
 # U3: `vet --lineage` loads the participant's vetted builds to read their schemas.
 altcanton-execution = { path = "../altcanton-execution" }
@@ -32,6 +34,7 @@ tokio-stream = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 tracing-appender = { workspace = true }
+flate2 = { workspace = true }
 
 [[bin]]
 name = "altcanton-sync"
@@ -44,6 +47,8 @@ name = "altcanton-topology"
 path = "src/bin/topology.rs"
 
 [dev-dependencies]
+# Issue #317: the TLS test makes its certificates at test time, so no key is committed.
+rcgen = "0.14"
 # `test-util` for `start_paused`: the drain test's negative waits must elapse only
 # once every task is idle, whatever the machine's load.
 tokio = { workspace = true, features = ["test-util"] }

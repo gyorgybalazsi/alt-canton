@@ -25,12 +25,13 @@ fn a_create() -> Command {
 }
 
 fn req(act_as: &[&str], seed_len: usize, commands: Vec<Command>) -> SubmitCommandsRequest {
-    SubmitCommandsRequest {
+    SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None,
         act_as: act_as.iter().map(|s| s.to_string()).collect(),
         seed: vec![0u8; seed_len],
         commands,
+        user_id: String::new(),
     }
 }
 
@@ -96,7 +97,7 @@ fn a_rejected_field_name_maps_to_invalid_argument() {
     assert!(s.message().contains("_lock"), "{}", s.message());
 }
 
-/// Four ExErr variants, four different faults. Collapsing them into one status
+/// Six ExErr variants, five different statuses. Collapsing them into one status
 /// tells a client "your request was wrong" when the participant is misconfigured
 /// or a contract trapped.
 #[test]
@@ -112,6 +113,23 @@ fn each_interpreter_failure_gets_its_own_status() {
         status_of(ExErr::Trap(anyhow::anyhow!("fuel exhausted"))).code(),
         tonic::Code::Internal
     );
+    assert_eq!(status_of(ExErr::Store("down".into())).code(), tonic::Code::Unavailable);
+    // Canton's `UpgradeValidationFailed` is FAILED_PRECONDITION (#332 U4, U5).
+    let s = status_of(ExErr::Upgrade("memo holds a value".into()));
+    assert_eq!(s.code(), tonic::Code::FailedPrecondition);
+    assert!(s.message().starts_with("upgrade validation failed: "), "{}", s.message());
+}
+
+/// Check 3 reports a contract that cannot run under its target build as `upgrade_validation`,
+/// and every other re-interpretation failure as `conformance` (#332 U4, U5).
+#[test]
+fn an_upgrade_failure_is_rejected_as_upgrade_validation() {
+    use altcanton_execution::conformance::ConformanceError;
+    use altcanton_participant::confirm::conformance_rejection;
+    use altcanton_validation::ReasonCode;
+    let r = conformance_rejection(ConformanceError::Upgrade("field memo holds a value".into()));
+    assert_eq!((r.code, r.detail.as_str()), (ReasonCode::UpgradeValidation, "field memo holds a value"));
+    assert_eq!(conformance_rejection(ConformanceError::NonconformantReject("x".into())).code, ReasonCode::Conformance);
 }
 
 /// Section 4's rule 3. Once the demo drives everything through `exercise_args`,
@@ -119,7 +137,7 @@ fn each_interpreter_failure_gets_its_own_status() {
 /// so it imports no contract crate and writes the field names by hand.
 #[test]
 fn a_request_built_without_the_contract_crate_validates() {
-    let hand_built = SubmitCommandsRequest {
+    let hand_built = SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None,
         act_as: vec!["alice".to_string()],
@@ -144,6 +162,7 @@ fn a_request_built_without_the_contract_crate_validates() {
                 }),
             })),
         }],
+        user_id: String::new(),
     };
     let (_, _, commands) = validate_request(hand_built, HOSTED).unwrap();
     assert_eq!(commands.len(), 1);

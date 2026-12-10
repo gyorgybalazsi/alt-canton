@@ -6,6 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# Issue #317: TLS on `--listen` and on the synchronizer client.
+altcanton-auth = { path = "../altcanton-auth" }
 # The `Orderer` trait. Every submit this node makes goes through it: a client's
 # request, a confirmation response, and the 3a path's payload.
 altcanton-chain = { path = "../altcanton-chain" }
@@ -15,6 +17,8 @@ altcanton-view = { path = "../altcanton-view" }
 # From 3d the participant runs §9's eight checks over a delivered envelope
 # (`confirm`), and every one of them lives here.
 altcanton-validation = { path = "../altcanton-validation" }
+# The wallet wipes a key file's text once it is written (#285, stage B).
+zeroize = "1.8"
 # From 3c the binary links the interpreter and names SurrealStore: the submission
 # service interprets a client's commands against this participant's own store.
 altcanton-execution = { path = "../altcanton-execution" }
@@ -24,6 +28,8 @@ altcanton-store = { path = "../altcanton-store" }
 altcanton-contract = { path = "../altcanton-contract" }
 # The router runs a transaction's reassignments concurrently (G5).
 futures-util = "0.3.34"
+# #316 (D5): the disclosed contracts' reader implements the interpreter's async `ContractReader`.
+async-trait = "0.1"
 # The participant draws its own entropy for every transaction seed.
 getrandom = "0.3"
 # Piece 3: `--topology-key` is a base58 public key, parsed as `altcanton-chain` parses one.
@@ -40,8 +46,13 @@ tonic = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 tracing-appender = { workspace = true }
+flate2 = { workspace = true }
 
 [dev-dependencies]
+# Issue #317: a test verifier and the tokens it accepts.
+altcanton-auth = { path = "../altcanton-auth", features = ["testing"] }
+# Issue #317: the TLS flag tests make a CA and a certificate at test time.
+rcgen = "0.14"
 # Issue #245: this crate's own `testing` feature, for its integration tests.
 altcanton-participant = { path = ".", features = ["testing"] }
 # A fake `LedgerStore` for `tests/confirm.rs`, the way `altcanton-validation`'s
@@ -82,3 +93,8 @@ path = "src/main.rs"
 [[bin]]
 name = "altcanton-wallet"
 path = "src/bin/wallet.rs"
+
+# Issue #315: a client for a participant's party management service.
+[[bin]]
+name = "altcanton-parties"
+path = "src/bin/parties.rs"

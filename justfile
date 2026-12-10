@@ -81,11 +81,17 @@ topology *args:
     #!/bin/sh
     exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" topology "$@"
 
-# An external party's wallet (piece 5-3): `party keygen <file>`, `party id <name> <file>`, `party register <synchronizer-url> <name> <file> <participant> <participant-keypair>`, `party submit <participant-url> <file> <name> --create <module>:<template> [field=value]...` (or `--exercise <contract-id> <choice> [field=value]...`), or `party reassign <participant-url> <file> <name> <contract-id> <target-domain>`
+# An external party's wallet (piece 5-3): `party keygen [--scheme ed25519|ml-dsa-65] <file>`, `party id <name> <file>`, `party register <synchronizer-url> <name> <file> <participant> <participant-keypair>`, `party submit <participant-url> <file> <name> --create <module>:<template> [field=value]...` (or `--exercise <contract-id> <choice> [field=value]...`), or `party reassign <participant-url> <file> <name> <contract-id> <target-domain>`
 [positional-arguments]
 party *args:
     #!/bin/sh
     exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" party "$@"
+
+# A participant's party management (issue #315), on its `--admin-listen` address: `parties allocate <admin-url> [<hint>] [--domain <id>]`, `parties list <admin-url> [--filter <prefix>]`, `parties get <admin-url> <party>...` or `parties id <admin-url>`
+[positional-arguments]
+parties *args:
+    #!/bin/sh
+    exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" parties "$@"
 
 # --- The Solana validator ---
 

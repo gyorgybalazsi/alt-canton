@@ -68,6 +68,7 @@ use altcanton_proto::{codec, SequencerServer};
 use altcanton_store::{StoreConfig, SurrealStore};
 use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::on_chain::{self, ChainDomainConfig, Running};
+use altcanton_participant::admin::PartyAdmin;
 use altcanton_sync::topology::{describe as topology_line, order_remote};
 use altcanton_sync::{SequencerHandle, SequencerService, SharedTopology, TopologyAdminService,
     TopologyKey};
@@ -155,12 +156,13 @@ async fn submit(
     commands: Vec<Command>,
 ) -> Result<SubmitCommandsResponse, BoxError> {
     let resp = client
-        .submit_commands(SubmitCommandsRequest {
+        .submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec![act_as.to_string()],
             seed: vec![seed; 32],
             commands,
+            user_id: String::new(),
         })
         .await?
         .into_inner();
@@ -339,8 +341,8 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
         .expect_err("a participant cannot submit for an external party");
     println!("carol is external: alice's participant refuses to submit for her alone: {}",
         refused.downcast::<tonic::Status>().map_err(|e| format!("not a status: {e}"))?.message());
-    let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(), domain: None, act_as: vec![carol.0.clone()], seed: vec![6; 32],
-        commands: vec![create_carols()] };
+    let request = SubmitCommandsRequest { disclosed_contracts: vec![], command_id: altcanton_participant::dedup::fresh_command_id(), domain: None, act_as: vec![carol.0.clone()], seed: vec![6; 32],
+        commands: vec![create_carols()], user_id: String::new() };
     let (reviewed, resp) = altcanton_participant::wallet::submit(client, request, carol, &[carol_key]).await?;
     assert_eq!(resp.outcome, Outcome::Applied as i32, "carol's Private: {}", resp.reason);
     println!("        so her wallet calls Prepare, which answers with {} view and root hash {}.",
@@ -545,6 +547,7 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
     let config = |keypair: Keypair| ChainConfig {
         rpc_url: rpc_url.to_string(),
         relay: relay_uri.clone(),
+        relay_tls: None,
         relay_key,
         keypair,
         fetch_timeout: reader::DEFAULT_FETCH_TIMEOUT,
@@ -576,13 +579,14 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
         domain: DomainId::default_domain(),
         relay_keypair,
         batch_dir: batch_dir.clone(),
-        lock_ttl: altcanton_sync::order_locks::DEFAULT_LOCK_TTL,
+        lock_ttl_ms: altcanton_sync::order_locks::DEFAULT_LOCK_TTL_MS,
         confirmation_timeout_ms: altcanton_sync::config::DEFAULT_CONFIRMATION_TIMEOUT_MS,
         deadline_backstop_ms: altcanton_sync::config::DEFAULT_DEADLINE_BACKSTOP_MS,
         limits: altcanton_sync::MediatorLimits::default(),
         receipt_ttl: altcanton_sync::relay::DEFAULT_RECEIPT_TTL,
         pruning_interval: altcanton_sync::relay::DEFAULT_PRUNING_INTERVAL,
         retention: altcanton_sync::relay::Retention::default(),
+        tls: None,
     };
     let Running { serving, reading, mediator: mediating } = on_chain::start(&mediator, domain, listener).await?;
     // Any of the three ending stops the domain, so each says how it ended, an `Ok` included.
@@ -662,25 +666,26 @@ async fn start_submission<O: Orderer + Clone + Send + Sync + 'static>(
     Ok(format!("http://{addr}"))
 }
 
-/// Order every member and hosting `map` holds through the admin call at `url`, then wait until
-/// every node in `nodes` has folded the last of them. The admin call returns once the mediator
-/// has folded a transaction; each participant folds on its own stream, in its own time.
+/// Order every member `map` holds through the admin call at `url`, then have each participant
+/// allocate its own parties through its party management (issue #315), and wait until every node
+/// in `nodes` has folded the last of them. The admin call returns once the mediator has folded a
+/// transaction; each participant folds on its own stream, in its own time.
 ///
-/// **The map names each party plainly, and this derives its id** (K12): `name::fingerprint`, under
-/// the member key of the participant that first hosts it. The ids come back, keyed by name.
+/// **The map names each party plainly, and the participant derives its id** (K12):
+/// `name::fingerprint`, under its own member key. The ids come back, keyed by name.
 ///
 /// Piece 5-3: `carol` is external. Her own key, which only her wallet holds, names her and
 /// consents to her key and to her hosting on alice's participant.
 async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], carol: &Keypair,
-    components: &[(String, PathBuf)])
+    components: &[(String, PathBuf)], party_admins: &std::collections::BTreeMap<String, PartyAdmin>)
     -> Result<std::collections::BTreeMap<String, PartyId>, BoxError>
 {
     let url = &admin.url;
     let domain = DomainId::default_domain();
     let members: Vec<String> = map.members(0).into_keys().collect();
     println!("topology: the domain starts empty, so order its members, the code each runs, and its");
-    println!("hostings. Each is signed");
-    println!("by the topology key and co-signed by the participant it names, its consent.");
+    println!("parties. A member is signed by the topology key and co-signed by its own key; a vetting");
+    println!("by the participant it names alone. Each participant then allocates its own parties.");
     // Piece 5: every member has a key (K2), and it signs that member's requests and responses.
     // On the chain it is the participant's Solana key.
     let keys: std::collections::BTreeMap<String, Arc<Keypair>> = members.iter()
@@ -705,13 +710,6 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         }
     }
     let mut parties = std::collections::BTreeMap::new();
-    for id in &members {
-        for named in map.parties_of(id, 0) {
-            let party = PartyId::with_fingerprint(&named.0, &altcanton_model::PublicKey::ed25519(keys[id].pubkey().to_bytes()));
-            parties.insert(named.0, party.clone());
-            mappings.push((Mapping::single_host(party, id.clone()), keys[id].as_ref()));
-        }
-    }
     // The ACS commitments design, section 7: a short reconciliation interval, so the demo sees
     // the participants compare their shared contracts within seconds rather than a minute.
     // The topology key alone sets a domain's parameters.
@@ -719,11 +717,29 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         ledger_time_tolerance_micros: altcanton_model::topology::DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
         reconciliation_interval_secs: RECONCILIATION_INTERVAL_SECS,
         signing_schemes: altcanton_model::topology::default_signing_schemes() };
-    let (seq, serial) = order_remote(url, Op::Replace, &parameters, &[]).await?;
+    let (seq, serial) = order_remote(url, None, Op::Replace, &parameters, &[]).await?;
     println!("  {} at sequence {seq}, serial {serial}", topology_line(&parameters));
     for (mapping, consent) in &mappings {
-        let (seq, serial) = order_remote(url, Op::Replace, mapping, &[*consent]).await?;
+        let (seq, serial) = order_remote(url, None, Op::Replace, mapping, &[*consent]).await?;
         println!("  {} at sequence {seq}, serial {serial}", topology_line(mapping));
+    }
+    // A participant orders its parties under its own admission, so it waits until it has folded
+    // every member: on the chain its reader attributes an order by the members as of its sequence.
+    for node in nodes {
+        while members.iter().any(|m| !node.read()[&domain].members(LATEST).contains_key(m)) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    // Issue #315: no synchronizer call. Each participant signs its party's hosting with its own
+    // member key, orders it, and answers once it has folded it.
+    println!("each participant allocates its own parties, through its party management:");
+    for id in &members {
+        for named in map.parties_of(id, 0) {
+            let allocated = party_admins[id].allocate_party(&named.0, "").await
+                .map_err(|e| format!("{id} allocating {}: {e:?}", named.0))?;
+            println!("  {id} allocated {} at sequence {}", allocated.party.0, allocated.sequence);
+            parties.insert(named.0, allocated.party);
+        }
     }
     println!("and carol, an external party: her own key names her, and co-signs her key and her hosting.");
     let carol_id = PartyId::with_fingerprint("carol", &altcanton_model::PublicKey::ed25519(carol.pubkey().to_bytes()));
@@ -733,7 +749,8 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         (Mapping::single_host(carol_id, "alice-node"),
             vec![keys["alice-node"].as_ref(), carol]),
     ] {
-        let (seq, serial) = order_remote(url, Op::Replace, &mapping, &consent).await?;
+        let consent: Vec<&dyn altcanton_sync::topology::CoSigner> = consent.into_iter().map(|k| k as _).collect();
+        let (seq, serial) = order_remote(url, None, Op::Replace, &mapping, &consent).await?;
         println!("  {} at sequence {seq}, serial {serial}", topology_line(&mapping));
     }
     for node in nodes {
@@ -899,14 +916,12 @@ async fn describe(
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // The demo's own narration stays on stdout as `println!`. This stream is
-    // separate and goes to stderr, so `just demo-network-up 2>/dev/null` reads as a
-    // story on its own. Left together in a terminal the two interleave, which is
-    // the price of the INFO default.
-    //
-    // The same subscriber as both binaries, through the same background writer
-    // (issue #62).
-    let logging = altcanton_participant::logging::init();
+    // The demo's own narration stays on stdout as `println!`. The event stream is
+    // the binaries' (issues #62 and #363): in full in `.demo/log/demo-network.log`,
+    // at the repository root whatever the working folder, and on stderr from WARN
+    // up, so the terminal reads as a story with only what went wrong beside it.
+    let logging = altcanton_participant::logging::init(&altcanton_participant::logging::LogOptions::from_env()?,
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.demo/log/demo-network.log"))?;
     logging.report_drops("demo-network");
 
     let url = std::env::var("SURREAL_URL").unwrap_or_else(|_| "ws://127.0.0.1:8000".into());
@@ -1102,8 +1117,15 @@ where
 
     // Carol's wallet key. The demo plays her wallet too, and no participant is given it.
     let carol_key = Keypair::new();
+    // Issue #315: each participant's party management, ordering through its own orderer.
+    let party_admins = std::collections::BTreeMap::from([
+        ("alice-node".to_string(), PartyAdmin::new("alice-node".into(), std::collections::BTreeMap::from([
+            (DomainId::default_domain(), (alice_orderer.clone(), signer("alice-node")))]), alice_topologies.clone())),
+        ("bob-node".to_string(), PartyAdmin::new("bob-node".into(), std::collections::BTreeMap::from([
+            (DomainId::default_domain(), (bob_orderer.clone(), signer("bob-node")))]), bob_topologies.clone())),
+    ]);
     let parties = order_topology(&admin, &map, &[&alice_topologies, &bob_topologies], &carol_key,
-        &components).await?;
+        &components, &party_admins).await?;
 
     let alice_orderer_tick = alice_orderer.clone();
     let alice_submission_addr = start_submission(
@@ -1153,7 +1175,7 @@ where
         ledger_time_tolerance_micros: altcanton_model::topology::DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
         reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS,
         signing_schemes: altcanton_model::topology::default_signing_schemes() };
-    let (seq, _) = order_remote(&admin.url, Op::Replace, &parameters, &[]).await?;
+    let (seq, _) = order_remote(&admin.url, None, Op::Replace, &parameters, &[]).await?;
     println!("seq {seq}: the reconciliation interval goes back to {} s while the demo waits.",
         altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS);
 

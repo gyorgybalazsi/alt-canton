@@ -24,6 +24,7 @@ fn the_four_settings_parse_with_their_defaults() {
         .map(String::from)).unwrap();
     assert_eq!(cfg.confirmation_timeout_ms, 30_000);
     assert_eq!(cfg.deadline_backstop_ms, 30_000);
+    assert_eq!(cfg.lock_ttl_ms, 60_000);
     assert_eq!(cfg.mediator, "mediator");
     assert_eq!(cfg.topology_keypair, Some(std::path::PathBuf::from("t.json")));
 }
@@ -37,10 +38,12 @@ fn the_four_settings_parse_with_their_defaults() {
 #[test]
 fn each_setting_takes_the_value_its_own_flag_carries() {
     let cfg = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
-        "--confirmation-timeout-ms", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0"]
+        "--confirmation-timeout-ms", "7", "--deadline-backstop-ms", "1234", "--mediator", "m0",
+        "--lock-ttl-ms", "4321"]
         .map(String::from)).unwrap();
     assert_eq!(cfg.confirmation_timeout_ms, 7);
     assert_eq!(cfg.deadline_backstop_ms, 1234);
+    assert_eq!(cfg.lock_ttl_ms, 4321);
     assert_eq!(cfg.mediator, "m0");
     assert_eq!(cfg.listen, "127.0.0.1:9000");
 }
@@ -82,6 +85,33 @@ fn the_old_deadline_offset_flag_is_refused() {
     let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
         "--deadline-offset", "20"].map(String::from)).unwrap_err();
     assert!(err.contains("--deadline-offset"), "{err}");
+}
+
+/// Issue #310: a lock must outlive its request's record-time deadline, with room for the
+/// verdict to be ordered, or another request could take it over while the first may still be
+/// approved. Equal is refused: a response stamped at the deadline still counts, and its approve
+/// is ordered after it.
+#[test]
+fn a_lock_ttl_below_the_confirmation_timeout_is_refused() {
+    let base = ["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json"];
+    let parse = |ttl: &str, timeout: &str| SyncConfig::parse(base.iter().copied()
+        .chain(["--lock-ttl-ms", ttl, "--confirmation-timeout-ms", timeout]).map(String::from));
+    let err = parse("29999", "30000").unwrap_err();
+    assert!(err.contains("--lock-ttl-ms"), "{err}");
+    assert!(parse("0", "1").is_err(), "zero is below every timeout");
+    assert!(parse("30000", "30000").is_err(), "a lock TTL equal to the timeout leaves the verdict no time");
+    parse("30001", "30000").expect("one millisecond above the timeout is the floor");
+    // The default TTL sits above a default timeout, and is refused under an equal one.
+    assert!(SyncConfig::parse(base.iter().copied().chain(["--confirmation-timeout-ms", "60000"])
+        .map(String::from)).is_err());
+}
+
+/// Issue #310: the sequence-counted `--lock-ttl` is gone, and its flag with it.
+#[test]
+fn the_old_lock_ttl_flag_is_refused() {
+    let err = SyncConfig::parse(["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json",
+        "--lock-ttl", "40"].map(String::from)).unwrap_err();
+    assert!(err.contains("--lock-ttl"), "{err}");
 }
 
 /// T6: the gRPC path's topology key signs every topology transaction, and nothing else can.
@@ -349,4 +379,30 @@ fn a_zero_or_unparseable_mediator_limit_is_refused() {
             assert!(err.contains(flag), "{flag} {value}: {err}");
         }
     }
+}
+
+/// Issue #310: a chain domain refuses an existing counter whose `lock_ttl`, in microseconds, is
+/// not strictly above its confirmation timeout. A counter created before #310 holds a count of
+/// sequences, 40 by default, which fails; one created at the defaults passes.
+#[test]
+fn a_counter_whose_lock_ttl_does_not_cover_the_timeout_is_refused() {
+    use altcanton_sync::on_chain::check_counter_lock_ttl;
+    let err = check_counter_lock_ttl(40, 30_000).unwrap_err();
+    assert!(err.contains("new relay key"), "{err}");
+    assert!(check_counter_lock_ttl(30_000_000, 30_000).is_err(), "equal is refused");
+    check_counter_lock_ttl(30_000_001, 30_000).expect("one microsecond above passes");
+    check_counter_lock_ttl(60_000_000, 30_000).expect("the defaults pass");
+}
+
+/// Issue #317, A1: `--listen` takes TLS on either ordering path; no flag is plaintext, and a
+/// half-given pair or a client CA without TLS is refused.
+#[test]
+fn the_listeners_tls_flags_pair_up() {
+    assert!(SyncConfig::parse(sync_args(&[])).unwrap().tls.is_none());
+    let e = SyncConfig::parse(sync_args(&["--tls-key", "k.pem"])).unwrap_err();
+    assert_eq!(e, "--tls-key needs --tls-cert");
+    let e = SyncConfig::parse(sync_args(&["--tls-client-ca", "ca.pem"])).unwrap_err();
+    assert!(e.starts_with("--tls-client-ca needs --tls-cert"), "{e}");
+    let e = SyncConfig::parse(sync_args(&["--tls-cert", "missing.pem", "--tls-key", "k.pem"])).unwrap_err();
+    assert!(e.starts_with("--tls-cert: ") && e.contains("missing.pem"), "{e}");
 }

@@ -20,7 +20,7 @@ use altcanton_proto::topology_proto::{order_topology_request, prepare_topology_r
     topology_admin_server::TopologyAdmin, OrderTopologyRequest, OrderTopologyResponse,
     PrepareTopologyRequest, PrepareTopologyResponse, LineageRequest, LineageResponse};
 use altcanton_proto::{Envelope, SequencedMessage};
-use altcanton_validation::topology::{check_and_fold, consent_and_fold, signing_hash,
+use altcanton_validation::topology::{check_and_fold, check_consent, signing_hash,
     SignedTopologyTransaction};
 use solana_keypair::Keypair;
 use std::fmt;
@@ -61,8 +61,19 @@ impl SharedTopology {
     /// **Every rejection is a WARN and nothing more** (T11). **Without a key
     /// nothing folds**: a synchronizer configured with no topology key keeps its
     /// genesis, which is what every test that builds one from pairs expects.
+    ///
+    /// **A topology transaction must travel alone** (#315 R1): in a message whose broadcast
+    /// envelopes carry anything else, every topology transaction is refused, as a participant
+    /// refuses it (`altcanton_proto::topology::mixes_topology`), so both sides fold the same.
     pub fn fold_message(&self, node: &str, key: Option<&TopologyKey>, msg: &SequencedMessage) {
         let mut state = self.0.write().unwrap_or_else(|e| e.into_inner());
+        if altcanton_proto::topology::mixes_topology(&msg.envelopes) {
+            tracing::warn!(node, seq = msg.sequence, sender = %msg.sender,
+                "refused the topology transactions of a message that broadcasts anything else; \
+                 a topology transaction must travel alone");
+            state.seen = Some(msg.sequence);
+            return;
+        }
         for env in &msg.envelopes {
             let Ok(signed) = decode_topology_transaction_bytes(&env.payload) else { continue };
             let Some(key) = key else {
@@ -222,7 +233,10 @@ where
     /// co-signatures. **A rotation is co-signed here too** (A4a), when the caller sent no
     /// co-signature: the admin call refuses a rotation to a key this process lacks, so it
     /// always holds the new key's private half.
-    fn sign(&self, signer: &SigningKey, tx: TopologyTransaction,
+    ///
+    /// **An owner's mapping is not signed** (#315 R1): the client's co-signatures are its
+    /// whole authority, as when a participant orders its own, and `signer` is `None`.
+    fn sign(&self, signer: Option<&SigningKey>, tx: TopologyTransaction,
         mut co_signatures: Vec<altcanton_validation::topology::CoSignature>) -> SignedTopologyTransaction
     {
         let hash = signing_hash(&self.domain, &tx);
@@ -233,7 +247,7 @@ where
         {
             co_signatures.push(altcanton_validation::signature::sign(next, &hash));
         }
-        let signature = altcanton_validation::signature::sign(signer, &hash);
+        let signature = signer.map(|k| altcanton_validation::signature::sign(k, &hash));
         SignedTopologyTransaction { tx, signature, co_signatures }
     }
 
@@ -263,9 +277,14 @@ where
         }
         let (tx, dry_seq, signer) = {
             let state = self.state.read();
-            let signer = self.signers.latest(&state.topology).map_err(|key| Status::failed_precondition(
-                format!("this synchronizer does not hold topology key {}, the one in force", key.fingerprint())))?
-                .clone();
+            // #315 R1: only the domain's own mappings need the topology key in force.
+            let signer = if mapping.domain_owned() {
+                Some(self.signers.latest(&state.topology).map_err(|key| Status::failed_precondition(
+                    format!("this synchronizer does not hold topology key {}, the one in force", key.fingerprint())))?
+                    .clone())
+            } else {
+                None
+            };
             let next = state.topology.last_serial(&mapping.key()).map_or(1, |s| s + 1);
             if serial != 0 && serial != next {
                 return Err(Status::failed_precondition(format!(
@@ -276,16 +295,24 @@ where
         };
         let serial = tx.serial;
         let key = tx.mapping.key();
-        let signed = self.sign(&signer, tx, co_signatures);
+        let signed = self.sign(signer.as_ref(), tx, co_signatures);
         // **A dry run first**, so an operator's mistake costs no sequence and
         // the answer names the rule it broke, consent included. The topology
-        // signature is this process's own, so the dry run skips it.
-        let mut dry = self.state.read().topology.clone();
-        altcanton_validation::topology::check_topology_key_scheme(
-            &altcanton_validation::signature::public_key(&signer),
-            &signed.tx).map_err(|e| Status::failed_precondition(e.to_string()))?;
-        consent_and_fold(&mut dry, &self.domain, dry_seq, &signed)
-            .map_err(|e| Status::failed_precondition(e.to_string()))?;
+        // signature is this process's own, so the dry run skips it. It reads the
+        // live state, never a copy of it (#315 R7): a copy costs the whole topology
+        // per call, about 2.2 s at a million parties.
+        {
+            let state = self.state.read();
+            if let Some(signer) = &signer {
+                altcanton_validation::topology::check_topology_key_scheme(
+                    &altcanton_validation::signature::public_key(signer),
+                    &signed.tx).map_err(|e| Status::failed_precondition(e.to_string()))?;
+            }
+            check_consent(&state.topology, &self.domain, &signed)
+                .map_err(|e| Status::failed_precondition(e.to_string()))?;
+            state.topology.check_fold(dry_seq, &signed.tx)
+                .map_err(|e| Status::failed_precondition(e.to_string()))?;
+        }
         let seq = self.orderer
             .submit(self.sender.clone(), vec![Envelope::broadcast(encode_topology_transaction_bytes(&signed))])
             .await
@@ -297,7 +324,7 @@ where
             {
                 let state = self.state.read();
                 if state.seen.is_some_and(|s| s >= seq) {
-                    return if state.topology.last_serial(&key) == Some(serial) {
+                    return if folded_as_ordered(&state.topology, &key, seq, &signed.tx) {
                         Ok((seq, serial))
                     } else {
                         Err(Status::aborted(format!(
@@ -367,6 +394,35 @@ where
     }
 }
 
+/// A key that can co-sign a topology transaction for [`order_remote`]: a node's
+/// [`SigningKey`] of any scheme (#285, stage B), or a Solana keypair, which is Ed25519.
+pub trait CoSigner {
+    /// Sign `hash`, the transaction's [`signing_hash`].
+    fn co_sign(&self, hash: &altcanton_validation::hash::Hash) -> altcanton_validation::topology::CoSignature;
+}
+
+impl CoSigner for SigningKey {
+    fn co_sign(&self, hash: &altcanton_validation::hash::Hash) -> altcanton_validation::topology::CoSignature {
+        self.sign(hash)
+    }
+}
+
+impl CoSigner for Keypair {
+    fn co_sign(&self, hash: &altcanton_validation::hash::Hash) -> altcanton_validation::topology::CoSignature {
+        SigningKey::from_bytes(self.secret_bytes()).sign(hash)
+    }
+}
+
+/// Whether `tx`, ordered at `seq`, is what folded for `key`: the key's last entry is exactly it,
+/// taking effect from `seq + 1`. **The serial alone does not say so** (#315 P1): an owner may now
+/// order its own mapping directly, so another transaction can take the same serial first, and
+/// this one is then refused as `BadSerial` while the serial still matches.
+pub fn folded_as_ordered(topology: &Topology, key: &altcanton_model::MappingKey, seq: u64,
+    tx: &TopologyTransaction) -> bool
+{
+    topology.last_entry(key) == Some((seq.saturating_add(1), tx))
+}
+
 /// The admin call's client half: order `mapping` under `op` through the
 /// synchronizer at `url`, co-signed by each of `co_signers`, and return the
 /// sequence and serial it took. The demos and the `altcanton-topology` binary
@@ -375,7 +431,9 @@ where
 /// **The client builds the hash it signs itself.** It asks the synchronizer
 /// only for the serial and the domain, so a synchronizer cannot have a member
 /// sign a transaction other than the one this call names.
-pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&Keypair])
+/// `tls` is the client's TLS, for an `https://` `url` (issue #317's design, D1).
+pub async fn order_remote(url: &str, tls: Option<&altcanton_auth::tls::ClientTls>, op: Op, mapping: &Mapping,
+    co_signers: &[&dyn CoSigner])
     -> Result<(u64, u32), Box<dyn std::error::Error + Send + Sync>>
 {
     use altcanton_proto::topology::{co_signatures_to_wire, hosting_to_wire, member_to_wire,
@@ -399,14 +457,14 @@ pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&K
         Mapping::DomainKey { key } => (order_topology_request::Mapping::DomainKey(domain_key_to_wire(key)),
             prepare_topology_request::Mapping::DomainKey(domain_key_to_wire(key))),
     };
-    let mut client = TopologyAdminClient::connect(url.to_string()).await?;
+    let mut client = TopologyAdminClient::new(altcanton_auth::tls::endpoint(url, tls)?.connect().await?);
     let prepared = client.prepare(PrepareTopologyRequest { mapping: Some(prepare_wire) }).await?
         .into_inner();
     let domain = DomainId::new(prepared.domain)?;
     let tx = TopologyTransaction { op, serial: prepared.serial, mapping: mapping.clone() };
     let hash = signing_hash(&domain, &tx);
     let co_signatures: Vec<altcanton_validation::topology::CoSignature> = co_signers.iter()
-        .map(|k| altcanton_validation::signature::sign(&SigningKey::from_bytes(k.secret_bytes()), &hash)).collect();
+        .map(|k| k.co_sign(&hash)).collect();
     let r = client.order(OrderTopologyRequest { op: op_to_wire(op), mapping: Some(order_wire),
         co_signatures: co_signatures_to_wire(&co_signatures), serial: prepared.serial }).await?
         .into_inner();
@@ -415,11 +473,11 @@ pub async fn order_remote(url: &str, op: Op, mapping: &Mapping, co_signers: &[&K
 
 /// The builds `participant` vets for `module` on the synchronizer at `url`, as its topology
 /// stands, each with its version (the smart contract upgrading design, U3).
-pub async fn lineage_remote(url: &str, participant: &str, module: &str)
+pub async fn lineage_remote(url: &str, tls: Option<&altcanton_auth::tls::ClientTls>, participant: &str, module: &str)
     -> Result<Vec<(altcanton_model::PackageId, altcanton_model::schema::Version)>, Box<dyn std::error::Error + Send + Sync>>
 {
     use altcanton_proto::topology_proto::topology_admin_client::TopologyAdminClient;
-    let mut client = TopologyAdminClient::connect(url.to_string()).await?;
+    let mut client = TopologyAdminClient::new(altcanton_auth::tls::endpoint(url, tls)?.connect().await?);
     let r = client.lineage(LineageRequest { participant: participant.into(), module: module.into() }).await?
         .into_inner();
     r.vettings.into_iter().map(|v| {
@@ -427,4 +485,79 @@ pub async fn lineage_remote(url: &str, participant: &str, module: &str)
             .map_err(|_| format!("the synchronizer answered a package of {} bytes", v.package.len()))?);
         Ok((package, altcanton_model::schema::Version::parse(&v.version)?))
     }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use altcanton_model::PartyId;
+    use altcanton_validation::testing::{member_key, topology_key, topology_public};
+    use altcanton_validation::topology::{co_sign, sign, unsigned};
+
+    fn dom() -> DomainId { DomainId::default_domain() }
+
+    fn msg(sequence: u64, envelopes: Vec<Envelope>) -> SequencedMessage {
+        SequencedMessage { sequence, sender: "p1".into(), envelopes, domain: "default".into(),
+            nullifiers: vec![], release: None, record_time: 0 }
+    }
+
+    /// A hosting of `name` on p1, co-signed by p1 alone and not by the topology key (#315 R1).
+    fn hosting(name: &str) -> Vec<u8> {
+        let p1 = altcanton_validation::signature::public_key(&member_key("p1"));
+        let tx = TopologyTransaction { op: Op::Replace, serial: 1,
+            mapping: Mapping::single_host(PartyId::with_fingerprint(name, &p1), "p1") };
+        let co = co_sign(&member_key("p1"), &dom(), &tx);
+        encode_topology_transaction_bytes(&SignedTopologyTransaction { co_signatures: vec![co], ..unsigned(tx) })
+    }
+
+    /// #315 R1 on the mediator's side: an owner's hosting folds without the topology key, and a
+    /// topology transaction broadcast beside anything else is refused, as a participant refuses
+    /// it; beside an envelope addressed to the mediator alone it still folds, because a
+    /// participant never sees that envelope.
+    #[test]
+    fn the_mediator_refuses_topology_broadcast_beside_anything_else() {
+        let state = SharedTopology::new(Topology::genesis());
+        let key = TopologyKey { domain: dom(), key: topology_public() };
+        let p1 = altcanton_validation::signature::public_key(&member_key("p1"));
+        let member = TopologyTransaction { op: Op::Replace, serial: 1,
+            mapping: Mapping::Member { id: "p1".into(), key: Some(p1.clone()) } };
+        let co = co_sign(&member_key("p1"), &dom(), &member);
+        let admit = SignedTopologyTransaction { co_signatures: vec![co], ..sign(&topology_key(), &dom(), member) };
+        state.fold_message("mediator", Some(&key), &msg(0, vec![Envelope::broadcast(encode_topology_transaction_bytes(&admit))]));
+        state.fold_message("mediator", Some(&key), &msg(1, vec![Envelope::broadcast(hosting("dave"))]));
+        state.fold_message("mediator", Some(&key), &msg(2, vec![Envelope::broadcast(hosting("erin")),
+            Envelope::broadcast(b"not topology".to_vec())]));
+        state.fold_message("mediator", Some(&key), &msg(3, vec![Envelope::broadcast(hosting("frank")),
+            Envelope::to(vec!["mediator".into()], b"a tree".to_vec())]));
+        let s = state.read();
+        let hosted = |name| s.topology.hosts(&PartyId::with_fingerprint(name, &p1), u64::MAX).map(str::to_string);
+        assert_eq!(hosted("dave").as_deref(), Some("p1"));
+        assert_eq!(hosted("erin"), None);
+        assert_eq!(hosted("frank").as_deref(), Some("p1"));
+        assert_eq!(s.seen, Some(3), "a refused message still moves what the mediator has read");
+    }
+
+    /// #315 P1: the admin call answers Ok only for the transaction it ordered. Here an owner
+    /// ordered its own hosting of dave at serial 1, sequence 1, and the admin call's own hosting
+    /// of dave at the same serial, ordered at 2, was refused: the serial matches, the answer
+    /// must still be no.
+    #[test]
+    fn the_admin_call_knows_its_own_transaction_from_another_at_the_same_serial() {
+        let p1 = altcanton_validation::signature::public_key(&member_key("p1"));
+        let dave = PartyId::with_fingerprint("dave", &p1);
+        let mut t = Topology::genesis();
+        t.fold(0, TopologyTransaction { op: Op::Replace, serial: 1,
+            mapping: Mapping::Member { id: "p1".into(), key: Some(p1.clone()) } }).unwrap();
+        let theirs = TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::single_host(dave.clone(), "p1") };
+        let ours = TopologyTransaction { op: Op::Replace, serial: 1,
+            mapping: Mapping::Hosting { party: dave, threshold: 1,
+                hosts: [("p1".to_string(), altcanton_model::Permission::Confirmation)].into() } };
+        t.fold(1, theirs.clone()).unwrap();
+        assert!(t.fold(2, ours.clone()).is_err());
+        let key = ours.mapping.key();
+        assert_eq!(t.last_serial(&key), Some(ours.serial), "the serial alone would say yes");
+        assert!(!folded_as_ordered(&t, &key, 2, &ours));
+        assert!(folded_as_ordered(&t, &key, 1, &theirs));
+        assert!(!folded_as_ordered(&t, &key, 2, &theirs), "folded, but not at the sequence asked about");
+    }
 }

@@ -66,6 +66,7 @@ impl Net {
         ChainConfig {
             rpc_url: self.rpc_url.clone(),
             relay: self.relay_url.clone(),
+            relay_tls: None,
             relay_key: self.relay.pubkey(),
             keypair: self.keys[id].insecure_clone(),
             fetch_timeout: Duration::from_secs(30),

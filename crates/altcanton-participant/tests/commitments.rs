@@ -109,7 +109,7 @@ fn entry(key: &str, v: altcanton_model::Value) -> tx::FieldEntry {
 async fn create(client: &mut SubmissionClient<Channel>, seed: u8, module: &str, name: &str,
     fields: Vec<tx::FieldEntry>) -> altcanton_proto::participant::SubmitCommandsResponse
 {
-    client.submit_commands(SubmitCommandsRequest {
+    client.submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None,
         act_as: vec!["alice".into()],
@@ -118,6 +118,7 @@ async fn create(client: &mut SubmissionClient<Channel>, seed: u8, module: &str, 
             code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
             arguments: Some(Arguments { fields }),
         })) }],
+        user_id: String::new(),
     }).await.unwrap().into_inner()
 }
 

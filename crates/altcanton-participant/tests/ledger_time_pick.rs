@@ -83,13 +83,14 @@ async fn p1_on(server: &TestServer, clocks: Vec<(DomainId, Vec<i64>)>)
 
 fn counter() -> SubmitCommandsRequest {
     let field = |k: &str, v: altcanton_model::Value| tx::FieldEntry { key: k.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) };
-    SubmitCommandsRequest {
+    SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
         act_as: vec!["alice".into()], seed: vec![5; 32],
         commands: vec![Command { kind: Some(Kind::Create(CreateCommand {
             code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
             arguments: Some(Arguments { fields: vec![field("owner", altcanton_model::Value::Party("alice".into())),
                 field("count", altcanton_model::Value::Int64(0))] }) })) }],
+        user_id: String::new(),
     }
 }
 
@@ -183,12 +184,13 @@ async fn a_counter_created_at(store: &ParticipantStore, created_at: i64) -> Stri
 
 fn increment(target: &str) -> SubmitCommandsRequest {
     use altcanton_proto::participant::ExerciseCommand;
-    SubmitCommandsRequest {
+    SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
         act_as: vec!["alice".into()], seed: vec![5; 32],
         commands: vec![Command { kind: Some(Kind::Exercise(ExerciseCommand {
             target: target.into(), choice: "Increment".into(),
             argument: Some(Arguments { fields: vec![] }), code_ref: None })) }],
+        user_id: String::new(),
     }
 }
 

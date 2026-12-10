@@ -13,6 +13,10 @@
 //! `http://host:port` URI (a tonic client endpoint).
 //! `--domain <id>` names the one domain this process orders (piece 2a, D1),
 //! defaulting to `default`. The sequencer stamps it on every message.
+//! `--tls-cert <pem>` and `--tls-key <pem>` put TLS on `--listen` (issue #317's design, D1), on
+//! either ordering path. `--tls-client-ca <pem>` then requires a client certificate that CA
+//! signed for the `TopologyAdmin` service only: the sequencer and the relay on the same port take
+//! none, as Canton's public sequencer API takes none, because members authenticate otherwise.
 
 use crate::sequencer::SYNCHRONIZER;
 use altcanton_chain::config::{ChainConfig, ChainOptions, Ordering};
@@ -29,6 +33,8 @@ use std::path::PathBuf;
 #[derive(Debug)]
 pub struct SyncConfig {
     pub listen: String,
+    /// `--listen`'s TLS (issue #317's design, D1). `None` serves plaintext.
+    pub tls: Option<altcanton_auth::tls::ServerTls>,
     /// The topology key's keypair file under `--ordering grpc`. `None` under
     /// `--ordering solana`, where the chain `--keypair` is the topology key.
     pub topology_keypair: Option<PathBuf>,
@@ -40,10 +46,12 @@ pub struct SyncConfig {
     /// `--confirmation-timeout-ms`, default 30 000, at least 1.
     pub confirmation_timeout_ms: u64,
     pub deadline_backstop_ms: u64,
-    /// Piece 4, N9's `D`: a lock its holder has held this many sequences may be
-    /// taken over. `--lock-ttl`, default 40. The gRPC sequencer reads it, and under `--ordering solana` it is fixed in
-    /// the counter when the counter is created.
-    pub lock_ttl: u64,
+    /// Piece 4, N9's `D`, in record time since issue #310: a lock may be taken over by
+    /// an order stamped strictly more than this many milliseconds after the lock was
+    /// taken. `--lock-ttl-ms`, default 60 000, always above `--confirmation-timeout-ms`.
+    /// The gRPC sequencer reads it, and under `--ordering solana` it is fixed in the
+    /// counter when the counter is created. The old `--lock-ttl`, in sequences, is refused.
+    pub lock_ttl_ms: u64,
     pub mediator: String,
     /// Which ordering path this synchronizer runs. `grpc` is the default.
     pub ordering: Ordering,
@@ -185,11 +193,12 @@ impl SyncConfig {
     /// Parse args (excluding argv[0]). Returns a human-readable error string.
     pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<SyncConfig, String> {
         let mut listen = None;
+        let mut tls = altcanton_auth::tls::ServerTlsFlags::default();
         let mut topology_keypair: Option<PathBuf> = None;
         let mut next_topology_keypairs = Vec::new();
         let mut confirmation_timeout_ms = DEFAULT_CONFIRMATION_TIMEOUT_MS;
         let mut deadline_backstop_ms = DEFAULT_DEADLINE_BACKSTOP_MS;
-        let mut lock_ttl = crate::order_locks::DEFAULT_LOCK_TTL;
+        let mut lock_ttl_ms = crate::order_locks::DEFAULT_LOCK_TTL_MS;
         let mut mediator = "mediator".to_string();
         let mut relay_keypair: Option<PathBuf> = None;
         let mut batch_dir: Option<PathBuf> = None;
@@ -210,6 +219,9 @@ impl SyncConfig {
         }
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
+            if tls.parse_arg(&a, &mut it)? {
+                continue;
+            }
             match a.as_str() {
                 "--listen" => listen = Some(it.next().ok_or("--listen needs a value")?),
                 "--topology-keypair" => {
@@ -264,12 +276,9 @@ impl SyncConfig {
                     retention_min_sequences = Some(v.parse()
                         .map_err(|_| format!("--retention-min-sequences: not a number: {v}"))?);
                 }
-                "--lock-ttl" => {
-                    let v = it.next().ok_or("--lock-ttl needs a value")?;
-                    lock_ttl = v.parse().map_err(|_| format!("--lock-ttl: not a number: {v}"))?;
-                    // A lock of zero sequences is taken over by the very next order,
-                    // so no conflict is ever refused.
-                    if lock_ttl == 0 { return Err("--lock-ttl must be at least 1".into()); }
+                "--lock-ttl-ms" => {
+                    let v = it.next().ok_or("--lock-ttl-ms needs a value")?;
+                    lock_ttl_ms = v.parse().map_err(|_| format!("--lock-ttl-ms: not a number: {v}"))?;
                 }
                 "--domain" => {
                     let raw = it.next().ok_or("--domain needs a value")?;
@@ -292,6 +301,16 @@ impl SyncConfig {
             }
         }
         let listen = listen.ok_or("--listen is required")?;
+        // Issue #310: a lock that expired before its request's deadline could be taken over
+        // while the request may still be approved, and its verdict's release would then be
+        // stale. This also refuses zero.
+        // Strictly above: an approve decided on a response stamped at the deadline is ordered
+        // later still, and the difference is the time its verdict has to reach the orderer.
+        if lock_ttl_ms <= confirmation_timeout_ms {
+            return Err(format!("--lock-ttl-ms {lock_ttl_ms} is not above --confirmation-timeout-ms \
+                {confirmation_timeout_ms}: a lock must outlive its request's deadline, with room for \
+                the verdict to be ordered"));
+        }
         // A batch keys its broadcast leaf by the empty string, so the mediator may not take it.
         if mediator.is_empty() {
             return Err("--mediator must not be empty: a batch reserves the empty name for its broadcasts".into());
@@ -363,8 +382,10 @@ impl SyncConfig {
         let retention_min_sequences = retention_min_sequences
             .unwrap_or(crate::relay::DEFAULT_RETENTION_MIN_SEQUENCES);
         let chain = chain.resolve()?;
-        Ok(SyncConfig { listen, topology_keypair, next_topology_keypairs, confirmation_timeout_ms, deadline_backstop_ms,
-            lock_ttl, mediator, ordering, chain, relay_keypair, batch_dir, receipt_ttl_ms, pruning_interval_ms, retention_ms,
+        // Read last, so a bad flag elsewhere is reported without reading a file.
+        let tls = tls.resolve(altcanton_auth::tls::ClientCertificates::AdminOnly)?;
+        Ok(SyncConfig { listen, tls, topology_keypair, next_topology_keypairs, confirmation_timeout_ms, deadline_backstop_ms,
+            lock_ttl_ms, mediator, ordering, chain, relay_keypair, batch_dir, receipt_ttl_ms, pruning_interval_ms, retention_ms,
             retention_min_sequences, domain, limits })
     }
 

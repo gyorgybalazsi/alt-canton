@@ -34,7 +34,7 @@ The domain keeps a contract's moves unlinkable across domains' lock sets, and th
 
 **Why the verdict carries the release:** an approving verdict can be ordered only while its request still holds every lock, so no second request on the same contract can have been ordered in between. If a lock was taken over, the release is stale, and the mediator resends the verdict without it, as a `timeout` reject.
 
-**Expiry.** A request whose tree never reaches the mediator would hold its locks forever. So a lock may be taken over once the domain is `D` sequences past it, 40 by default. And the mediator orders a release for any item that took locks but started no aggregation, once its deadline passes: the item's record time plus the confirmation timeout, or the wall-clock backstop on a quiet network.
+**Expiry.** A request whose tree never reaches the mediator would hold its locks forever. So a lock may be taken over by an order whose record time is strictly more than `D` past the record time the lock was taken at, 60 s by default and always more than the confirmation timeout; the difference is the time the mediator's verdict has to reach the orderer. `D` is in record time, as the mediator's deadline is, so no number of orders, honest or junk, expires a lock before its request's deadline. And the mediator orders a release for any item that took locks but started no aggregation, once its deadline passes: the item's record time plus the confirmation timeout, or the wall-clock backstop on a quiet network.
 
 ## On Solana
 
@@ -47,8 +47,8 @@ Canton's sequencer orders encrypted batches it cannot read, so conflict detectio
 ## Limits
 
 - Nullifiers are unsalted, so the chain reveals when a contract was archived to anyone who knows its id.
-- Any member that knows a contract id can hold it for up to `D` sequences.
-- With the mediator down and no other traffic, a stuck lock waits.
+- Any member that knows a contract id can hold it for up to `D` of record time.
+- With the mediator down, a stuck lock is freed only by the next order that takes it over, `D` after it was taken.
 
 ## Further reading
 

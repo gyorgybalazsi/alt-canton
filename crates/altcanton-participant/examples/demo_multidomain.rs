@@ -8,7 +8,7 @@
 //! 3. Watch the store in SurrealDB Explorer: `just explorer alice` opens its Canton view
 //!    (`just demo-multidomain-up` opens it itself) on `ws://localhost:8000`, namespace
 //!    `altcanton`, database `alice`, user `alice`, password `password`. Every `transaction` and
-//!    `created` record carries the `domain` that ordered it, and `SELECT * FROM counter`
+//!    `created` record carries the `domain` that ordered it, and `SELECT * FROM counter WHERE name = 'applied_seq'`
 //!    shows one watermark per domain.
 //!
 //! Override the connection with SURREAL_URL, SURREAL_NAMESPACE and STORE_PASSWORD.
@@ -20,8 +20,8 @@
 //! chain, `just demo-multidomain-up solana` does every step at once, and `--rpc-url`
 //! points it elsewhere. Either way each domain numbers from 0.
 //!
-//! The demo narrates on stdout, and the nodes' events go to stderr as JSON, as in the Layer 3
-//! demo. `2>/dev/null` reads the story alone.
+//! The demo narrates on stdout, and the nodes' events go as JSON to `.demo/log/demo-multidomain.log`,
+//! with WARN and up on stderr too, as in the Layer 3 demo.
 
 use altcanton_chain::config::Ordering;
 use altcanton_chain::reader::{self, Start};
@@ -181,12 +181,13 @@ fn increment(target: &str) -> Command {
 async fn submit(client: &mut SubmissionClient<Channel>, alice: &PartyId, domain: Option<&str>, seed: u8,
     command: Command) -> Result<SubmitCommandsResponse, tonic::Status>
 {
-    client.submit_commands(SubmitCommandsRequest {
+    client.submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: domain.map(String::from),
         act_as: vec![alice.0.clone()],
         seed: vec![seed; 32],
         commands: vec![command],
+        user_id: String::new(),
     }).await.map(|r| r.into_inner())
 }
 
@@ -212,8 +213,11 @@ async fn counter_on(store: &ParticipantStore, domain: &str) -> Result<String, Bo
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    // The same subscriber as the binaries, through the background writer (issue #62).
-    let logging = altcanton_participant::logging::init();
+    // The same subscriber as the binaries; the story stays on stdout.
+    // The full stream goes to `.demo/log/demo-multidomain.log` (issue #363), at the repository
+    // root whatever the working folder, and stderr carries WARN and above.
+    let logging = altcanton_participant::logging::init(&altcanton_participant::logging::LogOptions::from_env()?,
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../.demo/log/demo-multidomain.log"))?;
     logging.report_drops("demo-multidomain");
 
     let (ordering, rpc_url) = args()?;
@@ -323,13 +327,17 @@ where
     let mut streams = Vec::new();
     let mut routes = BTreeMap::new();
     let mut submit_routes = BTreeMap::new();
+    let mut admin_routes = BTreeMap::new();
     for (d, (stream, orderer)) in domains.iter().zip(opened) {
         streams.push((d.name.clone(), stream));
         routes.insert(d.name.clone(), Route { mediator: d.mediator.to_string(), orderer: orderer.clone(),
             topology_key: d.topology_key.clone(), signer: signer.clone() });
+        admin_routes.insert(d.name.clone(), (orderer.clone(), signer.clone()));
         submit_routes.insert(d.name.clone(), SubmitRoute {
             orderer, mediator: d.mediator.to_string(), signer: signer.clone() });
     }
+    // Issue #315: the node's own party management, ordering on each domain itself.
+    let party_admin = altcanton_participant::admin::PartyAdmin::new(NODE.to_string(), admin_routes, topologies.clone());
     let components = vec![("counter".to_string(), COUNTER_WASM.into())];
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let submission_outcomes = outcomes.subscribe();
@@ -344,15 +352,14 @@ where
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
         .serve_with_incoming(TcpListenerStream::new(listener)));
     let mut client = SubmissionClient::connect(format!("http://{svc_addr}")).await?;
-    println!("Order {NODE} as a member of both domains, its vetting of the counter, then alice");
-    println!("on {NODE}: six topology transactions, each signed with its domain's topology key");
-    println!("and co-signed by {NODE}'s own key, its consent to each.");
+    println!("Order {NODE} as a member of both domains and its vetting of the counter, through each");
+    println!("domain's admin call, co-signed by {NODE}'s own key, its consent to each. Then {NODE}");
+    println!("allocates alice on each domain itself, through its own party management (issue #315).");
     // K12: alice's id names the key of the node that creates her.
     let alice = PartyId::with_fingerprint("alice", &altcanton_model::PublicKey::ed25519(node_key.pubkey().to_bytes()));
     // Piece 5: one key per participant process, registered on every domain (K2).
     for d in &domains {
         let member = Mapping::Member { id: NODE.to_string(), key: Some(altcanton_model::PublicKey::ed25519(node_key.pubkey().to_bytes())) };
-        let hosting = Mapping::single_host(alice.clone(), NODE.to_string());
         // Code identity C5: the node creates only under a build it vetted on the domain. The
         // demo vets the committed fixture without rebuilding it, so it names a stand-in source;
         // `altcanton-topology ... vet <participant> counter <bundle>` vets from a real one.
@@ -360,14 +367,20 @@ where
             package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM)?),
             version: altcanton_execution::testing::fixture_version("counter"),
             source: altcanton_execution::testing::fixture_source("counter") };
-        for mapping in [member, vetting, hosting] {
-            let (seq, serial) = order_remote(&d.admin, Op::Replace, &mapping, &[&node_key]).await?;
+        for mapping in [member, vetting] {
+            let (seq, serial) = order_remote(&d.admin, None, Op::Replace, &mapping, &[&node_key]).await?;
             println!("   {}: {} at sequence {seq}, serial {serial}", d.name, describe(&mapping));
         }
-        // The admin call returns once the mediator has folded it; the node folds on its own.
-        while topologies.hosts_of(&d.name, &alice, LATEST).is_none() {
+        // The admin call returns once the mediator has folded it; the node folds on its own, and
+        // orders under its admission only once it has: on the chain its reader attributes an
+        // order by the members as of its sequence.
+        while !topologies.read()[&d.name].members(LATEST).contains_key(NODE) {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+        // The call answers once the node has folded the hosting it ordered.
+        let allocated = party_admin.allocate_party("alice", d.name.as_str()).await
+            .map_err(|e| format!("allocating alice on {}: {e:?}", d.name))?;
+        println!("   {}: {NODE} allocated {} at sequence {}", d.name, allocated.party.0, allocated.sequence);
     }
     println!("{NODE} hosts alice on both, and applies both through one worker.\n");
 
@@ -385,7 +398,7 @@ where
     println!("4. Reassign domain-a's counter to domain-b by hand: an unassignment ordered on domain-a,");
     println!("   then an assignment ordered on domain-b.");
     let r = client.reassign(ReassignRequest { submitter: alice.0.clone(),
-        contract_id: moving.clone(), target: "domain-b".into(), seed: vec![6; 32] }).await?.into_inner();
+        contract_id: moving.clone(), target: "domain-b".into(), seed: vec![6; 32], user_id: String::new() }).await?.into_inner();
     println!("   unassign: {}", half(&r.unassign));
     println!("   assign:   {} ({} attempt(s))", half(&r.assign), r.assign_attempts);
     println!("5. Increment the reassigned counter, naming no domain. It now sits on domain-b,");

@@ -168,6 +168,7 @@ async fn a_client_exercise_argument_naming_a_reserved_field_is_rejected() {
         &[Command::Exercise {
             target: "c0".into(), code_ref: None,
             choice: "Transfer".into(), arg: fm!{"offset" => 1i64},
+            interface: None,
         }],
     ).await.unwrap_err();
     let ExErr::Reject(msg) = err else { panic!("expected a rejection, got {err:?}") };
@@ -215,6 +216,7 @@ async fn a_command_naming_the_wrong_template_is_rejected() {
             code_ref: Some(CodeRef::new("market", "Listing")),   // wrong template
             choice: "Transfer".into(),
             arg: fm!{},
+            interface: None,
         }],
     ).await.unwrap_err();
     let ExErr::Reject(msg) = err else { panic!("expected a rejection, got {err:?}") };
@@ -238,6 +240,7 @@ async fn a_command_naming_the_right_template_gets_past_the_check() {
             code_ref: Some(CodeRef::new("token", "Token")),
             choice: "Transfer".into(),
             arg: fm!{},
+            interface: None,
         }],
     ).await.unwrap_err();
     let want = format!("token (package {})", fixture_package("token"));

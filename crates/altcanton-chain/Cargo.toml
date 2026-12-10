@@ -10,6 +10,8 @@ rust-version.workspace = true
 testing = []
 
 [dependencies]
+# Issue #317: the relay client's TLS.
+altcanton-auth = { path = "../altcanton-auth" }
 altcanton-proto = { path = "../altcanton-proto" }
 altcanton-validation = { path = "../altcanton-validation" }
 base64 = "0.22"
@@ -41,6 +43,8 @@ tonic = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+# Issue #317: the relay client's TLS test makes its certificates at test time.
+rcgen = "0.14"
 # The integration test orders through a real synchronizer. A dev-dependency cycle is legal, and
 # only an integration test may use it: `altcanton-sync` depends on this crate, so a `--lib` unit
 # test pulling it back in would build two distinct copies of `Orderer`.

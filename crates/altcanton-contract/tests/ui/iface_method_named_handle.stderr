@@ -1,0 +1,5 @@
+error: an `Iface` method has this name; name the method otherwise
+  --> tests/ui/iface_method_named_handle.rs:13:8
+   |
+13 |     fn handle(&self) -> Int;
+   |        ^^^^^^

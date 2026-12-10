@@ -34,7 +34,7 @@ Each feature page says what problem the feature solves, how it works, how it com
 ## Rules the project follows
 
 - **Reimplement, never port.** Where logic derives from Canton, the code names the Canton file and symbol it was read from, and the date. Canton is Apache-2.0, as is this repository, and its `NOTICE` file credits Canton.
-- **The ledger model, not a production network.** The gRPC transport is plaintext on localhost, with no TLS, authentication or service discovery.
+- **The ledger model, not a production network.** The gRPC transport is plaintext on localhost by default. TLS is optional, and tokens, users and rights are being added (issue [#317](https://github.com/gyorgybalazsi/alt-canton/issues/317)); there is no service discovery.
 
 ## About this book
 

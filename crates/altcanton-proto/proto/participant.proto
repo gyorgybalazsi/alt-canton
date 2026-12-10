@@ -80,6 +80,11 @@ message ExecuteRequest {
   bytes root_hash = 1;
   string domain = 2;
   repeated altcanton.confirmation.PartySignature party_signatures = 3;
+  // Issue #317 (D7): the user this request runs under, which must be the user
+  // that prepared it. Empty takes the token's user, and another
+  // user's id is refused with PERMISSION_DENIED, as Canton's MatchUserId does. Ignored under
+  // --auth none, where every request runs under the empty user.
+  string user_id = 4;
 }
 
 message ReassignRequest {
@@ -87,6 +92,10 @@ message ReassignRequest {
   string contract_id = 2;
   string target = 3;       // the domain to move it to
   bytes seed = 4;          // exactly 32 bytes, client-supplied
+  // Issue #317 (D7): the user this request runs under. Empty takes the token's user, and another
+  // user's id is refused with PERMISSION_DENIED, as Canton's MatchUserId does. Ignored under
+  // --auth none, where every request runs under the empty user.
+  string user_id = 5;
 }
 
 // Issue #245. Named by contract id: one contract per reassignment, and a
@@ -95,8 +104,13 @@ message ReassignRequest {
 message AssignRequest {
   string contract_id = 1;
   // Empty: the participant picks the first stakeholder, in party-id order, that
-  // it may submit for on the target. Otherwise such a stakeholder.
+  // it may submit for on the target and, under --auth, that the caller holds
+  // CanActAs for (issue #317, Q5). Otherwise such a stakeholder.
   string submitter = 2;
+  // Issue #317 (D7): the user this request runs under. Empty takes the token's user, and another
+  // user's id is refused with PERMISSION_DENIED, as Canton's MatchUserId does. Ignored under
+  // --auth none, where every request runs under the empty user.
+  string user_id = 3;
 }
 
 // One half's result, in SubmitCommandsResponse's terms.
@@ -137,6 +151,31 @@ message SubmitCommandsRequest {
   // submission of it is in flight (ABORTED), and for the node's deduplication
   // window after one was accepted (ALREADY_EXISTS). A rejection frees it.
   string command_id = 5;
+  // Issue #317 (D7): the user this request runs under, and with
+  // command_id and act_as the change it makes (Canton's ChangeId). Empty takes the token's user, and another
+  // user's id is refused with PERMISSION_DENIED, as Canton's MatchUserId does. Ignored under
+  // --auth none, where every request runs under the empty user.
+  string user_id = 6;
+  // #316 (D3): contracts the commands may use that this participant need not store, each in
+  // the form a stakeholder read with include_created_event_blob. Canton's
+  // Commands.disclosed_contracts. A disclosed contract the commands never read is ignored.
+  repeated DisclosedContract disclosed_contracts = 7;
+}
+
+// #316 (D3): one explicitly disclosed contract, Canton's DisclosedContract.
+message DisclosedContract {
+  // Required: CreatedEvent.created_event_blob, an encoded altcanton.ledger.ContractBlob.
+  bytes created_event_blob = 1;
+  // Optional. When set, it must equal the blob's contract id.
+  string contract_id = 2;
+  // Optional. When set, it must equal the blob's code ref. Canton's template_id.
+  altcanton.transaction.CodeRef template_id = 3;
+  // Optional: the domain the contract sits on, Canton's synchronizer_id. A used disclosed
+  // contract that names one prescribes the request's domain.
+  optional string domain = 4;
+  // Optional, default 0: the contract's reassignment counter, from ActiveContract. Ours, not
+  // Canton's: a consumed disclosed contract's nullifier is computed from it (Q1).
+  optional uint64 reassignment_counter = 5;
 }
 
 message Command {
