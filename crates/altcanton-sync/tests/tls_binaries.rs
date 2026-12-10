@@ -50,7 +50,9 @@ async fn a_tls_synchronizer_gates_its_admin_call_and_serves_its_sequencer() {
     let _sync = Killed(Command::new(env!("CARGO_BIN_EXE_altcanton-sync"))
         .args(["--listen", &format!("127.0.0.1:{port}"), "--topology-keypair", s(&keypair),
             "--tls-cert", s(&dir.join("server.pem")), "--tls-key", s(&dir.join("server.key")),
-            "--tls-client-ca", s(&dir.join("ca.pem"))])
+            "--tls-client-ca", s(&dir.join("ca.pem")),
+            // Issue #403: without it the node writes `log/synchronizer.log` in the crate's folder.
+            "--log-file", s(&dir.join("sync.log"))])
         .stdout(Stdio::null()).stderr(Stdio::null())
         .spawn().unwrap());
     let https = format!("https://127.0.0.1:{port}");
