@@ -347,6 +347,7 @@ dependencies = [
  "altcanton-validation",
  "anyhow",
  "async-trait",
+ "disclosure-lib",
  "pollster",
  "serde_json",
  "ticket-lib",

@@ -6,7 +6,8 @@
 //! component crate's it cannot. They cover each rule the mock claims to apply: a consuming choice
 //! that archives and creates, a controller who is not an authorizer, a precondition, and a create
 //! whose signatory the submitter is not. One is `ticket-lib`'s: a nonconsuming choice that
-//! archives the contract it runs on through `self_id` (#284).
+//! archives the contract it runs on through `self_id` (#284). One is `disclosure-lib`'s: a choice
+//! whose controller comes from its argument, not from the contract (#371).
 //!
 //! An outcome is what an author would assert on: whether the command committed, the token each
 //! created, whether the input survived, and for a refusal, the cause the contract or the rule names.
@@ -213,4 +214,74 @@ async fn a_nonconsuming_choice_archives_self_alike_both_ways() {
 
     let out = agree(mock, wasm, None);
     assert_eq!(out, Outcome::Committed { created: vec![("bank".into(), "bob".into(), 3)], input_active: false });
+}
+
+/// `disclosure`'s `Redeem` names its controller in the argument (#371). acme issues a voucher whose
+/// fields name no holder, and `by` redeems it for `holder`. Both sides must read the controller
+/// from the argument: the mock through `Choice::controllers(&self, ..)`, the interpreter through
+/// the guest's `controllers` export, which receives the argument.
+async fn redeem_both_ways(by: &str, holder: &str) -> ((Outcome, Option<String>), (Outcome, Option<String>)) {
+    use disclosure_lib::{Private, Redeem, Voucher};
+    let voucher = Voucher { issuer: "acme".into(), amount: Int::new(5) };
+    let owned = |p: Private| (String::new(), p.owner.0, p.amount.get());
+
+    let l = MockLedger::new();
+    let v = l.create_as(&["acme".into()], &voucher).unwrap();
+    let mock = match l.exercise_as(&[by.into()], &v, Redeem { holder: holder.into() }) {
+        Ok(p) => (Outcome::Committed { created: vec![owned(l.get::<Private>(&p).unwrap())], input_active: l.is_active(&v) }, None),
+        Err(e) => (Outcome::Refused, Some(e)),
+    };
+
+    let facts = {
+        let mut r = InMemoryContracts::new();
+        let args = create_args(&voucher, |_, _, fields| altcanton_model::FieldMap::from_guest(fields).unwrap());
+        r.insert(fixture_package("disclosure"), "2#0", CodeRef::new("disclosure", "Voucher"), args, &["acme"], &[]);
+        r
+    };
+    let cmd = exercise_args(&Redeem { holder: holder.into() }, |module, name, choice, fields| Command::Exercise {
+        target: "2#0".into(),
+        code_ref: Some(CodeRef::new(module, name)),
+        choice: choice.into(),
+        arg: altcanton_model::FieldMap::from_guest(fields).unwrap(),
+        interface: None,
+    });
+    let wasm = match Interpreter::new(vec![("disclosure".into(), "tests/fixtures/disclosure.wasm".into())]).unwrap()
+        .with_reader(Arc::new(facts))
+        .run_commands(vec![PartyId(by.into())], Seed::ZERO, &[cmd]).await
+    {
+        Ok(tx) => {
+            let created = match &tx.roots[0] {
+                Action::Exercise(e) => e.consequences.iter().map(|a| {
+                    let Action::Create(c) = a else { panic!("expected a create, got {a:?}") };
+                    let Value::Party(owner) = &c.arguments.0["owner"] else { panic!("owner") };
+                    let Value::Int64(n) = c.arguments.0["amount"] else { panic!("amount") };
+                    (String::new(), owner.clone(), n)
+                }).collect(),
+                a => panic!("expected an exercise root, got {a:?}"),
+            };
+            (Outcome::Committed { created, input_active: !consumed_input(&tx) }, None)
+        }
+        Err(e) => (Outcome::Refused, Some(format!("{e:?}"))),
+    };
+    (mock, wasm)
+}
+
+#[tokio::test]
+async fn the_arguments_controller_redeems_alike_both_ways() {
+    let (mock, wasm) = redeem_both_ways("bob", "bob").await;
+    let out = agree(mock, wasm, None);
+    assert_eq!(out, Outcome::Committed { created: vec![(String::new(), "bob".into(), 5)], input_active: false });
+}
+
+/// The issuer signs the voucher, but the argument names bob, so both sides refuse acme and name bob.
+/// Each side must refuse the exercise itself, not the `Private` it would create for bob: that
+/// create also lacks bob's authority, so a refusal that merely names bob could come from it.
+#[tokio::test]
+async fn the_issuer_cannot_redeem_for_the_arguments_controller_either_way() {
+    let (mock, wasm) = redeem_both_ways("acme", "bob").await;
+    let (mock_msg, wasm_msg) = (mock.1.clone().unwrap_or_default(), wasm.1.clone().unwrap_or_default());
+    let out = agree(mock, wasm, Some("bob"));
+    assert_eq!(out, Outcome::Refused);
+    assert!(mock_msg.contains("controller bob not authorized"), "the mock refuses the exercise: {mock_msg}");
+    assert!(wasm_msg.contains("Exercise of Redeem"), "the interpreter refuses the exercise: {wasm_msg}");
 }

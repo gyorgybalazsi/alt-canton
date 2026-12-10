@@ -67,6 +67,23 @@ impl Choice for Nudge {
     }
 }
 
+/// A voucher its issuer signs, redeemable by whoever the issuer shows it to. Nothing in the
+/// template names the holder: the party who redeems it names themself in the choice argument.
+#[template(signatory(issuer))]
+pub struct Voucher { pub issuer: Party, pub amount: Int }
+
+/// The controller comes from the argument, as Daml's `choice Redeem : ... with holder : Party
+/// controller holder` (#371). Consuming, and the `Private` it creates is signed by the holder,
+/// whom the exercise's actors authorize under Canton's one-level rule.
+#[derive(Payload)]
+pub struct Redeem { pub holder: Party }
+#[choice(controller(self.holder))]
+impl Choice for Redeem {
+    fn exercise(self, l: &dyn Ledger, t: Voucher) -> Update<ContractId<Private>> {
+        l.create(&Private { owner: self.holder, amount: t.amount })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,6 +98,8 @@ mod tests {
         assert_eq!((Private::MODULE, Private::NAME), ("disclosure", "Private"));
         assert_eq!((Revealed::MODULE, Revealed::NAME), ("disclosure", "Revealed"));
         assert_eq!(<Reveal as Choice>::NAME, "Reveal");
+        assert_eq!((Voucher::MODULE, Voucher::NAME), ("disclosure", "Voucher"));
+        assert_eq!(<Redeem as Choice>::NAME, "Redeem");
     }
 
     use altcanton_contract::testing::MockLedger;
@@ -114,5 +133,26 @@ mod tests {
         let p = l.create_as(&[alice()], &Private { owner: alice(), amount: Int::new(7) }).unwrap();
         let err = l.exercise_as(&[bob()], &p, Reveal { to: bob() }).unwrap_err();
         assert!(err.contains("controller alice not authorized"), "{err}");
+    }
+
+    /// The argument names the controller, so the holder redeems a voucher no template field names.
+    #[test]
+    fn the_holder_named_in_the_argument_redeems() {
+        let l = MockLedger::new();
+        let v = l.create_as(&[alice()], &Voucher { issuer: alice(), amount: Int::new(5) }).unwrap();
+        let tpl = l.get::<Voucher>(&v).unwrap();
+        assert_eq!(Redeem { holder: bob() }.controllers(&tpl), vec![bob()]);
+        let p = l.exercise_as(&[bob()], &v, Redeem { holder: bob() }).unwrap();
+        assert!(!l.is_active(&v));
+        assert_eq!(l.get::<Private>(&p).unwrap().owner, bob());
+    }
+
+    /// The issuer signs the voucher, but the argument names bob, so the issuer cannot redeem it.
+    #[test]
+    fn the_issuer_cannot_redeem_for_the_holder() {
+        let l = MockLedger::new();
+        let v = l.create_as(&[alice()], &Voucher { issuer: alice(), amount: Int::new(5) }).unwrap();
+        let err = l.exercise_as(&[alice()], &v, Redeem { holder: bob() }).unwrap_err();
+        assert!(err.contains("controller bob not authorized"), "{err}");
     }
 }
