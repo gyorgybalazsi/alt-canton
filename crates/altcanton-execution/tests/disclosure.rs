@@ -1,6 +1,7 @@
 //! The `disclosure` guest, whose contracts declare an observer. The other
 //! example contracts declare none, so the `observers` export and the
 //! stakeholder half of projection had no end-to-end coverage before this.
+//! `Redeem` adds a controller that comes from the choice argument (#371).
 
 use altcanton_execution::interp::{Command, Interpreter};
 use altcanton_execution::reader::InMemoryContracts;

@@ -7,6 +7,9 @@
 //! exercise on a contract it is not a stakeholder of, and so learns of the contract that exercise
 //! creates.
 //!
+//! `Joint` names a party twice (#382), and `Voucher`'s `Redeem` takes its controller from the
+//! choice argument, a party the template never names (#371).
+//!
 //! **The templates live here so a submitter can name them.** `demo_network.rs` builds the demo's
 //! commands with `altcanton_contract::create_args` and `exercise_args`, which take the template and
 //! choice *types*. A client can only name a type that lives in a plain library crate: a guest

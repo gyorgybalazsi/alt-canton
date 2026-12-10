@@ -223,6 +223,7 @@ async fn a_nonconsuming_choice_archives_self_alike_both_ways() {
 async fn redeem_both_ways(by: &str, holder: &str) -> ((Outcome, Option<String>), (Outcome, Option<String>)) {
     use disclosure_lib::{Private, Redeem, Voucher};
     let voucher = Voucher { issuer: "acme".into(), amount: Int::new(5) };
+    // `Private` has no issuer, so the first place of a `Held` is empty on both sides.
     let owned = |p: Private| (String::new(), p.owner.0, p.amount.get());
 
     let l = MockLedger::new();
