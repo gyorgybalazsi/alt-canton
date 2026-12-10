@@ -439,7 +439,10 @@ From the issue, for option (a):
   remains names the accepted forms.
 - The `#[choice]` and `#[template]` rustdoc (`crates/altcanton-contract-macros/src/lib.rs`) and the
   book's contracts chapter (`docs/book/src/concepts/contracts.md`) describe the accepted forms,
-  `this` and `self`, and the bare-name limit of E3.
+  `this` and `self`, and the bare-name limit of E3. The book's chapter carries E3's table of
+  `this`, `self` and `self_id` beside Daml's names, next to the first choice example, so an author
+  coming from Daml sees at once that `self` is the argument here and `self_id` is Daml's `self`
+  (György, 2026-12-10).
 - S2b only (Q7): a component with a choice whose argument shares a field name with its template
   is refused at load and at `vet`, naming the template, the choice and the field.
 - S3 only: an interface choice takes `controller(..)` and `observer(..)` with `this` as the
