@@ -99,6 +99,24 @@ packages *args:
     #!/bin/sh
     exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" packages "$@"
 
+# Prune a participant's history up to an offset (issue #254), on its `--listen` address: `prune <url> <offset> [--state match|match-mismatch|all]`
+[positional-arguments]
+prune *args:
+    #!/bin/sh
+    exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" prune "$@"
+
+# The largest offset a prune may reach (issue #254): `prune-safe <url> [<before-or-at-micros>] [--state ...]`
+[positional-arguments]
+prune-safe *args:
+    #!/bin/sh
+    exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" prune-safe "$@"
+
+# The counter-participants a prune does not wait for (issue #254): `prune-no-wait get <url>` or `prune-no-wait set|reset <url> <domain> <participant>...`
+[positional-arguments]
+prune-no-wait *args:
+    #!/bin/sh
+    exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" prune-no-wait "$@"
+
 # --- The Solana validator ---
 
 # Start a local solana-test-validator for the Solana ordering demo (RPC: http://127.0.0.1:8899)

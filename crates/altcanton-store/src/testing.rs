@@ -39,6 +39,13 @@ pub struct TestServer {
 
 impl TestServer {
     pub async fn start() -> TestServer {
+        TestServer::start_with_env(&[]).await
+    }
+
+    /// A server started with these extra environment variables, such as
+    /// `SURREAL_WEBSOCKET_PING_FREQUENCY`, for a test that needs a server setting the
+    /// command line does not carry.
+    pub async fn start_with_env(env: &[(&str, &str)]) -> TestServer {
         let bin = surreal_bin();
         // Several tests start a server at once, and a port can be taken between the probe
         // and the bind. A server that does not come up is replaced on another port.
@@ -48,6 +55,7 @@ impl TestServer {
             let child = Command::new(&bin)
                 .args(["start", "--log", "warn", "--user", "root", "--pass", &pass,
                     "--bind", &format!("127.0.0.1:{port}"), "memory"])
+                .envs(env.iter().copied())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
@@ -82,6 +90,11 @@ impl TestServer {
 
     pub fn url(&self) -> String {
         format!("ws://127.0.0.1:{}", self.port)
+    }
+
+    /// The port the server listens on, for a test that speaks to it below the client.
+    pub fn port(&self) -> u16 {
+        self.port
     }
 
     /// Defines database `name` and a database user for it, as an administrator does once,

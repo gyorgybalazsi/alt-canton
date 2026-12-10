@@ -33,6 +33,7 @@
 - [Multi-host parties](pieces/multi-host-parties.md)
 - [Ordering on Solana](pieces/solana-ordering.md)
 - [Reading the ledger](pieces/read-api.md)
+- [Pruning a participant's history](pieces/pruning.md)
 - [Using a contract you do not see](pieces/explicit-disclosure.md)
 
 # Theory

@@ -403,6 +403,41 @@ impl Commitments {
         store_c::save_commitments(&store.inner, domain, &w).await.map_err(|e| store_err(&self.id, domain, e))
     }
 
+    /// A prune's commitment step (#254, design section 6.3): on each domain, drop the
+    /// periods that end at or before its time, whatever their state, and the received
+    /// commitments with them. Canton prunes its commitment stores by the same time. The
+    /// worker runs it between two deliveries, so no save of its own brings a dropped period
+    /// back.
+    pub async fn prune(&mut self, store: &ParticipantStore, times: &[(DomainId, i64)]) -> Result<(), String> {
+        for (domain, t) in times {
+            let Some(d) = self.domains.get_mut(domain) else {
+                // A domain this node no longer reads keeps no periods in memory; its stored
+                // rows are dropped as stored.
+                let stored = store_c::load_commitments(&store.inner, domain).await
+                    .map_err(|e| store_err(&self.id, domain, e))?;
+                let kept: Vec<(String, Vec<Period>)> = stored.periods.into_iter()
+                    .map(|(q, ps)| (q, ps.into_iter().filter(|p| p.to_inclusive > *t).collect())).collect();
+                let refs: Vec<(String, &[Period])> = kept.iter().map(|(q, ps)| (q.clone(), ps.as_slice())).collect();
+                let n = store_c::prune_commitments(&store.inner, domain, *t, &refs).await
+                    .map_err(|e| store_err(&self.id, domain, e))?;
+                tracing::info!(node = %self.id, %domain, up_to = t, received = n, "pruned ACS commitments");
+                continue;
+            };
+            let mut changed = Vec::new();
+            for (peer, ps) in d.periods.iter_mut() {
+                let before = ps.len();
+                ps.retain(|p| p.to_inclusive > *t);
+                if ps.len() != before { changed.push(peer.clone()); }
+            }
+            let refs: Vec<(String, &[Period])> = changed.iter().map(|q| (q.clone(), d.periods[q].as_slice())).collect();
+            let n = store_c::prune_commitments(&store.inner, domain, *t, &refs).await
+                .map_err(|e| store_err(&self.id, domain, e))?;
+            tracing::info!(node = %self.id, %domain, up_to = t, peers = changed.len(), received = n,
+                "pruned ACS commitments");
+        }
+        Ok(())
+    }
+
     /// Items 9 and 10: check a commitment received at `seq`, stamped
     /// `record_time`, from `sender`, keep it, and match it. A refusal is a
     /// warning, a mismatch is the alarm, and nothing else follows (C3).

@@ -31,7 +31,9 @@ env:
   # Full debug info grew target/ to 23 GB in a cloud run; tests need none of it.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
-  SURREAL_VERSION: v4.0.1
+  # The server the store tests run, the same version as the `surrealdb` crate and the demos'
+  # image (`surreal_image` in scripts/tasks.nu).
+  SURREAL_VERSION: v4.1.0
 
 jobs:
   # Outputs `code=true` unless the change is docs only. Anything it cannot read counts as code: a
@@ -95,11 +97,29 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       # The store tests start `surreal start ... memory` themselves (altcanton_store::testing).
+      # The binary comes from the official image, at `/surreal`: the v4.1.0 GitHub release
+      # carries no `linux-amd64.tgz` (checked 2026-12-10), where v4.0.1's did. Docker Hub
+      # rate-limits anonymous pulls per IP, and a runner shares its IP, so the binary is cached
+      # per version and Docker Hub is asked only when the cache misses.
+      - name: Cache SurrealDB
+        id: surreal-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.surreal
+          key: surreal-${{ env.SURREAL_VERSION }}-linux-x64
+
       - name: Install SurrealDB
+        if: steps.surreal-cache.outputs.cache-hit != 'true'
         run: |
-          curl -sSfL -o /tmp/surreal.tgz \
-            "https://github.com/surrealdb/surrealdb/releases/download/${SURREAL_VERSION}/surreal-${SURREAL_VERSION}.linux-amd64.tgz"
-          mkdir -p "$HOME/.surreal" && tar -xzf /tmp/surreal.tgz -C "$HOME/.surreal"
+          # A rate-limited pull answers 429: retry it before giving up.
+          for i in 1 2 3 4; do docker pull -q "surrealdb/surrealdb:${SURREAL_VERSION}" && break; sleep $((i * 15)); done
+          docker create --name surreal-bin "surrealdb/surrealdb:${SURREAL_VERSION}"
+          mkdir -p "$HOME/.surreal"
+          docker cp surreal-bin:/surreal "$HOME/.surreal/surreal"
+          docker rm surreal-bin
+
+      - name: Put SurrealDB on PATH
+        run: |
           echo "$HOME/.surreal" >> "$GITHUB_PATH"
           "$HOME/.surreal/surreal" version
 

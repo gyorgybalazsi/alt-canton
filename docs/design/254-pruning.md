@@ -274,7 +274,8 @@ removed. Below `pruned_up_to` no read is served. Above it, this happens only for
 contract pruned while still active (Q3), and a read does not notice: an exercised event's template
 and stakeholders come from the `exercised` record's own fields (`altcanton-view::reads`,
 `EXERCISED_FIELDS`), not from the edge. SurrealDB 4.0.1 deletes a relation when either end is deleted, measured on 2026-12-09 (`DELETE` of
-the `in` record and of the `out` record each removed the `consumes` edge). It does let `RELATE`
+the `in` record and of the `out` record each removed the `consumes` edge), and 4.1.0 still does,
+measured on 2026-12-10. It does let `RELATE`
 create an edge whose ends do not exist, which counts in `<-consumes` afterwards; the design does not
 rely on that.
 
