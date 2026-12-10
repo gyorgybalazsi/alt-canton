@@ -326,14 +326,15 @@ async fn without_the_blob_the_request_fails_and_an_unused_disclosure_changes_not
 /// §7, a forged blob: one argument changed, the id kept. The submitter recomputes the id of
 /// every disclosed contract interpretation reads (Q2) and refuses the request before ordering,
 /// as `INVALID_ARGUMENT` naming it. Sabotage row (PR body): with the check off, the request is
-/// ordered and alice's host rejects it as `contract_id`.
+/// ordered and alice's host rejects it as `contract_id`, the recipients' own authentication.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_forged_blob_is_refused_before_ordering() {
     let (_s, mut nodes) = start(&["alice-node", "bob-node"]).await;
     let (alice, rest) = nodes.split_first_mut().unwrap();
     let bob = &mut rest[0];
-    let (rules, cash) = rules_and_cash(alice, bob, "a", 10, 1).await;
-    // The rules at a price of 1, under the real rules' id.
+    let (rules, _) = rules_and_cash(alice, bob, "a", 10, 1).await;
+    // The rules at a price of 1, under the real rules' id, and cash of 1 to pay with, so the
+    // forged copy interprets cleanly and only its id gives it away.
     let mut d = lc::disclose(entry(&alice_acs::<TicketRules>(alice).await, rules.as_str())).unwrap();
     let (_, t) = submit_tx(alice, "alice", Some("a"), 9, lc::create_command(&TicketRules {
         organizer: "alice".into(), price: dec(1) }), Some(ledger_effects_for(["alice"]))).await;
@@ -343,6 +344,10 @@ async fn a_forged_blob_is_refused_before_ordering() {
     forged.arguments = decode_contract_blob(&cheap.created_event_blob).unwrap().arguments;
     assert_ne!(forged.derived_id(), forged.contract_id);
     d.created_event_blob = encode_contract_blob(&forged);
+    let (r, t) = submit_tx(alice, "alice", Some("a"), 10, lc::create_command(&Cash {
+        issuer: "alice".into(), owner: "bob".into(), amount: dec(1) }), Some(ledger_effects_for(["alice"]))).await;
+    let cash = lc::created::<Cash>(&t.unwrap()).unwrap()[0].0.clone();
+    wait_update(bob, &r.update_id).await;
     let before = ledger_end(alice).await;
     let err = submit_with(bob, "bob", None, 2, vec![purchase(&rules, &cash)], vec![d]).await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
