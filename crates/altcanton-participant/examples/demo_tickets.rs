@@ -15,6 +15,13 @@
 //! 3. Alice accepts, paying with the cash (`Accept`), through `buyer`. In one transaction the cash
 //!    passes to TicketWizard and a `TicketAgreement` both sign is created.
 //!
+//! Then a fourth ticket, bought under explicit disclosure (#316): TicketWizard publishes
+//! `TicketRules`, standing terms nobody observes, so `buyer`'s participant never stores them.
+//! TicketWizard reads the rules' blob from its own active contracts and hands it to Alice
+//! off-ledger, and Alice buys a ticket on her own with `Purchase`, the blob attached to her
+//! command. Her participant uses a contract it does not hold; `organizer`, the rules' signatory's
+//! host, confirms it.
+//!
 //! Every id the demo needs comes back through the read API (#260): the cash and the offer from
 //! the transactions their creators submitted and waited for, the buyer's view of them from its own
 //! participant's active contracts, and the ticket from `Accept`'s exercise result.
@@ -61,7 +68,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use ticket_lib::{Accept, Cash, Decimal, TicketAgreement, TicketOffer};
+use ticket_lib::{Accept, Cash, Decimal, Purchase, TicketAgreement, TicketOffer, TicketRules};
 use tokio_stream::StreamExt as _;
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::TcpListenerStream;
@@ -218,8 +225,16 @@ async fn start_node(node: &str, addr: &str, store_cfg: &StoreConfig, topology_ke
 async fn submit(api: &mut Api, act_as: &PartyId, command: Command)
     -> Result<(SubmitCommandsResponse, pb::Transaction), BoxError>
 {
+    submit_disclosed(api, act_as, command, vec![]).await
+}
+
+/// [`submit`], with explicitly disclosed contracts attached (#316).
+async fn submit_disclosed(api: &mut Api, act_as: &PartyId, command: Command,
+    disclosed: Vec<altcanton_proto::participant::DisclosedContract>)
+    -> Result<(SubmitCommandsResponse, pb::Transaction), BoxError>
+{
     let resp = api.submit.submit_and_wait_for_transaction(SubmitAndWaitForTransactionRequest {
-        commands: Some(SubmitCommandsRequest {
+        commands: Some(SubmitCommandsRequest { disclosed_contracts: disclosed,
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec![act_as.0.clone()],
@@ -263,6 +278,24 @@ async fn wait_for(api: &mut Api, name: &str, update_id: &str) -> Result<(), BoxE
     Err(format!("{name} never applied {update_id}; see the log for why").into())
 }
 
+/// `party`'s participant's active contracts of template `T`, read with their blobs when `blobs`.
+async fn active_of<T: altcanton_contract::Template>(api: &mut Api, party: &PartyId, blobs: bool)
+    -> Result<Vec<pb::ActiveContract>, BoxError>
+{
+    let end = api.state.get_ledger_end(pb::GetLedgerEndRequest {}).await?.into_inner().offset;
+    let format = template_for::<T>([party.0.as_str()]);
+    let mut s = api.state.get_active_contracts(pb::GetActiveContractsRequest { active_at_offset: end,
+        event_format: Some(if blobs { lc::with_blobs(format) } else { format }),
+        include_incomplete_reassignments: false }).await?.into_inner();
+    let mut out = Vec::new();
+    while let Some(m) = s.next().await {
+        if let Some(pb::get_active_contracts_response::ContractEntry::ActiveContract(c)) = m?.contract_entry {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
 /// Whether `party`'s participant lists `id` among its active contracts of template `T`.
 async fn is_active<T: altcanton_contract::Template>(api: &mut Api, party: &PartyId, id: &altcanton_contract::ContractId<T>)
     -> Result<bool, BoxError>
@@ -280,6 +313,13 @@ async fn is_active<T: altcanton_contract::Template>(api: &mut Api, party: &Party
 
 /// The `Accept` exercises `api`'s participant shows any of its parties, with each one's result.
 async fn purchases(api: &mut Api) -> Result<Vec<(i64, altcanton_contract::ContractId<TicketAgreement>)>, BoxError> {
+    exercises(api, "Accept").await
+}
+
+/// The exercises of `choice` `api`'s participant shows any of its parties, with each one's result.
+async fn exercises(api: &mut Api, choice: &str)
+    -> Result<Vec<(i64, altcanton_contract::ContractId<TicketAgreement>)>, BoxError>
+{
     let end = api.state.get_ledger_end(pb::GetLedgerEndRequest {}).await?.into_inner().offset;
     let any = pb::UpdateFormat { include_transactions: Some(pb::TransactionFormat {
         event_format: Some(pb::EventFormat { filters_by_party: Default::default(),
@@ -290,11 +330,70 @@ async fn purchases(api: &mut Api) -> Result<Vec<(i64, altcanton_contract::Contra
     let mut out = Vec::new();
     while let Some(m) = s.next().await {
         let Some(pb::get_updates_response::Update::Transaction(t)) = m?.update else { continue };
-        for id in lc::exercise_results::<altcanton_contract::ContractId<TicketAgreement>>(&t, "Accept")? {
+        for id in lc::exercise_results::<altcanton_contract::ContractId<TicketAgreement>>(&t, choice)? {
             out.push((t.offset, id));
         }
     }
     Ok(out)
+}
+
+/// The price of the ticket Alice buys under the disclosed rules.
+const RULES_PRICE: i64 = 25;
+
+/// #316: a fourth ticket, bought under rules `buyer`'s participant has never stored. TicketWizard
+/// publishes the rules, reads their blob from its own active contracts, and hands it to Alice, who
+/// attaches it to her `Purchase`. Checks that `buyer` holds no copy of the rules before or after,
+/// and that `bank`, which sees the payment's cash, sees no `Purchase`.
+async fn disclosed_purchase(apis: &mut BTreeMap<&str, Api>, bank: &PartyId, wizard: &PartyId, alice: &PartyId)
+    -> Result<(), BoxError>
+{
+    let amount = Decimal::from_int(Int::new(RULES_PRICE));
+    println!("ticket 4, price {amount}, bought under rules Alice's participant does not hold (#316)");
+    let (published, t) = submit(apis.get_mut("organizer").expect("a node"), wizard,
+        lc::create_command(&TicketRules { organizer: wizard.0.as_str().into(), bank: bank.0.as_str().into(),
+            price: amount })).await?;
+    let rules = lc::created::<TicketRules>(&t)?.pop().ok_or("no TicketRules created")?.0;
+    println!("  {} TicketWizard publishes TicketRules at {amount}, through organizer; it names no observer",
+        published.update_id);
+    let (issued, t) = submit(apis.get_mut("bank").expect("a node"), bank,
+        lc::create_command(&Cash { issuer: bank.0.as_str().into(), owner: alice.0.as_str().into(), amount })).await?;
+    let cash = lc::created::<Cash>(&t)?.pop().ok_or("the issue created no Cash")?.0;
+    println!("  {} ScroogeBank issues Alice {amount} in cash, through bank", issued.update_id);
+
+    // The organizer reads the rules with their blob, and hands the disclosure to Alice off-ledger.
+    let held = active_of::<TicketRules>(apis.get_mut("organizer").expect("a node"), wizard, true).await?;
+    let entry = held.iter().find(|c| c.created_event.as_ref().is_some_and(|e| e.contract_id == rules.as_str()))
+        .ok_or("organizer does not list its own rules")?;
+    let disclosed = lc::disclose(entry)?;
+    println!("  TicketWizard reads the rules' blob ({} bytes) from organizer's active contracts and gives it to Alice",
+        disclosed.created_event_blob.len());
+
+    let buyer = apis.get_mut("buyer").expect("a node");
+    wait_for(buyer, "buyer", &issued.update_id).await?;
+    if !active_of::<TicketRules>(buyer, alice, false).await?.is_empty() {
+        return Err("buyer holds the rules, and this step is about a participant that does not".into());
+    }
+    let (bought, t) = submit_disclosed(buyer, alice,
+        lc::exercise_command(&rules, &Purchase { buyer: alice.0.as_str().into(), cash_id: cash }),
+        vec![disclosed]).await?;
+    let ticket = lc::exercise_results::<altcanton_contract::ContractId<TicketAgreement>>(&t, "Purchase")?;
+    let [ticket] = ticket.as_slice() else { return Err("Purchase came back without one result".into()) };
+    println!("  {} Alice buys under the disclosed rules, through buyer, at its offset {}: the cash passes to \
+              TicketWizard and ticket {} is created", bought.update_id, bought.ledger_offset, short(ticket.as_str()));
+    if !active_of::<TicketRules>(buyer, alice, false).await?.is_empty() {
+        return Err("buyer stored the disclosed rules".into());
+    }
+    println!("  buyer still holds no copy of the rules: disclosure lent it the contract for one command\n");
+    for (node, api) in apis.iter_mut() {
+        wait_for(api, node, &bought.update_id).await?;
+    }
+    for (node, n) in [("bank", 0), ("organizer", 1), ("buyer", 1)] {
+        let seen = exercises(apis.get_mut(node).expect("a node"), "Purchase").await?.len();
+        if seen != n {
+            return Err(format!("{node} shows {seen} Purchase exercises, and this demo expects {n}").into());
+        }
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -369,6 +468,8 @@ async fn main() -> Result<(), BoxError> {
             wait_for(api, node, &accepted.update_id).await?;
         }
     }
+
+    disclosed_purchase(&mut apis, bank, wizard, alice).await?;
 
     // An update id names a transaction on every participant; an offset is one participant's own.
     println!("Each participant's purchases, read through its own read API, at its own offsets:");

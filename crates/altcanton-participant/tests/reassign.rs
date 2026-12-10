@@ -131,7 +131,7 @@ fn create(module: &str, name: &str, fields: Vec<tx::FieldEntry>) -> Command {
 async fn submit(client: &mut SubmissionClient<Channel>, domain: Option<&str>, seed: u8,
     command: Command) -> altcanton_proto::participant::SubmitCommandsResponse
 {
-    client.submit_commands(SubmitCommandsRequest {
+    client.submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: domain.map(String::from),
         act_as: vec!["alice".into()],
@@ -256,7 +256,7 @@ async fn an_external_party_reassigns_through_its_wallet() {
             entry("owner", altcanton_model::Value::Party("alice".into())), entry("count", altcanton_model::Value::Int64(0))])).await;
         assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     }
-    let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(), domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
+    let request = SubmitCommandsRequest { disclosed_contracts: vec![], command_id: altcanton_participant::dedup::fresh_command_id(), domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
         commands: vec![create("counter", "Counter", vec![entry("owner", altcanton_model::Value::Party(carol().0)),
             entry("count", altcanton_model::Value::Int64(0))])], user_id: String::new() };
     let (reviewed, r) = wallet::submit(&mut client, request, &carol(), &[&carol_key()]).await.unwrap();
@@ -433,7 +433,7 @@ async fn a_failed_move_leaves_the_transaction_unordered() {
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     let cid = only_contract(&store).await;
 
-    let err = client.submit_commands(SubmitCommandsRequest {
+    let err = client.submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("b".into()),
         act_as: vec!["alice".into()],
@@ -482,7 +482,7 @@ async fn an_input_that_cannot_move_keeps_every_other_input_in_place() {
 
     let fetch = |c: &altcanton_model::ContractId| Command { kind: Some(Kind::Fetch(
         altcanton_proto::participant::FetchCommand { target: c.0.clone() })) };
-    let res = client.submit_commands(SubmitCommandsRequest {
+    let res = client.submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("b".into()), act_as: vec!["alice".into()], seed: vec![3; 32],
         commands: vec![fetch(&x), fetch(&y)],
@@ -509,7 +509,7 @@ async fn an_external_submitters_input_is_not_moved_by_the_router() {
             entry("owner", altcanton_model::Value::Party("alice".into())), entry("count", altcanton_model::Value::Int64(0))])).await;
         assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
     }
-    let request = SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
+    let request = SubmitCommandsRequest { disclosed_contracts: vec![], command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("a".into()), act_as: vec![carol().0], seed: vec![1; 32],
         commands: vec![create("counter", "Counter", vec![entry("owner", altcanton_model::Value::Party(carol().0)),
             entry("count", altcanton_model::Value::Int64(0))])], user_id: String::new() };
@@ -519,7 +519,7 @@ async fn an_external_submitters_input_is_not_moved_by_the_router() {
         panic!("carol's request creates");
     };
     let cid = created.contract_id.clone();
-    let err = client.prepare(SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
+    let err = client.prepare(SubmitCommandsRequest { disclosed_contracts: vec![], command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("b".into()), act_as: vec![carol().0], seed: vec![2; 32],
         commands: vec![Command { kind: Some(Kind::Exercise(ExerciseCommand { target: cid.0.clone(),
             choice: "Increment".into(), argument: Some(Arguments { fields: vec![] }), code_ref: None })) }], user_id: String::new() })
@@ -535,7 +535,7 @@ async fn an_external_submitters_input_is_not_moved_by_the_router() {
 /// external, so the request goes through Prepare and Execute, and alice, local,
 /// is the party that can move the input (G6).
 fn alice_and_carol_fetch(cid: &altcanton_model::ContractId, domain: &str, seed: u8) -> SubmitCommandsRequest {
-    SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
+    SubmitCommandsRequest { disclosed_contracts: vec![], command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some(domain.into()), act_as: vec!["alice".into(), carol().0], seed: vec![seed; 32],
         commands: vec![Command { kind: Some(Kind::Fetch(altcanton_proto::participant::FetchCommand {
             target: cid.0.clone() })) }], user_id: String::new() }

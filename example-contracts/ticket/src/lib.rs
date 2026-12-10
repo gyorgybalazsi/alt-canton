@@ -7,13 +7,14 @@
 
 #![cfg_attr(not(test), no_std)]
 
-use ticket_lib::{Accept, Cash, TicketAgreement, TicketOffer, Transfer};
+use ticket_lib::{Accept, Cash, Purchase, Redeem, TicketAgreement, TicketOffer, TicketRules, TicketVoucher,
+    Transfer};
 
 altcanton_contract::guest! {
     module:    "ticket",
     version:   "1.0.0",
-    templates: [Cash, TicketOffer, TicketAgreement],
-    choices:   [Transfer, Accept],
+    templates: [Cash, TicketOffer, TicketAgreement, TicketRules, TicketVoucher],
+    choices:   [Transfer, Accept, Purchase, Redeem],
 }
 
 #[cfg(test)]

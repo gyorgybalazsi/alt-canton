@@ -140,7 +140,7 @@ async fn start_hooked(nodes: &[&str], map_b: &str, hook: Option<altcanton_partic
 }
 
 fn request(party: &str, domain: Option<&str>, seed: u8, commands: Vec<Command>) -> SubmitCommandsRequest {
-    SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
+    SubmitCommandsRequest { disclosed_contracts: vec![], command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: domain.map(String::from), act_as: vec![party.into()], seed: vec![seed; 32], commands, user_id: String::new() }
 }
 

@@ -155,7 +155,7 @@ fn counter(owner: &str) -> Command {
 }
 
 fn request(party: &str, user_id: &str, seed: u8) -> SubmitCommandsRequest {
-    SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
+    SubmitCommandsRequest { disclosed_contracts: vec![], command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
         act_as: vec![party.into()], seed: vec![seed; 32], commands: vec![counter(party)], user_id: user_id.into() }
 }
 
