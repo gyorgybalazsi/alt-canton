@@ -330,11 +330,16 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     let user_management = verifier.is_some().then(|| altcanton_proto::user_management::user_management_service_server
         ::UserManagementServiceServer::new(altcanton_participant::users::UserManagement::new(
             store.inner.clone(), guard.clone())));
-    // #254's pruning gate, on the same address. Under --auth every call needs ParticipantAdmin
-    // (issue #415, `altcanton_participant::pruning`).
-    let pruning_api = cfg.listen.is_some().then(|| altcanton_participant::pruning::PruningApi::new(
+    // #254's pruning service, on the same address. Under --auth every call needs ParticipantAdmin
+    // (issue #415, `altcanton_participant::pruning`). Its commitment step runs in the apply
+    // worker, which takes the receiver.
+    let (prune_control, prune_steps) = match &cfg.listen {
+        Some(_) => { let (tx, rx) = tokio::sync::mpsc::channel(1); (Some(tx), Some(rx)) }
+        None => (None, None),
+    };
+    let pruning_api = prune_control.map(|control| altcanton_participant::pruning::PruningApi::new(
         ParticipantStore { inner: store.inner.clone(), node: store.node.clone() }, topologies.clone())
-        .with_guard(guard.clone()));
+        .with_control(control).with_batch_size(cfg.pruning_batch_size).with_guard(guard.clone()));
     let assigner = match (&svc, cfg.auto_assign_delay) {
         (Some(svc), Some(delay)) => {
             tracing::info!(node = %cfg.id, delay_ms = delay.as_millis() as u64, "automatic assignment on");
@@ -383,7 +388,7 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         None => tokio::spawn(std::future::pending::<Result<(), tonic::transport::Error>>()),
     };
 
-    let mut apply = tokio::spawn(run::apply_stream_feeding(
+    let mut apply = tokio::spawn(run::apply_stream_controlled(
         streams,
         store,
         cfg.id.clone(),
@@ -393,6 +398,7 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         queue_wait,
         topologies,
         assigner,
+        prune_steps,
     ));
 
     let Some(listen) = cfg.listen.clone() else {

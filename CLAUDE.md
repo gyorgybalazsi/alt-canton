@@ -109,19 +109,28 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   `#42 Add retry to sync client`. A reused thread is renamed for its new work; where it cannot be
   renamed, start a new thread.
 - Every PR gets an independent review by a fresh reviewer that did not write the code, and its
-  findings are addressed. Same model, no ultra review. The review follows four rules:
+  findings are addressed. No ultra review. The review follows these rules:
   - **Brief the reviewer from the sources, not the author.** Give it the issue's acceptance
     criteria, the design document if one exists, and the diff. Leave out the author's summary of
     what was done, so the reviewer does not adopt the author's story.
   - **The reviewer answers a fixed checklist**, besides its own findings: Does each acceptance
     criterion have a test? Does every bug fix have a test that fails without the fix? Is every
     departure from Canton named in the PR? Are the error, restart and concurrency paths covered?
+    For each guard it suspects is untested, it deletes the guard and names the test that fails,
+    or reports that none does. It checks every comment the diff adds or changes against the code.
+    (György, 2026-12-10, from a blind re-review of PRs 386, 410 and 234: proven gaps beat
+    suspected ones, and one miss sat under a new comment that said the opposite of the code.)
   - **Re-check a blocker only when its fix changes code the finding did not name.** A fix
     confined to the named code is confirmed by its test, where it has one, and CI. Any other fix
     gets a second quick look, reading only the fix.
-  - **A high-risk PR gets a second independent reviewer.** High risk means consensus or mediator
-    logic, crypto or keys, or a change to an on-disk or wire format. Every other PR keeps one.
-  - **The PR body lists the findings and their status.**
+  - **A high-risk PR gets a second independent reviewer, on Fable** (a subagent with model
+    `fable`), briefed exactly as the first. High risk means consensus or mediator logic, crypto or
+    keys, or a change to an on-disk or wire format. Every other PR keeps one reviewer, on the
+    session's own model. A second model misses different things than a second copy of the
+    first: in the 2026-12-10 comparison each side found real issues the other did not.
+  - **The PR body lists the findings and their status**, and each reviewer with its model and
+    token count (the Agent tool's `subagent_tokens`, re-checks included), so review cost can be
+    compared across PRs.
 - Watch each PR's CI until it passes, and fix failures.
 - György merges every PR, because he reviews each one. Claude does not merge.
 - An issue that gets stuck or grows much bigger than expected goes back to the backlog with a
@@ -182,9 +191,12 @@ from the repository root.
   fails unless `bank` sees no purchase and the other two see all three.
 - Party management (issue #315): `just parties allocate <admin-url> [<hint>] [--domain <id>]`,
   `list`, `get` or `id`, against a participant's `--admin-listen` address, which serves
-  `PartyManagementService` and nothing else. Under `--auth` every call there, and every
-  `PruningService` call on `--listen`, needs a `ParticipantAdmin` user's token (issue #415);
-  `--token-file <path>` sends one.
+  `PartyManagementService` and nothing else. Under `--auth` every call there needs a
+  `ParticipantAdmin` user's token (issue #415); `--token-file <path>` sends one.
+- Pruning (issue #254): `just prune <url> <offset>`, `just prune-safe <url>
+  [<before-or-at-micros>]` and `just prune-no-wait get|set|reset ...`, against a participant's
+  `--listen` address, which serves `PruningService`; under `--auth` every call needs a
+  `ParticipantAdmin` user's token (issue #415), and `--token-file <path>` sends it.
 - Explorer: `just explorer <database>` opens SurrealDB Explorer's Canton view on one demo
   database. It installs the release `explorer_tag` in `scripts/tasks.nu` pins into `.demo/`
   (gitignored), and writes each window's `config.toml` under `.demo/explorer/<database>/`.
@@ -253,9 +265,9 @@ alone, and it is not a suite group.
 **The store tests need the `surreal` program, not Docker.** `altcanton_store::testing::TestServer`,
 behind that crate's `testing` feature, starts `surreal start ... memory` on a free port per test and
 kills it on drop. It finds the program on PATH, or at `SURREAL_BIN`, and panics naming both when
-neither holds it. The binary is in the `surrealdb/surrealdb:v4` image at `/surreal`, for a machine
-that cannot download it. `pause()` stops the server with SIGSTOP, so a query hangs rather than
-being refused, and resumes it on drop.
+neither holds it. The binary is in the `surrealdb/surrealdb:v4.1.0` image at `/surreal`, where CI
+takes it from, because the v4.1.0 GitHub release has no Linux tarball. `pause()` stops the server
+with SIGSTOP, so a query hangs rather than being refused, and resumes it on drop.
 
 **`altcanton-participant` runs at one thread.** Several tests in its `tests/apply_loop.rs` time
 their waits against a paused store, and parallel tests skew those times.
@@ -691,8 +703,8 @@ is canonical bytes, run through the strict decoder (`value::decode_fields`).
 `create_arguments_canon` and `exercised` holds `choice_argument_canon`, and every read decodes
 those strictly. `create_arguments` and `choice_argument` are the projection, in
 canton-event-graph-syncer's shapes, for queries and the explorer; nothing reads them back. The
-projection stops at `PROJECTION_LEVELS` (64) of nesting, because SurrealDB 4.0.1 never answers
-a write nested about 97 levels deep, and that hang would stop the node.
+projection stops at `PROJECTION_LEVELS` (64) of nesting, because SurrealDB 4.1.0 never answers
+a write of a bound parameter nested 99 levels deep (4.0.1: about 97), and that hang would stop the node.
 
 **Where identity is checked, and where it deliberately is not.** A payload names the type it
 came from. Compare that against an independently resolved name wherever both exist — a client

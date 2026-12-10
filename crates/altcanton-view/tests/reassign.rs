@@ -201,3 +201,134 @@ async fn the_acs_follows_a_contract_through_its_reassignments() {
     assert_eq!(acs_at(&store, 5).await, [(s("a"), 2, 5, 0)]);
     assert_eq!(acs_at(&store, 6).await, [(s("a"), 3, 6, 0)]);
 }
+
+fn archive_c1() -> Action {
+    Action::Exercise(altcanton_model::transaction::Exercise { target: cid(), choice: "Archive".into(),
+        actors: NonEmpty::one(p("alice")), choice_observers: vec![], argument: fm! {}, consuming: true,
+        consequences: vec![], interface: None })
+}
+
+async fn count(store: &ParticipantStore, table: &str) -> usize {
+    altcanton_store::testing::count(&store.inner, &format!("SELECT id FROM {table}")).await
+}
+
+fn evidence() -> altcanton_view::Evidence {
+    altcanton_view::Evidence::request(altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([7; 32]), [7; 64]))
+}
+
+fn alice() -> std::collections::BTreeSet<PartyId> { [p("alice")].into() }
+
+/// Writes as a node hosting alice, a stakeholder, writes: so a contract is never
+/// witness-only here and only its archive, its activation and its transit keep it.
+async fn apply_hosted(store: &ParticipantStore, domain: &str, seq: u64, root: u8, tops: Vec<Action>) {
+    let meta = altcanton_view::ApplyMeta { ledger_time: Some(0), hosted: Some(alice()), ..Default::default() };
+    let (out, _) = altcanton_view::apply_views_with(store, &dom(domain), seq, Hash([root; 32]), evidence(),
+        &[p("alice")], tops, 0, None, None, meta).await.unwrap();
+    assert_eq!(out, ApplyOutcome::Applied);
+}
+
+async fn reassign_hosted(store: &ParticipantStore, domain: &str, seq: u64, request_seq: u64, root: u8,
+    env: &ReassignmentEnvelope)
+{
+    altcanton_view::apply_reassignment_with(store, &dom(domain), seq, request_seq, Hash([root; 32]), env,
+        None, None, Some(&alice())).await.unwrap();
+}
+
+fn create_c1() -> Action {
+    let c = contract();
+    Action::Create(Create { salt: c.salt, created_at: c.created_at, package: c.package,
+        contract_id: c.contract_id, code_ref: c.code_ref,
+        signatories: NonEmpty::one(p("alice")), observers: c.observers, arguments: c.arguments })
+}
+
+/// The create on `a` at sequence 0 (offset 1), and the unassignment request at 1, which takes no offset.
+async fn create_on_a_hosted(store: &ParticipantStore) {
+    apply_hosted(store, "a", 0, 1, vec![create_c1()]).await;
+    record_skipped(store, &dom("a"), 1, None, None).await.unwrap();
+}
+
+/// #254 (design section 5, Q11): a prune never removes a contract in transit, nor its tree
+/// or its unassignment; while it is active on its target, nothing of it goes either; once
+/// archived there, a prune removes its tree, its record and both reassignment records, and
+/// the archive's tree with them.
+#[tokio::test]
+async fn a_prune_keeps_a_contract_in_transit_and_removes_it_with_its_reassignments_once_archived() {
+    let (_c, store) = start().await;
+    create_on_a_hosted(&store).await;
+    reassign_hosted(&store, "a", 2, 1, 2, &unassign()).await;
+    altcanton_view::prune::prune(&store, 2, 1000).await.unwrap();
+    assert_eq!((count(&store, "transaction").await, count(&store, "created").await,
+        count(&store, "reassignment").await), (1, 1, 1), "in transit");
+
+    reassign_hosted(&store, "b", 0, 0, 3, &assign()).await;
+    apply_hosted(&store, "b", 1, 4, vec![archive_c1()]).await;
+    assert_eq!(store.ledger_end().await.unwrap(), 4);
+    altcanton_view::prune::prune(&store, 3, 1000).await.unwrap();
+    assert_eq!((count(&store, "created").await, count(&store, "reassignment").await), (1, 2),
+        "active on b until its archive at 4, after the prune");
+    let pruned = altcanton_view::prune::prune(&store, 4, 1000).await.unwrap();
+    assert_eq!((pruned.removed.transactions, pruned.removed.contracts, pruned.removed.reassignments), (2, 1, 2));
+    for table in ["transaction", "created", "exercised", "reassignment", "assigns", "unassigns", "consumes", "active"] {
+        assert_eq!(count(&store, table).await, 0, "{table}");
+    }
+}
+
+/// #254, found by review: a tree kept only because its contract is reassigned after the
+/// prune offset, with no archive after it, is reconsidered when that reassignment is pruned.
+/// The assignment to `b` applies before the unassignment from `a`, and the contract is
+/// archived on `b` in between; a prune to the archive keeps everything (the unassignment
+/// is later), and a prune past the unassignment removes everything.
+#[tokio::test]
+async fn a_tree_kept_by_a_later_reassignment_goes_once_that_reassignment_is_pruned() {
+    let (_c, store) = start().await;
+    create_on_a_hosted(&store).await;
+    reassign_hosted(&store, "b", 0, 0, 3, &assign()).await;
+    apply_hosted(&store, "b", 1, 4, vec![archive_c1()]).await;
+    reassign_hosted(&store, "a", 2, 1, 2, &unassign()).await;
+    assert_eq!(store.ledger_end().await.unwrap(), 4);
+    // The unassignment, at 4, is after the prune.
+    altcanton_view::prune::prune(&store, 3, 1000).await.unwrap();
+    assert_eq!((count(&store, "created").await, count(&store, "reassignment").await), (1, 2));
+    // A batch of (3, 4] holds no archive of c1, only its unassignment.
+    let pruned = altcanton_view::prune::prune(&store, 4, 1000).await.unwrap();
+    // The archive's tree went at 3, its exercise kept as a stub; now c1's tree and the stub go.
+    assert_eq!((pruned.removed.transactions, pruned.removed.contracts, pruned.removed.reassignments,
+        pruned.removed.stubs_removed), (1, 1, 2, 1));
+    for table in ["transaction", "created", "exercised", "reassignment", "active", "deactivation"] {
+        assert_eq!(count(&store, table).await, 0, "{table}");
+    }
+}
+
+/// #254: a contract that entered the store only by its assignment has no tree; once archived
+/// here, a prune removes its record and its assignment.
+#[tokio::test]
+async fn a_prune_removes_an_archived_contract_that_arrived_by_assignment() {
+    let (_c, store) = start().await;
+    reassign_hosted(&store, "b", 0, 0, 3, &assign()).await;
+    altcanton_view::prune::prune(&store, 1, 1000).await.unwrap();
+    assert_eq!((count(&store, "created").await, count(&store, "reassignment").await), (1, 1), "active");
+    apply_hosted(&store, "b", 1, 4, vec![archive_c1()]).await;
+    let pruned = altcanton_view::prune::prune(&store, 2, 1000).await.unwrap();
+    assert_eq!((pruned.removed.transactions, pruned.removed.contracts, pruned.removed.reassignments), (1, 1, 1));
+    for table in ["transaction", "created", "exercised", "reassignment", "assigns", "active"] {
+        assert_eq!(count(&store, table).await, 0, "{table}");
+    }
+}
+
+/// #254, found by review: the apply worker runs while a batch is between its read and its
+/// delete. A contract this node saw only as a witness on `a` is planned for removal; its
+/// assignment to `b`, where a stakeholder is hosted here, lands before the delete. The
+/// delete refuses as a whole, and the batch read again keeps the contract.
+#[tokio::test]
+async fn a_contract_that_becomes_live_between_a_batchs_read_and_its_delete_is_kept() {
+    let (_c, store) = start().await;
+    create_on_a(&store).await; // written with no hosted party: witness-only here
+    let plan = altcanton_view::prune::plan_batch(&store, 0, 1).await.unwrap();
+    reassign_hosted(&store, "b", 0, 0, 3, &assign()).await;
+    let e = altcanton_view::prune::apply_batch(&store, plan).await.unwrap_err();
+    assert!(e.to_string().contains("prune_conflict"), "{e}");
+    assert_eq!((count(&store, "transaction").await, count(&store, "created").await), (1, 1), "nothing deleted");
+    let again = altcanton_view::prune::prune_batch(&store, 0, 1).await.unwrap();
+    assert_eq!((again.transactions, again.contracts), (0, 0));
+    assert_eq!(count(&store, "created").await, 1);
+}

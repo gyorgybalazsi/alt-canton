@@ -18,11 +18,12 @@ use std/assert
 # The repository: this file's folder's parent, fixed when the script is parsed.
 const root = path self ..
 
-# Every demo's store: one SurrealDB 4 server, holding one database per store. The Layer 1 and
+# Every demo's store: one SurrealDB server, of the version CI tests (`SURREAL_VERSION` in
+# .github/workflows/ci.yml), holding one database per store. The Layer 1 and
 # Layer 2 demos write `ledger`, and Layer 3 gives every participant its own database, `alice` and
 # `bob`, and piece 6's demo `p1`, `p2` and `p3`. Each database has a user of its own name, which is what a node signs in as, as the
 # canton-event-graph-syncer does: a node never signs in as root.
-const surreal_image = "surrealdb/surrealdb:v4"
+const surreal_image = "surrealdb/surrealdb:v4.1.0"
 const surreal_name = "altcanton-surreal"
 const surreal_port = 8000
 const surreal_ns = "altcanton"
@@ -530,6 +531,27 @@ def --wrapped "main party" [...args] {
 def --wrapped "main parties" [...args] {
     cd $root
     ^cargo run -q -p altcanton-participant --bin altcanton-parties -- ...$args
+}
+
+# Issue #254: prune a participant's history, on its `--listen` address.
+@category admin
+def --wrapped "main prune" [...args] {
+    cd $root
+    ^cargo run -q -p altcanton-participant --bin altcanton-prune -- prune ...$args
+}
+
+# Issue #254: the largest offset a prune of the participant may reach.
+@category admin
+def --wrapped "main prune-safe" [...args] {
+    cd $root
+    ^cargo run -q -p altcanton-participant --bin altcanton-prune -- safe ...$args
+}
+
+# Issue #254: the counter-participants whose commitments a prune does not wait for.
+@category admin
+def --wrapped "main prune-no-wait" [...args] {
+    cd $root
+    ^cargo run -q -p altcanton-participant --bin altcanton-prune -- no-wait ...$args
 }
 
 # --- Builds, tests and lints ---

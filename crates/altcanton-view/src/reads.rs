@@ -18,6 +18,46 @@ use std::collections::{BTreeMap, BTreeSet};
 
 fn backend(e: impl std::fmt::Display) -> StoreError { StoreError::Backend(e.to_string()) }
 
+/// Why a read failed: the offset it names is pruned (#254, design section 7), or the
+/// store failed.
+#[derive(Debug)]
+pub enum ReadError {
+    /// Canton's `PARTICIPANT_PRUNED_DATA_ACCESSED`: `earliest` is the earliest offset the
+    /// same request may name.
+    Pruned { earliest: i64 },
+    Store(StoreError),
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReadError::Pruned { earliest } =>
+                write!(f, "the offset is pruned; the earliest offset to read from is {earliest}"),
+            ReadError::Store(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ReadError {}
+
+impl From<StoreError> for ReadError {
+    fn from(e: StoreError) -> ReadError { ReadError::Store(e) }
+}
+
+/// The store's `pruned_up_to.started` mark, as a statement of `s`: **every read reads it in
+/// the same transaction as the data it guards** (design section 7), so it sees either a
+/// batch's mark or every record the batch deletes, never a half-pruned range.
+fn pruned_mark(s: &mut Script) -> usize {
+    s.stmt(format!("RETURN {}.started ?? 0", crate::prune::MARKS))
+}
+
+fn take_mark(r: &mut surrealdb::IndexedResults, i: usize) -> Result<i64, StoreError> {
+    match script::take(r, i)? {
+        surrealdb::types::Value::Number(surrealdb::types::Number::Int(n)) => Ok(n),
+        other => Err(backend(format!("the pruning mark is {other:?}"))),
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // What a read returns
 
@@ -466,12 +506,16 @@ fn build_reassignment(r: &Row<'_>, contract: Option<&CreatedRow>, format: &Event
 /// filtered and an update left empty skipped, as Canton's `GetUpdates` does. At most
 /// `limit` offsets are read, so a caller pages by calling again from the last offset read,
 /// which this returns beside the updates.
+///
+/// **Fails [`ReadError::Pruned`] when `after` is below the store's pruned offset**, checked
+/// in the page's own transaction: a page that a prune overtook fails rather than skip what
+/// it deleted.
 pub async fn updates(store: &ParticipantStore, after: i64, until: i64, limit: usize, format: &UpdateFormat)
-    -> Result<(Vec<Update>, i64), StoreError>
+    -> Result<(Vec<Update>, i64), ReadError>
 {
     let hi = until.min(after.saturating_add(limit as i64));
-    if hi <= after { return Ok((Vec::new(), after)); }
-    let mut s = Script::new();
+    let mut s = Script::transaction();
+    let mark = pruned_mark(&mut s);
     let a = s.bind(int(after));
     let b = s.bind(int(hi));
     let txs = s.stmt(format!("SELECT * FROM transaction WHERE ledger_offset > {a} AND ledger_offset <= {b} \
@@ -485,6 +529,9 @@ pub async fn updates(store: &ParticipantStore, after: i64, until: i64, limit: us
     let ac = s.stmt(format!("SELECT {CREATED_FIELDS} FROM created WHERE contract_id IN \
         (SELECT VALUE contract_id FROM reassignment WHERE ledger_offset > {a} AND ledger_offset <= {b})"));
     let mut response = store.inner.run(s).await?;
+    let started = take_mark(&mut response, mark)?;
+    if after < started { return Err(ReadError::Pruned { earliest: started }); }
+    if hi <= after { return Ok((Vec::new(), after)); }
     let txs = script::take(&mut response, txs)?;
     let rs = script::take(&mut response, rs)?;
     let cs = script::take(&mut response, cs)?;
@@ -519,10 +566,14 @@ pub async fn updates(store: &ParticipantStore, after: i64, until: i64, limit: us
 /// One transaction by its participant offset or its update id, whole, under `format`.
 /// `None` when no transaction has that offset or id. Its events are filtered, and it may
 /// hold none: R10's `SubmitAndWaitForTransaction` returns it so.
+///
+/// A transaction at or below the store's pruned offset fails [`ReadError::Pruned`], read
+/// in the same transaction; one a prune deleted, named by its update id, is `None`.
 pub async fn transaction_by(store: &ParticipantStore, at: TransactionKey<'_>, format: &TransactionFormat)
-    -> Result<Option<Transaction>, StoreError>
+    -> Result<Option<Transaction>, ReadError>
 {
-    let mut s = Script::new();
+    let mut s = Script::transaction();
+    let mark = pruned_mark(&mut s);
     let t = match at {
         TransactionKey::Offset(o) => {
             let o = s.bind(int(o));
@@ -540,6 +591,10 @@ pub async fn transaction_by(store: &ParticipantStore, at: TransactionKey<'_>, fo
     let xs = s.stmt(format!("SELECT {EXERCISED_FIELDS} FROM exercised WHERE {t} != NONE \
         AND ledger_offset = {t}.ledger_offset"));
     let mut response = store.inner.run(s).await?;
+    let started = take_mark(&mut response, mark)?;
+    if let TransactionKey::Offset(o) = at && o <= started {
+        return Err(ReadError::Pruned { earliest: started + 1 });
+    }
     let tv = script::take(&mut response, ti)?;
     if matches!(tv, surrealdb::types::Value::None | surrealdb::types::Value::Null) { return Ok(None); }
     let cs = script::take(&mut response, cs)?;
@@ -548,9 +603,11 @@ pub async fn transaction_by(store: &ParticipantStore, at: TransactionKey<'_>, fo
     let exercised: Vec<ExercisedRow> = script::rows(&xs)?.iter().map(exercised_row).collect::<Result<_, _>>()?;
     let row = Row::of(&tv)?;
     if row.get("ledger_offset").is_none() { return Ok(None); }
+    // A tree a prune kept, below the mark, is not served either.
+    if row.i64("ledger_offset")? <= started { return Err(ReadError::Pruned { earliest: started + 1 }); }
     let c: Vec<&CreatedRow> = created.iter().collect();
     let x: Vec<&ExercisedRow> = exercised.iter().collect();
-    build_transaction(&row, &c, &x, format).map(Some)
+    Ok(Some(build_transaction(&row, &c, &x, format)?))
 }
 
 /// Which transaction [`transaction_by`] reads.
@@ -564,17 +621,24 @@ pub enum TransactionKey<'a> {
 /// One update by offset, under `format`: a transaction, or a reassignment. `None` when
 /// nothing has that offset or the filter leaves it empty, as Canton's `GetUpdateByOffset`
 /// answers `NOT_FOUND` then.
+///
+/// An offset at or below the store's pruned offset fails [`ReadError::Pruned`].
 pub async fn update_at(store: &ParticipantStore, offset: i64, format: &UpdateFormat)
-    -> Result<Option<Update>, StoreError>
+    -> Result<Option<Update>, ReadError>
 {
     if offset <= 0 { return Ok(None); }
-    let (mut found, _) = updates(store, offset - 1, offset, 1, format).await?;
-    Ok(found.pop())
+    match updates(store, offset - 1, offset, 1, format).await {
+        Ok((mut found, _)) => Ok(found.pop()),
+        Err(ReadError::Pruned { earliest }) => Err(ReadError::Pruned { earliest: earliest + 1 }),
+        Err(e) => Err(e),
+    }
 }
 
-/// One update by its id, `<domain>:<sequence>` (R8). A malformed id is `None`.
+/// One update by its id, `<domain>:<sequence>` (R8). A malformed id is `None`, and so is
+/// one a prune deleted: nothing maps its id to an offset any more (design section 7). One
+/// a prune kept below its mark fails [`ReadError::Pruned`].
 pub async fn update_by_id(store: &ParticipantStore, id: &str, format: &UpdateFormat)
-    -> Result<Option<Update>, StoreError>
+    -> Result<Option<Update>, ReadError>
 {
     let Some(offset) = offset_of_update_id(store, id).await? else { return Ok(None) };
     update_at(store, offset, format).await
@@ -639,8 +703,12 @@ enum AcsPart {
 /// `deactivation`; one that also opened after `at` is walked and skipped. So a read at an
 /// old offset pays for everything that changed since it. `crate::acs_facts` says how the
 /// records are written.
+///
+/// **`at` below the store's pruned offset fails [`ReadError::Pruned`]**, checked in each
+/// page's own transaction, so a stream that a prune overtakes fails rather than miss the
+/// deactivations the prune deleted.
 pub async fn active_contracts(store: &ParticipantStore, at: i64, format: &EventFormat,
-    after: Option<&AcsCursor>, limit: usize) -> Result<(Vec<ActiveContract>, Option<AcsCursor>), StoreError>
+    after: Option<&AcsCursor>, limit: usize) -> Result<(Vec<ActiveContract>, Option<AcsCursor>), ReadError>
 {
     let (page, end, next) = acs_page(store, at, after, limit).await?;
     let mut out = Vec::new();
@@ -711,11 +779,12 @@ fn acs_range(s: &mut Script, part: &AcsPart, x: &str, e: &str) -> String {
 /// record, the stream's end, and the next part.
 #[allow(clippy::type_complexity)]
 async fn acs_page(store: &ParticipantStore, at: i64, after: Option<&AcsCursor>, limit: usize)
-    -> Result<(Vec<(ActivationRow, CreatedRow)>, i64, Option<AcsPart>), StoreError>
+    -> Result<(Vec<(ActivationRow, CreatedRow)>, i64, Option<AcsPart>), ReadError>
 {
     let limit = limit.max(1);
     let part = after.map(|c| c.part.clone()).unwrap_or(AcsPart::Open(None));
     let mut s = Script::transaction();
+    let mark = pruned_mark(&mut s);
     let x = s.bind(int(at));
     let l = s.bind(int(limit as i64));
     let e = match after {
@@ -751,13 +820,15 @@ async fn acs_page(store: &ParticipantStore, at: i64, after: Option<&AcsCursor>, 
     let ci = s.stmt(format!("SELECT {CREATED_FIELDS} FROM \
         array::distinct(array::map({rows}, |$r| type::record('created', $r.contract_id)))"));
     let mut response = store.inner.run(s).await?;
+    let started = take_mark(&mut response, mark)?;
+    if at < started { return Err(ReadError::Pruned { earliest: started }); }
     let end = match script::take(&mut response, ei)? {
         surrealdb::types::Value::Number(surrealdb::types::Number::Int(n)) => n,
-        other => return Err(backend(format!("the ledger end is {other:?}"))),
+        other => return Err(backend(format!("the ledger end is {other:?}")).into()),
     };
     let taken = match script::take(&mut response, ti)? {
         surrealdb::types::Value::Number(surrealdb::types::Number::Int(n)) => n as usize,
-        other => return Err(backend(format!("page length {other:?}"))),
+        other => return Err(backend(format!("page length {other:?}")).into()),
     };
     let rows_v = script::take(&mut response, ri)?;
     let cs = script::take(&mut response, ci)?;
@@ -789,8 +860,9 @@ async fn acs_page(store: &ParticipantStore, at: i64, after: Option<&AcsCursor>, 
 }
 
 /// The activation records the ACS read at `at` walks, in pages of `limit`, for #338's
-/// measurement and its test. Counted, not observed: SurrealDB 4.0.1's `EXPLAIN FULL`
-/// reports the rows a plan's filter passes, not the rows its scan reads. A page's scan
+/// measurement and its test. Counted, not observed: SurrealDB's `EXPLAIN FULL` (4.0.1, and
+/// 4.1.0 as measured on 2026-12-10) reports the rows a plan's filter passes, not the rows its
+/// scan reads. A page's scan
 /// walks its key range in order and stops at its `limit`th match (its plan is
 /// `Limit`, `Filter`, `RecordIdScan`), so it walks every record from where it starts to the
 /// last one it takes, or to the end of the range when it takes fewer; an open page also
@@ -805,7 +877,7 @@ pub async fn active_contracts_rows_read(store: &ParticipantStore, at: i64, limit
     let mut cursor: Option<AcsCursor> = None;
     let mut total = 0;
     loop {
-        let (_, next) = active_contracts(store, at, &everyone, cursor.as_ref(), limit).await?;
+        let (_, next) = active_contracts(store, at, &everyone, cursor.as_ref(), limit).await.map_err(backend)?;
         let end = match (&next, &cursor) {
             (Some(n), _) => n.end,
             (None, Some(c)) => c.end,

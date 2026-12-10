@@ -16,6 +16,17 @@ service StateService {
   // A client then follows UpdateService.GetUpdates from the same offset.
   rpc GetActiveContracts(GetActiveContractsRequest) returns (stream GetActiveContractsResponse);
   rpc GetLedgerEnd(GetLedgerEndRequest) returns (GetLedgerEndResponse);
+  // #254: the offset this participant is pruned up to, inclusive, 0 before any prune. A
+  // read below it fails FAILED_PRECONDITION, PARTICIPANT_PRUNED_DATA_ACCESSED, with the
+  // earliest offset the request may name in the `earliest_offset` metadata, as Canton's.
+  rpc GetLatestPrunedOffsets(GetLatestPrunedOffsetsRequest) returns (GetLatestPrunedOffsetsResponse);
+}
+
+message GetLatestPrunedOffsetsRequest {}
+// Canton's two fields. One prune removes both here, so they are equal.
+message GetLatestPrunedOffsetsResponse {
+  int64 participant_pruned_up_to_inclusive = 1;
+  int64 all_divulged_contracts_pruned_up_to_inclusive = 2;
 }
 
 service UpdateService {

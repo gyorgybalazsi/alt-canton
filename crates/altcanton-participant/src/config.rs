@@ -110,6 +110,9 @@ pub struct ParticipantConfig {
     /// `--ack-interval-ms`: how often this node acknowledges its watermark to each chain domain's
     /// relay (issue #128's design, D4).
     pub ack_interval: std::time::Duration,
+    /// `--pruning-batch-size`: how many offsets one batch of a prune deletes (#254, design
+    /// section 6.2, Q8).
+    pub pruning_batch_size: u64,
     /// `--auth*` (issue #317, stage A2): the verifier, loaded at startup. `--auth none` by default.
     pub auth: AuthFlags,
     /// `--admin-user`: users created with `ParticipantAdmin` at startup when absent, beside
@@ -294,6 +297,7 @@ impl ParticipantConfig {
         let mut auto_assign_delay = Some(crate::auto_assign::DEFAULT_DELAY);
         let mut no_auto_assign = false;
         let mut ack_interval = crate::acknowledge::DEFAULT_ACK_INTERVAL;
+        let mut pruning_batch_size = crate::pruning::DEFAULT_BATCH_SIZE;
         let mut auth = AuthFlags::default();
         let mut admin_users: Vec<String> = Vec::new();
         let mut blocks = vec![Block::new(None)];
@@ -334,6 +338,12 @@ impl ParticipantConfig {
                     let ms: u64 = raw.parse().map_err(|_| format!("--ack-interval-ms: not a number: {raw}"))?;
                     if ms == 0 { return Err("--ack-interval-ms must be above 0".into()); }
                     ack_interval = std::time::Duration::from_millis(ms);
+                }
+                "--pruning-batch-size" => {
+                    let raw = it.next().ok_or("--pruning-batch-size needs a value")?;
+                    let n: u64 = raw.parse().map_err(|_| format!("--pruning-batch-size: not a number: {raw}"))?;
+                    if n == 0 { return Err("--pruning-batch-size must be above 0".into()); }
+                    pruning_batch_size = n;
                 }
                 "--component" => {
                     let raw = it.next().ok_or("--component needs a value")?;
@@ -474,6 +484,7 @@ impl ParticipantConfig {
             signing_keypair,
             auto_assign_delay: if no_auto_assign { None } else { auto_assign_delay },
             ack_interval,
+            pruning_batch_size,
             auth,
             admin_users,
         })

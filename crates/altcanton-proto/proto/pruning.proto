@@ -8,9 +8,10 @@ package altcanton.pruning;
 // read API. Canton's `synchronizer_ids` are domain ids here. The schedule calls are
 // stage P3, and are not here.
 service PruningService {
-  // Stage P1 runs the gate only: a prune the gate refuses fails FAILED_PRECONDITION,
-  // naming the domain, the bound and the largest safe offset; one it allows fails
-  // UNIMPLEMENTED until stage P2 deletes anything.
+  // A prune the gate refuses fails FAILED_PRECONDITION, naming the domain, the bound and
+  // the largest safe offset, and deletes nothing. One it allows deletes in batches and
+  // returns when the last batch and the commitment step are done. A second prune while one
+  // runs fails FAILED_PRECONDITION, PARTICIPANT_PRUNING_IN_PROGRESS.
   rpc Prune(PruneRequest) returns (PruneResponse);
   rpc GetSafePruningOffset(GetSafePruningOffsetRequest) returns (GetSafePruningOffsetResponse);
   rpc SetNoWaitCommitmentsFrom(SetNoWaitCommitmentsFromRequest) returns (SetNoWaitCommitmentsFromResponse);
