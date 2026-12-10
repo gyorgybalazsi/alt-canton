@@ -735,3 +735,10 @@ and snapshot reads, so both layers write the same record and edge shapes.
 ## Reference
 
 For Canton ledger model semantics, the authoritative source is the Daml/Canton documentation and the Canton ledger model spec. Prefer grounding domain decisions in those definitions over ad hoc interpretations.
+
+**Read Canton's documentation at https://docs.canton.network**, which the project's network
+settings allow. Add `.md` to a page's URL for plain text, as in
+`https://docs.canton.network/global-synchronizer/reference/security-configuration.md`. The older
+docs.digitalasset.com is blocked from cloud sessions, so never report the documentation as
+unreachable on that account: read the same page on docs.canton.network. For Canton's code, use a
+blob-less sparse clone of `digital-asset/canton`.
