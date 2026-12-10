@@ -275,7 +275,8 @@ pub async fn received(store: &SurrealStore, domain: &DomainId) -> Result<Vec<(St
 pub async fn active_contracts(store: &ParticipantStore, domain: &DomainId, party: Option<&PartyId>)
     -> Result<Vec<ActiveContract>, StoreError>
 {
-    let mut s = Script::new();
+    // One transaction, so the two parts below read one state of the store.
+    let mut s = Script::transaction();
     let d = s.bind(string(domain.as_str()));
     let filter = match party {
         Some(p) => {

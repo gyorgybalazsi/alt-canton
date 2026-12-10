@@ -154,9 +154,12 @@ async fn the_deciding_half_follows_piece_2cs_rule() {
         sql += &format!("CREATE created:{c} SET contract_id = '{c}', template_name = 'm#T', domain = 's'; ");
         for (i, (kind, target, lo)) in halves.iter().enumerate() {
             let edge = if *kind == "assign" { "assigns" } else { "unassigns" };
-            sql += &format!("CREATE reassignment:['{c}', {i}] SET kind = '{kind}', counter = 4, source = 's', \
+            // Record ids sort opposite to the order the halves applied in: edge order
+            // follows the record id (the domain), never the apply order.
+            let r = 9 - i;
+            sql += &format!("CREATE reassignment:['{c}', {r}] SET kind = '{kind}', counter = 4, source = 's', \
                 target = '{target}', ledger_offset = {lo}; \
-                RELATE reassignment:['{c}', {i}]->{edge}->created:{c}; ");
+                RELATE reassignment:['{c}', {r}]->{edge}->created:{c}; ");
         }
     }
     q(&store, &sql).await;
@@ -174,6 +177,26 @@ async fn the_deciding_half_follows_piece_2cs_rule() {
     assert_eq!(state("e4").await, active("x"));
     assert_eq!(state("e5").await, away);
     assert_eq!(state("e6").await, active("x"));
+}
+
+/// Issue #401: a store written before this change still holds piece 2c's fields on
+/// `created`: `domain` rewritten to where the contract went, `reassigned_to` and the counter.
+/// They are read nowhere, so the halves alone decide, and no migration is needed. The stale
+/// values here disagree with the halves, so a read of any of them fails.
+#[tokio::test]
+async fn a_store_written_before_401_reads_its_halves_not_its_stale_fields() {
+    use altcanton_model::DomainId;
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    q(&store,
+        "CREATE created:o1 SET contract_id = 'o1', template_name = 'm#T', domain = 'dq', \
+             reassigned_to = 'dz', reassignment_counter = 7; \
+         CREATE reassignment:['da', 1] SET kind = 'unassign', counter = 1, source = 'da', target = 'db', ledger_offset = 1; \
+         CREATE reassignment:['db', 2] SET kind = 'assign', counter = 1, source = 'da', target = 'db', ledger_offset = 2; \
+         RELATE reassignment:['da', 1]->unassigns->created:o1; RELATE reassignment:['db', 2]->assigns->created:o1;"
+    ).await;
+    let i = store.contract_info_async(&ContractId("o1".into())).await.unwrap();
+    assert_eq!((i.status, i.domain, i.counter), (ContractStatus::Active, Some(DomainId::new("db").unwrap()), 1));
 }
 
 use altcanton_model::{CodeRef, NonEmpty, PartyId};

@@ -527,7 +527,8 @@ update of any event, and it does not chain. The alternatives were an `archived_a
 `created` (changes an event after the fact) and an `archival` record (duplicates the `consumes`
 edge); you ruled out both on 2026-12-09. Separately: reassignment already updates `domain`,
 `reassigned_to` and `reassignment_counter` on `created` today, outside this design; moving those
-into appended facts would be its own issue.
+into appended facts would be its own issue. (Done by issue #401: no reassignment changes
+`created` any more.)
 
 ## 13. Acceptance criteria
 

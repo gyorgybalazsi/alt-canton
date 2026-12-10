@@ -159,6 +159,14 @@ async fn the_commitments_contracts_follow_the_moves() {
     assert_eq!((on("a").await, on("b").await), (vec![], vec![]), "in transit, on neither");
     apply_reassignment(&store, &dom("b"), 0, 0, Hash([3; 32]), &assign(), None, None).await.unwrap();
     assert_eq!((on("a").await, on("b").await), (vec![], vec![("c1".into(), 1)]));
+    // H4's party filter reaches the moved part too: bob observes it, carol does not.
+    let of = |party: &'static str| {
+        let store = &store;
+        async move {
+            altcanton_view::commitment::active_contracts(store, &dom("b"), Some(&p(party))).await.unwrap().len()
+        }
+    };
+    assert_eq!((of("bob").await, of("carol").await), (1, 0));
     // Away from `b` again: its assignment to `b` stays recorded, and no longer decides.
     apply_reassignment(&store, &dom("b"), 1, 1, Hash([4; 32]),
         &moved(ReassignmentKind::Unassign { target_topology_seq: 0 }, "b", "a", 2), None, None).await.unwrap();
@@ -193,6 +201,42 @@ async fn the_commitment_counts_an_assigned_contract_once() {
     let on_b: Vec<_> = altcanton_view::commitment::active_contracts(&store, &dom("b"), None).await.unwrap()
         .into_iter().map(|c| (c.contract.0, c.counter)).collect();
     assert_eq!(on_b, vec![("c1".to_string(), 1)]);
+}
+
+/// The in-transit listing reads its candidates in chunks of at least 64 (issue #401):
+/// 150 unassigned contracts, the first 100 and every third after them assigned again, paged
+/// 7 at a time, come back exactly once each, in contract-id order: the first page scans
+/// two chunks before it finds one, and later pages cross chunk boundaries.
+#[tokio::test]
+async fn the_in_transit_listing_pages_across_its_chunks() {
+    let (_c, store) = start().await;
+    let mut r = store.inner.db.query(
+        "LET $rid = <bytes> 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; \
+         FOR $i IN 0..150 { \
+           LET $id = 'k' + <string> (1000 + $i); \
+           LET $c = type::record('created', $id); \
+           CREATE $c SET contract_id = $id, domain = 'a'; \
+           LET $u = type::record('reassignment', ['a', $i]); \
+           CREATE $u SET kind = 'unassign', counter = 1, source = 'a', target = 'b', contract_id = $id, \
+             request_seq = $i, reassignment_id = $rid, ledger_offset = 2 * $i; \
+           RELATE $u->unassigns->$c; \
+           IF $i < 100 OR $i % 3 = 0 { \
+             LET $s = type::record('reassignment', ['b', $i]); \
+             CREATE $s SET kind = 'assign', counter = 1, source = 'a', target = 'b', contract_id = $id, \
+               ledger_offset = 2 * $i + 1; \
+             RELATE $s->assigns->$c; \
+           }; \
+         };").await.unwrap();
+    assert!(r.take_errors().is_empty());
+    let (mut listed, mut after) = (Vec::new(), None);
+    loop {
+        let page = altcanton_view::in_transit(&store, after.as_ref(), 7).await.unwrap();
+        assert!(page.found.len() <= 7);
+        listed.extend(page.found.into_iter().map(|u| u.contract_id.0));
+        match page.next { Some(c) => after = Some(c), None => break }
+    }
+    let expected: Vec<String> = (100..150).filter(|i| i % 3 != 0).map(|i| format!("k{}", 1000 + i)).collect();
+    assert_eq!(listed, expected);
 }
 
 /// Domain `b` ran ahead: the assignment applies before its unassignment. The

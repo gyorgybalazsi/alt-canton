@@ -127,30 +127,40 @@ pub async fn unassignment_of(store: &ParticipantStore, id: &ContractId)
 /// when no row is left.
 ///
 /// **The candidates are the contracts an unassignment names**, read through
-/// `reassignment`'s `contract_id` index, since only a deciding unassignment puts a
-/// contract in transit (issue #401). One this store never held has no linked half,
+/// `reassignment`'s `contract_id` index in chunks, since only a deciding unassignment puts
+/// a contract in transit (issue #401). One this store never held has no linked half,
 /// so [`latest_move`] answers `NONE` for it and it is left out.
 pub async fn in_transit(store: &ParticipantStore, after: Option<&ContractId>, limit: usize)
     -> Result<TransitPage, StoreError>
 {
-    let mut sc = Script::new();
-    let a = sc.bind(string(after.map(|c| c.0.clone()).unwrap_or_default()));
-    let l = sc.bind(int(limit as i64));
-    let ids = sc.let_var(format!(
-        "array::distinct((SELECT VALUE contract_id FROM reassignment \
-         WHERE contract_id > {a} AND kind = 'unassign' ORDER BY contract_id))"));
-    let i = sc.stmt(format!(
-        "RETURN array::slice(array::filter({ids}, |$id| {{ LET $tc = type::record('created', $id); \
-         ({}).kind = 'unassign' }}), 0, {l})", latest_move("$tc")));
-    let mut response = store.inner.run(sc).await?;
-    let v = script::take(&mut response, i)?;
-    let ids: Vec<String> = match v {
-        surrealdb::types::Value::Array(a) => a.iter().map(|x| match x {
-            surrealdb::types::Value::String(s) => Ok(s.clone()),
-            other => Err(backend(format!("in transit: expected a contract id, found {other:?}"))),
-        }).collect::<Result<_, _>>()?,
-        other => return Err(backend(format!("in transit: expected an array, found {other:?}"))),
-    };
+    // The candidates are read in chunks through the index and decided chunk by chunk, until
+    // the page is full or none is left, so a page costs the candidates it scans, not every
+    // one after `after`: SurrealDB 4.0.1 evaluates a `WHERE` over the whole input before a
+    // `LIMIT` applies.
+    let chunk = limit.clamp(64, 1024);
+    let mut cursor = after.map(|c| c.0.clone()).unwrap_or_default();
+    let mut ids: Vec<String> = Vec::new();
+    while ids.len() < limit {
+        let mut sc = Script::new();
+        let a = sc.bind(string(cursor.clone()));
+        let n = sc.bind(int(chunk as i64));
+        let scanned = sc.let_var(format!(
+            "(SELECT VALUE contract_id FROM reassignment WHERE contract_id > {a} AND kind = 'unassign' \
+             ORDER BY contract_id LIMIT {n})"));
+        let i = sc.stmt(format!(
+            "RETURN {{ scanned: {scanned}, transit: array::filter(array::distinct({scanned}), |$i| {{ \
+             LET $tc = type::record('created', $i); ({}).kind = 'unassign' }}) }}", latest_move("$tc")));
+        let mut response = store.inner.run(sc).await?;
+        let v = script::take(&mut response, i)?;
+        let r = Row::of(&v)?;
+        let scanned = r.strs("scanned")?;
+        ids.extend(r.strs("transit")?);
+        match scanned.last() {
+            Some(last) if scanned.len() >= chunk => cursor = last.clone(),
+            _ => break,
+        }
+    }
+    ids.truncate(limit);
     let next = (ids.len() >= limit).then(|| ids.last().map(|id| ContractId(id.clone()))).flatten();
     let mut found = Vec::with_capacity(ids.len());
     for id in ids {

@@ -27,6 +27,7 @@ async fn the_cost_of_reading_moves_off_their_halves() {
     store.bootstrap().await.unwrap();
     let seed = format!(
         "CREATE party:alice SET party_id = 'alice'; \
+         LET $rid = <bytes> 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; \
          FOR $i IN 0..{CONTRACTS} {{ \
            LET $id = 'c' + <string> (100000 + $i); \
            LET $c = type::record('created', $id); \
@@ -35,14 +36,14 @@ async fn the_cost_of_reading_moves_off_their_halves() {
            IF $i % {MOVED_EVERY} = 0 {{ \
              LET $u = type::record('reassignment', ['a', $i]); \
              LET $s = type::record('reassignment', ['b', $i]); \
-             CREATE $u SET kind = 'unassign', counter = 1, source = 'a', target = 'b', contract_id = $id, ledger_offset = 2 * $i; \
+             CREATE $u SET request_seq = $i, reassignment_id = $rid, kind = 'unassign', counter = 1, source = 'a', target = 'b', contract_id = $id, ledger_offset = 2 * $i; \
              CREATE $s SET kind = 'assign', counter = 1, source = 'a', target = 'b', contract_id = $id, ledger_offset = 2 * $i + 1; \
              RELATE $u->unassigns->$c; RELATE $s->assigns->$c; \
              UPDATE $c SET domain = 'b', reassignment_counter = 1; \
            }}; \
            IF $i % {IN_TRANSIT_EVERY} = 0 {{ \
              LET $v = type::record('reassignment', ['b', $i + 1]); \
-             CREATE $v SET kind = 'unassign', counter = 2, source = 'b', target = 'a', contract_id = $id, ledger_offset = 2 * $i + 100000; \
+             CREATE $v SET request_seq = $i, reassignment_id = $rid, kind = 'unassign', counter = 2, source = 'b', target = 'a', contract_id = $id, ledger_offset = 2 * $i + 100000; \
              RELATE $v->unassigns->$c; \
              UPDATE $c SET reassigned_to = 'a', reassignment_counter = 2; \
            }}; \
@@ -69,8 +70,24 @@ async fn the_cost_of_reading_moves_off_their_halves() {
     }
     // The state both shapes describe: 9,000 never moved, 900 on `b`, 100 in transit.
     assert_eq!((on_a, on_b), (9_000, 900));
+    // The start-up pass's listing, paged 10 at a time as `auto_assign` pages it.
+    let mut transit = Vec::new();
+    let mut listed = 0;
+    for _ in 0..RUNS {
+        let t = Instant::now();
+        let (mut after, mut n) = (None, 0);
+        loop {
+            let page = altcanton_view::in_transit(&store, after.as_ref(), 10).await.unwrap();
+            n += page.found.len();
+            match page.next { Some(c) => after = Some(c), None => break }
+        }
+        listed = n;
+        transit.push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    assert_eq!(listed, CONTRACTS / IN_TRANSIT_EVERY);
     let median = |v: &mut Vec<f64>| { v.sort_by(|a, b| a.total_cmp(b)); v[v.len() / 2] };
     println!("snapshot_for, 100 ids: median {:.2} ms over {RUNS}", median(&mut snap));
     println!("commitment active_contracts, one domain of {CONTRACTS}: median {:.1} ms over {RUNS}",
         median(&mut acs));
+    println!("in_transit, every page of 10: median {:.1} ms over {RUNS}", median(&mut transit));
 }

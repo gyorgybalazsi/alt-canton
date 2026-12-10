@@ -34,8 +34,8 @@ impl LedgerStore for SnapshotStore {
 /// **The rule replays the write path piece 2c had**, which kept the state on `created` and
 /// changed it only for a half above the stored counter, or for an assignment at the stored
 /// counter to the domain the contract was in transit to. Over the halves at the highest
-/// counter `n` (one linked unassignment at most, since its record id is `[source, offset]`
-/// and its counter is a fresh one):
+/// counter `n` (in a valid history one linked unassignment at most, since each unassignment
+/// takes a fresh counter; of several, the first applied counts, as 2c's write did):
 ///
 /// - an assignment at `n` decides when no unassignment at `n` is linked, when it was applied
 ///   before that unassignment (its `ledger_offset` is lower), or when it assigns to that
@@ -43,7 +43,14 @@ impl LedgerStore for SnapshotStore {
 /// - otherwise the unassignment at `n` decides, and the contract is in transit.
 ///
 /// A half below `n` never decided anything, so the order halves arrive in still does not
-/// change where the contract ends up. `$mv_*` names are local to the block, which ends
+/// change where the contract ends up. An in-transit contract's domain is its deciding
+/// unassignment's `source`, which is what 2c's unchanged `domain` held whenever check 4 ran,
+/// since that check requires the stored domain to be the source.
+///
+/// **Departures from Canton.** Canton writes an indexed change log per synchronizer and reads
+/// a contract's latest change there; this decides at read time, from the graph edges, one
+/// placement per participant. Canton reports a second assignment at one counter as an
+/// irregularity; this keeps 2c's rule, under which the first applied silently wins. `$mv_*` names are local to the block, which ends
 /// in its value rather than a `RETURN`: a `RETURN` would leave the enclosing closure.
 pub fn latest_move(c: &str) -> String {
     format!(
@@ -51,7 +58,8 @@ pub fn latest_move(c: &str) -> String {
           IF array::len($mv_ids) = 0 {{ NONE }} ELSE {{ \
           LET $mv_rs = (SELECT kind, counter, source, target, ledger_offset FROM $mv_ids); \
           LET $mv_n = math::max($mv_rs.counter); \
-          LET $mv_u = (SELECT * FROM $mv_rs WHERE counter = $mv_n AND kind = 'unassign')[0]; \
+          LET $mv_u = (SELECT * FROM $mv_rs WHERE counter = $mv_n AND kind = 'unassign' \
+            ORDER BY ledger_offset LIMIT 1)[0]; \
           LET $mv_a = (SELECT * FROM $mv_rs WHERE counter = $mv_n AND kind = 'assign' \
             AND ($mv_u = NONE OR ledger_offset < $mv_u.ledger_offset OR target = $mv_u.target) \
             ORDER BY ledger_offset LIMIT 1)[0]; \
