@@ -222,6 +222,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
             act_as: vec!["alice".to_string()],
             seed: vec![0u8; 32],
             commands: vec![create_counter("alice", 1)],
+            user_id: String::new(),
         })
         .await
         .unwrap()
@@ -284,6 +285,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
             act_as: vec!["mallory".to_string()],
             seed: vec![0u8; 32],
             commands: vec![create_counter("mallory", 1)],
+            user_id: String::new(),
         })
         .await
         .unwrap_err();
@@ -328,6 +330,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
             act_as: vec!["alice".to_string()],
             seed: vec![0u8; 32],
             commands: vec![create_in_package("nosuch", "alice")],
+            user_id: String::new(),
         })
         .await
         .unwrap_err();
@@ -356,6 +359,7 @@ async fn a_submission_carries_its_span_from_the_request_to_the_sequence() {
             act_as: vec!["alice".to_string()],
             seed: vec![0u8; 32],
             commands: vec![create_in_package("counter", "alice")],
+            user_id: String::new(),
         })
         .await
         .unwrap_err();
