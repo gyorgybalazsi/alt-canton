@@ -438,8 +438,13 @@ pub fn check_reassignment(env: &ReassignmentEnvelope, root: Hash, j: &Judge<'_>,
     {
         return Err(reject("the reassignment id does not recompute from its fields"));
     }
-    // Not locked by another request in flight.
-    if let Some(other) = j.locks.holder(cid)
+    // Not locked by another request in flight on the delivering domain. A lock
+    // the contract holds on another domain, such as its unassignment's on the
+    // source while this node has not applied that verdict, is not a conflict
+    // here (issue #419): the checks below judge it from the stored state, and
+    // abstain while the contract is still active on the source at the counter
+    // before.
+    if let Some(other) = j.locks.holder(j.delivering, cid)
         && other != root
     {
         return Err(ViewRejection::new(ReasonCode::Conflict,
