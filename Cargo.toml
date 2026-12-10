@@ -24,7 +24,7 @@ proptest = "1"
 # The SurrealDB 4 client, as the canton-event-graph-syncer uses it: default features, so
 # the WebSocket protocol and rustls, and no embedded engine. A store is a server, reached
 # over the network as a database user.
-surrealdb = "4.0.1"
+surrealdb = "4.1.0"
 # `time` is declared rather than inherited. It already resolves through tonic and
 # hyper-util, so `tokio::time` compiles today without it; the mediator's backstop
 # timer is this workspace's own use of it, and a crate declares what it uses.

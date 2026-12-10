@@ -251,9 +251,9 @@ alone, and it is not a suite group.
 **The store tests need the `surreal` program, not Docker.** `altcanton_store::testing::TestServer`,
 behind that crate's `testing` feature, starts `surreal start ... memory` on a free port per test and
 kills it on drop. It finds the program on PATH, or at `SURREAL_BIN`, and panics naming both when
-neither holds it. The binary is in the `surrealdb/surrealdb:v4` image at `/surreal`, for a machine
-that cannot download it. `pause()` stops the server with SIGSTOP, so a query hangs rather than
-being refused, and resumes it on drop.
+neither holds it. The binary is in the `surrealdb/surrealdb:v4.1.0` image at `/surreal`, where CI
+takes it from, because the v4.1.0 GitHub release has no Linux tarball. `pause()` stops the server
+with SIGSTOP, so a query hangs rather than being refused, and resumes it on drop.
 
 **`altcanton-participant` runs at one thread.** Several tests in its `tests/apply_loop.rs` time
 their waits against a paused store, and parallel tests skew those times.
@@ -689,8 +689,8 @@ is canonical bytes, run through the strict decoder (`value::decode_fields`).
 `create_arguments_canon` and `exercised` holds `choice_argument_canon`, and every read decodes
 those strictly. `create_arguments` and `choice_argument` are the projection, in
 canton-event-graph-syncer's shapes, for queries and the explorer; nothing reads them back. The
-projection stops at `PROJECTION_LEVELS` (64) of nesting, because SurrealDB 4.0.1 never answers
-a write nested about 97 levels deep, and that hang would stop the node.
+projection stops at `PROJECTION_LEVELS` (64) of nesting, because SurrealDB 4.1.0 never answers
+a write of a bound parameter nested 99 levels deep (4.0.1: about 97), and that hang would stop the node.
 
 **Where identity is checked, and where it deliberately is not.** A payload names the type it
 came from. Compare that against an independently resolved name wherever both exist — a client
@@ -735,3 +735,10 @@ and snapshot reads, so both layers write the same record and edge shapes.
 ## Reference
 
 For Canton ledger model semantics, the authoritative source is the Daml/Canton documentation and the Canton ledger model spec. Prefer grounding domain decisions in those definitions over ad hoc interpretations.
+
+**Read Canton's documentation at https://docs.canton.network**, which the project's network
+settings allow. Add `.md` to a page's URL for plain text, as in
+`https://docs.canton.network/global-synchronizer/reference/security-configuration.md`. The older
+docs.digitalasset.com is blocked from cloud sessions, so never report the documentation as
+unreachable on that account: read the same page on docs.canton.network. For Canton's code, use a
+blob-less sparse clone of `digital-asset/canton`.

@@ -221,7 +221,8 @@ async fn read_inputs(store: &ParticipantStore, params: &GateParams)
     let pe = s.stmt("SELECT domain, peer, periods FROM acs_period");
     let nw = s.stmt("SELECT domain, participant FROM acs_no_wait");
     // A record whose transaction no longer exists bounds nothing, and left in, it would make
-    // `math::min` over the group a float infinity (SurrealDB 4.0.1, found by review).
+    // `math::min` over the group a float infinity (SurrealDB 4.0.1, found by review; 4.1.0 still
+    // does, measured on 2026-12-10).
     let dd = s.stmt(format!("SELECT domain, math::min(transaction.ledger_offset) AS first FROM dedup \
         WHERE state = 'accepted' AND at > {cutoff} AND transaction.ledger_offset != NONE GROUP BY domain"));
     let mut r = store.inner.run(s).await?;
@@ -266,7 +267,7 @@ async fn read_inputs(store: &ParticipantStore, params: &GateParams)
 /// so the first stamp's least offset is the least offset at or after the threshold. On
 /// 200,000 transactions in one domain, a threshold near the head took 4 to 6 ms a
 /// statement this way, and 520 ms as one walk of the `ledger_offset` index with the
-/// threshold as a filter (SurrealDB 4.0.1 in memory, 2026-12-09).
+/// threshold as a filter (SurrealDB 4.0.1 in memory, 2026-12-09; not measured again on 4.1.0).
 async fn first_updates(store: &ParticipantStore, thresholds: &[(DomainId, i64, i64)], any: Option<i64>)
     -> Result<Vec<(Option<i64>, Option<i64>, Option<i64>)>, StoreError>
 {
