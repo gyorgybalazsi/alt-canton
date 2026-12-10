@@ -3,8 +3,8 @@
 //!
 //! **Every read is a query over immutable facts.** Each `transaction` and `reassignment`
 //! record carries the participant offset its write took (R2), and so does every event
-//! record it wrote. Nothing here reads `created.domain` or `reassigned_to`, which a
-//! reassignment rewrites, so the answer for an offset never changes (R6).
+//! record it wrote. Nothing here reads where a contract sits now, which the next
+//! reassignment changes, so the answer for an offset never changes (R6).
 //!
 //! **Values are decoded strictly from their canonical bytes** (R12), never from
 //! SurrealDB's projection beside them.

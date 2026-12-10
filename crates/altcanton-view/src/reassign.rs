@@ -1,21 +1,23 @@
 //! Piece 2c's store half: what a participant knows about a contract's moves,
 //! and the write that applies one approved half.
 //!
-//! **Three fields on a `created` record carry the state.** `domain` names the
-//! domain the contract sits on, `reassignment_counter` its counter (absent is 0),
-//! and `reassigned_to` is set while it is in transit. A `reassignment` record,
-//! its id `[domain, offset]`, records each half beside the `transaction` records,
-//! with `unassigns` or `assigns` to the contract. The design's §7 gives the shape.
+//! **The appended halves carry the state, and `created` never changes** (issue #401). A
+//! `reassignment` record, its id `[domain, offset]`, records each half beside the
+//! `transaction` records, with `unassigns` or `assigns` to the contract. Where the contract
+//! sits, its counter and whether it is in transit are read off those records by
+//! [`altcanton_store::reads::latest_move`], as Canton reads them off its append-only
+//! `ActiveContractStore`. The 2c design's §7 gives the record's shape; its three fields on
+//! `created`, `domain` rewritten, `reassignment_counter` and `reassigned_to`, are gone.
 //!
 //! **Either half may reach a participant first**, because nothing orders two
-//! domains. A half whose counter the store has already passed writes its node
-//! and changes no state, so the order the two arrive in does not change where
-//! the contract ends up.
+//! domains. A half below the highest counter the store holds decides nothing, so the
+//! order the two arrive in does not change where the contract ends up.
 
 use crate::pipeline::{advance_watermark, check_payloads_of_create, check_watermark, set_applied,
     ApplyOutcome, Position};
 use crate::store::ParticipantStore;
 use altcanton_model::{ContractId, DomainId, PartyId};
+use altcanton_store::reads::latest_move;
 use altcanton_store::script::{self, bytes, creation_values, fieldmap_canon, fieldmap_to_value, int, opt,
     string, Row, Script};
 use altcanton_validation::reassignment::{reassignment_id, ReassignmentEnvelope,
@@ -39,15 +41,15 @@ pub async fn reassignment_state(store: &ParticipantStore, id: &ContractId)
     let mut sc = Script::new();
     let cid = sc.bind(string(id.0.clone()));
     let c = sc.let_var(format!("type::record('created', {cid})"));
+    // The counter `contract_info_async` read off the same records.
+    let n = sc.bind(int(info.counter as i64));
     let i = sc.stmt(format!(
-        "RETURN {{ counter: {c}.reassignment_counter ?? 0, \
-         rid: (SELECT VALUE in.reassignment_id FROM unassigns \
-               WHERE out = {c} AND in.kind = 'unassign' \
-               AND in.counter = ({c}.reassignment_counter ?? 0))[0] }}"));
+        "RETURN {{ rid: (SELECT VALUE in.reassignment_id FROM unassigns \
+               WHERE out = {c} AND in.kind = 'unassign' AND in.counter = {n})[0] }}"));
     let mut response = store.inner.run(sc).await?;
     let v = script::take(&mut response, i)?;
     let r = Row::of(&v)?;
-    let counter = r.i64("counter")? as u64;
+    let counter = info.counter;
     let rid = r.opt_bytes("rid")?;
     let unassignment_id = match rid {
         Some(b) => Some(Hash(b.as_slice().try_into()
@@ -94,7 +96,7 @@ pub async fn unassignment_of(store: &ParticipantStore, id: &ContractId)
     let mut sc = Script::new();
     let cid = sc.bind(string(id.0.clone()));
     let c = sc.let_var(format!("type::record('created', {cid})"));
-    let n = sc.let_var(format!("{c}.reassignment_counter ?? 0"));
+    let n = sc.let_var(format!("({}).counter ?? 0", latest_move(&c)));
     let rs = sc.let_var(format!("{c}<-unassigns<-reassignment"));
     let i = sc.stmt(format!(
         "RETURN (SELECT source, target, request_seq, reassignment_id, counter, record_time \
@@ -121,22 +123,34 @@ pub async fn unassignment_of(store: &ParticipantStore, id: &ContractId)
 
 /// One page of the contracts this store holds in transit, in contract-id order,
 /// after `after` (issue #245's start-up pass, which pages as Canton's
-/// `completeAssignment` does). A contract in transit with no recorded
-/// unassignment, which only a store written before piece 2c holds, is left out
-/// of `found` but still counts towards the page: `next` is the last id scanned
-/// when the page was full, and `None` when no row is left.
+/// `completeAssignment` does). `next` is the last id of a full page, and `None`
+/// when no row is left.
+///
+/// **The candidates are the contracts an unassignment names**, read through
+/// `reassignment`'s `contract_id` index, since only a deciding unassignment puts a
+/// contract in transit (issue #401). One this store never held has no linked half,
+/// so [`latest_move`] answers `NONE` for it and it is left out.
 pub async fn in_transit(store: &ParticipantStore, after: Option<&ContractId>, limit: usize)
     -> Result<TransitPage, StoreError>
 {
     let mut sc = Script::new();
     let a = sc.bind(string(after.map(|c| c.0.clone()).unwrap_or_default()));
     let l = sc.bind(int(limit as i64));
+    let ids = sc.let_var(format!(
+        "array::distinct((SELECT VALUE contract_id FROM reassignment \
+         WHERE contract_id > {a} AND kind = 'unassign' ORDER BY contract_id))"));
     let i = sc.stmt(format!(
-        "SELECT contract_id FROM created WHERE reassigned_to != NONE AND contract_id > {a} \
-         ORDER BY contract_id LIMIT {l}"));
+        "RETURN array::slice(array::filter({ids}, |$id| {{ LET $tc = type::record('created', $id); \
+         ({}).kind = 'unassign' }}), 0, {l})", latest_move("$tc")));
     let mut response = store.inner.run(sc).await?;
     let v = script::take(&mut response, i)?;
-    let ids = script::rows(&v)?.iter().map(|r| r.str("contract_id")).collect::<Result<Vec<_>, _>>()?;
+    let ids: Vec<String> = match v {
+        surrealdb::types::Value::Array(a) => a.iter().map(|x| match x {
+            surrealdb::types::Value::String(s) => Ok(s.clone()),
+            other => Err(backend(format!("in transit: expected a contract id, found {other:?}"))),
+        }).collect::<Result<_, _>>()?,
+        other => return Err(backend(format!("in transit: expected an array, found {other:?}"))),
+    };
     let next = (ids.len() >= limit).then(|| ids.last().map(|id| ContractId(id.clone()))).flatten();
     let mut found = Vec::with_capacity(ids.len());
     for id in ids {
@@ -240,15 +254,12 @@ pub async fn apply_reassignment_with(
     sc.relate("requested", &p, &r, &[]);
     let cv = sc.let_var(format!("type::record('created', {cid})"));
     if v.is_unassign() {
-        // The contract goes into transit only if the store has not already
-        // passed this counter: the assignment may have applied first here. A
-        // contract this store does not hold gets no edge and no state.
+        // The edge is the whole write: whether it puts the contract in transit is
+        // `latest_move`'s to read (the assignment may have applied first here). A
+        // contract this store does not hold gets no edge.
         sc.stmt(format!(
             "IF record::exists({cv}) {{ \
                INSERT RELATION IGNORE INTO unassigns {{ id: type::record('unassigns', [{r}, {cv}]), in: {r}, out: {cv} }} RETURN NONE; \
-               IF ({cv}.reassignment_counter ?? 0) < {n} {{ \
-                 UPDATE {cv} SET reassigned_to = {tgt}, reassignment_counter = {n} RETURN NONE; \
-               }}; \
              }}"));
     } else {
         // A contract this store never held enters its visibility here, from
@@ -263,7 +274,7 @@ pub async fn apply_reassignment_with(
         let fresh = sc.let_var(format!("!record::exists({cv})"));
         sc.stmt(format!(
             "IF {fresh} {{ CREATE {cv} CONTENT {{ contract_id: {cid}, package: {package}, template_module: {module}, \
-             template_name: {name}, domain: {d}, offset: {off}, reassignment_counter: {n}, \
+             template_name: {name}, domain: {d}, offset: {off}, \
              create_arguments: {args}, create_arguments_canon: {canon}, salt: {salt}, \
              created_at_micros: {micros}, created_at: {at}, ledger_offset: {lo}, first_domain: {d}, \
              witnesses: {w} }} RETURN NONE; }}"));
@@ -280,15 +291,10 @@ pub async fn apply_reassignment_with(
                      }}"));
             }
         }
-        // A held contract moves here unless the store has passed this
-        // counter. In transit to this target at this counter is the usual
-        // case; below it means the assignment overtook its unassignment.
+        // Whether a held contract moves here is `latest_move`'s to read: it does
+        // unless the store holds a higher counter. A fresh one's `domain` is the
+        // domain it entered this store on, here, and the edge carries its counter.
         sc.relate("assigns", &r, &cv, &[]);
-        sc.stmt(format!(
-            "IF ({cv}.reassignment_counter ?? 0) < {n} \
-                OR ({cv}.reassignment_counter = {n} AND {cv}.reassigned_to = {d}) {{ \
-               UPDATE {cv} SET domain = {d}, reassignment_counter = {n}, reassigned_to = NONE RETURN NONE; \
-             }}"));
     }
     // The ACS's activation facts (#338). They follow R6, not the counters above: an
     // unassignment closes the contract on its source, an assignment opens it on its target.

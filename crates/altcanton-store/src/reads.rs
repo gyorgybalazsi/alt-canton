@@ -21,17 +21,83 @@ impl LedgerStore for SnapshotStore {
     }
 }
 
+/// A SurrealQL expression for the reassignment half that decides where the contract `c`
+/// names stands now (issue #401): `{ kind, counter, source, target, ledger_offset }`, or
+/// `NONE` when no half is linked to it, which leaves it on the domain it entered this store
+/// on, `created.domain`, at counter 0.
+///
+/// **A `created` record never changes after it is written**, so a contract's moves are read
+/// from the `reassignment` records linked to it by `unassigns` and `assigns`, as Canton reads
+/// a contract's state off its newest `ActiveContractStore` change
+/// (`participant/store/ActiveContractStore.scala`, read 2026-12-09 at 3694e3f).
+///
+/// **The rule replays the write path piece 2c had**, which kept the state on `created` and
+/// changed it only for a half above the stored counter, or for an assignment at the stored
+/// counter to the domain the contract was in transit to. Over the halves at the highest
+/// counter `n` (one linked unassignment at most, since its record id is `[source, offset]`
+/// and its counter is a fresh one):
+///
+/// - an assignment at `n` decides when no unassignment at `n` is linked, when it was applied
+///   before that unassignment (its `ledger_offset` is lower), or when it assigns to that
+///   unassignment's target. Of several, the first applied decides: piece 2c ignored the rest.
+/// - otherwise the unassignment at `n` decides, and the contract is in transit.
+///
+/// A half below `n` never decided anything, so the order halves arrive in still does not
+/// change where the contract ends up. `$mv_*` names are local to the block, which ends
+/// in its value rather than a `RETURN`: a `RETURN` would leave the enclosing closure.
+pub fn latest_move(c: &str) -> String {
+    format!(
+        "{{ LET $mv_ids = array::concat({c}<-unassigns<-reassignment, {c}<-assigns<-reassignment); \
+          IF array::len($mv_ids) = 0 {{ NONE }} ELSE {{ \
+          LET $mv_rs = (SELECT kind, counter, source, target, ledger_offset FROM $mv_ids); \
+          LET $mv_n = math::max($mv_rs.counter); \
+          LET $mv_u = (SELECT * FROM $mv_rs WHERE counter = $mv_n AND kind = 'unassign')[0]; \
+          LET $mv_a = (SELECT * FROM $mv_rs WHERE counter = $mv_n AND kind = 'assign' \
+            AND ($mv_u = NONE OR ledger_offset < $mv_u.ledger_offset OR target = $mv_u.target) \
+            ORDER BY ledger_offset LIMIT 1)[0]; \
+          $mv_a ?? $mv_u }} }}")
+}
+
+/// Where a contract stands, from its creation domain and its [`latest_move`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    /// The domain it sits on: the target of the deciding assignment, the source of the
+    /// deciding unassignment, or the domain it entered this store on.
+    pub domain: Option<String>,
+    /// Set while it is in transit: the deciding half is an unassignment.
+    pub reassigned_to: Option<String>,
+    pub counter: u64,
+}
+
+impl Placement {
+    /// Reads `created_domain` and the `move` field [`latest_move`] answered in `row`.
+    pub fn of(row: &Row, created_domain: Option<String>, field: &str) -> Result<Placement, StoreError> {
+        let Some(m) = row.get(field) else {
+            return Ok(Placement { domain: created_domain, reassigned_to: None, counter: 0 });
+        };
+        let m = Row::of(m)?;
+        let counter = u64::try_from(m.i64("counter")?)
+            .map_err(|_| backend("a stored reassignment counter is negative"))?;
+        match m.str("kind")?.as_str() {
+            "assign" => Ok(Placement { domain: Some(m.str("target")?), reassigned_to: None, counter }),
+            "unassign" => Ok(Placement { domain: Some(m.str("source")?),
+                reassigned_to: Some(m.str("target")?), counter }),
+            k => Err(backend(format!("a stored reassignment has kind {k:?}"))),
+        }
+    }
+}
+
 /// What every read asks of one contract, the record `c` names: whether it exists, whether a
-/// CONSUMES edge points at it, its parties, and the fields piece 2a and 2c keep on it.
+/// CONSUMES edge points at it, its parties, the domain it entered this store on, and the
+/// reassignment half that places it now ([`latest_move`]).
 fn contract_fields(c: &str) -> String {
     format!(
         "{{ exists: record::exists({c}), archived: array::len({c}<-consumes) > 0, \
-         domain: {c}.domain, reassigned_to: {c}.reassigned_to, \
-         counter: {c}.reassignment_counter ?? 0, \
+         domain: {c}.domain, move: {mv}, \
          package: {c}.package, module: {c}.template_module, name: {c}.template_name, create_arguments_canon: {c}.create_arguments_canon, \
          salt: {c}.salt, created_at_micros: {c}.created_at_micros, \
          sigs: array::distinct({c}->signatory->party.party_id), \
-         obs: array::distinct({c}->observer->party.party_id) }}")
+         obs: array::distinct({c}->observer->party.party_id) }}", mv = latest_move(c))
 }
 
 /// [`contract_fields`] of one contract, as one statement.
@@ -54,20 +120,19 @@ fn info_from(v: &surrealdb::types::Value) -> Result<ContractInfo, StoreError> {
     // `domain` makes `check_view_domain` refuse it closed. A name `DomainId::new`
     // refuses was never written by this code, so it is reported rather than read as
     // absent.
-    let domain = match row.opt_str("domain")? {
+    let place = Placement::of(&row, row.opt_str("domain")?, "move")?;
+    let domain = match place.domain {
         None => None,
         Some(d) => Some(DomainId::new(d).map_err(backend)?),
     };
-    // Piece 2c. A contract with `reassigned_to` set is in transit, which is
+    // Piece 2c. A contract whose deciding half is an unassignment is in transit, which is
     // neither active nor archived. Archived wins: a consumed contract is never
     // reassigned, and one that somehow carried both is not usable either way.
-    let reassigned_to = row.opt_str("reassigned_to")?;
-    let counter = row.i64("counter").map_err(|e| backend(format!("reassignment_counter: {e}")))?;
-    let status = match (archived, reassigned_to) {
+    let status = match (archived, place.reassigned_to) {
         (true, _) => ContractStatus::Archived,
         (false, Some(t)) => ContractStatus::ReassignedAway {
             target: DomainId::new(t).map_err(backend)?,
-            counter: counter as u64,
+            counter: place.counter,
         },
         (false, None) => ContractStatus::Active,
     };
@@ -76,7 +141,7 @@ fn info_from(v: &surrealdb::types::Value) -> Result<ContractInfo, StoreError> {
         signatories: row.strs("sigs")?.into_iter().map(PartyId).collect(),
         observers: row.strs("obs")?.into_iter().map(PartyId).collect(),
         domain,
-        counter: counter as u64,
+        counter: place.counter,
     })
 }
 
@@ -136,7 +201,8 @@ impl SurrealStore {
         let code_ref = CodeRef::new(module, name);
         let package = row.str("package").ok().as_deref().and_then(altcanton_model::PackageId::from_hex)
             .ok_or_else(|| backend("package: a created record holds no 64-hex-digit package id"))?;
-        let active = !row.bool("archived")? && row.get("reassigned_to").is_none();
+        let active = !row.bool("archived")?
+            && Placement::of(&row, None, "move")?.reassigned_to.is_none();
         let arguments = fieldmap_from_canon("create_arguments_canon", row.get("create_arguments_canon"))?;
         // Strict, as the package is: a record without them cannot authenticate the contract
         // to a recipient, so it fails here rather than as a recipient's `contract_id`.

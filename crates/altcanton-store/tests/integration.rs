@@ -61,6 +61,11 @@ async fn reads_active_and_archived_and_unknown() {
 /// a value a dropped field could not produce (a domain, a counter above 0, a signatory, an
 /// observer, each status), and the ids are interleaved with an unknown one, so a batched read
 /// that dropped a field, or paired a result with the wrong id, fails.
+///
+/// Issue #401: the domain, the counter and the transit state come from `reassignment`
+/// records linked by `unassigns` and `assigns`, never from `created`. `b1` was created on
+/// `dz` and assigned to `da`, so a read of `created.domain` alone answers `dz`; each
+/// contract also holds a half below its deciding one, which a read must ignore.
 #[tokio::test]
 async fn one_snapshot_reads_every_field_of_every_id() {
     use altcanton_model::DomainId;
@@ -71,15 +76,21 @@ async fn one_snapshot_reads_every_field_of_every_id() {
         "CREATE party:alice SET party_id = 'alice'; \
          CREATE party:bob SET party_id = 'bob'; \
          CREATE party:carol SET party_id = 'carol'; \
-         CREATE created:b1 SET contract_id = 'b1', template_name = 'm#T', offset = 1, \
-             domain = 'da', reassignment_counter = 3; \
+         CREATE created:b1 SET contract_id = 'b1', template_name = 'm#T', offset = 1, domain = 'dz'; \
+         CREATE reassignment:['dz', 5] SET kind = 'unassign', counter = 3, source = 'dz', target = 'da', ledger_offset = 5; \
+         CREATE reassignment:['da', 6] SET kind = 'assign', counter = 3, source = 'dz', target = 'da', ledger_offset = 6; \
+         CREATE reassignment:['dz', 2] SET kind = 'unassign', counter = 2, source = 'dz', target = 'dq', ledger_offset = 7; \
+         RELATE reassignment:['dz', 5]->unassigns->created:b1; RELATE reassignment:['da', 6]->assigns->created:b1; \
+         RELATE reassignment:['dz', 2]->unassigns->created:b1; \
          RELATE created:b1->signatory->party:alice; RELATE created:b1->observer->party:bob; \
          CREATE created:b2 SET contract_id = 'b2', template_name = 'm#T', offset = 1, domain = 'db'; \
          RELATE created:b2->signatory->party:bob; RELATE created:b2->observer->party:carol; \
          CREATE exercised:['db', 2, 0] SET choice_name = 'Archive', offset = 2; \
          RELATE exercised:['db', 2, 0]->consumes->created:b2; \
-         CREATE created:b3 SET contract_id = 'b3', template_name = 'm#T', offset = 1, \
-             domain = 'da', reassigned_to = 'dc', reassignment_counter = 2; \
+         CREATE created:b3 SET contract_id = 'b3', template_name = 'm#T', offset = 1, domain = 'dy'; \
+         CREATE reassignment:['dy', 3] SET kind = 'assign', counter = 1, source = 'dy', target = 'da', ledger_offset = 3; \
+         CREATE reassignment:['da', 4] SET kind = 'unassign', counter = 2, source = 'da', target = 'dc', ledger_offset = 4; \
+         RELATE reassignment:['dy', 3]->assigns->created:b3; RELATE reassignment:['da', 4]->unassigns->created:b3; \
          RELATE created:b3->signatory->party:carol; RELATE created:b3->signatory->party:alice;"
     ).await;
 
@@ -111,6 +122,58 @@ async fn one_snapshot_reads_every_field_of_every_id() {
     // No ids, no query.
     let empty = store.snapshot_for(&[]).await.unwrap();
     assert_eq!(empty.contract_info(&ContractId("b1".into())).unwrap().status, ContractStatus::Unknown);
+}
+
+/// Issue #401: `latest_move` replays piece 2c's write rule, which changed a contract's
+/// state only for a half above its counter, or for an assignment at its counter to the
+/// domain it was in transit to. Each contract holds two halves at one counter, applied in
+/// the order its `ledger_offset`s give, and one case per tie the rule breaks.
+#[tokio::test]
+async fn the_deciding_half_follows_piece_2cs_rule() {
+    use altcanton_model::DomainId;
+    let (_c, store) = start().await;
+    store.bootstrap().await.unwrap();
+    // `[contract, (kind, target, ledger_offset)...]`, every half at counter 4 from `s`.
+    type Half = (&'static str, &'static str, i64);
+    let cases: [(&str, &[Half]); 6] = [
+        // The assignment overtook its unassignment: it applied first, so it decides.
+        ("e1", &[("assign", "t", 1), ("unassign", "t", 2)]),
+        // The usual order: in transit to `t`, then assigned there.
+        ("e2", &[("unassign", "t", 1), ("assign", "t", 2)]),
+        // An assignment elsewhere at the in-transit counter: 2c ignored it.
+        ("e3", &[("unassign", "t", 1), ("assign", "x", 2)]),
+        // Two assignments at one counter: the first applied decides.
+        ("e4", &[("assign", "x", 1), ("assign", "t", 2)]),
+        // An unassignment alone: in transit.
+        ("e5", &[("unassign", "t", 1)]),
+        // An assignment elsewhere applied first decides too: 2c's counter was below it then.
+        ("e6", &[("assign", "x", 1), ("unassign", "t", 2)]),
+    ];
+    let mut sql = String::new();
+    for (c, halves) in cases {
+        sql += &format!("CREATE created:{c} SET contract_id = '{c}', template_name = 'm#T', domain = 's'; ");
+        for (i, (kind, target, lo)) in halves.iter().enumerate() {
+            let edge = if *kind == "assign" { "assigns" } else { "unassigns" };
+            sql += &format!("CREATE reassignment:['{c}', {i}] SET kind = '{kind}', counter = 4, source = 's', \
+                target = '{target}', ledger_offset = {lo}; \
+                RELATE reassignment:['{c}', {i}]->{edge}->created:{c}; ");
+        }
+    }
+    q(&store, &sql).await;
+    let d = |s: &str| DomainId::new(s).unwrap();
+    let state = |c: &str| {
+        let store = &store;
+        let c = ContractId(c.into());
+        async move { let i = store.contract_info_async(&c).await.unwrap(); (i.status, i.domain, i.counter) }
+    };
+    let active = |on: &str| (ContractStatus::Active, Some(d(on)), 4);
+    let away = (ContractStatus::ReassignedAway { target: d("t"), counter: 4 }, Some(d("s")), 4);
+    assert_eq!(state("e1").await, active("t"));
+    assert_eq!(state("e2").await, active("t"));
+    assert_eq!(state("e3").await, away.clone());
+    assert_eq!(state("e4").await, active("x"));
+    assert_eq!(state("e5").await, away);
+    assert_eq!(state("e6").await, active("x"));
 }
 
 use altcanton_model::{CodeRef, NonEmpty, PartyId};

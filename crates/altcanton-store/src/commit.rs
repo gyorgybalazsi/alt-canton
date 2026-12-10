@@ -39,10 +39,11 @@ pub use crate::script::timestamp_is_storable;
 /// check reads it. A payload field of that name would overwrite it, and the
 /// contract would then read as created on whatever domain the payload named.
 ///
-/// **`reassignment_counter` and `reassigned_to` joined with piece 2c.** A
-/// reassignment writes both on the contract, and `domain` now names the domain
-/// the contract sits on rather than the one it was created on. A payload field
-/// of either name would overwrite the counter or put the contract in transit.
+/// **`reassignment_counter` and `reassigned_to` joined with piece 2c**, when a
+/// reassignment wrote both on the contract. Since issue #401 none writes them: a
+/// `created` record never changes, and `reads::latest_move` reads a contract's moves
+/// off its `reassignment` records. The names stay reserved, so a store written
+/// before #401, which still holds them, never meets a payload field of either name.
 ///
 /// **`package` joined with code identity.** It holds the hex package id the
 /// contract was created under, and a payload field of that name would replace it.
