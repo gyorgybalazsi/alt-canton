@@ -189,3 +189,25 @@ async fn faithful_fetch_root_is_conformant() {
     };
     assert!(check_conformance(&interp, &tx).await.is_ok(), "faithful fetch re-interprets identically");
 }
+
+/// #382: a peer that records a guest's party lists as returned, repeats included, and derives
+/// a self-consistent id over them (what this host did before the fix) is refused by an honest
+/// recipient, whose interpreter records the sets. The view hash keeps a list's count, and
+/// so does the id, so the repeat cannot pass as the set.
+#[tokio::test]
+async fn a_create_recording_a_repeated_party_is_nonconformant() {
+    use altcanton_model::Value;
+    let interp = Interpreter::new(vec![("disclosure".into(), "tests/fixtures/disclosure.wasm".into())]).unwrap();
+    let mut tx = interp.run_create_command(vec![PartyId("alice".into())], Seed::ZERO,
+        &CodeRef::new("disclosure", "Joint"), fm!{"issuer" => Value::Party("alice".into()),
+            "owner" => Value::Party("alice".into()), "watchers" => Value::List(vec![Value::Party("bob".into())]),
+            "amount" => 1i64}).await.unwrap();
+    assert!(check_conformance(&interp, &tx).await.is_ok(), "the control: the honest form conforms");
+    if let Action::Create(c) = &mut tx.roots[0] {
+        c.signatories = NonEmpty::new(vec![PartyId("alice".into()), PartyId("alice".into())]).unwrap();
+        let canon = altcanton_model::fieldmap::canonical_bytes(&c.arguments);
+        c.contract_id = altcanton_model::derive_contract_id(&c.salt, c.created_at, &c.package, &c.code_ref,
+            &canon, &c.signatories, &c.observers);
+    }
+    assert!(matches!(check_conformance(&interp, &tx).await, Err(ConformanceError::Nonconformant { .. })));
+}
