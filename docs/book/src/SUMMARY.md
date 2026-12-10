@@ -33,6 +33,7 @@
 - [Ordering on Solana](pieces/solana-ordering.md)
 - [Reading the ledger](pieces/read-api.md)
 - [Using a contract you do not see](pieces/explicit-disclosure.md)
+- [Authentication and authorization](pieces/authentication.md)
 
 # Theory
 
