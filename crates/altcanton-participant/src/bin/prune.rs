@@ -1,10 +1,10 @@
-//! Issue #254: a client for a participant's pruning service, on its `--admin-listen` address.
+//! Issue #254: a client for a participant's pruning service, on its `--listen` address.
 //!
 //! ```text
-//! altcanton-prune prune <admin-url> <offset> [--state match|match-mismatch|all]
-//! altcanton-prune safe <admin-url> [<before-or-at>] [--state match|match-mismatch|all]
-//! altcanton-prune no-wait get <admin-url>
-//! altcanton-prune no-wait set|reset <admin-url> <domain> <participant>...
+//! altcanton-prune prune <url> <offset> [--state match|match-mismatch|all]
+//! altcanton-prune safe <url> [<before-or-at>] [--state match|match-mismatch|all]
+//! altcanton-prune no-wait get <url>
+//! altcanton-prune no-wait set|reset <url> <domain> <participant>...
 //! ```
 //!
 //! `just prune`, `just prune-safe` and `just prune-no-wait` run it. `prune` returns once the
@@ -12,18 +12,24 @@
 //! bound and the largest safe offset. `safe` prints the largest offset a prune may reach whose
 //! updates are stamped at or before `<before-or-at>` (microseconds since the epoch; omitted,
 //! any time), or `none`. `--state` is Canton's `SafeToPruneCommitmentState`, `match` by default.
+//! `--token-file <path>`, anywhere on the line, sends the token in that file as
+//! `authorization: Bearer <token>` on every call, for a participant run with `--auth` (#317).
+//! It speaks plaintext only: no TLS flags.
 
 use altcanton_proto::pruning::get_safe_pruning_offset_response::Response as Safe;
 use altcanton_proto::pruning::pruning_service_client::PruningServiceClient;
 use altcanton_proto::pruning::{self as pb, SafeToPruneCommitmentState as State};
+use altcanton_auth::layer::Bearer;
 use std::process::ExitCode;
+use tonic::transport::Channel;
 
 type BoxError = Box<dyn std::error::Error>;
 
-const USAGE: &str = "usage: altcanton-prune prune <admin-url> <offset> [--state match|match-mismatch|all]\n\
-    \x20      altcanton-prune safe <admin-url> [<before-or-at>] [--state match|match-mismatch|all]\n\
-    \x20      altcanton-prune no-wait get <admin-url>\n\
-    \x20      altcanton-prune no-wait set|reset <admin-url> <domain> <participant>...";
+const USAGE: &str = "usage: altcanton-prune prune <url> <offset> [--state match|match-mismatch|all]\n\
+    \x20      altcanton-prune safe <url> [<before-or-at>] [--state match|match-mismatch|all]\n\
+    \x20      altcanton-prune no-wait get <url>\n\
+    \x20      altcanton-prune no-wait set|reset <url> <domain> <participant>...\n\
+    \x20      any of them with --token-file <path>";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -70,8 +76,41 @@ fn setups(label: &str, s: &[pb::WaitCommitmentsSetup]) {
     }
 }
 
-async fn run(command: Command) -> Result<(), BoxError> {
-    let connect = |url: String| PruningServiceClient::connect(url);
+/// `--token-file <path>` taken out of `args`, wherever it stands.
+fn take_token(args: &[String]) -> Result<(Vec<String>, Option<Bearer>), String> {
+    let (mut rest, mut token) = (Vec::new(), None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--token-file" {
+            let path = it.next().ok_or("--token-file needs a value")?;
+            if token.is_some() { return Err("--token-file is given twice".into()); }
+            token = Some(Bearer::from_file(std::path::Path::new(path))?);
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    Ok((rest, token))
+}
+
+/// The token, when there is one, on every call.
+#[derive(Clone)]
+struct Auth(Option<Bearer>);
+
+impl tonic::service::Interceptor for Auth {
+    fn call(&mut self, mut request: tonic::Request<()>) -> Result<tonic::Request<()>, tonic::Status> {
+        if let Some(t) = &self.0 { t.apply(&mut request); }
+        Ok(request)
+    }
+}
+
+async fn run(command: Command, token: Option<Bearer>) -> Result<(), BoxError> {
+    let connect = |url: String| {
+        let auth = Auth(token.clone());
+        async move {
+            let channel = Channel::from_shared(url)?.connect().await?;
+            Ok::<_, BoxError>(PruningServiceClient::with_interceptor(channel, auth))
+        }
+    };
     match command {
         Command::Prune { url, offset, state } => {
             connect(url).await?.prune(pb::PruneRequest { prune_up_to: offset,
@@ -113,11 +152,11 @@ async fn run(command: Command) -> Result<(), BoxError> {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let command = match parse(&args) {
+    let (command, token) = match take_token(&args).and_then(|(rest, token)| Ok((parse(&rest)?, token))) {
         Ok(c) => c,
         Err(e) => { eprintln!("{e}"); return ExitCode::from(2); }
     };
-    match run(command).await {
+    match run(command, token).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             // A gRPC refusal reads best as its own message and code.
@@ -153,5 +192,14 @@ mod tests {
             "prune http://h 7 --state some", "no-wait get http://h --state all"] {
             assert!(parse(&args(bad)).is_err(), "{bad}");
         }
+        let dir = std::env::temp_dir().join(format!("altcanton-prune-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("token");
+        std::fs::write(&file, "abc\n").unwrap();
+        let (rest, token) = take_token(&args(&format!("prune --token-file {} http://h 7", file.display()))).unwrap();
+        assert_eq!((parse(&rest).unwrap(), token.is_some()),
+            (Command::Prune { url: "http://h".into(), offset: 7, state: None }, true));
+        assert!(take_token(&args("prune http://h 7 --token-file")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

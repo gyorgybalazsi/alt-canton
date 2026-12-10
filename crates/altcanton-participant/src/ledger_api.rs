@@ -2,12 +2,17 @@
 //! participant's `--listen` address beside `Submission` (R1), over the store reads in
 //! `altcanton_view::reads`.
 //!
-//! **No authentication yet** (R14): the transport has none, and #317 adds Canton's
-//! `CanReadAs` in front of exactly these calls. Every read names its parties, and a party
+//! **Every call checks the caller's rights** (issue #317's A2, D6), as Canton's
+//! `StateServiceAuthorization` and `UpdateServiceAuthorization` do: `CanReadAs` for every
+//! party a format names, `CanReadAsAnyParty` for a format that reads for any party, and only an
+//! authenticated user for `GetLedgerEnd`. A running stream is re-checked (D9, `crate::auth`).
+//! Under `--auth none` every caller holds every right. Every read names its parties, and a party
 //! this participant does not host sees nothing, because an event's witnesses hold only
 //! hosted parties (R5).
 
+use crate::auth::{event_format_needs, update_format_needs, Guard};
 use crate::run::ReportedOutcome;
+use altcanton_auth::rights::Need;
 use altcanton_model::{CodeRef, DomainId, PartyId};
 use altcanton_proto::ledger as pb;
 use altcanton_proto::transaction as tx;
@@ -223,6 +228,8 @@ pub struct LedgerApi {
     /// Set only behind the `testing` feature: awaited by `GetUpdates` right after each read
     /// of the ledger end, so a test can land an update between that read and the wait (R7).
     after_read: Option<AfterRead>,
+    /// Who may read what (#317). Wildcard unless [`LedgerApi::with_guard`] says otherwise.
+    guard: Arc<Guard>,
 }
 
 /// What a test runs between a live stream's read and its wait.
@@ -230,7 +237,13 @@ pub type AfterRead = Arc<dyn Fn() -> Pin<Box<dyn std::future::Future<Output = ()
 
 impl LedgerApi {
     pub fn new(store: ParticipantStore, outcomes: Receiver<ReportedOutcome>) -> LedgerApi {
-        LedgerApi { store, outcomes, after_read: None }
+        LedgerApi { store, outcomes, after_read: None, guard: Arc::new(Guard::wildcard()) }
+    }
+
+    /// The same service, checking every caller through `guard` (#317, D6).
+    pub fn with_guard(mut self, guard: Arc<Guard>) -> LedgerApi {
+        self.guard = guard;
+        self
     }
 
     /// The `testing` feature's seam into R7's race: `hook` runs after every read of the
@@ -273,17 +286,20 @@ impl pb::state_service_server::StateService for LedgerApi {
     async fn get_active_contracts(&self, request: Request<pb::GetActiveContractsRequest>)
         -> Result<Response<Self::GetActiveContractsStream>, Status>
     {
+        let format = event_format_of(request.get_ref().event_format.as_ref())?;
+        let needs = event_format_needs(&format);
+        let caller = self.guard.authorize(request.extensions(), &needs).await?;
         let r = request.into_inner();
         if r.include_incomplete_reassignments {
             return Err(Status::unimplemented("contracts in transit are not returned yet (#260, Q4)"));
         }
-        let format = event_format_of(r.event_format.as_ref())?;
         self.check_offset(r.active_at_offset, "active_at_offset").await?;
         self.check_pruned(r.active_at_offset).await?;
         let store = self.store();
         let at = r.active_at_offset;
         let (tx, rx) = tokio::sync::mpsc::channel(PAGE);
-        tokio::spawn(async move {
+        let watch_tx = tx.clone();
+        let producer = tokio::spawn(async move {
             let mut after = None;
             loop {
                 let page = reads::active_contracts(&store, at, &format, after.as_ref(), PAGE).await;
@@ -302,12 +318,14 @@ impl pb::state_service_server::StateService for LedgerApi {
                 match next { Some(n) => after = Some(n), None => return }
             }
         });
+        crate::auth::watch(self.guard.clone(), caller, needs, producer, watch_tx);
         Ok(Response::new(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx))))
     }
 
-    async fn get_ledger_end(&self, _: Request<pb::GetLedgerEndRequest>)
+    async fn get_ledger_end(&self, request: Request<pb::GetLedgerEndRequest>)
         -> Result<Response<pb::GetLedgerEndResponse>, Status>
     {
+        self.guard.authorize(request.extensions(), &[Need::Authenticated]).await?;
         let (offset, times) = reads::ledger_end(&self.store).await.map_err(store_status)?;
         Ok(Response::new(pb::GetLedgerEndResponse { offset, domain_times: times.into_iter()
             .map(|(d, t)| pb::DomainTime { domain: d.as_str().to_string(), record_time: t }).collect() }))
@@ -329,8 +347,10 @@ impl pb::update_service_server::UpdateService for LedgerApi {
     async fn get_updates(&self, request: Request<pb::GetUpdatesRequest>)
         -> Result<Response<Self::GetUpdatesStream>, Status>
     {
+        let format = update_format_of(request.get_ref().update_format.as_ref())?;
+        let needs = update_format_needs(&format);
+        let caller = self.guard.authorize(request.extensions(), &needs).await?;
         let r = request.into_inner();
-        let format = update_format_of(r.update_format.as_ref())?;
         // The race rule (R7): the receiver is taken before the first read, so a write
         // that lands between a read and the wait is seen as a message.
         let mut wake = self.outcomes.resubscribe();
@@ -346,7 +366,8 @@ impl pb::update_service_server::UpdateService for LedgerApi {
         let (tx, rx) = tokio::sync::mpsc::channel(PAGE);
         let end_inclusive = r.end_inclusive;
         let after_read = self.after_read.clone();
-        tokio::spawn(async move {
+        let watch_tx = tx.clone();
+        let producer = tokio::spawn(async move {
             let mut cursor = r.begin_exclusive;
             loop {
                 let end = match store.ledger_end().await {
@@ -385,14 +406,16 @@ impl pb::update_service_server::UpdateService for LedgerApi {
                 }
             }
         });
+        crate::auth::watch(self.guard.clone(), caller, needs, producer, watch_tx);
         Ok(Response::new(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx))))
     }
 
     async fn get_update_by_offset(&self, request: Request<pb::GetUpdateByOffsetRequest>)
         -> Result<Response<pb::GetUpdateResponse>, Status>
     {
+        let format = update_format_of(request.get_ref().update_format.as_ref())?;
+        self.guard.authorize(request.extensions(), &update_format_needs(&format)).await?;
         let r = request.into_inner();
-        let format = update_format_of(r.update_format.as_ref())?;
         let found = reads::update_at(&self.store, r.offset, &format).await.map_err(read_status)?;
         let u = found.ok_or_else(|| Status::not_found(format!("no visible update at offset {}", r.offset)))?;
         Ok(Response::new(one(&u)))
@@ -401,8 +424,9 @@ impl pb::update_service_server::UpdateService for LedgerApi {
     async fn get_update_by_id(&self, request: Request<pb::GetUpdateByIdRequest>)
         -> Result<Response<pb::GetUpdateResponse>, Status>
     {
+        let format = update_format_of(request.get_ref().update_format.as_ref())?;
+        self.guard.authorize(request.extensions(), &update_format_needs(&format)).await?;
         let r = request.into_inner();
-        let format = update_format_of(r.update_format.as_ref())?;
         let found = reads::update_by_id(&self.store, &r.update_id, &format).await.map_err(read_status)?;
         let u = found.ok_or_else(|| Status::not_found(format!("no visible update {}", r.update_id)))?;
         Ok(Response::new(one(&u)))

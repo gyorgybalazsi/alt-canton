@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 altcanton-contract = { path = "../../crates/altcanton-contract" }
+asset-lib = { path = "../asset-lib" }
 token-lib = { path = "../token-lib" }
 
 [dev-dependencies]

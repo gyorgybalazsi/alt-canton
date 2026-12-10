@@ -1,11 +1,12 @@
 //! #254's `PruningService` on the wire: the gate (`altcanton_view::prune`, stage P1),
 //! Canton's `GetSafePruningOffset`, the no-wait list, and `Prune` itself (stage P2).
 //!
-//! **Served on the admin address (`--admin-listen`, #315's R13), as the design's section 8
-//! places it**, beside party management and as open as it: #317's `ParticipantAdmin` right
-//! is not built yet, so anyone who reaches the admin port may prune, and may put a peer on
-//! the no-wait list, which gives up non-repudiation with it. Until #317, keep the admin
-//! address on loopback; the node warns when it is not.
+//! **Served on `--listen`, behind #317's token check**, not on the admin address the
+//! design's section 8 names: the admin address has no authentication yet, and a prune deletes.
+//! Under `--auth` a call needs a valid token, but no right is checked yet: any user may prune,
+//! and may put a peer on the no-wait list, which gives up non-repudiation with it, until the
+//! admin services move behind `ParticipantAdmin`. Without `--auth`, anyone who reaches
+//! `--listen` may.
 //!
 //! **A prune** (design section 6) checks the gate, deletes in batches of
 //! `--pruning-batch-size` offsets (`altcanton_view::prune::prune`), and then hands the apply

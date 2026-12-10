@@ -128,7 +128,7 @@ fn has_const(item: &ItemImpl, name: &str) -> bool {
 }
 
 /// `R` in a return type written `Update<R>` or `Result<R, E>`.
-fn result_of(ty: &Type) -> Option<Type> {
+pub fn result_of(ty: &Type) -> Option<Type> {
     let Type::Path(p) = ty else { return None };
     let last = p.path.segments.last()?;
     let syn::PathArguments::AngleBracketed(args) = &last.arguments else { return None };

@@ -132,6 +132,15 @@ impl PartialTx {
             "the exercise lands at {position}, and its body derived from {derived_at:?}");
         self.top().actions.push(Action::Exercise(Exercise { target, choice, actors, choice_observers, argument, consuming, consequences, interface: None }));
     }
+    /// Records the interface the exercise or fetch just recorded on the top frame went through,
+    /// and the interface build that ran (#264, I6).
+    pub fn mark_interface(&mut self, interface: altcanton_model::transaction::InterfaceRef) {
+        match self.top().actions.last_mut() {
+            Some(Action::Exercise(e)) => e.interface = Some(interface),
+            Some(Action::Fetch(f)) => f.interface = Some(interface),
+            _ => panic!("an interface follows the exercise or fetch it belongs to"),
+        }
+    }
     /// The result of the exercise `record_exercise` just recorded on the top frame.
     pub fn record_result(&mut self, result: altcanton_model::Value) {
         let mut path: Vec<u32> = self.frames.iter().filter_map(|f| f.position).collect();

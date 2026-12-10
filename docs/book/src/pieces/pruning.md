@@ -90,9 +90,10 @@ deleted update answers `NOT_FOUND`, and one a prune kept below the mark is refus
 
 ## Running it
 
-The `PruningService` is on the participant's admin address, `--admin-listen`, beside party
-management. Until issue #317 adds rights, anyone who reaches that address may prune, so keep it
-on loopback.
+The `PruningService` is on the participant's `--listen` address, beside the Ledger API, so under
+`--auth` a call needs a token (`--token-file <path>` on the commands below). No right is checked
+yet: until the admin services move behind `ParticipantAdmin` (issue #317), any user with a token
+may prune, and without `--auth` anyone who reaches the address may.
 
 ```sh
 just prune-safe http://127.0.0.1:7101            # the largest safe offset
@@ -114,6 +115,7 @@ a long-lived contract keeps its creating transaction; we prune reassignment reco
 contract, which Canton does not do yet; the ledger time bound is ours; and there is no multi-host
 threshold, which Canton documents and does not implement. A contract seen only as a witness goes
 with its tree while it is still active, since its archive may never reach us. An error message
-starts with Canton's error id but not its category and correlation id. One service on the admin
-address carries what Canton splits between its Ledger API and Admin API. A commitment that
+starts with Canton's error id but not its category and correlation id. One service on `--listen`
+carries what Canton splits between its Ledger API and Admin API, and it checks a token but no
+right yet. A commitment that
 arrives after a prune for a period the prune passed is stored again until the next prune.

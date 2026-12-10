@@ -29,6 +29,8 @@ pub mod prelude {
         choice, ensure, template, Choice, ContractId, Ledger, Party, PartyId, Payload, Template,
         Timestamp, Update,
     };
+    // Interfaces (#264).
+    pub use crate::{implements, interface, Iface, InterfaceChoice};
 }
 
 /// The paths `guest!` and `#[derive(Payload)]` expand to. Not for authors.
@@ -36,7 +38,7 @@ pub mod prelude {
 pub mod __private {
     pub use alloc::boxed::Box;
     pub use alloc::collections::BTreeMap;
-    pub use alloc::format;
+    pub use alloc::{format, vec};
     pub use alloc::string::{String, ToString};
     pub use alloc::vec::Vec;
 }
@@ -44,8 +46,8 @@ pub mod __private {
 use prelude::*;
 
 mod guest;
-pub use guest::{count_pair, count_triple, str_eq, ListedIn};
-pub use altcanton_contract_macros::{choice, template, Payload};
+pub use guest::{count_pair, count_quad, count_triple, str_eq, ListedIn};
+pub use altcanton_contract_macros::{choice, implements, interface, template, Payload};
 
 pub mod int;
 pub use int::Int;
@@ -57,6 +59,9 @@ pub mod numeric;
 
 pub mod schema;
 pub use schema::PayloadType;
+
+pub mod interface;
+pub use interface::{Iface, Implements, Interface, InterfaceChoice};
 
 pub mod payload;
 pub use payload::{
@@ -177,6 +182,22 @@ pub trait Ledger {
     /// [`Ledger::time`] for a deadline: it answers the same today, and a contract written with it
     /// keeps working if a later design lets the ledger time be chosen inside bounds.
     fn time_before(&self, t: Timestamp) -> bool;
+    /// Fetches `cid` through interface `module:name` and answers the host's handle to it (#264).
+    /// A ledger that serves no interface refuses.
+    fn fetch_interface_handle(&self, _cid: &str, _module: &str, _name: &str) -> Result<u32, String> {
+        Err("this ledger serves no interface".into())
+    }
+    /// Exercises interface choice `choice` of `module:name` on `cid`, with its argument as one
+    /// value, and answers the choice's result.
+    fn exercise_interface_value(&self, _cid: &str, _module: &str, _name: &str, _choice: &str, _arg: &Value)
+        -> Result<Value, String>
+    {
+        Err("this ledger serves no interface".into())
+    }
+    /// Calls an update method through the handle `handle`, with the calling body's authority.
+    fn call_method_value(&self, _handle: u32, _method: &str, _arg: &Value) -> Result<Value, String> {
+        Err("this ledger serves no interface".into())
+    }
     /// `Ok` while the ledger time is before `deadline`, else an error naming it. Daml's
     /// `assertWithinDeadline`. A deadline is soft by the domain's tolerance, 60 s by default.
     fn require_before(&self, deadline: Timestamp) -> Result<(), String> {
@@ -245,6 +266,44 @@ impl dyn Ledger + '_ {
         if let Some(m) = self.__mock() { return m.archive_typed::<T>(cid); }
         self.exercise_payload(&cid.0, ARCHIVE, &archive_payload::<T>())?;
         Ok(())
+    }
+
+    /// Exercises interface choice `arg` on `cid`, whatever template the contract is (#264, I5).
+    /// The host refuses a contract whose template does not implement the choice's interface.
+    pub fn exercise_interface<C: InterfaceChoice>(&self, cid: &ContractId<C::Iface>, arg: C) -> Update<C::Result> {
+        #[cfg(feature = "testing")]
+        if let Some(m) = self.__mock() { return m.exercise_interface_typed(cid, arg); }
+        let i = (<C::Iface as Interface>::MODULE, <C::Iface as Interface>::NAME);
+        let v = self.exercise_interface_value(&cid.0, i.0, i.1, <C as InterfaceChoice>::NAME, &arg.to_value())?;
+        <C::Result as FromValue>::from_value(v)
+    }
+
+    /// Fetches `cid` as interface `I` and answers the interface value, as Daml's `fetch` on a
+    /// `ContractId I` does (#264, I7). The fetch is recorded with the interface.
+    pub fn fetch_interface<I: Interface + ?Sized>(&self, cid: &ContractId<I>) -> Update<Iface<I>> {
+        #[cfg(feature = "testing")]
+        if let Some(m) = self.__mock() { return m.fetch_interface_typed(cid); }
+        Ok(Iface::from_handle(self.fetch_interface_handle(&cid.0, I::MODULE, I::NAME)?))
+    }
+
+    /// Fetches `cid` as interface `I` and answers its view.
+    pub fn fetch_view<I: Interface + ?Sized>(&self, cid: &ContractId<I>) -> Update<I::View> {
+        self.fetch_interface(cid)?.view()
+    }
+
+    /// Fetches `cid` and answers it as a `T`, or `None` when it is a contract of another template:
+    /// Daml's `fetchFromInterface`. **A departure:** the fetch is recorded as a fetch of the
+    /// contract's template, without the interface, because a handle never carries the payload.
+    pub fn fetch_from_interface<T: Implements<I>, I: Interface + ?Sized>(&self, cid: &ContractId<I>)
+        -> Update<Option<T>>
+    {
+        #[cfg(feature = "testing")]
+        if let Some(m) = self.__mock() { return m.fetch_from_interface_typed::<T, I>(cid); }
+        let p = self.fetch_payload(&cid.0)?;
+        if p.module != T::MODULE || p.name != T::NAME {
+            return Ok(None);
+        }
+        T::from_fields(p.fields).map(Some)
     }
 }
 

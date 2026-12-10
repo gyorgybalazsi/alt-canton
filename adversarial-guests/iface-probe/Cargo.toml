@@ -1,0 +1,16 @@
+[package]
+name = "iface-probe-guest"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+altcanton-contract = { path = "../../crates/altcanton-contract" }
+iface-probe-lib = { path = "../iface-probe-lib" }
+
+[package.metadata.altcanton]
+guest = true
+fixture = "iface_probe"

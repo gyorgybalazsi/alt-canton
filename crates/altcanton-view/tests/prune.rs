@@ -339,8 +339,8 @@ async fn a_prune_leaves_topology_dedup_and_open_activations() {
     altcanton_store::testing::query(&store.inner, "CREATE topology_transaction:['default', 1, 0] \
         SET domain = 'default', offset = 1, position = 0, ledger_offset = 1").await;
     let act_as = vec!["alice".to_string()];
-    altcanton_view::dedup::record_pending(&store.inner, "cmd", &act_as, "default", &[1; 32], None, 5).await.unwrap();
-    altcanton_view::dedup::record_accepted(&store.inner, "cmd", &act_as, 2, 5).await.unwrap();
+    altcanton_view::dedup::record_pending(&store.inner, "alice-user", "cmd", &act_as, "default", &[1; 32], None, 5).await.unwrap();
+    altcanton_view::dedup::record_accepted(&store.inner, "alice-user", "cmd", &act_as, 2, 5).await.unwrap();
     let kept = ["topology_transaction", "dedup", "active", "party"];
     let mut before = Vec::new();
     for t in kept { before.push(count(&store.inner, &format!("SELECT id FROM {t}")).await); }

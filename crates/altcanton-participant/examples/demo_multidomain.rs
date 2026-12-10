@@ -187,6 +187,7 @@ async fn submit(client: &mut SubmissionClient<Channel>, alice: &PartyId, domain:
         act_as: vec![alice.0.clone()],
         seed: vec![seed; 32],
         commands: vec![command],
+        user_id: String::new(),
     }).await.map(|r| r.into_inner())
 }
 
@@ -397,7 +398,7 @@ where
     println!("4. Reassign domain-a's counter to domain-b by hand: an unassignment ordered on domain-a,");
     println!("   then an assignment ordered on domain-b.");
     let r = client.reassign(ReassignRequest { submitter: alice.0.clone(),
-        contract_id: moving.clone(), target: "domain-b".into(), seed: vec![6; 32] }).await?.into_inner();
+        contract_id: moving.clone(), target: "domain-b".into(), seed: vec![6; 32], user_id: String::new() }).await?.into_inner();
     println!("   unassign: {}", half(&r.unassign));
     println!("   assign:   {} ({} attempt(s))", half(&r.assign), r.assign_attempts);
     println!("5. Increment the reassigned counter, naming no domain. It now sits on domain-b,");

@@ -108,19 +108,19 @@ fn an_interface() -> Option<altcanton_model::transaction::InterfaceRef> {
         package: altcanton_model::PackageId([9; 32]) })
 }
 
-/// #264 I-1 records an action's interface but builds no interface dispatch (stage I-2 does).
-/// A core whose action names an interface is refused before any guest runs, rather than run
-/// as the template action it is not. The same command without the interface runs, so the
-/// refusal is the interface's and not the fixture's.
+/// #264: a core whose action names an interface dispatches through it (stage I-2), rather than
+/// run as the template action it is not. The counter has no instance of `asset`'s `Asset`, so
+/// the core is refused naming the interface. The same command without the interface runs, so
+/// the refusal is the interface's and not the fixture's.
 #[tokio::test]
-async fn a_core_through_an_interface_is_refused_until_dispatch_exists() {
+async fn a_core_through_an_interface_dispatches_through_it() {
     use altcanton_execution::interp::ExErr;
     let exercise = |interface| Command::Exercise { target: "5#0".into(), code_ref: None,
         choice: "Increment".into(), arg: fm!{}, interface };
     let fetch = |interface| Command::Fetch { target: "5#0".into(), interface };
     for (cmd, control) in [(exercise(an_interface()), exercise(None)), (fetch(an_interface()), fetch(None))] {
         match interp().run_core(Seed([4u8; 32]), &cmd, &alice(), &[input("5#0", 7)]).await {
-            Err(ExErr::Reject(m)) => assert!(m.contains("asset#Asset"), "{m}"),
+            Err(ExErr::Reject(m)) => assert!(m.contains("does not implement interface asset:Asset"), "{m}"),
             other => panic!("expected a refusal naming the interface, got {other:?}"),
         }
         interp().run_core(Seed([4u8; 32]), &control, &alice(), &[input("5#0", 7)]).await.unwrap();
@@ -128,7 +128,8 @@ async fn a_core_through_an_interface_is_refused_until_dispatch_exists() {
 }
 
 /// `reinterpret` carries a root's recorded interface into the command it rebuilds, so a
-/// transaction recording one is refused as a core is, and not re-run as a template choice.
+/// transaction recording one dispatches through it as a core does, and is not re-run as a template
+/// choice.
 #[tokio::test]
 async fn reinterpret_carries_a_roots_interface() {
     use altcanton_execution::interp::ExErr;
@@ -140,7 +141,7 @@ async fn reinterpret_carries_a_roots_interface() {
     let mut through = tx.clone();
     match &mut through.roots[0] { Action::Exercise(e) => e.interface = an_interface(), _ => panic!() }
     match interp.reinterpret(&through).await {
-        Err(ExErr::Reject(m)) => assert!(m.contains("asset#Asset"), "{m}"),
+        Err(ExErr::Reject(m)) => assert!(m.contains("does not implement interface asset:Asset"), "{m}"),
         other => panic!("expected a refusal naming the interface, got {other:?}"),
     }
 }

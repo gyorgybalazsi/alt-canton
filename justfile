@@ -93,19 +93,19 @@ parties *args:
     #!/bin/sh
     exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" parties "$@"
 
-# Prune a participant's history up to an offset (issue #254), on its `--admin-listen` address: `prune <admin-url> <offset> [--state match|match-mismatch|all]`
+# Prune a participant's history up to an offset (issue #254), on its `--listen` address: `prune <url> <offset> [--state match|match-mismatch|all]`
 [positional-arguments]
 prune *args:
     #!/bin/sh
     exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" prune "$@"
 
-# The largest offset a prune may reach (issue #254): `prune-safe <admin-url> [<before-or-at-micros>] [--state ...]`
+# The largest offset a prune may reach (issue #254): `prune-safe <url> [<before-or-at-micros>] [--state ...]`
 [positional-arguments]
 prune-safe *args:
     #!/bin/sh
     exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" prune-safe "$@"
 
-# The counter-participants a prune does not wait for (issue #254): `prune-no-wait get <admin-url>` or `prune-no-wait set|reset <admin-url> <domain> <participant>...`
+# The counter-participants a prune does not wait for (issue #254): `prune-no-wait get <url>` or `prune-no-wait set|reset <url> <domain> <participant>...`
 [positional-arguments]
 prune-no-wait *args:
     #!/bin/sh

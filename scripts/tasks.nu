@@ -532,7 +532,7 @@ def --wrapped "main parties" [...args] {
     ^cargo run -q -p altcanton-participant --bin altcanton-parties -- ...$args
 }
 
-# Issue #254: prune a participant's history, on its `--admin-listen` address.
+# Issue #254: prune a participant's history, on its `--listen` address.
 @category admin
 def --wrapped "main prune" [...args] {
     cd $root

@@ -20,7 +20,8 @@
 //! latest *acceptance* falls inside the deduplication period, and lets a change
 //! whose latest answer was a rejection through, and `CommandDeduplicationStore`
 //! (participant `store/CommandDeduplicationStore.scala`), which persists that
-//! table. alt-canton has no users, so a change carries no user id. The two
+//! table. Since issue #317's A2 (D7) a change carries its user id, as Canton's does; under
+//! `--auth none` that is the empty string, so every client keeps one change space. The two
 //! refusals use the gRPC codes Canton's command deduplication guide gives
 //! (docs.canton.network, appdev/deep-dives/command-deduplication, read
 //! 2026-11-30): `ALREADY_EXISTS` for a duplicate, `ABORTED` for a submission
@@ -48,16 +49,20 @@ pub fn fresh_command_id() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// One change: a client's command id and the parties it acts as.
+/// One change: the user that submits it, its command id and the parties it acts as
+/// (Canton's `ChangeId`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ChangeId {
+    /// The empty string under `--auth none`.
+    pub user_id: String,
     pub command_id: String,
     pub act_as: BTreeSet<String>,
 }
 
 impl ChangeId {
-    pub fn new(command_id: &str, act_as: &[String]) -> Self {
-        Self { command_id: command_id.to_string(), act_as: act_as.iter().cloned().collect() }
+    pub fn new(user_id: &str, command_id: &str, act_as: &[String]) -> Self {
+        Self { user_id: user_id.to_string(), command_id: command_id.to_string(),
+            act_as: act_as.iter().cloned().collect() }
     }
 
     fn parties(&self) -> Vec<String> { self.act_as.iter().cloned().collect() }
@@ -120,7 +125,7 @@ impl Dedup {
     async fn stored_refusal(&self, change: &ChangeId) -> Result<(), Status> {
         let window = i64::try_from(self.window.as_micros()).unwrap_or(i64::MAX);
         let cutoff = now_micros().saturating_sub(window);
-        let recorded = table::lookup(&self.store, &change.command_id, &change.parties(), cutoff)
+        let recorded = table::lookup(&self.store, &change.user_id, &change.command_id, &change.parties(), cutoff)
             .await.map_err(unavailable)?;
         self.prune(cutoff).await;
         match recorded {
@@ -170,7 +175,7 @@ impl Pending<'_> {
     pub async fn record(&mut self, domain: &DomainId, root_hash: &Hash, max_record_time: Option<i64>)
         -> Result<(), Status>
     {
-        table::record_pending(&self.dedup.store, &self.change.command_id, &self.change.parties(),
+        table::record_pending(&self.dedup.store, &self.change.user_id, &self.change.command_id, &self.change.parties(),
             domain.as_str(), &root_hash.0, max_record_time, now_micros()).await.map_err(unavailable)?;
         self.recorded = true;
         Ok(())
@@ -195,7 +200,7 @@ impl Pending<'_> {
         self.ordering = false;
         if self.done { return; }
         if self.recorded
-            && let Err(e) = table::record_rejected(&self.dedup.store, &self.change.command_id,
+            && let Err(e) = table::record_rejected(&self.dedup.store, &self.change.user_id, &self.change.command_id,
                 &self.change.parties()).await
         {
             tracing::warn!(command_id = %self.change.command_id, error = %e,
@@ -208,7 +213,7 @@ impl Pending<'_> {
     /// The request was accepted, its transaction applied at `offset`. The apply
     /// path has already recorded that; this covers a node that applied nothing.
     pub async fn accepted(mut self, offset: u64) {
-        if let Err(e) = table::record_accepted(&self.dedup.store, &self.change.command_id,
+        if let Err(e) = table::record_accepted(&self.dedup.store, &self.change.user_id, &self.change.command_id,
             &self.change.parties(), offset, now_micros()).await
         {
             tracing::warn!(command_id = %self.change.command_id, error = %e,
@@ -221,7 +226,7 @@ impl Pending<'_> {
     /// The request was answered, and the answer does not say whether it
     /// committed: a node addressed no verdict skips it. It stays refused.
     pub async fn unknown(mut self, sequence: u64) {
-        if let Err(e) = table::record_unknown(&self.dedup.store, &self.change.command_id,
+        if let Err(e) = table::record_unknown(&self.dedup.store, &self.change.user_id, &self.change.command_id,
             &self.change.parties(), Some(sequence)).await
         {
             tracing::warn!(command_id = %self.change.command_id, error = %e,
@@ -234,7 +239,7 @@ impl Pending<'_> {
     /// The request was rejected: the client may retry the change at once. A
     /// record that cannot be deleted stays, and reads as unknown.
     pub async fn rejected(mut self) {
-        if let Err(e) = table::record_rejected(&self.dedup.store, &self.change.command_id,
+        if let Err(e) = table::record_rejected(&self.dedup.store, &self.change.user_id, &self.change.command_id,
             &self.change.parties()).await
         {
             tracing::warn!(command_id = %self.change.command_id, error = %e,
@@ -269,9 +274,9 @@ impl Drop for Pending<'_> {
         let finish = async move {
             let parties = change.parties();
             let written = if maybe_ordered {
-                table::record_unknown(&dedup.store, &change.command_id, &parties, sequence).await
+                table::record_unknown(&dedup.store, &change.user_id, &change.command_id, &parties, sequence).await
             } else {
-                table::record_rejected(&dedup.store, &change.command_id, &parties).await
+                table::record_rejected(&dedup.store, &change.user_id, &change.command_id, &parties).await
             };
             if let Err(e) = written {
                 tracing::warn!(command_id = %change.command_id, error = %e,
