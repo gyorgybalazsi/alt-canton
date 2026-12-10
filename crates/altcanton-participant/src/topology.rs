@@ -163,6 +163,12 @@ impl Topologies {
         }
     }
 
+    /// [`Topologies::mark_seen`], for a test that stands in for the apply worker.
+    #[cfg(feature = "testing")]
+    pub fn mark_seen_for_test(&self, domain: &DomainId, seq: u64) {
+        self.mark_seen(domain, seq);
+    }
+
     /// The last sequence the worker has read on `domain`.
     pub fn seen(&self, domain: &DomainId) -> Option<u64> {
         self.seen.read().unwrap_or_else(|e| e.into_inner()).get(domain).copied()

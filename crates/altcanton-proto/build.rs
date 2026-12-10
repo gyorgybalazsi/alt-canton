@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .compile_protos(
             &["proto/sequencer.proto", "proto/transaction.proto", "proto/participant.proto",
               "proto/confirmation.proto", "proto/relay.proto", "proto/topology.proto",
-              "proto/commitment.proto", "proto/admin.proto"],
+              "proto/commitment.proto", "proto/admin.proto", "proto/pruning.proto"],
             &["proto"],
         )?;
     // ledger.proto names confirmation.proto's InputContract (#316's ContractBlob). Generated

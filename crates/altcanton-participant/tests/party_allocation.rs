@@ -479,8 +479,10 @@ async fn allocated_parties_survive_a_restart() {
     let silent = Box::pin(futures_util::stream::pending::<Result<Delivery, tonic::Status>>());
     tokio::spawn(run::apply_stream(vec![(dom(), silent)], store, "p1".into(), routes, vec![], outcomes,
         Duration::from_secs(30), restarted.clone()));
-    wait_until("the restarted node rebuilds hana's hosting",
-        || restarted.hosts_of(&dom(), &hana, LATEST).is_some()).await;
+    // The rebuild lands before the watermark is read back and marked seen, and a listing's
+    // snapshot is the seen sequence, so wait for both.
+    wait_until("the restarted node rebuilds hana's hosting and marks its watermark seen",
+        || restarted.hosts_of(&dom(), &hana, LATEST).is_some() && restarted.seen(&dom()).is_some()).await;
     let (page, _) = admin("p1", &handle, &restarted).list_known_parties("", 0, "").unwrap();
     assert_eq!(page.iter().map(|k| (&k.party, k.is_local)).collect::<Vec<_>>(), [(&hana, true)]);
     assert_eq!(admin("p1", &handle, &restarted).allocate_party("hana", "").await,

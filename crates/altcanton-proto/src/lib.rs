@@ -42,6 +42,11 @@ pub mod ledger {
     tonic::include_proto!("altcanton.ledger");
 }
 
+/// #254's pruning service (`proto/pruning.proto`).
+pub mod pruning {
+    tonic::include_proto!("altcanton.pruning");
+}
+
 pub mod crypto_proto {
     tonic::include_proto!("altcanton.crypto");
 }

@@ -18,6 +18,7 @@
 //! | `acs_period` | `[domain, peer]`: that peer's periods, as bytes |
 //! | `acs_pending` | `[domain, peer, period end]`: a commitment owed and not yet ordered |
 //! | `acs_received` | `[domain, sender, period start, period end, digest]`: a received commitment, kept as evidence |
+//! | `acs_no_wait` | `[domain, participant]`: a counter-participant whose commitments the pruning gate does not wait for (#254, `altcanton_view::prune`) |
 //! | `active` | `[contract id, domain, activation offset]`: an activation still open at the ledger end, the ACS's head (#338, `altcanton_view::acs_facts`) |
 //! | `deactivation` | `[deactivation offset, contract id, domain, activation offset]`: a closed activation, keyed so that the ones closed after an offset are one key range |
 //!
@@ -46,6 +47,7 @@ DEFINE TABLE IF NOT EXISTS acs_participant_digest TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS acs_period TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS acs_pending TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS acs_received TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS acs_no_wait TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS active TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS deactivation TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS action TYPE RELATION IN transaction OUT created | exercised | fetched SCHEMALESS;
@@ -79,6 +81,8 @@ DEFINE INDEX IF NOT EXISTS dedup_root ON dedup FIELDS domain, root_hash;
 DEFINE INDEX IF NOT EXISTS dedup_at ON dedup FIELDS at;
 DEFINE INDEX IF NOT EXISTS transaction_ledger_offset ON transaction FIELDS ledger_offset;
 DEFINE INDEX IF NOT EXISTS reassignment_ledger_offset ON reassignment FIELDS ledger_offset;
+DEFINE INDEX IF NOT EXISTS transaction_domain_record_time ON transaction FIELDS domain, record_time;
+DEFINE INDEX IF NOT EXISTS reassignment_domain_record_time ON reassignment FIELDS domain, record_time;
 DEFINE INDEX IF NOT EXISTS reassignment_contract ON reassignment FIELDS contract_id;
 DEFINE INDEX IF NOT EXISTS created_ledger_offset ON created FIELDS ledger_offset;
 DEFINE INDEX IF NOT EXISTS created_contract ON created FIELDS contract_id;
