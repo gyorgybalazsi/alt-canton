@@ -150,7 +150,7 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, nodes
             Mapping::VettedPackage { participant: node.to_string(), module: Cash::MODULE.to_string(), package,
                 version: altcanton_execution::testing::fixture_version(Cash::MODULE), source },
         ] {
-            let (seq, _) = order_remote(url, None, Op::Replace, &m, &[key]).await?;
+            let (seq, _) = order_remote(url, None, None, Op::Replace, &m, &[key]).await?;
             println!("  {} at sequence {seq}", topology_line(&m));
         }
     }

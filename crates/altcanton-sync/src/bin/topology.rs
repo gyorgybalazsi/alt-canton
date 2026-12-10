@@ -51,6 +51,10 @@
 //! `--client-cert <pem>` with `--client-key <pem>` answer its `--tls-client-ca`, which the admin
 //! call requires when the synchronizer sets it.
 //!
+//! **Issue #317, D10: `--token-file <path>` sends an admin user's bearer token**, which a
+//! synchronizer started with `--auth` requires on every admin call. The file holds the token
+//! alone; surrounding whitespace is ignored.
+//!
 //! `just topology` runs it with the same arguments. The synchronizer fills the serial and
 //! signs with the domain's topology key, so this client holds no topology key of its own.
 //!
@@ -69,6 +73,7 @@
 //! agree, 1 if absent. A host without a permission submits under threshold 1 and confirms above
 //! it, since no host submits above 1 (H5). One plain host is the single-host hosting of piece 3.
 
+use altcanton_auth::layer::Bearer;
 use altcanton_auth::tls::{ClientTls, TOOL_FLAGS};
 use altcanton_model::topology::{Mapping, Op, Permission};
 use altcanton_model::{PackageId, PartyId, SourceId};
@@ -94,7 +99,8 @@ const USAGE: &str = "usage: altcanton-topology <synchronizer-url> add|remove mem
     participants read: on Solana a finalized block time trails the cluster by seconds, and\n\
     its record times are whole seconds, so keep it well above 10 s there. 60 s is the default.\n\n\
     Over TLS, give an https:// url and --ca <pem>, and --client-cert <pem> --client-key <pem> when\n\
-    the synchronizer requires a client certificate for its admin call.";
+    the synchronizer requires a client certificate for its admin call. --token-file <path> sends an\n\
+    admin user's token, which a synchronizer started with --auth requires.";
 
 /// A key: `<scheme>:<hex>` (#285 A1), or a Solana address, which is an
 /// Ed25519 key in base58. `altcanton_participant::config::parse_public_key`
@@ -257,7 +263,9 @@ fn tolerance(secs: &str) -> Result<i64, String> {
 /// O2: rebuild a bundle under the pinned recipe, check it serves `module`, and refuse a package
 /// other than the one expected. U3: an `add` then checks the new build against the participant's
 /// lineage, which it asks the synchronizer at `url` for. Nothing is ordered when either fails.
-async fn resolve(url: &str, tls: Option<&ClientTls>, op: Op, target: Target) -> Result<Mapping, BoxError> {
+async fn resolve(url: &str, tls: Option<&ClientTls>, token: Option<&Bearer>, op: Op, target: Target)
+    -> Result<Mapping, BoxError>
+{
     let lineage = match &target {
         Target::Bundle { lineage, .. } => lineage.clone(),
         Target::Ready(_) => None,
@@ -265,7 +273,7 @@ async fn resolve(url: &str, tls: Option<&ClientTls>, op: Op, target: Target) -> 
     let (mapping, schema) = resolve_with(target, |dir, module| altcanton_bundle::vetting(dir, module, &std::env::temp_dir())
         .map_err(|e| format!("vet: {e:#}")))?;
     if let (Op::Replace, Some(schema), Mapping::VettedPackage { participant, module, package, .. }) = (op, schema, &mapping) {
-        let vetted = altcanton_sync::topology::lineage_remote(url, tls, participant, module).await?;
+        let vetted = altcanton_sync::topology::lineage_remote(url, tls, token, participant, module).await?;
         let n = check_lineage(module, *package, &schema, &vetted, lineage.as_deref(), load)?;
         eprintln!("{participant}'s lineage of {module}, {n} other build(s), takes it as an upgrade");
     }
@@ -362,9 +370,28 @@ fn expected(dir: &std::path::Path, v: &altcanton_bundle::Vetting, expect: Option
     }
 }
 
+/// `--token-file <path>` taken out of `args` wherever it stands (D10), and the token read, so a
+/// missing or empty file fails before anything is dialed or rebuilt.
+fn take_token_file(args: Vec<String>) -> Result<(Vec<String>, Option<Bearer>), String> {
+    let mut rest = Vec::new();
+    let mut token = None;
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == "--token-file" {
+            let path = it.next().ok_or("--token-file needs a value")?;
+            if token.is_some() { return Err("--token-file is given twice".into()); }
+            token = Some(Bearer::from_file(std::path::Path::new(&path))?);
+        } else {
+            rest.push(a);
+        }
+    }
+    Ok((rest, token))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
     let (args, tls) = altcanton_auth::tls::take_client_flags(std::env::args().skip(1), TOOL_FLAGS)?;
+    let (args, token) = take_token_file(args)?;
     let (url, op, target, paths) = parse(&args)?;
     // Issue #317: TLS follows the URL's scheme, checked before anything is read or rebuilt.
     altcanton_auth::tls::endpoint(&url, tls.as_ref())?;
@@ -372,10 +399,10 @@ async fn main() -> Result<(), BoxError> {
     let signers = paths.iter()
         .map(|p| SigningKey::read_key_file(p).map_err(|e| format!("--sign {e}")))
         .collect::<Result<Vec<SigningKey>, String>>()?;
-    let mapping = resolve(&url, tls.as_ref(), op, target).await?;
+    let mapping = resolve(&url, tls.as_ref(), token.as_ref(), op, target).await?;
     let mapping = complete(mapping, signers.first().map(|k| k.public_key().clone()));
     let signers: Vec<&dyn altcanton_sync::topology::CoSigner> = signers.iter().map(|k| k as _).collect();
-    let (sequence, serial) = altcanton_sync::topology::order_remote(&url, tls.as_ref(), op, &mapping, &signers).await?;
+    let (sequence, serial) = altcanton_sync::topology::order_remote(&url, tls.as_ref(), token.as_ref(), op, &mapping, &signers).await?;
     println!("{} {}: sequence {sequence}, serial {serial}", op.as_str(),
         altcanton_sync::topology::describe(&mapping));
     Ok(())
@@ -480,6 +507,28 @@ mod tests {
         assert!(parse(&args(&format!("http://x add party-key bob nope:{}", "07".repeat(32)))).is_err());
     }
 
+    /// D10: `--token-file` is read wherever it stands, and leaves the other arguments in order.
+    #[test]
+    fn the_token_file_is_read_wherever_it_stands() {
+        let dir = std::env::temp_dir().join(format!("altcanton-token-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("token");
+        std::fs::write(&file, "abc.def.ghi\n").unwrap();
+        let (rest, token) = take_token_file(args(&format!("http://x --token-file {} add member p9", file.display()))).unwrap();
+        assert_eq!(rest, args("http://x add member p9"));
+        let mut r = tonic::Request::new(());
+        token.unwrap().apply(&mut r);
+        assert_eq!(r.metadata().get("authorization").unwrap(), "Bearer abc.def.ghi");
+        let (rest, token) = take_token_file(args("http://x add member p9")).unwrap();
+        assert_eq!((rest.len(), token.is_none()), (4, true));
+        assert!(take_token_file(args("http://x add member p9 --token-file")).unwrap_err().contains("needs a value"));
+        let twice = format!("http://x --token-file {0} --token-file {0}", file.display());
+        assert!(take_token_file(args(&twice)).unwrap_err().contains("twice"));
+        std::fs::write(&file, "  \n").unwrap();
+        assert!(take_token_file(args(&format!("--token-file {}", file.display()))).unwrap_err().contains("empty"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_sign_flag_without_a_file_is_refused() {
         assert!(parse(&args("http://x add hosting alice p1 --sign")).unwrap_err().contains("--sign needs"));
@@ -557,7 +606,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let hex = PackageId([0xab; 32]).to_hex();
         let (_, _, target, _) = parse(&args(&format!("http://x add vet p1 token {} {hex}", dir.display()))).unwrap();
-        let err = resolve("http://x", None, Op::Replace, target).await.unwrap_err().to_string();
+        let err = resolve("http://x", None, None, Op::Replace, target).await.unwrap_err().to_string();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(err.starts_with("vet: ") && err.contains("BUNDLE"), "{err}");
     }

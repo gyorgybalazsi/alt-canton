@@ -8,6 +8,7 @@ use altcanton_sync::{SequencerHandle, SequencerService, SharedTopology, SyncConf
     INBOX, SYNCHRONIZER};
 use altcanton_validation::topology::SigningKey;
 use std::sync::Arc;
+use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Server;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -24,17 +25,21 @@ async fn main() -> Result<(), BoxError> {
     logging.report_drops(SYNCHRONIZER);
 
     let mut cfg = SyncConfig::parse(args)?;
+    // Issue #317, D10: loaded before anything binds, so a bad verifier stops the node at once.
+    let admin_auth = cfg.admin_auth().await?;
+    tracing::info!(node = SYNCHRONIZER, auth = admin_auth.is_on(), admin_users = cfg.admin_users.len(),
+        "admin service authentication");
     match cfg.ordering {
-        Ordering::Grpc => on_grpc(cfg).await,
+        Ordering::Grpc => on_grpc(cfg, admin_auth).await,
         Ordering::Solana => {
             let chain = cfg.chain.take().expect("--ordering solana resolves a chain config");
-            on_chain(cfg, chain).await
+            on_chain(cfg, chain, admin_auth).await
         }
     }
 }
 
 /// `--ordering grpc`: the in-memory sequencer serves `--listen`, and the mediator subscribes to it.
-async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
+async fn on_grpc(cfg: SyncConfig, admin_auth: altcanton_auth::admin::AdminAuth) -> Result<(), BoxError> {
     let addr = cfg.listen.parse()?;
     let path = cfg.topology_keypair.as_ref().expect("--ordering grpc requires it");
     // #285 stage B: a Solana keypair file for an Ed25519 key, or an `ml-dsa-65:` file.
@@ -72,10 +77,11 @@ async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
         .map_err(|e| format!("--listen {}: {e}", cfg.listen))?;
     tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, domain = %cfg.domain,
         tls = cfg.tls.is_some(), "sequencer listening");
-    // Issue #317: under `--tls-client-ca` the admin service alone requires a client certificate.
+    // Issue #317: under `--tls-client-ca` the admin service alone requires a client certificate,
+    // and under `--auth` an admin user's token (D10). The sequencer takes neither.
     let gate = altcanton_auth::tls::AdminGate::for_listener(cfg.tls.as_ref());
     let router = Server::builder().add_service(SequencerServer::new(svc))
-        .add_service(TopologyAdminServer::with_interceptor(admin, gate));
+        .add_service(InterceptedService::new(admin_auth.wrap(TopologyAdminServer::new(admin)), gate));
     let serving = altcanton_auth::tls::serve(router, listener, cfg.tls.clone(), SYNCHRONIZER.to_string());
     // **A stopped mediator stops the binary.** It returns when a verdict fails to
     // order, which can strand every recipient's locks, or when its inbox closes. The
@@ -95,7 +101,9 @@ async fn on_grpc(cfg: SyncConfig) -> Result<(), BoxError> {
 /// `--ordering solana`: `--listen` serves the relay, the chain assigns every sequence, and the
 /// mediator reads the chain rather than an in-process subscription. **No sequencer runs here.**
 /// `altcanton_sync::on_chain::start` does the work once the keys are read.
-async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
+async fn on_chain(cfg: SyncConfig, chain: ChainConfig, admin_auth: altcanton_auth::admin::AdminAuth)
+    -> Result<(), BoxError>
+{
     let relay_keypair = cfg.relay_keypair.as_ref().expect("--ordering solana requires it");
     let relay_keypair = Arc::new(
         solana_keypair::read_keypair_file(relay_keypair)
@@ -119,7 +127,7 @@ async fn on_chain(cfg: SyncConfig, chain: ChainConfig) -> Result<(), BoxError> {
 
     let domain = ChainDomainConfig { mediator: cfg.mediator.clone(), domain: cfg.domain.clone(),
         relay_keypair, batch_dir, lock_ttl_ms: cfg.lock_ttl_ms, confirmation_timeout_ms: cfg.confirmation_timeout_ms,
-        deadline_backstop_ms: cfg.deadline_backstop_ms, limits: cfg.limits, tls: cfg.tls.clone(),
+        deadline_backstop_ms: cfg.deadline_backstop_ms, limits: cfg.limits, tls: cfg.tls.clone(), admin_auth,
         receipt_ttl: std::time::Duration::from_millis(cfg.receipt_ttl_ms),
         pruning_interval: std::time::Duration::from_millis(cfg.pruning_interval_ms),
         retention: altcanton_sync::relay::Retention { period: std::time::Duration::from_millis(cfg.retention_ms),

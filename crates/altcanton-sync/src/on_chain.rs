@@ -25,6 +25,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Server;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -54,6 +55,8 @@ pub struct ChainDomainConfig {
     pub retention: crate::relay::Retention,
     /// `--listen`'s TLS (issue #317's design, D1). `None` serves plaintext.
     pub tls: Option<altcanton_auth::tls::ServerTls>,
+    /// Who may call `TopologyAdmin` (issue #317's design, D10). The relay takes no token.
+    pub admin_auth: altcanton_auth::admin::AdminAuth,
 }
 
 /// The three tasks a running chain domain is. **Each one ending stops the domain**: the relay
@@ -212,12 +215,12 @@ pub async fn start(chain: &ChainConfig, cfg: ChainDomainConfig, listener: TcpLis
     });
     tracing::info!(node = SYNCHRONIZER, %listen, domain = %cfg.domain, candidates, acknowledged,
         pruning_interval_ms = interval.as_millis() as u64, tls = cfg.tls.is_some(), "relay listening");
-    // Issue #317: under `--tls-client-ca` the admin service alone requires a client certificate;
-    // the relay takes none. `tls::serve` sets TCP_NODELAY on either path, as `serve(addr)` did by
+    // Issue #317: under `--tls-client-ca` the admin service alone requires a client certificate,
+    // and under `--auth` an admin user's token (D10); the relay takes neither. `tls::serve` sets TCP_NODELAY on either path, as `serve(addr)` did by
     // default before the listener was bound here.
     let gate = altcanton_auth::tls::AdminGate::for_listener(cfg.tls.as_ref());
     let router = Server::builder().add_service(RelayServer::new(svc))
-        .add_service(TopologyAdminServer::with_interceptor(admin, gate));
+        .add_service(InterceptedService::new(cfg.admin_auth.wrap(TopologyAdminServer::new(admin)), gate));
     let serving = altcanton_auth::tls::serve(router, listener, cfg.tls.clone(), SYNCHRONIZER.to_string());
     // The claim and the sweep live exactly as long as this task: an abort drops both with it.
     let serving = tokio::spawn(async move {

@@ -406,3 +406,36 @@ fn the_listeners_tls_flags_pair_up() {
     let e = SyncConfig::parse(sync_args(&["--tls-cert", "missing.pem", "--tls-key", "k.pem"])).unwrap_err();
     assert!(e.starts_with("--tls-cert: ") && e.contains("missing.pem"), "{e}");
 }
+
+/// Issue #317, D10: `--auth` and `--admin-user` go together, and the audience defaults to the
+/// synchronizer's under its `--domain`.
+#[tokio::test]
+async fn the_admin_token_flags_parse_and_refuse_half_a_configuration() {
+    let base = ["--listen", "127.0.0.1:9000", "--topology-keypair", "t.json"];
+    let parse = |extra: &[&str]| SyncConfig::parse(base.iter().chain(extra).map(|s| s.to_string()));
+    let open = parse(&[]).unwrap();
+    assert!(open.admin_users.is_empty());
+    assert!(!open.admin_auth().await.unwrap().is_on(), "--auth none by default");
+
+    let dir = std::env::temp_dir().join(format!("altcanton-sync-auth-flags-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let secret = dir.join("secret");
+    std::fs::write(&secret, b"a test secret of thirty-two bytes!").unwrap();
+    let auth = format!("unsafe-hmac256={}", secret.display());
+    let on = parse(&["--auth", &auth, "--admin-user", "ops", "--admin-user", "ci", "--admin-user", "ops",
+        "--domain", "east"]).unwrap();
+    assert_eq!(on.admin_users, ["ops", "ci"], "in order, once each");
+    assert!(on.admin_auth().await.unwrap().is_on());
+
+    for (extra, says) in [
+        (vec!["--auth", auth.as_str()], "needs at least one --admin-user"),
+        (vec!["--admin-user", "ops"], "--admin-user needs --auth"),
+        (vec!["--auth-leeway", "5"], "need --auth"),
+        (vec!["--auth", auth.as_str(), "--admin-user", "not a user id!"], "--admin-user"),
+        (vec!["--auth", "bogus=x", "--admin-user", "ops"], "unknown verifier"),
+    ] {
+        let e = parse(&extra).unwrap_err();
+        assert!(e.contains(says), "{extra:?}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
