@@ -13,7 +13,7 @@ Four benches, all new or rebased in this PR:
 | `cargo bench -p altcanton-validation --bench alloc_profile` | One table: every CPU stage on the request path, with its median time over five runs and its heap allocations. It runs without the Wasm. |
 | `cargo bench -p altcanton-validation --bench pipeline` | The same stages under Criterion. Use its numbers when quoting a single stage. |
 | `cargo bench -p altcanton-execution --bench wasm_reinterpret` | The submitter's interpretation and the recipient's check 3, with the committed fixtures. |
-| `cargo bench -p altcanton-view --bench store_throughput` | SurrealDB: the snapshot read before §9's checks, `apply_views`, and a stream of small applies. It starts its own in-memory `surreal` 4.0.1 server, and skips itself when the program is missing. |
+| `cargo bench -p altcanton-view --bench store_throughput` | SurrealDB: the snapshot read before §9's checks, `apply_views`, and a stream of small applies. It starts its own in-memory `surreal` server (4.0.1 for this report's numbers), and skips itself when the program is missing. |
 
 `altcanton_testkit::scale` generates the transactions. Each one passes Layer 1 and check 2, and
 its creates and inputs carry real salted ids and nested payloads (five scalars and a list of two

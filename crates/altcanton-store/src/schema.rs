@@ -32,7 +32,8 @@
 //! single archival rested on a lock and a guarded write in `commit`; those remain, and
 //! this index stands behind them. **Never write `consumes` with `INSERT … IGNORE`**:
 //! IGNORE swallows a unique-index violation as well as a duplicate id, measured against
-//! SurrealDB 4.0.1, so the second archival would vanish rather than fail.
+//! SurrealDB 4.0.1 and again against 4.1.0 (2026-12-10), so the second archival would vanish
+//! rather than fail.
 pub const SCHEMA: &str = "
 DEFINE TABLE IF NOT EXISTS transaction TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS created TYPE NORMAL SCHEMALESS;
