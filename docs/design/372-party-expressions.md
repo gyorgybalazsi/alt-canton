@@ -3,8 +3,8 @@
 **Issue:** [#372](https://github.com/gyorgybalazsi/alt-canton/issues/372), accept expressions in
 `#[template(signatory(..), observer(..))]` and `#[choice(controller(..), observer(..))]`.
 
-**Status:** design, for György's decision. Q1 to Q7 (§9) carry a recommendation each. No build
-starts until this document is merged.
+**Status:** design, merged at György's word on 2026-12-10. He accepted every recommendation in
+§9 (Q1 to Q7), so the build follows E1 to E8 as written, in stages S1, S2, S2b and S3.
 
 **Sources.** The repository was read at `7e5fd09` (main), and the interface language build at
 `interfaces-language-i2` (PR 410, open). Daml and Canton were read on 2026-12-10:
