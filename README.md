@@ -59,7 +59,7 @@ let create = create_args(
 );
 ```
 
-Change a field, and every client that builds it stops compiling. The contract compiles to a WebAssembly component and runs sandboxed in Wasmtime. The host keeps control of every effect, and the WIT boundary is language-neutral, so another Component Model language could write contracts too. The [Polyglot Canton white paper](https://www.canton.network/hubfs/Canton%20Network%20Files/whitepapers/Polyglot_Canton_Whitepaper_11_02_25.pdf) argues for the same direction:
+Change a field, and every client that builds it stops compiling. The contract compiles to a WebAssembly component and runs sandboxed in Wasmtime. The host keeps control of every effect. The WIT boundary is language-neutral, but a contract may import nothing except the ledger interface (no WASI) and may not use floats, SIMD, threads or GC, so that every participant gets the same result and all its work stays inside the fuel meter. Contracts are therefore `no_std` Rust today: languages whose toolchains bring a runtime, such as JavaScript, Python or Go, are refused, and runtime-free ones such as C or Zig are untried. The [Polyglot Canton white paper](https://www.canton.network/hubfs/Canton%20Network%20Files/whitepapers/Polyglot_Canton_Whitepaper_11_02_25.pdf) argues for the same direction:
 
 > If Canton were developed today, it would likely take advantage of Wasm from the outset, and trade off some safety for accessibility in its surface language.
 
