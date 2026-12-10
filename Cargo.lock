@@ -255,7 +255,7 @@ version = "0.1.0"
 dependencies = [
  "altcanton-auth",
  "altcanton-proto",
- "base64 0.22.1",
+ "base64 0.23.1",
  "http",
  "jsonwebtoken",
  "rcgen",
@@ -294,7 +294,7 @@ dependencies = [
  "altcanton-proto",
  "altcanton-sync",
  "altcanton-validation",
- "base64 0.22.1",
+ "base64 0.23.1",
  "getrandom 0.3.4",
  "litesvm",
  "rcgen",
