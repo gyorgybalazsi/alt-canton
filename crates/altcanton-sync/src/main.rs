@@ -29,6 +29,15 @@ async fn main() -> Result<(), BoxError> {
     let admin_auth = cfg.admin_auth().await?;
     tracing::info!(node = SYNCHRONIZER, auth = admin_auth.is_on(), admin_users = cfg.admin_users.len(),
         "admin service authentication");
+    // D1, as on the participant: a token over plaintext can be read off the wire by anyone between
+    // the admin and this node, and replayed until it expires.
+    if admin_auth.is_on() && cfg.tls.is_none()
+        && !cfg.listen.parse::<std::net::SocketAddr>().is_ok_and(|a| a.ip().is_loopback())
+    {
+        tracing::warn!(node = SYNCHRONIZER, listen = %cfg.listen,
+            "--auth is on and --listen is plaintext on a non-loopback address: admin tokens cross the network \
+             in clear; give --tls-cert and --tls-key");
+    }
     match cfg.ordering {
         Ordering::Grpc => on_grpc(cfg, admin_auth).await,
         Ordering::Solana => {
