@@ -206,7 +206,7 @@ async fn deliveries_this_node_cannot_apply_do_not_read_as_a_gap() {
     let (mut client, _apply) = start_participant(&addr, store, components).await;
 
     let first = client
-        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
@@ -237,7 +237,7 @@ async fn deliveries_this_node_cannot_apply_do_not_read_as_a_gap() {
         vec![Envelope::to(vec!["p1".into()], vec![0xff])]).await.unwrap();
 
     let second = client
-        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
@@ -413,7 +413,7 @@ async fn a_second_command_targets_what_the_first_created() {
     let (mut client, _apply) = start_participant(&addr, store, components).await;
 
     let resp = client
-        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
@@ -438,7 +438,7 @@ async fn a_second_command_targets_what_the_first_created() {
     let id = active_contract_id(&reader, "counter", "Counter").await;
 
     let resp = client
-        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
@@ -468,7 +468,7 @@ async fn a_reused_client_seed_still_creates_a_fresh_contract() {
 
     for attempt in 0..2 {
         let resp = client
-            .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
                 command_id: altcanton_participant::dedup::fresh_command_id(),
                 domain: None,
                 act_as: vec!["alice".into()],
@@ -500,7 +500,7 @@ async fn a_resent_command_is_refused_as_a_duplicate() {
     let components = vec![("counter".to_string(), COUNTER_WASM.into())];
     let (mut client, _apply) = start_participant(&addr, store, components).await;
 
-    let request = altcanton_proto::participant::SubmitCommandsRequest {
+    let request = altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: "create-alices-counter".into(),
         domain: None,
         act_as: vec!["alice".into()],
@@ -531,7 +531,7 @@ async fn a_restarted_participant_still_refuses_an_accepted_command() {
     let components = vec![("counter".to_string(), COUNTER_WASM.into())];
     let (mut client, _apply) = start_participant(&addr, store, components.clone()).await;
 
-    let request = altcanton_proto::participant::SubmitCommandsRequest {
+    let request = altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: "create-alices-counter".into(),
         domain: None,
         act_as: vec!["alice".into()],
@@ -574,7 +574,7 @@ async fn a_consume_of_a_contract_another_request_holds_is_refused_as_a_conflict(
     let (mut client, _apply) = start_participant(&addr, store, components).await;
 
     let resp = client
-        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
@@ -593,7 +593,7 @@ async fn a_consume_of_a_contract_another_request_holds_is_refused_as_a_conflict(
         nullifiers: vec![held], release: None, max_record_time: None }).await.unwrap();
 
     let err = client
-        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
@@ -641,7 +641,7 @@ async fn a_consume_ordered_without_its_nullifier_is_rejected_by_the_holder() {
     let (mut client, _apply) =
         start_participant_with(&addr, store, components, responder, submitter, false).await;
 
-    let req = |seed: u8, command| altcanton_proto::participant::SubmitCommandsRequest {
+    let req = |seed: u8, command| altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None, act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command], user_id: String::new() };
     let resp = client.submit_commands(req(1, create_counter("alice", 0))).await.unwrap().into_inner();
@@ -694,7 +694,7 @@ async fn an_input_unlike_the_holders_record_is_rejected_by_the_holder() {
     let (mut client, _apply) =
         start_participant_with(&addr, store, components, responder, submitter, false).await;
 
-    let req = |seed: u8, command| altcanton_proto::participant::SubmitCommandsRequest {
+    let req = |seed: u8, command| altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: None, act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command], user_id: String::new() };
     let resp = client.submit_commands(req(1, create_counter("alice", 0))).await.unwrap().into_inner();
@@ -720,7 +720,7 @@ async fn archiving_twice_is_rejected_with_layer_ones_reason() {
     let (mut client, _apply) = start_participant(&addr, store, components).await;
 
     let resp = client
-        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
@@ -737,7 +737,7 @@ async fn archiving_twice_is_rejected_with_layer_ones_reason() {
     let id = active_contract_id(&reader, "counter", "Counter").await;
 
     let resp = client
-        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
@@ -757,7 +757,7 @@ async fn archiving_twice_is_rejected_with_layer_ones_reason() {
     // The contract `id` names is now archived. The interpreter does not check
     // activeness, so this reaches the sequencer and Layer 1 rejects it on apply.
     let resp = client
-        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
@@ -821,7 +821,7 @@ async fn a_reserved_field_name_is_rejected_on_the_clients_route() {
     let (mut client, _apply) = start_participant(&addr, store, components).await;
 
     let err = client
-        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
@@ -853,7 +853,7 @@ async fn a_stopped_apply_loop_aborts_the_request() {
 
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(60),
-        client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
@@ -934,7 +934,7 @@ async fn a_notice_before_its_verdict_in_one_batch_still_applies() {
     // here. Under B2 a submission's outcome arrives only when a verdict does.
     let mut submitted = tokio::spawn(async move {
         client
-            .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
                 command_id: altcanton_participant::dedup::fresh_command_id(),
                 domain: None,
                 act_as: vec!["alice".into()],
@@ -1102,7 +1102,7 @@ async fn a_response_still_ordering_does_not_hold_the_apply_loop() {
 
     let mut submitted = tokio::spawn(async move {
         client
-            .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+            .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
                 command_id: altcanton_participant::dedup::fresh_command_id(),
                 domain: None,
                 act_as: vec!["alice".into()],
@@ -1231,7 +1231,7 @@ async fn an_applied_verdict_writes_its_cursor() {
     let responder = client::connect(addr.clone()).await.unwrap();
     let (mut client, _apply) = start_participant_responding_through(&addr, store, components, responder, true).await;
     let resp = client
-        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        .submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
@@ -1572,7 +1572,7 @@ async fn a_verdict_under_another_domains_mediator_name_is_not_honoured() {
         format!("http://{svc_addr}")).await.unwrap();
 
     let mut submitted = tokio::spawn(async move {
-        client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None,
             act_as: vec!["alice".into()],
@@ -1709,7 +1709,7 @@ async fn two_domains_route_each_request_and_move_its_inputs() {
 
     // Refused as the client's error, naming the domain. Without the check, the
     // confirmation request fails instead, as FAILED_PRECONDITION.
-    let err = client.submit_commands(SubmitCommandsRequest {
+    let err = client.submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("domain-a".into()),
         act_as: vec!["bob".into()],
@@ -1720,7 +1720,7 @@ async fn two_domains_route_each_request_and_move_its_inputs() {
     assert_eq!(err.code(), tonic::Code::InvalidArgument, "{err}");
     assert!(err.message().contains("party bob on domain domain-a"), "{err}");
 
-    let req = |domain: Option<&str>, seed: u8, command| SubmitCommandsRequest {
+    let req = |domain: Option<&str>, seed: u8, command| SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: domain.map(String::from),
         act_as: vec!["alice".into()],
@@ -1830,7 +1830,7 @@ async fn a_verdict_or_notice_whose_signature_fails_is_not_applied() {
     let mut inbox = handle.subscribe("mediator".to_string()).await;
     let (mut client, _apply) = start_participant(&addr, store, components).await;
     let mut submitted = tokio::spawn(async move {
-        client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None, act_as: vec!["alice".into()], seed: vec![13u8; 32],
             commands: vec![create_counter("alice", 0)],
@@ -1899,7 +1899,7 @@ async fn a_verdict_for_a_request_after_a_rotation_is_the_new_keys() {
         altcanton_proto::topology::encode_topology_transaction_bytes(&rotation))]).await.unwrap();
 
     let mut submitted = tokio::spawn(async move {
-        client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None, act_as: vec!["alice".into()], seed: vec![14u8; 32],
             commands: vec![create_counter("alice", 0)],
@@ -1955,7 +1955,7 @@ async fn a_verdict_for_a_request_before_a_rotation_stays_the_old_keys() {
     let mut inbox = handle.subscribe("mediator".to_string()).await;
     let (mut client, _apply) = start_participant(&addr, store, components).await;
     let mut submitted = tokio::spawn(async move {
-        client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest {
+        client.submit_commands(altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
             command_id: altcanton_participant::dedup::fresh_command_id(),
             domain: None, act_as: vec!["alice".into()], seed: vec![15u8; 32],
             commands: vec![create_counter("alice", 0)],
@@ -2107,7 +2107,7 @@ async fn stamp_through(offsets: Vec<i64>) -> (i32, i64, i64, i64) {
     let responder = client::connect(addr.clone()).await.unwrap();
     let (mut client, _apply) = start_participant_with(&addr, store, components, responder, clock, false).await;
     let field = |k: &str, v: altcanton_model::Value| tx::FieldEntry { key: k.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) };
-    let submit = |seed: u8, command: Command| SubmitCommandsRequest {
+    let submit = |seed: u8, command: Command| SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
         act_as: vec!["alice".into()], seed: vec![seed; 32], commands: vec![command], user_id: String::new() };
 
@@ -2243,7 +2243,7 @@ async fn resend_once_settled(
 }
 
 fn create_request(command_id: &str) -> altcanton_proto::participant::SubmitCommandsRequest {
-    altcanton_proto::participant::SubmitCommandsRequest {
+    altcanton_proto::participant::SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: command_id.into(), domain: None, act_as: vec!["alice".into()],
         seed: vec![3u8; 32], commands: vec![create_counter("alice", 0)],
         user_id: String::new(),

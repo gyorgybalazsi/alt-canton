@@ -156,6 +156,26 @@ message SubmitCommandsRequest {
   // user's id is refused with PERMISSION_DENIED, as Canton's MatchUserId does. Ignored under
   // --auth none, where every request runs under the empty user.
   string user_id = 6;
+  // #316 (D3): contracts the commands may use that this participant need not store, each in
+  // the form a stakeholder read with include_created_event_blob. Canton's
+  // Commands.disclosed_contracts. A disclosed contract the commands never read is ignored.
+  repeated DisclosedContract disclosed_contracts = 7;
+}
+
+// #316 (D3): one explicitly disclosed contract, Canton's DisclosedContract.
+message DisclosedContract {
+  // Required: CreatedEvent.created_event_blob, an encoded altcanton.ledger.ContractBlob.
+  bytes created_event_blob = 1;
+  // Optional. When set, it must equal the blob's contract id.
+  string contract_id = 2;
+  // Optional. When set, it must equal the blob's code ref. Canton's template_id.
+  altcanton.transaction.CodeRef template_id = 3;
+  // Optional: the domain the contract sits on, Canton's synchronizer_id. A used disclosed
+  // contract that names one prescribes the request's domain.
+  optional string domain = 4;
+  // Optional, default 0: the contract's reassignment counter, from ActiveContract. Ours, not
+  // Canton's: a consumed disclosed contract's nullifier is computed from it (Q1).
+  optional uint64 reassignment_counter = 5;
 }
 
 message Command {

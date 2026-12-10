@@ -98,6 +98,63 @@ pub struct TicketAgreement {
     pub owner: Party,
 }
 
+/// An organizer's standing terms for an event: anyone may buy a ticket at `price`, paid in cash
+/// `bank` issued (#316, the
+/// explicit disclosure design's Q3). The organizer signs it and **nobody observes it**, so no
+/// buyer's participant stores it. A buyer uses it through explicit disclosure: the organizer reads
+/// its blob from its own active contracts and hands it over off-ledger, and the buyer attaches it
+/// to the command. It is Canton's "rules contract" pattern, such as a token's transfer rules.
+#[template(signatory(organizer))]
+#[derive(Debug, PartialEq)]
+pub struct TicketRules {
+    pub organizer: Party,
+    pub bank: Party,
+    pub price: Decimal,
+}
+
+/// A buyer buys a ticket under the rules, paying with `cash_id`, as `Accept` pays for an offer.
+/// Nonconsuming, so the rules serve every buyer. **The controller comes from the argument**, so a
+/// party that is no stakeholder of the rules can exercise it: Canton's guide's pattern for a
+/// disclosed contract, with the business checks in the body. The body runs with the organizer's
+/// authority, the rules' signatory, and the buyer's, the controller, exactly as `Accept`'s does.
+#[derive(Payload)]
+pub struct Purchase {
+    pub buyer: Party,
+    pub cash_id: ContractId<Cash>,
+}
+#[choice(nonconsuming, controller(self.buyer))]
+impl Choice for Purchase {
+    fn exercise(self, l: &dyn Ledger, r: TicketRules) -> Update<ContractId<TicketAgreement>> {
+        let cash = l.fetch(&self.cash_id)?;
+        ensure!(cash.owner == self.buyer, "the cash belongs to {}, not to the buyer", cash.owner.0);
+        ensure!(cash.issuer == r.bank, "the cash was issued by {}, and the rules take {}'s", cash.issuer.0, r.bank.0);
+        ensure!(cash.amount == r.price, "the cash holds {}, but the ticket costs {}", cash.amount, r.price);
+        l.exercise(&self.cash_id, Transfer { new_owner: r.organizer.clone() })?;
+        l.create(&TicketAgreement { organizer: r.organizer, owner: self.buyer })
+    }
+}
+
+/// A free ticket for whoever holds it: a bearer voucher the organizer signs and nobody observes.
+/// The organizer discloses it to one party, which redeems it once (#316: the consuming case, whose
+/// nullifier the redeemer's participant declares from the disclosed reassignment counter).
+#[template(signatory(organizer))]
+#[derive(Debug, PartialEq)]
+pub struct TicketVoucher {
+    pub organizer: Party,
+}
+
+/// Redeems the voucher for a ticket. Consuming, so a voucher redeems once.
+#[derive(Payload)]
+pub struct Redeem {
+    pub holder: Party,
+}
+#[choice(controller(self.holder))]
+impl Choice for Redeem {
+    fn exercise(self, l: &dyn Ledger, v: TicketVoucher) -> Update<ContractId<TicketAgreement>> {
+        l.create(&TicketAgreement { organizer: v.organizer, owner: self.holder })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,6 +173,49 @@ mod tests {
         assert_eq!((TicketAgreement::MODULE, TicketAgreement::NAME), ("ticket", "TicketAgreement"));
         assert_eq!(<Transfer as Choice>::NAME, "Transfer");
         assert_eq!(<Accept as Choice>::NAME, "Accept");
+        assert_eq!((TicketRules::MODULE, TicketRules::NAME), ("ticket", "TicketRules"));
+        assert_eq!(<Purchase as Choice>::NAME, "Purchase");
+    }
+
+    /// #316: a buyer that is no stakeholder of the rules buys under them, and the rules stay to
+    /// serve the next buyer. Cash of another amount, or cash another bank issued, is refused.
+    #[test]
+    fn a_buyer_purchases_under_rules_it_does_not_observe() {
+        const { assert!(!<Purchase as Choice>::CONSUMING) };
+        let l = MockLedger::new();
+        let (bank, wizard, alice) = (p("ScroogeBank"), p("TicketWizard"), p("Alice"));
+        let rules = l.create_as(std::slice::from_ref(&wizard),
+            &TicketRules { organizer: wizard.clone(), bank: bank.clone(), price: dec(10) }).unwrap();
+        let wrong = l.create_as(std::slice::from_ref(&bank),
+            &Cash { issuer: bank.clone(), owner: alice.clone(), amount: dec(9) }).unwrap();
+        let err = l.exercise_as(std::slice::from_ref(&alice), &rules,
+            Purchase { buyer: alice.clone(), cash_id: wrong.clone() }).unwrap_err();
+        assert_eq!(err, "the cash holds 9.0000000000, but the ticket costs 10.0000000000");
+        let own = l.create_as(std::slice::from_ref(&alice),
+            &Cash { issuer: alice.clone(), owner: alice.clone(), amount: dec(10) }).unwrap();
+        let err = l.exercise_as(std::slice::from_ref(&alice), &rules,
+            Purchase { buyer: alice.clone(), cash_id: own }).unwrap_err();
+        assert_eq!(err, "the cash was issued by Alice, and the rules take ScroogeBank's");
+        let cash = l.create_as(std::slice::from_ref(&bank),
+            &Cash { issuer: bank.clone(), owner: alice.clone(), amount: dec(10) }).unwrap();
+        let ticket = l.exercise_as(std::slice::from_ref(&alice), &rules,
+            Purchase { buyer: alice.clone(), cash_id: cash.clone() }).unwrap();
+        assert!(l.is_active(&rules), "Purchase is nonconsuming");
+        assert!(!l.is_active(&cash));
+        assert_eq!(l.get::<TicketAgreement>(&ticket).unwrap(),
+            TicketAgreement { organizer: wizard, owner: alice });
+    }
+
+    /// #316: a voucher redeems once, for its holder.
+    #[test]
+    fn a_voucher_redeems_once() {
+        const { assert!(<Redeem as Choice>::CONSUMING) };
+        let l = MockLedger::new();
+        let (wizard, alice) = (p("TicketWizard"), p("Alice"));
+        let voucher = l.create_as(std::slice::from_ref(&wizard), &TicketVoucher { organizer: wizard.clone() }).unwrap();
+        let ticket = l.exercise_as(std::slice::from_ref(&alice), &voucher, Redeem { holder: alice.clone() }).unwrap();
+        assert_eq!(l.get::<TicketAgreement>(&ticket).unwrap(), TicketAgreement { organizer: wizard, owner: alice.clone() });
+        assert!(l.exercise_as(std::slice::from_ref(&alice), &voucher, Redeem { holder: alice.clone() }).is_err());
     }
 
     /// `Transfer` is Daml's: nonconsuming, and its body archives the cash it runs on. Exercised
