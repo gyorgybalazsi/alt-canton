@@ -47,7 +47,7 @@ async fn a_tls_synchronizer_gates_its_admin_call_and_serves_its_sequencer() {
     let p1_file = dir.join("p1.json");
     solana_keypair::write_keypair_file(&p1, &p1_file).unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let _sync = Killed(Command::new(env!("CARGO_BIN_EXE_altcanton-sync"))
+    let sync = Killed(Command::new(env!("CARGO_BIN_EXE_altcanton-sync"))
         .args(["--listen", &format!("127.0.0.1:{port}"), "--topology-keypair", s(&keypair),
             "--tls-cert", s(&dir.join("server.pem")), "--tls-key", s(&dir.join("server.key")),
             "--tls-client-ca", s(&dir.join("ca.pem")),
@@ -99,5 +99,7 @@ async fn a_tls_synchronizer_gates_its_admin_call_and_serves_its_sequencer() {
         Ok(mut c) => assert!(c.subscribe(altcanton_proto::SubscribeRequest { subscriber: "p1".into() })
             .await.is_err()),
     }
+    // Stop the node before its log folder goes.
+    drop(sync);
     let _ = std::fs::remove_dir_all(&dir);
 }

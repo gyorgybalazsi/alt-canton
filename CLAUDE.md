@@ -417,9 +417,9 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   (`--log-rolling`, `--log-compress`, `--log-keep`). The two node binaries and the four participant
   demos call `logging::init` and hold what it returns for the whole of `main`. A test that starts
   a node binary passes `--log-file` into a temporary folder, or the run leaves `log/` in the
-  crate's folder, and CI's `No file left under crates/` step fails (issue #403). That step lists
-  ignored files too, because `.gitignore`'s `log/` hides the folder from a plain `git status`. `altcanton-sync` and `altcanton-participant` each
-  hold a copy of `logging.rs`, because neither may depend on the other, and
+  crate's folder, and CI's `No file left in the checkout` step fails (issue #403). That step
+  lists ignored files too, because `.gitignore` hides `crates/*/log/` from a plain `git status`.
+  `altcanton-sync` and `altcanton-participant` each hold a copy of `logging.rs`, because neither may depend on the other, and
   `the_two_copies_of_the_logging_module_agree` keeps them identical.
 - **A node never waits on its stderr reader or its disk** (issues #62 and #363). `logging` writes
   each sink through its own lossy background queue of 16,384 lines: a reader that stops draining

@@ -123,19 +123,20 @@ jobs:
           cargo test --locked -p altcanton-ledger 2>&1 | tee -a test.log
 
       # Issue #403: a test that starts a node binary without `--log-file` writes `log/` beside
-      # its crate, where `git add -A` picks it up. No test may leave a file under `crates/`;
-      # `--ignored` keeps the `.gitignore` backstop from hiding one.
-      - name: No file left under crates/
-        if: always()
+      # its crate, where `git add -A` picks it up. No test may leave or change a file anywhere in
+      # the checkout but `target/` and this job's `test.log`; `--ignored` keeps the `.gitignore`
+      # backstop from hiding one.
+      - name: No file left in the checkout
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
-          left=$(git status --porcelain --untracked-files=all --ignored -- crates)
-          if [ -n "$left" ]; then echo "the tests left files under crates/:"; echo "$left"; exit 1; fi
+          left=$(git status --porcelain --untracked-files=all --ignored -- . ':(exclude)target' ':(exclude)test.log')
+          if [ -n "$left" ]; then echo "the tests left files in the checkout:"; echo "$left"; exit 1; fi
 
       # CLAUDE.md's count check: a result line that filtered tests out means a child test
       # binary's output joined the log, and the sum is inflated.
       - name: Count
-        if: always()
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           grep -o '^test result: ok\. [0-9]* passed' test.log | awk '{s += $4} END {print s " tests passed"}'
