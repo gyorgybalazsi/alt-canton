@@ -55,6 +55,20 @@ pub const fn count_triple(
     count
 }
 
+/// The same, for an instance key: a template and an interface.
+pub const fn count_quad(listed: &[(&str, &str, &str, &str)], a: &str, b: &str, c: &str, d: &str) -> usize {
+    let mut count = 0;
+    let mut i = 0;
+    while i < listed.len() {
+        let e = listed[i];
+        if str_eq(e.0, a) && str_eq(e.1, b) && str_eq(e.2, c) && str_eq(e.3, d) {
+            count += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
 /// Marks a template as listed by one particular `guest!` invocation.
 ///
 /// The macro implements it for every listed template, then asserts the bound for every listed
@@ -252,9 +266,214 @@ macro_rules! guest {
     (templates: [$first:ty $(, $tpl:ty)* $(,)?] $(,)?) => {
         compile_error!("guest! needs a choices: list; write choices: [] if this package declares no choice");
     };
+    // #264, I2: an interface module's component. It declares interfaces and their choices, and
+    // no template (design I1).
+    (
+        interfaces: [$($if:path),+ $(,)?],
+        choices:    [$($ich:ty),* $(,)?]
+        $(,)?
+    ) => {
+        const _: () = {
+            const IF_KEYS: &[(&str, &str)] = &[
+                $((<dyn $if as $crate::Interface>::MODULE, <dyn $if as $crate::Interface>::NAME),)+
+            ];
+            const CHOICE_KEYS: &[(&str, &str, &str)] = &[
+                $((<<$ich as $crate::InterfaceChoice>::Iface as $crate::Interface>::MODULE,
+                   <<$ich as $crate::InterfaceChoice>::Iface as $crate::Interface>::NAME,
+                   <$ich as $crate::InterfaceChoice>::NAME),)*
+            ];
+            // Every listed interface belongs to this crate's module, once.
+            $(assert!(
+                $crate::str_eq(<dyn $if as $crate::Interface>::MODULE, crate::__ALTCANTON_MODULE),
+                concat!("guest!: ", stringify!($if),
+                        " belongs to a different module than this crate's module!() declares")
+            );
+            assert!(
+                $crate::count_pair(IF_KEYS, <dyn $if as $crate::Interface>::MODULE,
+                    <dyn $if as $crate::Interface>::NAME) == 1,
+                concat!("guest!: ", stringify!($if), " is listed twice")
+            );)+
+            // Every listed choice's interface is listed, and no two choices share a key.
+            $(assert!(
+                $crate::count_pair(IF_KEYS,
+                    <<$ich as $crate::InterfaceChoice>::Iface as $crate::Interface>::MODULE,
+                    <<$ich as $crate::InterfaceChoice>::Iface as $crate::Interface>::NAME) >= 1,
+                concat!("guest!: ", stringify!($ich), "'s interface is not listed in interfaces:")
+            );
+            assert!(
+                $crate::count_triple(CHOICE_KEYS,
+                    <<$ich as $crate::InterfaceChoice>::Iface as $crate::Interface>::MODULE,
+                    <<$ich as $crate::InterfaceChoice>::Iface as $crate::Interface>::NAME,
+                    <$ich as $crate::InterfaceChoice>::NAME) == 1,
+                concat!("guest!: ", stringify!($ich),
+                        " shares its interface and NAME with another listed choice")
+            );)*
+        };
+
+        $crate::payload_bridge!();
+        $crate::panic_handler!();
+        $crate::guest!(@host_ledger);
+
+        const __ALTCANTON_SELF_VERSION: &str = crate::__ALTCANTON_VERSION;
+        const __NO_TEMPLATE: &str = "an interface module declares no template";
+
+        struct Component;
+        impl $crate::bindings::Guest for Component {
+            fn exercise_choice(_: $crate::bindings::CodeRef, _: $crate::__private::String,
+                _: $crate::bindings::Payload, _: $crate::__private::String, _: $crate::bindings::Payload)
+                -> ::core::result::Result<$crate::bindings::Value, $crate::__private::String>
+            { ::core::result::Result::Err(__NO_TEMPLATE.into()) }
+            fn controllers(_: $crate::bindings::CodeRef, _: $crate::bindings::Payload,
+                _: $crate::__private::String, _: $crate::bindings::Payload)
+                -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
+            { ::core::result::Result::Err(__NO_TEMPLATE.into()) }
+            fn choice_observers(_: $crate::bindings::CodeRef, _: $crate::bindings::Payload,
+                _: $crate::__private::String, _: $crate::bindings::Payload)
+                -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
+            { ::core::result::Result::Err(__NO_TEMPLATE.into()) }
+            fn consuming(_: $crate::bindings::CodeRef, _: $crate::__private::String)
+                -> ::core::result::Result<bool, $crate::__private::String>
+            { ::core::result::Result::Err(__NO_TEMPLATE.into()) }
+            fn signatories(_: $crate::bindings::CodeRef, _: $crate::bindings::Payload)
+                -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
+            { ::core::result::Result::Err(__NO_TEMPLATE.into()) }
+            fn observers(_: $crate::bindings::CodeRef, _: $crate::bindings::Payload)
+                -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
+            { ::core::result::Result::Err(__NO_TEMPLATE.into()) }
+            fn precond(_: $crate::bindings::CodeRef, _: $crate::bindings::Payload)
+                -> ::core::result::Result<(), $crate::__private::String>
+            { ::core::result::Result::Err(__NO_TEMPLATE.into()) }
+            fn agreement(_: $crate::bindings::CodeRef, _: $crate::bindings::Payload)
+                -> ::core::result::Result<::core::option::Option<$crate::__private::String>, $crate::__private::String>
+            { ::core::result::Result::Err(__NO_TEMPLATE.into()) }
+            fn module() -> $crate::__private::String { $crate::__private::String::from(crate::__ALTCANTON_MODULE) }
+            fn version() -> $crate::__private::String { $crate::__private::String::from(__ALTCANTON_SELF_VERSION) }
+            fn schema() -> $crate::__private::Vec<u8> {
+                let mut a = $crate::schema::Assembly::new();
+                $(a.interface::<dyn $if>();)+
+                $(a.interface_choice::<$ich>();)*
+                a.encode(crate::__ALTCANTON_MODULE, __ALTCANTON_SELF_VERSION)
+            }
+            fn instance_view(_: $crate::bindings::CodeRef, _: $crate::bindings::CodeRef, _: $crate::bindings::Payload)
+                -> ::core::result::Result<$crate::bindings::Value, $crate::__private::String>
+            { ::core::result::Result::Err(__NO_TEMPLATE.into()) }
+            fn instance_method(_: $crate::bindings::CodeRef, _: $crate::bindings::CodeRef, _: $crate::__private::String,
+                _: $crate::bindings::Payload, _: $crate::bindings::Value)
+                -> ::core::result::Result<$crate::bindings::Value, $crate::__private::String>
+            { ::core::result::Result::Err(__NO_TEMPLATE.into()) }
+            fn interface_consuming(i: $crate::bindings::CodeRef, c: $crate::__private::String)
+                -> ::core::result::Result<bool, $crate::__private::String>
+            {
+                match (i.module.as_str(), i.name.as_str(), c.as_str()) {
+                    $((<<$ich as $crate::InterfaceChoice>::Iface as $crate::Interface>::MODULE,
+                       <<$ich as $crate::InterfaceChoice>::Iface as $crate::Interface>::NAME,
+                       <$ich as $crate::InterfaceChoice>::NAME)
+                        => ::core::result::Result::Ok(<$ich as $crate::InterfaceChoice>::CONSUMING),)*
+                    _ => ::core::result::Result::Err($crate::__private::format!("no interface choice {c}")),
+                }
+            }
+            fn interface_controllers(i: $crate::bindings::CodeRef, h: u32, c: $crate::__private::String,
+                a: $crate::bindings::Value)
+                -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
+            {
+                let a = __altcanton_bridge::value_in(a)?;
+                let _ = (&a, h);
+                match (i.module.as_str(), i.name.as_str(), c.as_str()) {
+                    $((<<$ich as $crate::InterfaceChoice>::Iface as $crate::Interface>::MODULE,
+                       <<$ich as $crate::InterfaceChoice>::Iface as $crate::Interface>::NAME,
+                       <$ich as $crate::InterfaceChoice>::NAME)
+                        => $crate::interface::interface_controllers::<$ich>(h, a).map($crate::party_strings),)*
+                    _ => ::core::result::Result::Err($crate::__private::format!("no interface choice {c}")),
+                }
+            }
+            fn interface_choice_observers(i: $crate::bindings::CodeRef, h: u32, c: $crate::__private::String,
+                a: $crate::bindings::Value)
+                -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
+            {
+                let a = __altcanton_bridge::value_in(a)?;
+                let _ = (&a, h);
+                match (i.module.as_str(), i.name.as_str(), c.as_str()) {
+                    $((<<$ich as $crate::InterfaceChoice>::Iface as $crate::Interface>::MODULE,
+                       <<$ich as $crate::InterfaceChoice>::Iface as $crate::Interface>::NAME,
+                       <$ich as $crate::InterfaceChoice>::NAME)
+                        => $crate::interface::interface_choice_observers::<$ich>(h, a).map($crate::party_strings),)*
+                    _ => ::core::result::Result::Err($crate::__private::format!("no interface choice {c}")),
+                }
+            }
+            fn interface_exercise(i: $crate::bindings::CodeRef, cid: $crate::__private::String, h: u32,
+                c: $crate::__private::String, a: $crate::bindings::Value)
+                -> ::core::result::Result<$crate::bindings::Value, $crate::__private::String>
+            {
+                let a = __altcanton_bridge::value_in(a)?;
+                let _ = (&a, &cid, h);
+                match (i.module.as_str(), i.name.as_str(), c.as_str()) {
+                    $((<<$ich as $crate::InterfaceChoice>::Iface as $crate::Interface>::MODULE,
+                       <<$ich as $crate::InterfaceChoice>::Iface as $crate::Interface>::NAME,
+                       <$ich as $crate::InterfaceChoice>::NAME)
+                        => $crate::interface::run_interface_choice::<$ich>(&HostLedger, cid, h, a)
+                               .map(|v| __altcanton_bridge::value_out(&v)),)*
+                    _ => ::core::result::Result::Err($crate::__private::format!("no interface choice {c}")),
+                }
+            }
+        }
+
+        $crate::bindings::export!(Component with_types_in $crate::bindings);
+    };
+    // The guest's `HostLedger`: the `Ledger` a body runs against, through the host's imports.
+    (@host_ledger) => {
+        struct HostLedger;
+        impl $crate::Ledger for HostLedger {
+            fn create_payload(&self, args: &$crate::Payload) -> $crate::__private::String {
+                $crate::bindings::alt::contract::ledger::create(
+                    &__altcanton_bridge::payload_out(args),
+                )
+            }
+            fn fetch_payload(&self, cid: &str) -> ::core::result::Result<$crate::Payload, $crate::__private::String> {
+                $crate::bindings::alt::contract::ledger::fetch(cid)
+                    .and_then(__altcanton_bridge::payload_in)
+            }
+            fn exercise_payload(&self, cid: &str, choice: &str, arg: &$crate::Payload)
+                -> ::core::result::Result<$crate::Value, $crate::__private::String>
+            {
+                $crate::bindings::alt::contract::ledger::exercise(
+                    cid, choice, &__altcanton_bridge::payload_out(arg),
+                ).and_then(__altcanton_bridge::value_in)
+            }
+            fn log(&self, msg: &str) {
+                $crate::bindings::alt::contract::ledger::log(msg)
+            }
+            fn time(&self) -> $crate::Timestamp {
+                $crate::Timestamp::from_micros($crate::bindings::alt::contract::ledger::ledger_time())
+            }
+            fn time_before(&self, t: $crate::Timestamp) -> bool {
+                $crate::bindings::alt::contract::ledger::ledger_time_before(t.micros())
+            }
+            fn fetch_interface_handle(&self, cid: &str, module: &str, name: &str)
+                -> ::core::result::Result<u32, $crate::__private::String>
+            {
+                $crate::bindings::alt::contract::ledger::fetch_interface(cid, &$crate::bindings::CodeRef {
+                    module: module.into(), name: name.into() })
+            }
+            fn exercise_interface_value(&self, cid: &str, module: &str, name: &str, choice: &str, arg: &$crate::Value)
+                -> ::core::result::Result<$crate::Value, $crate::__private::String>
+            {
+                $crate::bindings::alt::contract::ledger::exercise_interface(cid,
+                    &$crate::bindings::CodeRef { module: module.into(), name: name.into() },
+                    choice, &__altcanton_bridge::value_out(arg),
+                ).and_then(__altcanton_bridge::value_in)
+            }
+            fn call_method_value(&self, handle: u32, method: &str, arg: &$crate::Value)
+                -> ::core::result::Result<$crate::Value, $crate::__private::String>
+            {
+                $crate::bindings::alt::contract::ledger::call_method(handle, method,
+                    &__altcanton_bridge::value_out(arg)).and_then(__altcanton_bridge::value_in)
+            }
+        }
+    };
     (
         templates: [$first:ty $(, $tpl:ty)* $(,)?],
         choices:   [$($ch:ty),* $(,)?]
+        $(, instances: [$($itpl:ty : $iface:path),* $(,)?])?
         $(,)?
     ) => {
         /// Names this `guest!` invocation, so `ListedIn` can carry a type local to the calling
@@ -397,6 +616,21 @@ macro_rules! guest {
             //    one type while another answered as the other.
             const fn listed<T: $crate::ListedIn<AltcantonGuest>>() {}
             $(listed::<<$ch as $crate::Choice>::Tpl>();)*
+
+            // 6. #264: every instance's template is listed, by type, and no template implements
+            //    one interface twice.
+            const INSTANCE_KEYS: &[(&str, &str, &str, &str)] = &[
+                $($((<$itpl as $crate::Template>::MODULE, <$itpl as $crate::Template>::NAME,
+                     <dyn $iface as $crate::Interface>::MODULE, <dyn $iface as $crate::Interface>::NAME),)*)?
+            ];
+            $($(listed::<$itpl>();
+            assert!(
+                $crate::count_quad(INSTANCE_KEYS,
+                    <$itpl as $crate::Template>::MODULE, <$itpl as $crate::Template>::NAME,
+                    <dyn $iface as $crate::Interface>::MODULE, <dyn $iface as $crate::Interface>::NAME) == 1,
+                concat!("guest!: ", stringify!($itpl), ": ", stringify!($iface), " is listed twice")
+            );)*)?
+            let _ = INSTANCE_KEYS;
         };
 
         $crate::payload_bridge!();
@@ -406,34 +640,7 @@ macro_rules! guest {
         /// reported once more, not once per export.
         const __ALTCANTON_SELF_VERSION: &str = crate::__ALTCANTON_VERSION;
 
-        struct HostLedger;
-        impl $crate::Ledger for HostLedger {
-            fn create_payload(&self, args: &$crate::Payload) -> $crate::__private::String {
-                $crate::bindings::alt::contract::ledger::create(
-                    &__altcanton_bridge::payload_out(args),
-                )
-            }
-            fn fetch_payload(&self, cid: &str) -> ::core::result::Result<$crate::Payload, $crate::__private::String> {
-                $crate::bindings::alt::contract::ledger::fetch(cid)
-                    .and_then(__altcanton_bridge::payload_in)
-            }
-            fn exercise_payload(&self, cid: &str, choice: &str, arg: &$crate::Payload)
-                -> ::core::result::Result<$crate::Value, $crate::__private::String>
-            {
-                $crate::bindings::alt::contract::ledger::exercise(
-                    cid, choice, &__altcanton_bridge::payload_out(arg),
-                ).and_then(__altcanton_bridge::value_in)
-            }
-            fn log(&self, msg: &str) {
-                $crate::bindings::alt::contract::ledger::log(msg)
-            }
-            fn time(&self) -> $crate::Timestamp {
-                $crate::Timestamp::from_micros($crate::bindings::alt::contract::ledger::ledger_time())
-            }
-            fn time_before(&self, t: $crate::Timestamp) -> bool {
-                $crate::bindings::alt::contract::ledger::ledger_time_before(t.micros())
-            }
-        }
+        $crate::guest!(@host_ledger);
 
         struct Component;
         impl $crate::bindings::Guest for Component {
@@ -513,8 +720,55 @@ macro_rules! guest {
                 a.template::<$first>();
                 $(a.template::<$tpl>();)*
                 $(a.choice::<$ch>();)*
+                $($(a.instance::<$itpl, dyn $iface>();)*)?
                 a.encode(<$first as $crate::Template>::MODULE, __ALTCANTON_SELF_VERSION)
             }
+            fn instance_view(code: $crate::bindings::CodeRef, i: $crate::bindings::CodeRef,
+                ca: $crate::bindings::Payload)
+                -> ::core::result::Result<$crate::bindings::Value, $crate::__private::String>
+            {
+                let ca = __altcanton_bridge::payload_in(ca)?;
+                let _ = &ca;
+                match (code.module.as_str(), code.name.as_str(), i.module.as_str(), i.name.as_str()) {
+                    $($((<$itpl as $crate::Template>::MODULE, <$itpl as $crate::Template>::NAME,
+                         <dyn $iface as $crate::Interface>::MODULE, <dyn $iface as $crate::Interface>::NAME)
+                        => $crate::interface::instance_view::<$itpl, dyn $iface>(ca)
+                               .map(|v| __altcanton_bridge::value_out(&v)),)*)?
+                    _ => ::core::result::Result::Err($crate::__private::format!(
+                        "{}:{} has no instance of {}:{}", code.module, code.name, i.module, i.name)),
+                }
+            }
+            fn instance_method(code: $crate::bindings::CodeRef, i: $crate::bindings::CodeRef,
+                m: $crate::__private::String, ca: $crate::bindings::Payload, a: $crate::bindings::Value)
+                -> ::core::result::Result<$crate::bindings::Value, $crate::__private::String>
+            {
+                let ca = __altcanton_bridge::payload_in(ca)?;
+                let a = __altcanton_bridge::value_in(a)?;
+                let _ = (&ca, &a, &m);
+                match (code.module.as_str(), code.name.as_str(), i.module.as_str(), i.name.as_str()) {
+                    $($((<$itpl as $crate::Template>::MODULE, <$itpl as $crate::Template>::NAME,
+                         <dyn $iface as $crate::Interface>::MODULE, <dyn $iface as $crate::Interface>::NAME)
+                        => $crate::interface::instance_method::<$itpl, dyn $iface>(&HostLedger, ca, &m, a)
+                               .map(|v| __altcanton_bridge::value_out(&v)),)*)?
+                    _ => ::core::result::Result::Err($crate::__private::format!(
+                        "{}:{} has no instance of {}:{}", code.module, code.name, i.module, i.name)),
+                }
+            }
+            fn interface_consuming(_: $crate::bindings::CodeRef, _: $crate::__private::String)
+                -> ::core::result::Result<bool, $crate::__private::String>
+            { ::core::result::Result::Err("a template's module declares no interface".into()) }
+            fn interface_controllers(_: $crate::bindings::CodeRef, _: u32, _: $crate::__private::String,
+                _: $crate::bindings::Value)
+                -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
+            { ::core::result::Result::Err("a template's module declares no interface".into()) }
+            fn interface_choice_observers(_: $crate::bindings::CodeRef, _: u32, _: $crate::__private::String,
+                _: $crate::bindings::Value)
+                -> ::core::result::Result<$crate::__private::Vec<$crate::__private::String>, $crate::__private::String>
+            { ::core::result::Result::Err("a template's module declares no interface".into()) }
+            fn interface_exercise(_: $crate::bindings::CodeRef, _: $crate::__private::String, _: u32,
+                _: $crate::__private::String, _: $crate::bindings::Value)
+                -> ::core::result::Result<$crate::bindings::Value, $crate::__private::String>
+            { ::core::result::Result::Err("a template's module declares no interface".into()) }
             fn consuming(code: $crate::bindings::CodeRef, c: $crate::__private::String) -> ::core::result::Result<bool, $crate::__private::String> {
                 match (code.module.as_str(), code.name.as_str(), c.as_str()) {
                     $((<<$ch as $crate::Choice>::Tpl as $crate::Template>::MODULE,

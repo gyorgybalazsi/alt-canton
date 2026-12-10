@@ -1,0 +1,38 @@
+error[E0277]: the trait bound `Unlisted: ListedIn<AltcantonGuest>` is not satisfied
+  --> tests/ui/guard6_unlisted_instance_template.rs:30:17
+   |
+30 |     instances: [Unlisted: Owned],
+   |                 ^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `ListedIn<AltcantonGuest>` is not implemented for `Unlisted`
+  --> tests/ui/guard6_unlisted_instance_template.rs:18:1
+   |
+18 | pub struct Unlisted { pub owner: Party }
+   | ^^^^^^^^^^^^^^^^^^^
+help: the trait `ListedIn<AltcantonGuest>` is implemented for `Listed`
+  --> tests/ui/guard6_unlisted_instance_template.rs:25:1
+   |
+25 | / altcanton_contract::guest! {
+26 | |     module:    "t",
+27 | |     version:   "1.0.0",
+28 | |     templates: [Listed],
+29 | |     choices:   [],
+30 | |     instances: [Unlisted: Owned],
+31 | | }
+   | |_^
+note: required by a bound in `listed`
+  --> tests/ui/guard6_unlisted_instance_template.rs:25:1
+   |
+25 | / altcanton_contract::guest! {
+26 | |     module:    "t",
+27 | |     version:   "1.0.0",
+28 | |     templates: [Listed],
+29 | |     choices:   [],
+30 | |     instances: [Unlisted: Owned],
+31 | | }
+   | |_^ required by this bound in `listed`
+   |
+  ::: src/guest.rs
+   |
+   |               const fn listed<T: $crate::ListedIn<AltcantonGuest>>() {}
+   = note: this error originates in the macro `$crate::guest` which comes from the expansion of the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)

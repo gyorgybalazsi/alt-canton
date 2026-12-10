@@ -1,0 +1,14 @@
+[package]
+name = "asset-lib"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+altcanton-contract = { path = "../../crates/altcanton-contract" }
+
+[dev-dependencies]
+altcanton-contract = { path = "../../crates/altcanton-contract", features = ["testing"] }
+
+[package.metadata.altcanton]
+guest = true

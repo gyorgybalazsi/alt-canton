@@ -12,7 +12,7 @@
 //! | `counter` | `[name]` for Layer 1's offset counter and a participant's offset (`ledger_offset`, #260), `[name, domain]` for a participant's watermark |
 //! | `topology_transaction` | `[domain, offset, position]`: piece 3's place of a topology transaction, which is the order a restarted participant folds them in |
 //! | `reassignment` | `[domain, offset]` |
-//! | `dedup` | `[command id, sorted act-as parties]`: a participant's command deduplication record, a document outside the event graph (`altcanton_view::dedup`) |
+//! | `dedup` | `[user id, command id, sorted act-as parties]` (the user id since #317's A2, D7, empty under `--auth none`): a participant's command deduplication record, a document outside the event graph (`altcanton_view::dedup`) |
 //! | `acs_state` | `[domain]`: the ACS commitment state's covered sequence, last checkpoint and crash-window mark (`altcanton_view::commitment`) |
 //! | `acs_party_digest`, `acs_participant_digest` | `[domain, party]` and `[domain, participant]`: the current digests |
 //! | `acs_period` | `[domain, peer]`: that peer's periods, as bytes |
@@ -20,6 +20,8 @@
 //! | `acs_received` | `[domain, sender, period start, period end, digest]`: a received commitment, kept as evidence |
 //! | `acs_no_wait` | `[domain, participant]`: a counter-participant whose commitments the pruning gate does not wait for (#254, `altcanton_view::prune`) |
 //! | `active` | `[contract id, domain, activation offset]`: an activation still open at the ledger end, the ACS's head (#338, `altcanton_view::acs_facts`) |
+//! | `ledger_user` | the user id: one of the participant's users (#317's D4, `altcanton_view::users`) |
+//! | `user_right` | `[user id, kind, party]`: one right a user holds, `party` empty for a right that names none |
 //! | `deactivation` | `[deactivation offset, contract id, domain, activation offset]`: a closed activation, keyed so that the ones closed after an offset are one key range |
 //!
 //! **An edge's id is `[in, out]`**, with a unique index on `in, out`, so writing an edge
@@ -50,6 +52,8 @@ DEFINE TABLE IF NOT EXISTS acs_received TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS acs_no_wait TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS active TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS deactivation TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS ledger_user TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS user_right TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS action TYPE RELATION IN transaction OUT created | exercised | fetched SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS consequence TYPE RELATION IN exercised OUT created | exercised | fetched SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS target TYPE RELATION IN exercised | fetched OUT created SCHEMALESS;
@@ -89,4 +93,5 @@ DEFINE INDEX IF NOT EXISTS created_contract ON created FIELDS contract_id;
 DEFINE INDEX IF NOT EXISTS exercised_ledger_offset ON exercised FIELDS ledger_offset;
 DEFINE INDEX IF NOT EXISTS exercised_contract ON exercised FIELDS contract_id;
 DEFINE INDEX IF NOT EXISTS active_contract ON active FIELDS contract_id;
+DEFINE INDEX IF NOT EXISTS user_right_user ON user_right FIELDS user;
 ";

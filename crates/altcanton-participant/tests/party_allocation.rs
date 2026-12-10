@@ -397,7 +397,7 @@ async fn parties_allocated_at_runtime_transact_across_participants() {
         amount: altcanton_contract::Int::new(5) };
     let r = altcanton_proto::participant::submission_client::SubmissionClient::new(nodes[0].clone())
         .submit_and_wait_for_transaction(SubmitAndWaitForTransactionRequest {
-            commands: Some(SubmitCommandsRequest { command_id: altcanton_participant::dedup::fresh_command_id(),
+            commands: Some(SubmitCommandsRequest { user_id: String::new(), command_id: altcanton_participant::dedup::fresh_command_id(),
                 domain: None, act_as: vec![alice.clone()], seed: vec![9; 32],
                 commands: vec![lc::create_command(&shared)] }),
             transaction_format: None,

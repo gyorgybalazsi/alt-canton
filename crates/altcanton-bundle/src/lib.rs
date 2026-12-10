@@ -612,7 +612,8 @@ mod tests {
         assert_eq!(closure(&repo(), "counter-guest").unwrap(), set(&["crates/altcanton-contract",
             "crates/altcanton-contract-macros", "example-contracts/counter"]));
         assert_eq!(closure(&repo(), "token-guest").unwrap(), set(&["crates/altcanton-contract",
-            "crates/altcanton-contract-macros", "example-contracts/token", "example-contracts/token-lib"]));
+            "crates/altcanton-contract-macros", "example-contracts/asset-lib", "example-contracts/token",
+            "example-contracts/token-lib"]));
         assert!(closure(&repo(), "no-such-guest").unwrap_err().to_string().contains("not a path package"));
     }
 

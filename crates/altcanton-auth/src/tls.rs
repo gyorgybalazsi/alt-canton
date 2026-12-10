@@ -230,8 +230,18 @@ pub fn incoming(listener: TcpListener, tls: &ServerTls, node: &str)
 
 /// Serve `router` on `listener`: plaintext without `tls`, TLS with it. `node` names the process
 /// in the handshake events.
-pub async fn serve(router: Router, listener: TcpListener, tls: Option<ServerTls>, node: String)
+///
+/// Generic over the router's layer, so a router built with `Server::builder().layer(..)`, such as
+/// stage A2's [`crate::layer::AuthLayer`], serves through it as a plain one does.
+pub async fn serve<L>(router: Router<L>, listener: TcpListener, tls: Option<ServerTls>, node: String)
     -> Result<(), tonic::transport::Error>
+where
+    L: tower_layer::Layer<tonic::service::Routes>,
+    L::Service: tower_service::Service<http::Request<tonic::body::Body>,
+        Response = http::Response<tonic::body::Body>> + Clone + Send + 'static,
+    <L::Service as tower_service::Service<http::Request<tonic::body::Body>>>::Future: Send,
+    <L::Service as tower_service::Service<http::Request<tonic::body::Body>>>::Error:
+        Into<Box<dyn std::error::Error + Send + Sync>> + Send,
 {
     match tls {
         // `serve_with_incoming` ignores the builder's TCP options, so the stream sets
