@@ -64,15 +64,16 @@ or to start on a fresh one.
 
 **Removing a package** (issue #443). `RemovePackage` takes a package id and a `force` flag. Without
 `force` it is refused, as `FAILED_PRECONDITION`, while this participant vets the package on any
-domain (unvet it first), and while a contract created under it is not archived, one in transit
-included, because a contract whose build is not loaded fails every later use as a missing module.
-With `force` it goes regardless, and the answer lists the vettings and the unarchived contracts it
-left behind. A package that was never taken, or was removed already, is `INVALID_ARGUMENT`. The
+domain (unvet it first), and while a contract created under it is active here (in the ACS, as
+Canton's `checkPackageUnused` reads it), because a contract whose build is not loaded fails every
+later use as a missing module. With `force` it goes regardless, and the answer lists the vettings
+and whether an active contract was left behind. A package that was never taken, or was removed already, is `INVALID_ARGUMENT`. The
 removal builds the registry without the package first, and every check a registry passes runs
 again over what is left; it then deletes the row, and then swaps the registry in. So a refusal or
 a store that fails changes nothing, the running registry never holds a package a restart would not
 load, a request in flight finishes on the registry it started with, and a restart does not load
-the package. The vetting is not unvetted by the removal, as in Canton: `UpdateVettedPackages` does
+the package. A removal and a vetting take one lock, so a package removed since is not vetted
+afterwards. The vetting is not unvetted by the removal, as in Canton: `UpdateVettedPackages` does
 that. The package can be uploaded again, and is then stored and loaded as new.
 
 **A file has no source.** A package imported from a `--component` file has no source bundle on
@@ -136,12 +137,17 @@ The service and its field names follow Canton's (`package_management_service.pro
 - **`UpdateVettedPackages` is not atomic**, and its answer lists each package's outcome rather
   than Canton's past and new vetted sets.
 - **`known_since` is microseconds since the epoch**, not a `Timestamp`.
-- **`RemovePackage` also looks at the ledger.** Canton's participant refuses a package that is
-  vetted and says in a comment that removing one still in use by the Ledger API is not safe
-  (`package_service.proto`, `TODO(#17635)`). Here a package with a contract that is not archived is
-  refused as well, unless forced. The check reads each `created` record of the package, so it is
-  not free on a large ledger, and it is not atomic with a request in flight: a node that creates
-  under a package it does not vet (a domain with no vettings, which runs a module's one configured
-  build) can create a contract after the check and before the swap. Its answer lists what `force`
-  left behind, which Canton's empty answer does not.
+- **`RemovePackage` is on `PackageManagementService`**, not on Canton's participant admin
+  `PackageService` (`package_service.proto`, with the checks in `PackageService.scala` and
+  `PackageOps.scala`, read at `3694e3f`), beside the upload it undoes. Like Canton's, without
+  `force` it refuses a package that is vetted and one an active contract uses, and `force` skips
+  both. Canton's `TODO(#17635)` says removal is unsafe against the Ledger API in flight; so is
+  this: a node that creates under a package it does not vet (a domain with no vettings runs a
+  module's one configured build) can create a contract between the check and the swap.
+- **An unknown package is `INVALID_ARGUMENT`.** Canton's removal of one passes its checks and is
+  idempotent.
+- **The answer lists what `force` left behind**, where Canton's is empty.
+- **The use check reads templates' packages.** A package that only an interface's module holds
+  is not counted as used.
+- **The use check walks the ACS**, so it is not free on a large ledger.
 - **An upload can fill in a source** that a `--component` import left unknown.

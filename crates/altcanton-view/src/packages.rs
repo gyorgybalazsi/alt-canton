@@ -87,14 +87,16 @@ pub async fn set_source(store: &SurrealStore, package: &PackageId, source: &Sour
     Ok(rows(&v)?.first().map(meta_of).transpose()?.and_then(|m| m.source))
 }
 
-/// Whether any contract created under `package` is not archived: a contract that is active here,
-/// or in transit (a reassigned-away contract may come back, so it counts). The scan reads every
-/// `created` record of the package, and a removal is a rare administrator's call.
+/// Whether any contract created under `package` is active here: an open record in the `active`
+/// table (the ACS's head, #338), as Canton's `packageUsage` reads its active contract store. A
+/// contract archived, or reassigned away, is not; one reassigned away and back is again. The scan
+/// walks the ACS and reads each contract's `created` record, and a removal is a rare
+/// administrator's call.
 pub async fn in_use(store: &SurrealStore, package: &PackageId) -> Result<bool, StoreError> {
     let mut s = Script::new();
     let p = s.bind(string(package.to_hex()));
-    let i = s.stmt(format!("RETURN array::len(SELECT VALUE id FROM created WHERE package = {p} \
-        AND array::len(<-consumes) = 0 LIMIT 1) > 0"));
+    let i = s.stmt(format!("RETURN array::len(SELECT VALUE id FROM active \
+        WHERE type::record('created', contract_id).package = {p} LIMIT 1) > 0"));
     let mut resp = store.run(s).await?;
     Ok(matches!(script::take(&mut resp, i)?, surrealdb::types::Value::Bool(true)))
 }

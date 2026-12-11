@@ -176,7 +176,7 @@ async fn run(command: Command, token: Option<Bearer>) -> Result<(), BoxError> {
                 RemovePackageRequest { package_id: package.clone(), force })).await?.into_inner();
             println!("{package}\tremoved");
             if !r.vetted_on.is_empty() { eprintln!("still vetted on {}", r.vetted_on.join(",")); }
-            if r.in_use { eprintln!("contracts of this package are not archived"); }
+            if r.in_use { eprintln!("contracts of this package are active here"); }
         }
         Command::Vet { url, packages, domain, vet } => {
             let packages = packages.into_iter().map(|package_id| VettedPackagesRef { package_id }).collect();

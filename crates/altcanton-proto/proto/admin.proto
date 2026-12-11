@@ -100,7 +100,7 @@ service PackageManagementService {
   rpc UpdateVettedPackages(UpdateVettedPackagesRequest) returns (UpdateVettedPackagesResponse);
   // Remove a package this participant has taken (issue #443): its row, and its place in the
   // registry later requests run. Canton's PackageService RemovePackage, at 3694e3f: refused while
-  // the package is vetted here on any domain or an unarchived contract was created under it,
+  // the package is vetted here on any domain or a contract created under it is active here,
   // unless `force`.
   rpc RemovePackage(RemovePackageRequest) returns (RemovePackageResponse);
 }
@@ -114,7 +114,7 @@ message RemovePackageRequest {
 message RemovePackageResponse {
   // The domains the package was vetted on when it was removed, which only `force` leaves behind.
   repeated string vetted_on = 1;
-  // Whether an unarchived contract was created under the package, which only `force` leaves behind.
+  // Whether a contract of the package was active here, which only `force` leaves behind.
   bool in_use = 2;
 }
 

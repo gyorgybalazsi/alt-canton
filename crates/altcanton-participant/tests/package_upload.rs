@@ -503,11 +503,12 @@ async fn a_forced_removal_takes_a_vetted_package_and_reports_it() {
     assert!(restarted.component(&counter).is_none());
 }
 
-/// Issue #443: a package a contract that is not archived was created under is refused without
-/// `force`, though it is no longer vetted, and once the contract is archived it goes. Written
-/// as the store holds them: a `created` record, and the `consumes` edge an archival adds.
+/// Issue #443: a package with a contract active here is refused without `force`, though it is no
+/// longer vetted, and once the contract leaves the ACS it goes. A `created` record that is in no
+/// `active` record (a contract seen only as a witness, or archived) does not hold a package.
+/// Written as the store holds them: a `created` record, and the `active` record of an activation.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_package_with_an_unarchived_contract_is_refused() {
+async fn a_package_with_an_active_contract_is_refused() {
     use altcanton_store::script::{string, Script};
     let server = TestServer::start().await;
     let handle = SequencerHandle::spawn(64);
@@ -519,20 +520,25 @@ async fn a_package_with_an_unarchived_contract_is_refused() {
     let mut s = Script::new();
     let (c, pk) = (s.bind(string("1#0".to_string())), s.bind(string(counter.to_hex())));
     s.stmt(format!("CREATE type::record('created', {c}) SET package = {pk}, template_module = 'counter' RETURN NONE"));
+    s.stmt(format!("CREATE type::record('active', [{c}, 'default', 1]) SET contract_id = {c} RETURN NONE"));
+    let w = s.bind(string("2#0".to_string()));
+    s.stmt(format!("CREATE type::record('created', {w}) SET package = {pk}, template_module = 'counter' RETURN NONE"));
+    // An active contract of another package does not hold this one.
+    let (o, other) = (s.bind(string("3#0".to_string())), s.bind(string(fixture_package("token").to_hex())));
+    s.stmt(format!("CREATE type::record('created', {o}) SET package = {other}, template_module = 'token' RETURN NONE"));
+    s.stmt(format!("CREATE type::record('active', [{o}, 'default', 1]) SET contract_id = {o} RETURN NONE"));
     store.run(s).await.unwrap();
 
     let e = client.remove_package(remove_request(counter, false)).await.unwrap_err();
     assert_eq!(e.code(), Code::FailedPrecondition, "{e:?}");
-    assert!(e.message().contains("not archived"), "{}", e.message());
+    assert!(e.message().contains("active here"), "{}", e.message());
     assert!(packages.current().component(&counter).is_some());
 
     let mut s = Script::new();
-    let c = s.bind(string("1#0".to_string()));
-    s.stmt("CREATE type::record('exercised', 'x') RETURN NONE");
-    s.stmt(format!("RELATE (type::record('exercised', 'x'))->consumes->(type::record('created', {c})) RETURN NONE"));
+    s.stmt("DELETE active WHERE contract_id = '1#0' RETURN NONE");
     store.run(s).await.unwrap();
     let removed = client.remove_package(remove_request(counter, false)).await.unwrap().into_inner();
-    assert!(!removed.in_use, "an archived contract does not hold a package");
+    assert!(!removed.in_use, "a contract that left the ACS does not hold a package");
     assert!(packages.current().component(&counter).is_none());
 }
 
@@ -597,4 +603,25 @@ async fn a_row_that_cannot_be_deleted_keeps_the_package_loaded() {
     assert!(matches!(&e, AdminError::Unavailable(m) if m.contains("package store")), "{e:?}");
     assert!(packages.current().component(&counter).is_some(), "a failed delete leaves the registry as it was");
     assert_eq!(altcanton_view::packages::list(&store).await.unwrap().len(), 1);
+}
+
+/// Issue #443: a package removed since is not vetted: a vetting asked for after the removal is
+/// refused, as one for a package never taken is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_package_cannot_be_vetted() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let package_admin = admin("p1", &handle, &p1, &store, &packages);
+    let counter = fixture_package("counter");
+    package_admin.upload(bytes("counter"), &fixture_source("counter").0, false, "").await.unwrap();
+    // The state a racing call sees: its read of the row came first, the removal ran, then it vets.
+    let stale = altcanton_view::packages::get(&store, &counter).await.unwrap().unwrap();
+    package_admin.remove(counter, false).await.unwrap();
+    assert_eq!(altcanton_view::packages::get(&store, &counter).await.unwrap(), None);
+    assert!(stale.source.is_some());
+    let e = package_admin.update_vetted(vec![(counter, true)], "").await.unwrap_err();
+    assert!(matches!(e, AdminError::Invalid(_)), "{e:?}");
+    assert!(!vets(&p1, "p1", counter));
 }

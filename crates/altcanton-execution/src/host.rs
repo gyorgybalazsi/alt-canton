@@ -398,10 +398,10 @@ impl ComponentRegistry {
 
     /// The registry this one would be without `package` (issue #443), or `None` when `package`
     /// is not loaded here. Every check a whole registry passes runs again over what is left
-    /// (the module's lineage, each instance against its interface), so a removal that would
-    /// leave a registry no start accepts is refused as an upload that would is. `self` is
-    /// unchanged, so a refusal leaves the running registry as it was; the engine and every
-    /// other compiled component are shared.
+    /// (the module's lineage, each instance against its interface), as a start runs them. The
+    /// upgrade rules compose, so removing a build is not expected to fail them: the rerun is a
+    /// backstop, and no test reaches its refusal. `self` is unchanged; the engine and every other
+    /// compiled component are shared.
     pub fn without_package(&self, package: &PackageId) -> anyhow::Result<Option<Self>> {
         if !self.components.contains_key(package) {
             return Ok(None);

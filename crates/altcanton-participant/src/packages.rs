@@ -52,7 +52,7 @@ pub struct Uploaded {
     pub vetting_sequence: Option<u64>,
 }
 
-/// What a removal left behind (issue #443): the vettings and the unarchived contracts a `force`d
+/// What a removal left behind (issue #443): the vettings and the active contracts a `force`d
 /// removal ignored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Removed {
@@ -180,7 +180,12 @@ impl PackageAdmin {
             }
         };
         let vetting_sequence = match domain {
-            Some(domain) => self.vet(&domain, &meta).await?,
+            Some(domain) => {
+                // A removal waits for the vetting, and a package removed since is not vetted.
+                let _held = self.loading.lock().await;
+                self.require_loaded(&meta.package)?;
+                self.vet(&domain, &meta).await?
+            }
             None => None,
         };
         Ok(Uploaded { package: meta, stored: stored_now, vetting_sequence })
@@ -202,7 +207,10 @@ impl PackageAdmin {
             metas.push((meta, vet));
         }
         let mut results = Vec::with_capacity(metas.len());
+        // Held across the orders, so a removal cannot slip between the check and the vetting.
+        let _held = self.loading.lock().await;
         for (meta, vet) in metas {
+            if vet { self.require_loaded(&meta.package)?; }
             let sequence = if vet { self.vet(&domain, &meta).await? } else { self.unvet(&domain, &meta.package).await? };
             results.push(VettingResult { package: meta.package, vetted: vet, sequence });
         }
@@ -210,7 +218,7 @@ impl PackageAdmin {
     }
 
     /// Remove a package (issue #443). Without `force` it is refused while this node vets it on
-    /// any domain, or while a contract created under it is not archived; with `force` it goes
+    /// any domain, or while a contract created under it is active here (Canton's `checkPackageUnused`); with `force` it goes
     /// regardless, and the answer says what was left behind. **Order**: the registry without the
     /// package is built first (its checks can refuse, and nothing has changed yet), then the row
     /// is deleted, then the registry is swapped, so a failing store leaves both as they were and
@@ -232,7 +240,7 @@ impl PackageAdmin {
             }
             if in_use {
                 return Err(AdminError::Refused(format!(
-                    "package {package} is used by a contract that is not archived; archive them first, or force")));
+                    "package {package} is used by a contract that is active here; archive it first, or force")));
             }
         }
         let current = self.packages.current();
@@ -260,6 +268,12 @@ impl PackageAdmin {
         let key = MappingKey::VettedPackage(self.parties.participant_id().to_string(), *package);
         self.parties.topologies().read().iter().filter(|(_, t)| active(t, &key).is_some())
             .map(|(d, _)| d.clone()).collect()
+    }
+
+    /// A package to vet must still be loaded: a removal may have run since the caller read it.
+    fn require_loaded(&self, package: &PackageId) -> Result<(), AdminError> {
+        if self.packages.current().component(package).is_some() { return Ok(()); }
+        Err(AdminError::Invalid(format!("package {package} is not known to this participant")))
     }
 
     /// Order this node's vetting of `meta`'s package on `domain`, unless it vets it there already
