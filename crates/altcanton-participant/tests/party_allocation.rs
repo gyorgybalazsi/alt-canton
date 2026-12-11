@@ -135,6 +135,25 @@ async fn an_empty_hint_draws_a_name_and_a_bad_one_is_refused() {
     }
 }
 
+/// An orderer that records how many envelopes each message it orders holds, over the sequencer.
+#[derive(Clone)]
+struct Recording {
+    inner: SequencerHandle,
+    sizes: Arc<std::sync::Mutex<Vec<usize>>>,
+}
+
+impl Orderer for Recording {
+    fn order(&self, item: altcanton_chain::OrderItem)
+        -> impl std::future::Future<Output = Result<u64, altcanton_chain::OrderError>> + Send
+    {
+        self.sizes.lock().unwrap().push(item.envelopes.len());
+        Orderer::order(&self.inner, item)
+    }
+    fn domain_time(&self) -> impl std::future::Future<Output = Result<i64, altcanton_chain::OrderError>> + Send {
+        Orderer::domain_time(&self.inner)
+    }
+}
+
 /// An orderer that counts the envelopes it orders, over the sequencer.
 #[derive(Clone)]
 struct Counting {
@@ -630,6 +649,18 @@ async fn an_onboarding_this_participant_would_not_build_is_refused_before_anythi
         ("another domain's signature", wrong_domain, "does not verify"),
         ("a key that proves nothing", signed_by(&[two_keys, good.clone()], &[&key]), "needs every one"),
         ("an unsigned hosting", hosting_unsigned, "needs 1"),
+        ("a key set at threshold 0", signed_by(&[TopologyTransaction { op: Op::Replace, serial: 1,
+            mapping: Mapping::PartyKey { party: carol.clone(), keys: PartyKeys { threshold: 0,
+                keys: BTreeSet::from([public_key(&key)]) } } }, good.clone()], &[&key]), "threshold must be"),
+        // Review finding: a key set the fold refuses would let its hosting fold alone, as a
+        // local party's of p1, whose member key names it.
+        ("a party its key set does not name", {
+            let squat = local("squat", "p1");
+            signed_by(&[TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::PartyKey {
+                party: squat.clone(), keys: PartyKeys::single(public_key(&other)) } },
+                TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::Hosting { party: squat,
+                    threshold: 1, hosts: BTreeMap::from([("p1".to_string(), Permission::Confirmation)]) } }], &[&other])
+        }, "not named by a key"),
     ];
     for (what, onboarding, says) in cases {
         let e = admin.allocate_external_party("", onboarding).await.unwrap_err();
@@ -673,7 +704,11 @@ async fn an_existing_party_and_a_stale_onboarding_are_refused_and_a_removed_one_
     let envelopes = || counting.envelopes.load(std::sync::atomic::Ordering::SeqCst);
 
     let carol = external("carol");
-    let first = onboarding(&admin, "carol");
+    let mut first = onboarding(&admin, "carol");
+    // Review finding: a signer named twice keeps one signature, as Canton deduplicates; the fold
+    // would refuse a repeated co-signer and leave the key set without its host.
+    let repeated = first[1].signatures[0].clone();
+    first[1].signatures.push(repeated);
     admin.allocate_external_party("", first.clone()).await.unwrap();
     assert_eq!(envelopes(), 2);
     let exists = AdminError::AlreadyExists { party: carol.clone(), permission: Permission::Confirmation };
@@ -692,6 +727,13 @@ async fn an_existing_party_and_a_stale_onboarding_are_refused_and_a_removed_one_
     let e = admin.allocate_external_party("", stale).await.unwrap_err();
     assert!(matches!(&e, AdminError::Refused(m) if m.contains("generate the topology again")), "{e:?}");
     assert_eq!(envelopes(), 2, "a refused onboarding orders nothing");
+    // A key on a scheme the domain does not accept: the dry run of the key set's fold refuses it
+    // before anything is ordered.
+    let ml_dsa = SigningKey::generate_ml_dsa_65().unwrap();
+    let t = admin.generate_external_party_topology("", "erin", &public_key(&ml_dsa)).unwrap();
+    let e = admin.allocate_external_party("", signed_by(&t.transactions, &[&ml_dsa])).await.unwrap_err();
+    assert!(matches!(&e, AdminError::Refused(m) if m.contains("key set would be refused")), "{e:?}");
+    assert_eq!(envelopes(), 2, "the dry run orders nothing");
     // Generated again, it rotates the key set to itself and hosts dave.
     admin.allocate_external_party("", onboarding(&admin, "dave")).await.unwrap();
     assert_eq!(p1.read()[&dom()].last_serial(&MappingKey::PartyKey(dave.clone())), Some(2));
@@ -713,24 +755,68 @@ async fn an_existing_party_and_a_stale_onboarding_are_refused_and_a_removed_one_
 
 /// **R6 and R14: a key set and its hosting always share one message, whatever the batch.** At a
 /// batch of 2, a local allocation already waiting leaves no room for both, so the onboarding
-/// opens the next batch rather than splitting across two; at a batch of 1 it still travels whole.
+/// opens the next batch, and no message holds three; at a batch of 1 it travels whole, alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_onboarding_is_never_split_across_messages() {
     let server = TestServer::start().await;
     let handle = SequencerHandle::spawn(64);
     let (p1, _) = node(&server, &handle, "p1", genesis(), Duration::ZERO).await;
     for (batch, name) in [(2, "erin"), (1, "frank")] {
+        let recording = Recording { inner: handle.clone(), sizes: Arc::default() };
         let admin = Arc::new(PartyAdmin::with_batching("p1".into(),
-            BTreeMap::from([(dom(), (handle.clone(), signer("p1")))]), p1.clone(), batch, Duration::from_millis(300)));
+            BTreeMap::from([(dom(), (recording.clone(), signer("p1")))]), p1.clone(), batch, Duration::from_millis(300)));
         let local_call = { let admin = admin.clone(); tokio::spawn(async move { admin.allocate_party(&format!("l{batch}"), "").await }) };
         tokio::time::sleep(Duration::from_millis(20)).await;
         let o = onboarding(&admin, name);
         let allocated = admin.allocate_external_party("", o).await.expect("onboarded");
-        local_call.await.unwrap().expect("the local party is allocated too");
+        let local_seq = local_call.await.unwrap().expect("the local party is allocated too").sequence;
+        assert_ne!(local_seq, allocated.sequence, "batch {batch}: the onboarding opened a batch of its own");
+        // Review finding: the carry is what keeps a batch at its size; a pending larger than a
+        // batch travels alone.
+        let mut sizes = recording.sizes.lock().unwrap().clone();
+        sizes.sort_unstable();
+        assert_eq!(sizes, vec![1, 2], "batch {batch}: envelopes per message, in any order (batches are pipelined)");
         let party = external(name);
         let t = &p1.read()[&dom()];
         for key in [MappingKey::PartyKey(party.clone()), MappingKey::Hosting(party.clone())] {
             assert_eq!(t.last_entry(&key).map(|(from, _)| from), Some(allocated.sequence + 1), "batch {batch}: {key:?}");
         }
     }
+}
+
+/// **Review finding: a hosting the fold refuses after its key set folded is reported as such.**
+/// p1 is no member of the domain, which no check before ordering reads, so the key set folds and
+/// the hosting is refused: the answer names both outcomes, and the key set is left without a host.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosting_refused_after_its_key_set_folded_is_reported() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let only_p2 = Topology::genesis_with_members([("p2".to_string(), Some(public_key(&member_key("p2"))))]);
+    let (p1, _) = node(&server, &handle, "p1", only_p2, Duration::ZERO).await;
+    let admin = admin("p1", &handle, &p1);
+    let e = admin.allocate_external_party("", onboarding(&admin, "carol")).await.unwrap_err();
+    assert!(matches!(&e, AdminError::Refused(m) if m.contains("its key set folded, and its hosting was refused")
+        && m.contains("p1")), "{e:?}");
+    let carol = external("carol");
+    assert!(p1.read()[&dom()].party_keys(&carol, LATEST).is_some());
+    assert!(p1.hosts_of(&dom(), &carol, LATEST).is_none());
+}
+
+/// R5 for external parties: two concurrent onboardings of one party order it once. One folds;
+/// the other waits on the party's lock and answers `ALREADY_EXISTS`.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_concurrent_onboardings_of_one_party_order_it_once() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let (p1, _) = node(&server, &handle, "p1", genesis(), Duration::from_millis(50)).await;
+    let counting = Counting { inner: handle.clone(), envelopes: Arc::default() };
+    let admin = admin_on("p1", counting.clone(), &p1);
+    let o = onboarding(&admin, "carol");
+    let (a, b) = tokio::join!(admin.allocate_external_party("", o.clone()), admin.allocate_external_party("", o));
+    let exists = AdminError::AlreadyExists { party: external("carol"), permission: Permission::Confirmation };
+    match (&a, &b) {
+        (Ok(_), Err(e)) | (Err(e), Ok(_)) => assert_eq!(e, &exists),
+        other => panic!("expected one onboarding and one ALREADY_EXISTS, got {other:?}"),
+    }
+    assert_eq!(counting.envelopes.load(std::sync::atomic::Ordering::SeqCst), 2, "one onboarding was ordered");
 }

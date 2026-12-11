@@ -317,15 +317,23 @@ pub fn allocate_request(reviewed: &ReviewedOnboarding, key: &SigningKey) -> Allo
 }
 
 /// `GenerateExternalPartyTopology`, review, sign and `AllocateExternalParty`: onboard `name` with
-/// `key` on the participant behind `client`, on `domain` (empty: its one domain).
+/// `key` on the participant behind `client`, on `domain` (empty: its one domain). The hosting
+/// must name the participant `client` reaches, as its `GetParticipantId` answers, so a
+/// participant cannot have the party sign a hosting on another member.
 pub async fn allocate(client: &mut PartyManagementServiceClient<Channel>, domain: &str, name: &str,
     key: &SigningKey, token: Option<&Bearer>) -> Result<(ReviewedOnboarding, AllocateExternalPartyResponse), WalletError>
 {
+    let participant = client.get_participant_id(Bearer::request(token, altcanton_proto::admin::GetParticipantIdRequest {}))
+        .await.map_err(WalletError::Refused)?.into_inner().participant_id;
     let generated = client.generate_external_party_topology(Bearer::request(token, GenerateExternalPartyTopologyRequest {
         domain: domain.to_string(), party_hint: name.to_string(),
         public_key: Some(altcanton_proto::crypto::encode_key(key.public_key())) }))
         .await.map_err(WalletError::Refused)?.into_inner();
     let reviewed = review_onboarding(&generated, domain, name, key.public_key())?;
+    if reviewed.host != participant {
+        return Err(WalletError::BadOnboarding(format!(
+            "the hosting names {}, and the participant asked is {participant}", reviewed.host)));
+    }
     let response = client.allocate_external_party(Bearer::request(token, allocate_request(&reviewed, key)))
         .await.map_err(WalletError::Refused)?.into_inner();
     Ok((reviewed, response))
@@ -409,5 +417,21 @@ mod tests {
         let mut renamed = response(&carol, &good, &dom);
         renamed.party_id = "dave".into();
         bad(renamed, "", "another party id");
+        let with = |f: &dyn Fn(&mut [TopologyTransaction; 2])| { let mut t = good.clone(); f(&mut t); response(&carol, &t, &dom) };
+        bad(with(&|t| t[0].op = Op::Remove), "", "a removal of the key set");
+        bad(with(&|t| t[1].op = Op::Remove), "", "a removal of the hosting");
+        bad(with(&|t| t[1].mapping = Mapping::Hosting { party: carol.clone(), threshold: 1,
+            hosts: [("p1".to_string(), Permission::Confirmation), ("p2".to_string(), Permission::Confirmation)].into() }),
+            "", "a second host");
+        bad(with(&|t| t[1].mapping = Mapping::Hosting { party: carol.clone(), threshold: 2,
+            hosts: [("p1".to_string(), Permission::Confirmation)].into() }), "", "threshold 2");
+        let mut presigned = response(&carol, &good, &dom);
+        let mut s = unsigned(good[0].clone());
+        s.co_signatures.push(altcanton_validation::topology::co_sign(&other, &dom, &good[0]));
+        presigned.topology_transactions[0] = altcanton_proto::topology::encode_topology_transaction_bytes(&s);
+        bad(presigned, "", "a generated transaction that carries a signature");
+        let mut one_hash = response(&carol, &good, &dom);
+        one_hash.hashes.pop();
+        bad(one_hash, "", "one hash for two transactions");
     }
 }

@@ -364,7 +364,8 @@ impl Inner {
     /// Hand `all`, already signed, to `domain`'s dispatcher as one message, in order, and wait
     /// for this node's apply loop to fold each, all within twice the wait (R3). Answers the
     /// sequence they were ordered at and what became of each, in order. The caller holds the
-    /// lock of every key they name.
+    /// lock that guards them: a hosting's for an onboarding, whose key set nothing else in this
+    /// service orders.
     async fn order_all_and_await(&self, domain: &DomainId, all: Vec<SignedTopologyTransaction>, what: &str)
         -> Result<(u64, Vec<Ordered>), AdminError>
     {
@@ -487,10 +488,12 @@ impl PartyAdmin {
     /// has folded both, as [`PartyAdmin::allocate_party`] does (R3), under the hosting's key
     /// lock (R5).
     ///
-    /// A request a check here refuses orders nothing: the shape and the signatures are checked
-    /// before the lock, an existing hosting and a stale serial under it. The fold stays the
-    /// authority on consent; the signature check here only keeps an onboarding whose key set
-    /// would fold and whose hosting would not from leaving a key set with no host.
+    /// A request a check here refuses orders nothing: the shape, the key set and the signatures
+    /// are checked before the lock; an existing hosting, a stale serial and a dry run of the key
+    /// set's fold under it. The fold stays the authority. What it can still refuse after
+    /// ordering is the hosting alone (a member no longer admitted, or a removed hosting that
+    /// named another host, H6), which leaves the key set without a host until the party's next
+    /// onboarding rotates it to itself.
     pub async fn allocate_external_party(&self, domain: &str, onboarding: Vec<Onboarding>)
         -> Result<Allocated, AdminError>
     {
@@ -534,7 +537,8 @@ fn check_onboarding(participant: &str, domain: &DomainId, onboarding: Vec<Onboar
         return invalid("an onboarding holds the party's key and its hosting, and this one lacks one".into());
     };
     let (Mapping::PartyKey { party, keys: set }, Mapping::Hosting { party: hosted, threshold, hosts }) =
-        (&keys.tx.mapping, &hosting.tx.mapping) else { unreachable!("sorted above") };
+        (keys.tx.mapping.clone(), hosting.tx.mapping.clone()) else { unreachable!("sorted above") };
+    let (party, set, hosted, threshold, hosts) = (&party, &set, &hosted, &threshold, &hosts);
     if party != hosted {
         return invalid(format!("the key is for {} and the hosting for {}", party.0, hosted.0));
     }
@@ -546,21 +550,36 @@ fn check_onboarding(participant: &str, domain: &DomainId, onboarding: Vec<Onboar
         // their own nodes: H6 fixes a party's hosts in its first hosting, whose every host
         // signs it, so a multi-host external party is ordered with `just topology` instead.
         _ if hosts.len() > 1 => return invalid(format!(
-            "this call hosts an external party on this participant alone; {} hosts were named, so              onboard a multi-host party with `just topology`", hosts.len())),
+            "this call hosts an external party on this participant alone; {} hosts were named, so \
+             onboard a multi-host party with `just topology`", hosts.len())),
         Some((host, _)) if host != participant => return invalid(format!(
-            "the party is to be hosted on {host}, not on this participant ({participant}):              submit the allocation on {host} instead")),
+            "the party is to be hosted on {host}, not on this participant ({participant}): \
+             submit the allocation on {host} instead")),
         Some((_, Permission::Confirmation)) => {}
         _ => return invalid("an external party needs a host with Confirmation permission".into()),
     }
     if *threshold != 1 {
         return invalid(format!("a party with one host has threshold 1, not {threshold}"));
     }
+    // K12 and A4b's key set rules, which the fold checks too, here before anything is ordered:
+    // a key set the fold refuses would leave its hosting to fold alone, as a local party's.
+    if set.keys.is_empty() || set.threshold == 0 || set.threshold as usize > set.keys.len() {
+        return invalid(format!("a key set of {} keys at threshold {}: the threshold must be 1 to the number of keys",
+            set.keys.len(), set.threshold));
+    }
+    if !party.split().is_some_and(|(_, fp)| set.keys.iter().any(|k| altcanton_model::fingerprint(k) == fp)) {
+        return invalid(format!("{} is not named by a key of its key set", party.0));
+    }
     // Every key of the set proves possession on the key set, and the set's threshold signs
     // the hosting: what the fold's consent asks of a fresh party, checked before anything is
-    // ordered.
-    let signers = |o: &Onboarding| -> Result<BTreeSet<Fingerprint>, AdminError> {
+    // ordered. **Departs from Canton**, whose call leaves every signature to its topology
+    // manager: a signature by any other key, or one that does not verify, is refused here. A
+    // signer named twice keeps one signature, as Canton's `parseTransactionsWithSignatures`
+    // deduplicates, because the fold refuses a repeated co-signer.
+    let signers = |o: &mut Onboarding| -> Result<BTreeSet<Fingerprint>, AdminError> {
         let hash = signing_hash(domain, &o.tx);
         let mut by = BTreeSet::new();
+        o.signatures.retain(|sig| by.insert(sig.signed_by()));
         for sig in &o.signatures {
             let Some(k) = set.keys.iter().find(|k| k.fingerprint() == sig.signed_by()) else {
                 return Err(AdminError::Invalid(format!(
@@ -571,16 +590,16 @@ fn check_onboarding(participant: &str, domain: &DomainId, onboarding: Vec<Onboar
                     "the signature by {} on the {:?} does not verify over its signing hash on domain {domain}",
                     sig.signed_by().to_hex(), o.tx.mapping.key())));
             }
-            by.insert(sig.signed_by());
         }
         Ok(by)
     };
-    let on_keys = signers(&keys)?;
+    let (mut keys, mut hosting) = (keys, hosting);
+    let on_keys = signers(&mut keys)?;
     if on_keys.len() != set.keys.len() {
         return invalid(format!("the party key is signed by {} of the party's {} keys, and needs every one",
             on_keys.len(), set.keys.len()));
     }
-    let on_hosting = signers(&hosting)?;
+    let on_hosting = signers(&mut hosting)?;
     if (on_hosting.len() as u64) < u64::from(set.threshold) {
         return invalid(format!("the hosting is signed by {} of the party's keys, and needs {}",
             on_hosting.len(), set.threshold));
@@ -609,24 +628,36 @@ impl Inner {
                         s.tx.serial)));
                 }
             }
+            // The key set's whole fold, dry-run on the live state: its consent (a rotation of an
+            // existing set needs that set's threshold) and its checks (a scheme the domain
+            // accepts, K12). The hosting cannot be dry-run before its key set folds; a hosting the
+            // fold refuses after its key set folded leaves the key set without a host, which
+            // the next onboarding of the party rotates to itself.
+            let at = self.topologies.seen(domain).map_or(0, |s| s.saturating_add(1));
+            altcanton_validation::topology::check_consent(t, domain, &keys)
+                .map_err(|e| AdminError::Refused(format!("the party's key set would be refused: {e}")))?;
+            t.check_fold(at, &keys.tx)
+                .map_err(|e| AdminError::Refused(format!("the party's key set would be refused: {e}")))?;
         }
         hosting.co_signatures.push(co_sign(signer, domain, &hosting.tx));
         let what = format!("the onboarding of {party_id}");
         let (sequence, outcomes) = self.order_all_and_await(domain, vec![keys, hosting], &what).await?;
-        let refused = outcomes.iter().find_map(|o| match o {
-            Ordered::Folded(_) => None,
-            Ordered::Refused(_, reason) => Some(reason.clone()),
-            Ordered::NoOutcome(_) => Some("this participant read no outcome for it".to_string()),
-        });
-        match refused {
-            None => {
+        let said = |o: &Ordered| match o {
+            Ordered::Folded(_) => "folded".to_string(),
+            Ordered::Refused(_, reason) => format!("was refused: {reason}"),
+            Ordered::NoOutcome(_) => "has no outcome this participant read".to_string(),
+        };
+        match outcomes.as_slice() {
+            // The hosting is what makes the party: it folds only on the party's key set, so a
+            // folded hosting is this call's party whatever this node read of the key set.
+            [_, Ordered::Folded(_)] => {
                 tracing::info!(node = %self.id, %domain, party = %party.0, seq = sequence, "allocated an external party");
                 Ok(Allocated { party: party.clone(), domain: domain.clone(), sequence })
             }
-            Some(reason) => {
-                self.existing(domain, party)?;
-                Err(AdminError::Refused(format!("the onboarding of {party_id} was refused at sequence {sequence}: {reason}")))
-            }
+            [k, h] => Err(AdminError::Refused(format!(
+                "the onboarding of {party_id} was ordered at sequence {sequence}: its key set {}, and its hosting {}",
+                said(k), said(h)))),
+            _ => Err(AdminError::Refused(format!("the onboarding of {party_id} has no outcome at sequence {sequence}"))),
         }
     }
 }

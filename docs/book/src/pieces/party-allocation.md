@@ -101,20 +101,28 @@ refuses an external party hosted with `Submission`. Each transaction takes the s
 key's last one, so a party whose hosting was removed is onboarded again the same way.
 
 **What the wallet checks.** `altcanton-wallet allocate` refuses to sign unless the key set is its
-own key alone, the party id is the name it chose with that key, the hosting names one participant
-with `Confirmation`, the domain is the one it asked for, and each hash is the signing hash it
-recomputes for that domain. A participant that answered with anything else gets no signature.
+own key alone, the party id is the name it chose with that key, the hosting names the participant
+it dialled (as that participant's `GetParticipantId` answers) alone with `Confirmation` at
+threshold 1, the domain is the one it asked for when it named one, and each hash is the signing
+hash it recomputes for that domain. A participant that answered with anything else gets no signature.
 
 **What the participant checks, before anything is ordered.** Exactly one key set and one hosting,
 both replacements, for one party; no `Submission`, this participant the one host, with
-`Confirmation`; every key of the set signing the key set, which is how a new key proves
-possession, and the set's threshold signing the hosting, each signature verifying over that
-transaction's hash on this domain. Any other request is `INVALID_ARGUMENT`. Under the party's
+`Confirmation`; a key set whose threshold is 1 to its size and one of whose keys names the party;
+every key of the set signing the key set, which is how a new key proves possession, and the set's
+threshold signing the hosting, each signature verifying over that transaction's hash on this
+domain, a signer named twice kept once. Any other request is `INVALID_ARGUMENT`. Under the party's
 lock it then refuses a party that is already hosted, as `ALREADY_EXISTS` here or
-`FAILED_PRECONDITION` elsewhere (Canton's `ExternalPartyAlreadyExists`), and an onboarding whose
-serials another transaction has since taken, as `FAILED_PRECONDITION`: generate it again. The
-fold stays the authority on consent; the early checks keep an onboarding whose key set would fold
-and whose hosting would not from leaving a key set with no host.
+`FAILED_PRECONDITION` elsewhere, and an onboarding whose serials another transaction has since
+taken, as `FAILED_PRECONDITION`: generate it again. Last it dry-runs the key set's fold on the live
+state, so a key on a scheme the domain does not accept, or a rotation of an existing key set that
+lacks that set's threshold, is refused as `FAILED_PRECONDITION` before ordering too.
+
+**What the fold can still refuse after ordering** is the hosting alone: a participant that is no
+longer a member, or a party whose removed hosting named another host (H6 fixes a party's hosts).
+The answer then says that the key set folded and the hosting was refused, and the key set stays
+without a host until the party's next onboarding rotates it to itself. A folded hosting is always
+answered as this call's party, since it folds only on its party's key set.
 
 **One message, the key first.** A hosting folded before its party's key would make the party
 local, and a key after a hosting is refused, so the dispatcher never splits a request's
@@ -172,3 +180,12 @@ The service, its calls and its field names are Canton's (`party_management_servi
   first hosting, which every host signs, so a multi-host external party is still ordered with
   `just topology`. The party's key and its hosting are signed one by one: Canton's multi-hash, one
   signature over every transaction, is not offered.
+- **An onboarding is exactly a key set and a hosting the party signed.** Canton also takes a
+  namespace delegation, a hosting the party did not sign (the host alone authorizing it), or keys
+  inside the hosting; here the party's key set is its own mapping, which must come first.
+- **Signatures are checked before ordering.** Canton deduplicates them and leaves the rest to its
+  topology manager; here a signature by another key, or one that does not verify, is
+  `INVALID_ARGUMENT`, and the key set's fold is dry-run, so most refusals order nothing.
+- **A party hosted elsewhere is `FAILED_PRECONDITION`**, as for a local party; Canton's
+  `ExternalPartyAlreadyExists` is `ALREADY_EXISTS` wherever the party is hosted. Generating the
+  topology of a hosted party is refused too, where Canton's call does not look.
