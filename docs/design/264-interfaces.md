@@ -105,7 +105,11 @@ package defines both. An instance's implementation may change in an upgrade, but
 new versions cannot remove an instance that is already there" (`MissingImplementation`, enforced
 by `Upgrading.scala`). **The source enforces less than the documentation says:** at `3694e3f`,
 `checkContinuedIfaces` builds `TriedToUpgradeIface` and discards it, behind a TODO waiting for a
-compiler flag to go away, so a participant does not refuse an upgraded interface.
+compiler flag to go away, so a participant does not refuse an upgraded interface. Neither text
+asks a later build to keep an interface unchanged: the documentation asks for it to be removed,
+and the code lets it change. Both are safe in Canton because an interface's id carries its
+package, so a changed interface in a new package is a different interface, and a caller compiled
+against the old one keeps the old one.
 
 **An exercise by interface runs the preferred template build.** `fetchInterface` resolves the
 contract's package name through the package preference, loads that template build, checks it
@@ -147,10 +151,17 @@ those out and points here (`docs/design/260-read-api.md`).
 An interface is declared in a crate whose component serves an **interface module**: a module that
 declares interfaces and their choices, and no template. A later build of an interface module
 declares the same interfaces as the earlier one: the same view type, methods, `requires` and
-choice signatures, compared in the schema without the version. This is the documentation's rule
-("interfaces always be defined in their own packages", "Interface and exception definitions are
-not upgradable"), and we enforce it where Canton only warns or, at `3694e3f`, does not refuse
-(§2). §9 Q3 asks whether to be that strict.
+choice signatures, compared in the schema without the version. **This departs from Canton's
+code and from its documentation, and keeps Canton's outcome** (corrected 2026-12-11; this text
+first called it the documentation's rule, which two reviewers of PR 441 found it is not). The
+documentation says interfaces are "not upgradable" and asks for them to be removed from later
+versions of their package; the code, at `3694e3f`, lets them change (§2). Canton can allow either
+because its interface id carries the package. Here an interface is named by `module:Name`, with no
+package, so the only way to keep "a changed interface is a different interface" is to refuse the
+change: an author who wants another interface gives it another module, as Canton's would get
+another package. A module that declares templates and interfaces both is refused where Daml's
+compiler only warns. §9 Q3 decided to be that strict, and György confirmed it on 2026-12-11 after
+the correction.
 
 **The reason is type stability.** A template build implements an interface it was compiled
 against: its instance returns that view type and those methods' types. If a later interface build
@@ -429,8 +440,9 @@ would have appeared in no node at all.
   earlier one. The implementation may change, as Canton allows.
 - **An interface module's lineage keeps one definition** (I1): `check_lineage` refuses a later
   build whose interfaces differ from the earlier one's (`TriedToUpgradeIface`), and refuses a
-  module that declares both a template and an interface. Canton's source does not enforce the
-  first (§2); its documentation does; §9 Q3 asks.
+  module that declares both a template and an interface. Neither Canton's source nor its
+  documentation asks for the first (§2, I1); it keeps Canton's outcome under our package-less
+  interface names; §9 Q3 decided it.
 - Sabotage rows for each new rule, as #349 has for U3's.
 
 ### I10. `requires`
@@ -559,7 +571,9 @@ runs in the same shift as a #332 stage.
   Canton's code at `3694e3f`: warn on both, refuse neither. **Recommended: (a)**, for type
   stability (I1): a changed view or method type would strand every template build compiled
   against the earlier one. Determinism does not depend on it, since I6 records the build that ran.
-  This is a deliberate departure from Canton's code, in line with its documentation.
+  This is a deliberate departure from Canton's code and from its documentation (which asks for
+  an interface to be removed from later versions, not kept), keeping Canton's outcome; I1 gives
+  the reason. Reconfirmed by György 2026-12-11 after that correction.
 - **Q4. What fetch by interface returns.** (a) The interface value, with `fetch_view` as sugar,
   as Daml; (b) the view only; (c) the whole payload. **Recommended: (a).** (c) cannot work: the
   caller has no type for it.
