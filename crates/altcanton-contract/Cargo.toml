@@ -17,6 +17,9 @@ wit-bindgen = { version = "0.63", default-features = false, features = ["macros"
 
 [dev-dependencies]
 trybuild = { workspace = true }
+# The crate itself with `testing`, so `tests/party_expressions.rs` can run its templates on
+# `MockLedger`. Cargo unifies it with the crate under test: one copy, the feature on.
+altcanton-contract = { path = ".", features = ["testing"] }
 
 # The guests' heap. Only `wasm32-unknown-unknown` builds it, where `src/runtime.rs` installs it.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]

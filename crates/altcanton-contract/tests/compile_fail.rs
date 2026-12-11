@@ -38,7 +38,8 @@
 //! `author*` covers what the author surface (the contract boilerplate design, B1 to B5) refuses:
 //! a template with no signatory or an empty `signatory()`, a second `derive(Payload)` beside the
 //! struct form, arguments on an impl-form `#[template]`, a choice that states `CONSUMING` or its
-//! controllers twice, a misspelt flag, a return type `#[choice]` cannot read a result from, and an
+//! controllers twice, a `self` in a template's party clause, as a path's root or inside an
+//! expression (#372), a misspelt flag, a return type `#[choice]` cannot read a result from, and an
 //! `exercise` with neither three parameters nor four.
 //! **The impl-form cases carry a second error on purpose**, rustc's E0046 naming the items the
 //! attribute did not add. The attribute re-emits the impl after its own error, so code elsewhere

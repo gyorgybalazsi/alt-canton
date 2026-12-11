@@ -65,6 +65,18 @@ altcanton_contract::guest! {
 
 A template must name a signatory, or it does not compile. `Update<T>` is `Result<T, String>`.
 
+A template's `signatory(..)` and `observer(..)` each take a comma-separated list, as Daml's clauses do. An item is a field (`owner`), a path into one (`terms.issuer`), or any Rust expression over the template's fields whose value is a party or a collection of them: a `Party`, a `Vec`, an `Option` or a `BTreeSet` of parties, a reference to one, or an array. Inside an expression a field is named bare, as in `ensure`, or through `this`, Daml's name for the contract's data. So a bond its owner co-signs is written
+
+```rust
+#[template(
+    signatory(if co_signed { vec![issuer.clone(), owner.clone()] } else { vec![issuer.clone()] }),
+    observer(regulator, [&this.auditor, &owner]),
+)]
+pub struct Bond { pub issuer: Party, pub owner: Party, pub auditor: Party, pub regulator: Party, pub co_signed: bool }
+```
+
+`self` is refused in a template's party clauses, because in a choice's party clauses `self` is the choice's argument, and a template has none. The clauses are pure: they get no ledger, and a panic aborts the transaction. An expression that yields no signatory compiles and is refused when the contract is created, as Canton refuses it. A choice's `controller(..)` and `observer(..)` still take fields and paths only; expressions there are the next stage of issue #372.
+
 A party list is a set, as in Daml. The host sorts each list the party functions return and drops repeats, so a party named twice, such as an issuer who is also the owner, is one stakeholder, and the contract's id is derived over that set. `disclosure`'s `Joint` is that case. Unlike Canton, a party that is both a signatory and an observer stays in both lists.
 
 Every template also gets an implicit consuming choice named `Archive`, controlled by its signatories, with no argument and an empty body, as Daml's compiler gives every template one; `guest!` refuses a choice of your own by that name. The other examples each show one idea: `iou` fetches a contract and branches on its value, `disclosure` shows observers and divulgence, `token` has a signatory (the issuer) who is not its controller (the owner), and `market` exercises another package's choice.

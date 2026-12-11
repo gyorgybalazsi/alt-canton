@@ -61,6 +61,25 @@ pub fn implements(attr: proc_macro::TokenStream, item: proc_macro::TokenStream) 
 /// pub struct Counter { pub owner: Party, pub count: Int }
 /// ```
 ///
+/// Each comma-separated item of `signatory(..)` and `observer(..)` is a field, a path into one
+/// (`terms.issuer`), or any expression whose value implements `Parties`: a `Party`, a `Vec`,
+/// `Option` or `BTreeSet` of parties, a reference to one, or an array of them (the #372 design,
+/// stage S1). An expression names the template's fields bare, as `ensure` does, or through
+/// `this`, Daml's name for the contract's data; `this.owner` and `owner` are the same field.
+/// `self` is refused in these two clauses, because in a party clause `self` is a choice's
+/// argument, and a template has none.
+///
+/// ```ignore
+/// #[altcanton_contract::template(
+///     signatory(if co_signed { vec![issuer.clone(), owner.clone()] } else { vec![issuer.clone()] }),
+///     observer(regulator, [&this.auditor, &owner]),
+/// )]
+/// pub struct Bond { pub issuer: Party, pub owner: Party, pub auditor: Party, pub regulator: Party, pub co_signed: bool }
+/// ```
+///
+/// The rewrite works by name, not by scope, as `ensure`'s does: a closure parameter or a pattern
+/// binding that shares a field's name is rewritten too, and fails to compile.
+///
 /// Invoke `altcanton_contract::module!` at your crate root first. Without it the derived `MODULE`
 /// does not resolve, and rustc reports a missing `__ALTCANTON_MODULE`.
 ///

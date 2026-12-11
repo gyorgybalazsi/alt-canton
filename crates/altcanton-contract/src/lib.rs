@@ -307,9 +307,12 @@ impl dyn Ledger + '_ {
     }
 }
 
-/// Collects the parties a field holds, for the party lists `#[template(signatory(..))]` and
-/// `#[choice(controller(..))]` generate. A `Party` gives itself, and a `Vec`, an `Option` or a
-/// `BTreeSet` of parties gives each it holds.
+/// Collects the parties a value holds, for the party lists `#[template(signatory(..))]` and
+/// `#[choice(controller(..))]` generate, after Daml's `IsParties`. A `Party` gives itself, and a
+/// `Vec`, an `Option` or a `BTreeSet` of parties gives each it holds. A reference gives what its
+/// target gives, and an array what each element gives, so a clause can name fields without
+/// cloning them: `if big { &owner } else { &approver }` or `[&issuer, &owner]` (the #372 design,
+/// E4).
 pub trait Parties {
     fn extend_into(&self, out: &mut Vec<Party>);
 }
@@ -324,6 +327,12 @@ impl Parties for Option<PartyId> {
 }
 impl Parties for BTreeSet<PartyId> {
     fn extend_into(&self, out: &mut Vec<Party>) { out.extend(self.iter().cloned()); }
+}
+impl<T: Parties + ?Sized> Parties for &T {
+    fn extend_into(&self, out: &mut Vec<Party>) { (**self).extend_into(out); }
+}
+impl<T: Parties, const N: usize> Parties for [T; N] {
+    fn extend_into(&self, out: &mut Vec<Party>) { self.iter().for_each(|p| p.extend_into(out)); }
 }
 
 #[cfg(feature = "testing")]
