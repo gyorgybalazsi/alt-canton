@@ -566,12 +566,14 @@ async fn a_wallet_onboards_an_external_party_that_is_usable_when_the_call_answer
     let carol = external("carol");
     assert_eq!(answer.party_id, carol.0);
     assert_eq!((reviewed.host.as_str(), &reviewed.domain), ("p1", &dom()));
-    let t = &p1.read()[&dom()];
-    assert_eq!(t.hosts_of(&carol, LATEST), Some(&BTreeMap::from([("p1".to_string(), Permission::Confirmation)])));
-    assert_eq!(t.party_keys(&carol, LATEST), Some(PartyKeys::single(public_key(&wallet_key("carol")))));
-    for key in [MappingKey::PartyKey(carol.clone()), MappingKey::Hosting(carol.clone())] {
-        assert_eq!(t.last_entry(&key).map(|(from, _)| from), Some(answer.sequence + 1),
-            "{key:?}: both were ordered in the answered message");
+    {
+        let t = &p1.read()[&dom()];
+        assert_eq!(t.hosts_of(&carol, LATEST), Some(&BTreeMap::from([("p1".to_string(), Permission::Confirmation)])));
+        assert_eq!(t.party_keys(&carol, LATEST), Some(PartyKeys::single(public_key(&wallet_key("carol")))));
+        for key in [MappingKey::PartyKey(carol.clone()), MappingKey::Hosting(carol.clone())] {
+            assert_eq!(t.last_entry(&key).map(|(from, _)| from), Some(answer.sequence + 1),
+                "{key:?}: both were ordered in the answered message");
+        }
     }
     assert!(p1.may_submit(&dom(), &carol, "p1", answer.sequence + 1), "usable from the next sequence");
     assert!(!p1.may_submit(&dom(), &carol, "p1", answer.sequence));
@@ -618,7 +620,7 @@ async fn an_onboarding_this_participant_would_not_build_is_refused_before_anythi
         ("two hosts", signed_by(&[keys.clone(), hosting(&[("p1", Permission::Confirmation), ("p2", Permission::Confirmation)], 1)], &[&key]), "just topology"),
         ("observation", signed_by(&[keys.clone(), hosting(&[("p1", Permission::Observation)], 1)], &[&key]), "Confirmation"),
         ("threshold", signed_by(&[keys.clone(), hosting(&[("p1", Permission::Confirmation)], 2)], &[&key]), "threshold 1"),
-        ("no hosting", signed_by(&[keys.clone()], &[&key]), "lacks one"),
+        ("no hosting", signed_by(std::slice::from_ref(&keys), &[&key]), "lacks one"),
         ("two key sets", signed_by(&[keys.clone(), keys.clone(), good.clone()], &[&key]), "repeats"),
         ("a member", signed_by(&[keys.clone(), good.clone(), member], &[&key]), "unsupported"),
         ("a remove", signed_by(&[keys.clone(), TopologyTransaction { op: Op::Remove, ..good.clone() }], &[&key]), "Remove"),
