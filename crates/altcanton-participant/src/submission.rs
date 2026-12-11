@@ -320,8 +320,9 @@ fn runs_everywhere(views: &[altcanton_validation::View], topology: &altcanton_mo
 }
 
 /// Issue #405: whether `versions`, this node's vettings on one domain, state the version every
-/// package the `views` run really is, as the interpreter checks on the domain it ran under
-/// (U1). A package this node has not vetted there is not checked here, as there; the vetting
+/// package the `views` use really is, as the interpreter checks the packages it runs (U1).
+/// **Deliberately a little stricter**: it also takes inputs a view only fetches, which the
+/// interpreter never checks, so a domain misstating one of those is dropped too. A package this node has not vetted there is not checked here, as there; the vetting
 /// check ([`runs_everywhere`]) covers that. Without it the router would rank a domain whose
 /// vetting misstates a version and could send the request there from another domain's pass.
 fn versions_stated(views: &[altcanton_validation::View], registry: &Arc<altcanton_execution::host::ComponentRegistry>,
