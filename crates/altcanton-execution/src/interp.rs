@@ -8,7 +8,7 @@ use altcanton_model::fieldmap::FieldMap;
 use altcanton_model::{CodeRef, ContractId, NonEmpty, PackageId, PartyId, Value};
 use altcanton_validation::view::InputContract;
 use anyhow::anyhow;
-use altcanton_model::schema::{Schema, Version};
+use altcanton_model::schema::{Schema, Ty, Version};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -457,12 +457,16 @@ fn names(parties: &[PartyId]) -> String {
 /// body's target signatories and actors below it (design A1). The check follows the
 /// precondition and the party exports, as Canton's `insertCreate` follows Speedy's
 /// evaluation of them, and comes before the create is recorded.
-pub async fn do_create(ctx: &InterpCtx, authorizers: &[PartyId], code_ref: &CodeRef, args: FieldMap)
-    -> Result<ContractId, ExErr>
+///
+/// `caller` is the build whose body made the create, `None` for a client command. Its argument is
+/// in the caller's view of the template, and is translated to the creating build's first (#366).
+pub async fn do_create(ctx: &InterpCtx, caller: Option<PackageId>, authorizers: &[PartyId], code_ref: &CodeRef,
+    args: FieldMap) -> Result<ContractId, ExErr>
 {
     ctx.count_node()?;
     let empty = FieldMap::default();
     let package = package_for_create(ctx, code_ref)?;
+    let args = cross_args(ctx, caller, package, code_ref, args, Way::In)?;
     precond(ctx, &package, code_ref, &args).await?;
     // Evaluated and dropped. The text is a pure function of the argument, so nothing records
     // it, and a reader recomputes it with `Interpreter::agreement`. Running it here is what
@@ -485,15 +489,23 @@ pub async fn do_create(ctx: &InterpCtx, authorizers: &[PartyId], code_ref: &Code
 ///
 /// The actors are the context's authorizers that are stakeholders of the target, and
 /// there must be one: Canton's `insertFetch` and `authorizeFetch` (design A2).
-pub async fn do_fetch(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str) -> Result<(CodeRef, FieldMap), ExErr> {
+///
+/// `caller` is the build whose body fetched, `None` for a client command. The payload reaches it
+/// in its view of the template, translated from the build the contract runs under (#366).
+pub async fn do_fetch(ctx: &InterpCtx, caller: Option<PackageId>, authorizers: &[PartyId], cid: &str)
+    -> Result<(CodeRef, FieldMap), ExErr>
+{
     ctx.count_node()?;
     let r = resolve(ctx, cid).await?;
     // Before the authorization check, as Canton imports the contract before `insertFetch`.
-    let (_, arguments) = under_target(ctx, &r).await?;
+    let (package, arguments) = under_target(ctx, &r).await?;
     let actors = fetch_actors(authorizers, &r.signatories, &r.observers);
     let actors = NonEmpty::new(actors).map_err(|_| ctx.unauthorized(format!(
         "Fetch of {cid} is not authorized: none of {} is a stakeholder of it",
         names(authorizers))))?;
+    // After the authorization check, so a party that may not see the contract learns nothing of
+    // its shape; before the fetch is recorded, so a payload that cannot cross aborts here.
+    let arguments = cross_args(ctx, caller, package, &r.code_ref, arguments, Way::Out)?;
     ctx.builder().record_fetch(r.target, actors);
     Ok((r.code_ref, arguments))
 }
@@ -552,6 +564,96 @@ async fn under_target(ctx: &InterpCtx, r: &Resolved) -> Result<(PackageId, Field
     Ok((target, args))
 }
 
+/// Which way a payload crosses between a calling body's build and the build that runs the call
+/// (#366): in, from the caller's view to the running build, for a create's argument and a nested
+/// exercise's choice argument; out, back, for a fetched payload and a choice's result.
+#[derive(Clone, Copy, PartialEq)]
+enum Way { In, Out }
+
+/// The two sides of a payload that crosses from `caller`, the build whose body made the call, to
+/// `running`, the build that runs it (the smart contract upgrading design, U4: "from the caller's
+/// view of `token`'s types, which U2's schema records, to the running build's, and back"), or
+/// `None` when the payload crosses as it is.
+///
+/// It crosses as it is when no body made the call (a client command: the Ledger API's own shape
+/// is the creation build's, as U4 says of reads), when one build is both sides, and when the
+/// caller was compiled against the running build's version of its module: a caller of the same
+/// module at the same version, or one whose schema records the module at that version. Two builds
+/// of one module at one version have equal schemas (U3's lineage rule), so their types agree. The
+/// caller's view is its schema's types alone, never another loaded build's, so every confirmer
+/// translates the same way whatever else it has loaded. A caller whose schema records nothing of
+/// the module (a dependency used only from a body, #350) has no view, and each named type the
+/// translation reaches is then refused, naming it.
+fn crossing(ctx: &InterpCtx, caller: Option<PackageId>, running: PackageId)
+    -> Result<Option<(Identity, Identity)>, ExErr>
+{
+    let Some(caller) = caller.filter(|c| *c != running) else { return Ok(None) };
+    let c = identity_of(&ctx.registry, caller).map_err(ExErr::Trap)?;
+    let r = identity_of(&ctx.registry, running).map_err(ExErr::Trap)?;
+    let view = if c.module == r.module { Some(c.version.clone()) } else { c.schema.dependencies().remove(&r.module) };
+    Ok((view.as_ref() != Some(&r.version)).then_some((c, r)))
+}
+
+/// How a message names the caller's side of a crossing.
+fn view_label(c: &Identity, r: &Identity) -> String {
+    if c.module == r.module { format!("{} {}", c.module, c.version) }
+    else { format!("{} {}'s view of {}", c.module, c.version, r.module) }
+}
+
+/// `v`, of type `ty` as the running build `r` declares it, translated between `c`'s view and `r`
+/// in direction `way` (#366). A value that cannot cross aborts the transaction as
+/// `ExErr::Upgrade`, which a confirmer reports as `upgrade_validation`, as a contract's own
+/// argument that cannot run under its target does.
+fn cross_value(ctx: &InterpCtx, c: &Identity, r: &Identity, ty: &Ty, v: &Value, way: Way, what: &str)
+    -> Result<Value, ExErr>
+{
+    let caller = crate::upgrade::Side { schema: &c.schema, label: view_label(c, r) };
+    let running = crate::upgrade::Side { schema: &r.schema, label: format!("{} {}", r.module, r.version) };
+    let (from_label, to_label) = match way {
+        Way::In => (caller.label.clone(), running.label.clone()),
+        Way::Out => (running.label.clone(), caller.label.clone()),
+    };
+    let fail = |m: String| ctx.upgrade_failed(format!("{what} cannot cross from {from_label} to {to_label}: {m}"));
+    let out = match way {
+        Way::In => crate::upgrade::translate_value(v, ty, caller, running),
+        Way::Out => crate::upgrade::translate_value(v, ty, running, caller),
+    }.map_err(fail)?;
+    // Appended `None`s can take a value past a payload's size limits, and a guest gets it next.
+    altcanton_model::value::validate_value(&out).map_err(|e| fail(format!("the translated value: {e}")))?;
+    Ok(out)
+}
+
+/// A contract argument of `code_ref`, crossed between `caller` and `running` (#366).
+fn cross_args(ctx: &InterpCtx, caller: Option<PackageId>, running: PackageId, code_ref: &CodeRef, args: FieldMap,
+    way: Way) -> Result<FieldMap, ExErr>
+{
+    let Some((c, r)) = crossing(ctx, caller, running)? else { return Ok(args) };
+    let Some(ty) = r.schema.templates.get(&code_ref.name).cloned() else {
+        // The running build has no such template, and its own exports refuse the code ref as
+        // they did before #366: there is nothing to translate to.
+        return Ok(args);
+    };
+    if way == Way::Out {
+        if let Ty::Named(key) = &ty {
+            if !c.schema.types.contains_key(key) {
+                // A fetch whose caller has no view of the template: it cannot decode the payload
+                // but through a dependency its schema does not record (#350), and it may never
+                // try, as `fetch_from_interface` fetches first and compares the template after.
+                // So the payload goes in the running build's shape, which a strict decoder of
+                // another shape refuses. A departure from Canton, whose `fetchFromInterface`
+                // knows the expected template before it imports the contract.
+                return Ok(args);
+            }
+        }
+    }
+    let what = match way { Way::In => format!("The argument of a create of {code_ref}"),
+        Way::Out => format!("The argument of fetched {code_ref}") };
+    match cross_value(ctx, &c, &r, &ty, &Value::Record(args.0), way, &what)? {
+        Value::Record(fields) => Ok(FieldMap(fields)),
+        _ => Err(ctx.upgrade_failed(format!("{what}: the translated value is not a record"))),
+    }
+}
+
 /// The authorizers that are stakeholders of a contract with these signatories and
 /// observers, sorted and without repeats, so every participant records one order.
 pub fn fetch_actors(authorizers: &[PartyId], signatories: &[PartyId], observers: &[PartyId]) -> Vec<PartyId> {
@@ -566,8 +668,14 @@ pub fn fetch_actors(authorizers: &[PartyId], signatories: &[PartyId], observers:
 /// choice's template, from `exercise_args`; a guest's nested exercise carries a
 /// payload naming both the template and the choice. The host resolves the target
 /// independently, so the comparison has two real sources. That is what closes #40.
-pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, claim: &Claim, choice: &str, arg: FieldMap)
-    -> Result<Value, ExErr>
+///
+/// `caller` is the build whose body exercised, `None` for a client command. The choice argument
+/// is in the caller's view of the choice's types and the body gets it in the running build's; the
+/// result goes back the other way (#366). The exercise records both in the running build's shape,
+/// the one its body saw and made.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_exercise(ctx: &InterpCtx, caller: Option<PackageId>, authorizers: &[PartyId], cid: &str, claim: &Claim,
+    choice: &str, arg: FieldMap) -> Result<Value, ExErr>
 {
     let d = ctx.depth.load(Ordering::Relaxed);
     if d >= MAX_DEPTH { return Err(ExErr::Trap(anyhow!("max exercise depth {MAX_DEPTH} exceeded"))); }
@@ -586,6 +694,23 @@ pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, c
         // unless a target build is set for its module, which it is translated to and checked
         // against first (U4, U5).
         let (package, contract_args) = under_target(ctx, &r).await?;
+        // The choice's signature in the running build. A choice it lacks is refused by its own
+        // `consuming` export below, as before #366, so there is nothing to translate.
+        let crossing = match crossing(ctx, caller, package)? {
+            Some((c, r)) => r.schema.choices.get(&(code_ref.name.clone(), choice.to_string()))
+                .cloned().map(|sig| (c, r, sig)),
+            None => None,
+        };
+        let arg = match &crossing {
+            Some((c, r, sig)) => {
+                let what = format!("The argument of choice {choice} on {code_ref}");
+                match cross_value(ctx, c, r, &sig.arg, &Value::Record(arg.0), Way::In, &what)? {
+                    Value::Record(fields) => FieldMap(fields),
+                    _ => return Err(ctx.upgrade_failed(format!("{what}: the translated value is not a record"))),
+                }
+            }
+            None => arg,
+        };
         let consuming = consuming_of(ctx, &package, &code_ref, choice).await?;
         let actors = required_parties(ctx, &package, &code_ref, PartyExport::Controllers, &contract_args, choice, &arg).await?;
         let cobs = party_list_export(ctx, &package, &code_ref, PartyExport::ChoiceObservers, &contract_args, choice, &arg).await?;
@@ -612,7 +737,11 @@ pub async fn run_exercise(ctx: &InterpCtx, authorizers: &[PartyId], cid: &str, c
             b.record_exercise(r.target, choice.to_string(), actors, cobs, arg, consuming, consequences, derived_at);
             b.record_result(result.clone());
         }
-        Ok(result)
+        match &crossing {
+            Some((c, r, sig)) => cross_value(ctx, c, r, &sig.result, &result, Way::Out,
+                &format!("The result of choice {choice} on {code_ref}")),
+            None => Ok(result),
+        }
     }).await;
     ctx.depth.store(d, Ordering::Relaxed);
     out
@@ -777,6 +906,7 @@ async fn run_interface_body(ctx: &InterpCtx, package: &PackageId, iface: &CodeRe
 {
     let comp = component(ctx, package, iface)?;
     let mut store = store_with_handle(ctx, Mode::Update, authorizers, h)?;
+    store.data_mut().caller = Some(*package);
     let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
     let a = crate::wire::value_to_wit(&record_value(arg));
     let r = b.call_interface_exercise(&mut store, &to_wit(iface), &target.0, 0, choice, &a).await;
@@ -870,6 +1000,7 @@ pub async fn instance_method(ctx: &InterpCtx, update: bool, authorizers: Vec<Par
     let ca = out(&e.code_ref, None, &e.arguments)?;
     let (mode, auth) = if update { (Mode::Update, authorizers) } else { (Mode::Pure, vec![]) };
     let mut store = store_for(ctx, mode, auth)?;
+    store.data_mut().caller = Some(e.package);
     let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
     let a = crate::wire::value_to_wit(arg);
     let r = b.call_instance_method(&mut store, &to_wit(&e.code_ref), &to_wit(&e.iface), method, &ca, &a).await;
@@ -890,6 +1021,7 @@ async fn run_choice_body(ctx: &InterpCtx, package: &PackageId, code_ref: &CodeRe
     let ca = out(code_ref, None, contract_arg)?;
     let a = out(code_ref, Some(choice), choice_arg)?;
     let mut store = store_for(ctx, Mode::Update, authorizers)?;
+    store.data_mut().caller = Some(*package);
     let b = Contract::instantiate_async(&mut store, comp, ctx.registry.linker()).await.map_err(trap)?;
     let r = b.call_exercise_choice(&mut store, &to_wit(code_ref), &target.0, &ca, choice, &a).await;
     match metered(&store, r)? {
@@ -920,7 +1052,7 @@ async fn run_one(ctx: &InterpCtx, authorizers: &[PartyId], cmd: &Command) -> Res
         Command::Fetch { .. } => {}
     }
     match cmd {
-        Command::Create { code_ref, args } => { do_create(ctx, authorizers, code_ref, args.clone()).await?; }
+        Command::Create { code_ref, args } => { do_create(ctx, None, authorizers, code_ref, args.clone()).await?; }
         // #264, I5: through an interface, the recorded interface build runs. A template claim
         // beside it would name the template, which an interface command does not know.
         Command::Exercise { target, code_ref: _, choice, arg, interface: Some(i) } => {
@@ -928,12 +1060,12 @@ async fn run_one(ctx: &InterpCtx, authorizers: &[PartyId], cmd: &Command) -> Res
         }
         Command::Exercise { target, code_ref, choice, arg, interface: None } => {
             let claim = Claim { code_ref: code_ref.clone(), choice: None };
-            run_exercise(ctx, authorizers, target, &claim, choice, arg.clone()).await?;
+            run_exercise(ctx, None, authorizers, target, &claim, choice, arg.clone()).await?;
         }
         Command::Fetch { target, interface: Some(i) } => {
             do_fetch_interface(ctx, authorizers, target, &i.code_ref, Some(i.package)).await?;
         }
-        Command::Fetch { target, interface: None } => { do_fetch(ctx, authorizers, target).await?; }
+        Command::Fetch { target, interface: None } => { do_fetch(ctx, None, authorizers, target).await?; }
     }
     Ok(())
 }

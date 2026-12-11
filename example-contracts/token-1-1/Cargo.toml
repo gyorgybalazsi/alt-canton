@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 [dependencies]
 altcanton-contract = { path = "../../crates/altcanton-contract" }
 asset-lib = { path = "../asset-lib" }
+token-1-1-lib = { path = "../token-1-1-lib" }
 
 [dev-dependencies]
 # The mock ledger, for this crate's tests. A dev-dependency only, so no component carries it.

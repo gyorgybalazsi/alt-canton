@@ -188,7 +188,7 @@ async fn an_upgrade_failure_under_a_nested_exercise_aborts_the_transaction() {
     r.insert(fixture_package("market"), "l0", CodeRef::new("market", "Listing"), fm!{"seller" => party("alice")}, &["alice"], &[]);
     let i = interp(r).running(v1_0());
     let err = i.run_exercise_command(alice(), Seed([4; 32]), "l0", "Resell",
-        fm!{"token" => Value::ContractId("t0".into()), "to" => party("bob")}).await.unwrap_err();
+        fm!{"token" => Value::ContractId("t0".into()), "transfer" => Value::Record(fm!{"to" => party("bob")}.0)}).await.unwrap_err();
     assert!(matches!(&err, ExErr::Upgrade(m) if m.contains("field memo holds a value")), "got {err:?}");
 }
 

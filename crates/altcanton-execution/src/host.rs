@@ -41,6 +41,10 @@ pub struct HostState {
     /// 1, whatever ran before in the transaction: a confirmer re-running a core numbers them as
     /// the submitter did. Any other number traps.
     pub handles: Vec<u32>,
+    /// The build whose code this store runs, when it runs a body or an update method that may
+    /// call the ledger: the caller whose view a payload crossing to another build is translated
+    /// from and to (#366). `None` in a store that reaches no ledger import.
+    pub caller: Option<PackageId>,
 }
 
 // `HostState` is `Send` on its own: `InterpCtx` is built on `Arc`, because the async store lets
@@ -70,7 +74,7 @@ impl ledger::Host for HostState {
         }
         let (code_ref, _choice, args) = crate::wire::payload_from_wit(args)
             .map_err(wasmtime::Error::msg)?;
-        match interp::do_create(&self.ctx, &self.authorizers, &code_ref, args).await {
+        match interp::do_create(&self.ctx, self.caller, &self.authorizers, &code_ref, args).await {
             Ok(id) => Ok(id.0),
             Err(interp::ExErr::Reject(m)) => Err(wasmtime::Error::msg(m)),
             Err(interp::ExErr::Trap(e)) => Err(host_trap(e)),
@@ -79,7 +83,8 @@ impl ledger::Host for HostState {
             // A trap, so the guest cannot carry on past it. The flag on the context
             // is already set, so the top level reports the store failure.
             Err(interp::ExErr::Store(m)) => Err(wasmtime::Error::msg(format!("contract store failed: {m}"))),
-            // Unreachable today: a create runs no existing contract. A trap all the same.
+            // An argument that cannot cross to the creating build (#366). A trap, so no body
+            // carries on past it; the flag is set, so the top level reports it.
             Err(interp::ExErr::Upgrade(m)) => Err(wasmtime::Error::msg(m)),
         }
     }
@@ -87,7 +92,7 @@ impl ledger::Host for HostState {
         if self.mode == Mode::Pure {
             return Err(wasmtime::Error::msg("fetch() forbidden in pure/metadata context"));
         }
-        match interp::do_fetch(&self.ctx, &self.authorizers, &cid).await {
+        match interp::do_fetch(&self.ctx, self.caller, &self.authorizers, &cid).await {
             // The payload names the contract's own template, so the guest decodes a
             // value that says what it is.
             Ok((code_ref, fm)) => Ok(Ok(crate::wire::payload_to_wit(&code_ref, None, &fm))),
@@ -118,7 +123,7 @@ impl ledger::Host for HostState {
         let (code_ref, payload_choice, arg) = crate::wire::payload_from_wit(arg)
             .map_err(wasmtime::Error::msg)?;
         let claim = crate::wire::Claim { code_ref: Some(code_ref), choice: payload_choice };
-        match interp::run_exercise(&self.ctx, &self.authorizers, &cid, &claim, &choice, arg).await {
+        match interp::run_exercise(&self.ctx, self.caller, &self.authorizers, &cid, &claim, &choice, arg).await {
             Ok(v) => Ok(Ok(crate::wire::value_to_wit(&v))),
             // An authorization failure traps, so the body cannot catch it and carry on:
             // Speedy's `FailedAuthorization` aborts the whole transaction (design A1).
@@ -620,6 +625,7 @@ pub fn fresh_store(ctx: &InterpCtx, mode: Mode, authorizers: Vec<PartyId>)
         limits: crate::limits::TxLimiter::new(limits, ctx.budget.clone()),
         fuel_given: fuel,
         handles: Vec::new(),
+        caller: None,
     });
     store.limiter(|s| &mut s.limits);
     store.set_fuel(fuel).expect("fuel enabled on engine");

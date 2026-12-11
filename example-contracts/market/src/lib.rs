@@ -1,5 +1,5 @@
-//! The `market` package. It imports the `token` package's Rust types and crosses to it in both
-//! directions: creating one of its templates, and exercising one of its choices.
+//! The `market` package. It imports the `token` package's Rust types and crosses to it in every
+//! direction: creating one of its templates, fetching one, and exercising one of its choices.
 //!
 //! **It lists only what it defines.** `Token` and `Transfer` never appear in `guest!` here. The
 //! host asks each component about its own templates alone, and routes every call by the code ref it
@@ -50,15 +50,62 @@ impl Choice for Mint {
 
 /// The exercise direction. `l.exercise` passes `Transfer::NAME`, and the host routes by the
 /// target contract's own code ref, so `Transfer`'s body runs inside the `token` component.
+///
+/// It carries `token`'s own `Transfer`, which it passes on. That is also what puts `Transfer` in
+/// this package's schema: the schema records the types its templates and choices reach, and a
+/// type used only from a body is not recorded (#350). Without it the host would have no view of
+/// `Transfer` to translate from when `token` runs another build (#366), and would refuse the call.
 #[derive(Payload)]
 pub struct Resell {
     pub token: ContractId<Token>,
-    pub to: Party,
+    pub transfer: Transfer,
 }
 #[choice(nonconsuming, controller(seller))]
 impl Choice for Resell {
     fn exercise(self, l: &dyn Ledger, _t: Listing) -> Update<ContractId<Token>> {
-        l.exercise(&self.token, Transfer { to: self.to })
+        l.exercise(&self.token, self.transfer)
+    }
+}
+
+/// The fetch direction: the token, as this package reads it. The host translates the payload
+/// from the build the token runs under to this package's view of `Token` (#366), so a token
+/// running under a later `token` build still reads here, and the result shows what arrived.
+#[derive(Payload)]
+pub struct Inspect {
+    pub token: ContractId<Token>,
+}
+#[choice(nonconsuming, controller(seller))]
+impl Choice for Inspect {
+    fn exercise(self, l: &dyn Ledger, _t: Listing) -> Update<Token> {
+        l.fetch(&self.token)
+    }
+}
+
+/// Answers the token it is given. With `Relay`, the example of a nested exercise whose argument
+/// and result hold a type that differs between builds: a `market` body that relays to a listing
+/// running another `market` build hands it its own view of `Token`, and gets the answer back in
+/// that view, each translated by the host (#366).
+#[derive(Payload)]
+pub struct Echo {
+    pub token: Token,
+}
+#[choice(nonconsuming, controller(seller))]
+impl Choice for Echo {
+    fn exercise(self, _l: &dyn Ledger, _t: Listing) -> Update<Token> {
+        Ok(self.token)
+    }
+}
+
+/// Exercises `Echo` on `listing` with `token`, and answers what it answered.
+#[derive(Payload)]
+pub struct Relay {
+    pub listing: ContractId<Listing>,
+    pub token: Token,
+}
+#[choice(nonconsuming, controller(seller))]
+impl Choice for Relay {
+    fn exercise(self, l: &dyn Ledger, _t: Listing) -> Update<Token> {
+        l.exercise(&self.listing, Echo { token: self.token })
     }
 }
 
@@ -160,7 +207,7 @@ altcanton_contract::guest! {
     module:    "market",
     version:   "1.0.0",
     templates: [Listing, OrderBook],
-    choices:   [Mint, Resell, Place, Best, Settle, Appraise],
+    choices:   [Mint, Resell, Inspect, Echo, Relay, Place, Best, Settle, Appraise],
 }
 
 #[cfg(test)]
@@ -215,9 +262,9 @@ mod tests {
         assert!(err.contains("does not implement interface asset:Asset"), "{err}");
     }
 
-    /// Both directions across the package boundary, natively: `Mint` creates a `token` contract
-    /// and `Resell` exercises a `token` choice, which runs `token-lib`'s body. The zero mint
-    /// reaches `token`'s precondition and comes back with its message.
+    /// Every direction across the package boundary, natively: `Mint` creates a `token` contract,
+    /// `Inspect` fetches one, and `Resell` exercises a `token` choice, which runs `token-lib`'s
+    /// body. The zero mint reaches `token`'s precondition and comes back with its message.
     #[test]
     fn mint_and_resell_cross_into_the_token_package() {
         let l = MockLedger::new();
@@ -227,7 +274,10 @@ mod tests {
         let t = l.exercise_as(&by_seller, &listing, Mint { amount: Int::new(3) }).unwrap();
         assert_eq!(l.get::<Token>(&t).unwrap().owner, seller);
 
-        let sold = l.exercise_as(&by_seller, &listing, Resell { token: t.clone(), to: p("bob") }).unwrap();
+        let seen = l.exercise_as(&by_seller, &listing, Inspect { token: t.clone() }).unwrap();
+        assert_eq!((seen.issuer, seen.amount), (seller.clone(), Int::new(3)));
+
+        let sold = l.exercise_as(&by_seller, &listing, Resell { token: t.clone(), transfer: Transfer { to: p("bob") } }).unwrap();
         assert!(!l.is_active(&t));
         assert_eq!(l.get::<Token>(&sold).unwrap().owner, p("bob"));
         assert!(l.is_active(&listing), "both choices are nonconsuming");

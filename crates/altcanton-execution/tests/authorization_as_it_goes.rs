@@ -180,7 +180,8 @@ async fn a_fetchs_actors_are_sorted_whatever_the_contexts_order() {
     assert_eq!(f.actors.to_vec(), vec![p("alice"), p("carol")]);
 }
 
-/// Alice's `Ticker`, alice's counter `5#0` and carol's counter `6#0`.
+/// Alice's `Ticker`, alice's counter `5#0` and carol's counter `6#0`, which `Swallow` fetches,
+/// and alice's ticker `7#0` and carol's `8#0`, on which it exercises `Tick`.
 fn swallow_ledger() -> InMemoryContracts {
     let mut own = InMemoryContracts::new();
     own.insert(fixture_package("probes"), "t0", CodeRef::new("probes", "Ticker"),
@@ -189,6 +190,10 @@ fn swallow_ledger() -> InMemoryContracts {
         fm!{"owner" => altcanton_model::Value::Party("alice".into()), "count" => 0i64}, &["alice"], &[]);
     own.insert(fixture_package("counter"), "6#0", CodeRef::new("counter", "Counter"),
         fm!{"owner" => altcanton_model::Value::Party("carol".into()), "count" => 0i64}, &["carol"], &[]);
+    for (id, owner) in [("7#0", "alice"), ("8#0", "carol")] {
+        own.insert(fixture_package("probes"), id, CodeRef::new("probes", "Ticker"),
+            fm!{"owner" => altcanton_model::Value::Party(owner.into()), "seq" => 0i64}, &[owner], &[]);
+    }
     own
 }
 
@@ -207,19 +212,19 @@ async fn a_body_cannot_swallow_an_unauthorized_fetch() {
     assert!(m.contains("Fetch of 6#0 is not authorized"), "{m}");
 }
 
-/// The same for a nested exercise: carol's counter needs carol to increment it.
+/// The same for a nested exercise: carol's ticker needs carol to tick it.
 #[tokio::test]
 async fn a_body_cannot_swallow_an_unauthorized_exercise() {
-    let m = reject_text(swallow("6#0", 1).await);
-    assert!(m.contains("Exercise of Increment on counter#Counter is not authorized"), "{m}");
+    let m = reject_text(swallow("8#0", 1).await);
+    assert!(m.contains("Exercise of Tick on probes#Ticker is not authorized"), "{m}");
 }
 
-/// The control for both: on alice's own counter each call is authorized, so `Swallow`
-/// commits, with the fetch or the exercise in its consequences.
+/// The control for both: on alice's own counter and ticker each call is authorized, so
+/// `Swallow` commits, with the fetch or the exercise in its consequences.
 #[tokio::test]
 async fn the_same_calls_with_the_authority_commit() {
-    for how in [0, 1] {
-        let tx = swallow("5#0", how).await.unwrap_or_else(|e| panic!("how {how}: {e:?}"));
+    for (other, how) in [("5#0", 0), ("7#0", 1)] {
+        let tx = swallow(other, how).await.unwrap_or_else(|e| panic!("how {how}: {e:?}"));
         let Action::Exercise(e) = &tx.roots[0] else { panic!("expected an exercise") };
         assert_eq!(e.consequences.len(), 1, "how {how}");
     }

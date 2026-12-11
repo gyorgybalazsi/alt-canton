@@ -25,16 +25,37 @@ pub fn translate(args: &FieldMap, template: &str, from: &Schema, to: &Schema) ->
     let fail = |m: String| format!("{} {} to {}: template {template}: {m}", from.module, from.version, to.version);
     let src = from.templates.get(template).ok_or_else(|| fail(format!("build {} has no such template", from.version)))?;
     let dst = to.templates.get(template).ok_or_else(|| fail(format!("build {} has no such template", to.version)))?;
-    let t = Translate { from, to };
+    let t = Translate { from, to, from_label: format!("build {}", from.version), to_label: format!("build {}", to.version) };
     match t.value(&Value::Record(args.0.clone()), src, dst, 0).map_err(fail)? {
         Value::Record(fields) => Ok(FieldMap(fields)),
         _ => Err(fail("the argument is not a record".into())),
     }
 }
 
+/// One side of a payload that crosses between packages (#366): a schema, and how a message names
+/// it. The running build is `token 1.1.0`; a caller's view of another module's types is
+/// `market 1.0.0's view`.
+pub struct Side<'a> {
+    pub schema: &'a Schema,
+    pub label: String,
+}
+
+/// `v`, a value of type `ty`, rewritten from `from`'s view of the types `ty` names to `to`'s, with
+/// the rules [`translate`] applies to a contract's argument. `ty` is one type read on both sides:
+/// a payload that crosses between packages has its structure fixed by the running build's
+/// signature, which U3 holds to the caller's up to its named types, and only the named types
+/// differ, each looked up in its own side's table. A named type that one side's table lacks fails,
+/// naming the type and the side.
+pub fn translate_value(v: &Value, ty: &Ty, from: Side<'_>, to: Side<'_>) -> Result<Value, String> {
+    Translate { from: from.schema, to: to.schema, from_label: from.label, to_label: to.label }.value(v, ty, ty, 0)
+}
+
 struct Translate<'a> {
     from: &'a Schema,
     to: &'a Schema,
+    /// How messages name each side: `build 1.1.0` for one module's builds, or a caller's view.
+    from_label: String,
+    to_label: String,
 }
 
 /// One more than a payload may nest (`value::MAX_DEPTH`), so a value that passed validation
@@ -42,8 +63,8 @@ struct Translate<'a> {
 const MAX_DEPTH: usize = 101;
 
 impl Translate<'_> {
-    fn named<'s>(schema: &'s Schema, key: &str) -> Result<&'s NamedType, String> {
-        schema.types.get(key).ok_or_else(|| format!("type {key} is not in build {}", schema.version))
+    fn named<'s>(schema: &'s Schema, label: &str, key: &str) -> Result<&'s NamedType, String> {
+        schema.types.get(key).ok_or_else(|| format!("type {key} is not in {label}"))
     }
 
     fn value(&self, v: &Value, from: &Ty, to: &Ty, depth: usize) -> Result<Value, String> {
@@ -67,23 +88,23 @@ impl Translate<'_> {
             }
             (Value::Record(fs), Ty::Record(a), Ty::Record(b)) => self.record(fs, a, b, d).map(Value::Record),
             (_, Ty::Named(a), Ty::Named(b)) if a == b => {
-                let (src, dst) = (Self::named(self.from, a)?, Self::named(self.to, b)?);
+                let (src, dst) = (Self::named(self.from, &self.from_label, a)?, Self::named(self.to, &self.to_label, b)?);
                 match (v, &src.def, &dst.def) {
                     (Value::Record(fs), TyDef::Record(fa), TyDef::Record(fb)) =>
                         self.record(fs, fa, fb, d).map(Value::Record).map_err(|e| format!("type {a}: {e}")),
                     (Value::Variant(c, x), TyDef::Variant(ca), TyDef::Variant(cb)) => {
                         let ta = ca.iter().find(|(n, _)| n == c).map(|(_, t)| t)
-                            .ok_or_else(|| format!("type {a}: constructor {c} is not in build {}", self.from.version))?;
+                            .ok_or_else(|| format!("type {a}: constructor {c} is not in {}", self.from_label))?;
                         let tb = cb.iter().find(|(n, _)| n == c).map(|(_, t)| t)
-                            .ok_or_else(|| format!("type {a}: constructor {c} is not in build {}", self.to.version))?;
+                            .ok_or_else(|| format!("type {a}: constructor {c} is not in {}", self.to_label))?;
                         Ok(Value::Variant(c.clone(), Box::new(self.value(x, ta, tb, d)?)))
                     }
                     (Value::Enum(c), TyDef::Enum(ca), TyDef::Enum(cb)) => {
                         if !ca.contains(c) {
-                            return Err(format!("type {a}: constructor {c} is not in build {}", self.from.version));
+                            return Err(format!("type {a}: constructor {c} is not in {}", self.from_label));
                         }
                         if !cb.contains(c) {
-                            return Err(format!("type {a}: constructor {c} is not in build {}", self.to.version));
+                            return Err(format!("type {a}: constructor {c} is not in {}", self.to_label));
                         }
                         Ok(Value::Enum(c.clone()))
                     }
@@ -111,14 +132,14 @@ impl Translate<'_> {
             let x = match (fs.get(name), from.iter().find(|(n, _)| n == name)) {
                 (Some(x), Some((_, ta))) => self.value(x, ta, tb, d).map_err(|e| format!("field {name}: {e}"))?,
                 (None, None) if matches!(tb, Ty::Optional(_)) => Value::Optional(None),
-                (None, None) => return Err(format!("field {name} is new in build {} and not optional", self.to.version)),
+                (None, None) => return Err(format!("field {name} is new in {} and not optional", self.to_label)),
                 _ => return Err(format!("field {name} does not match its type")),
             };
             out.insert(name.clone(), x);
         }
         for (name, x) in fs {
             if !to.iter().any(|(n, _)| n == name) && !matches!(x, Value::Optional(None)) {
-                return Err(format!("field {name} holds a value and build {} has no such field", self.to.version));
+                return Err(format!("field {name} holds a value and {} has no such field", self.to_label));
             }
         }
         Ok(out)
@@ -265,6 +286,36 @@ mod tests {
         assert!(err.contains("field a") && err.contains("cannot become"), "{err}");
         let err = translate(&fields(vec![("a", Value::Int64(1))]), "U", &v1, &v1).unwrap_err();
         assert!(err.contains("has no such template"), "{err}");
+    }
+
+    /// A value crossing between packages (#366) reads one type on both sides, and each side's
+    /// table supplies its named types: a field appended in the running build reads as `None` on
+    /// the way in and is dropped on the way out, and a named type one side's table lacks is
+    /// refused, naming the type and the side.
+    #[test]
+    fn a_value_crosses_by_one_type_read_in_each_sides_table() {
+        let t = |extra: bool| {
+            let mut fs = vec![("n".to_string(), Ty::Int64)];
+            if extra { fs.push(("note".to_string(), optional(Ty::Text))); }
+            ("m:U", TyDef::Record(fs))
+        };
+        let (v1, v2) = (build("1.0.0", vec![], vec![]), build("1.1.0", vec![], vec![]));
+        let mut caller = v1.clone();
+        caller.types.insert("m:U".into(), named(t(false).1, "1.0.0"));
+        let mut running = v2.clone();
+        running.types.insert("m:U".into(), named(t(true).1, "1.1.0"));
+        fn side<'a>(s: &'a Schema, l: &str) -> Side<'a> { Side { schema: s, label: l.to_string() } }
+        let ty = Ty::List(Box::new(Ty::Named("m:U".into())));
+        let old = Value::List(vec![Value::Record(fields(vec![("n", Value::Int64(1))]).0)]);
+        let new = Value::List(vec![Value::Record(fields(vec![("n", Value::Int64(1)), ("note", opt(None))]).0)]);
+        assert_eq!(translate_value(&old, &ty, side(&caller, "c"), side(&running, "r")).unwrap(), new);
+        assert_eq!(translate_value(&new, &ty, side(&running, "r"), side(&caller, "c")).unwrap(), old);
+        let noted = Value::List(vec![Value::Record(fields(vec![("n", Value::Int64(1)),
+            ("note", opt(Some(Value::Text("x".into()))))]).0)]);
+        let err = translate_value(&noted, &ty, side(&running, "r"), side(&caller, "the view")).unwrap_err();
+        assert!(err.contains("field note holds a value and the view has no such field"), "{err}");
+        let err = translate_value(&old, &ty, side(&v1, "the caller's view"), side(&running, "r")).unwrap_err();
+        assert_eq!(err, "type m:U is not in the caller's view");
     }
 
     #[test]

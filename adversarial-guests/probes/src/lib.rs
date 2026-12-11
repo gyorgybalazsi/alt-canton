@@ -206,11 +206,16 @@ impl Choice for Stamp {
     }
 }
 
-/// Calls `fetch` (`how` 0) or exercises `Increment` (`how` 1) on `other`, ignores the answer, and
-/// succeeds. An authorization failure in either call must abort the whole transaction, as
+/// Calls `fetch` (`how` 0) or exercises `Tick` (`how` 1) on `other`, ignores the answer, and
+/// succeeds. `how` 2 exercises a counter's `Increment` on `other` and `how` 3 creates a counter,
+/// each a call into a module this package's schema records nothing of, which the host refuses
+/// before the call runs (#366): `tests/cross_package_upgrade.rs` drives those two. An authorization failure in either call must abort the whole transaction, as
 /// Speedy's `FailedAuthorization` does, so the host traps rather than letting this body carry on.
 /// `tests/authorization_as_it_goes.rs` drives it. `other` is typed `()`, "any template", because
-/// this body goes through the raw payload calls on purpose and names a counter it cannot import.
+/// this body goes through the raw payload calls on purpose: the fetch names a counter it cannot
+/// import. The exercise names this package's own `Tick`, because a choice argument of a module
+/// this package's schema does not record is refused before any authorization check, as a
+/// dependency used only from a body has no view to translate from (#366, #350).
 #[derive(Payload)]
 pub struct Swallow { pub other: ContractId<()>, pub how: Int }
 #[altcanton_contract::choice]
@@ -219,13 +224,27 @@ impl Choice for Swallow {
     type Result = ();
     const CONSUMING: bool = false;
     fn controllers(&self, t: &Ticker) -> Vec<Party> { vec![t.owner.clone()] }
-    fn exercise(self, l: &dyn Ledger, _t: Ticker) -> Result<(), String> {
-        let _ignored = if self.how.get() == 0 {
-            l.fetch_payload(self.other.as_str()).map(|_| ())
-        } else {
-            let arg = Payload { module: "counter".into(), name: "Counter".into(),
-                choice: Some("Increment".into()), fields: BTreeMap::new() };
-            l.exercise_payload(self.other.as_str(), "Increment", &arg).map(|_| ())
+    fn exercise(self, l: &dyn Ledger, t: Ticker) -> Result<(), String> {
+        let _ignored = match self.how.get() {
+            0 => l.fetch_payload(self.other.as_str()).map(|_| ()),
+            1 => {
+                let arg = Payload { module: "probes".into(), name: "Ticker".into(),
+                    choice: Some("Tick".into()), fields: BTreeMap::new() };
+                l.exercise_payload(self.other.as_str(), "Tick", &arg).map(|_| ())
+            }
+            2 => {
+                let arg = Payload { module: "counter".into(), name: "Counter".into(),
+                    choice: Some("Increment".into()), fields: BTreeMap::new() };
+                l.exercise_payload(self.other.as_str(), "Increment", &arg).map(|_| ())
+            }
+            _ => {
+                let mut fields = BTreeMap::new();
+                fields.insert("owner".into(), altcanton_contract::Value::Party(t.owner.0));
+                fields.insert("count".into(), altcanton_contract::Value::Int64(0));
+                let args = Payload { module: "counter".into(), name: "Counter".into(), choice: None, fields };
+                l.create_payload(&args);
+                Ok(())
+            }
         };
         Ok(())
     }
