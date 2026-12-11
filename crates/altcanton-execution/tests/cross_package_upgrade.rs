@@ -278,3 +278,18 @@ async fn a_nested_exercise_translates_its_argument_in_and_its_result_back() {
         if m.contains("The argument of choice Echo on market#Listing cannot cross from market 1.1.0 to market 1.0.0")
             && m.contains("field memo holds a value")), "got {err:?}");
 }
+
+/// An update method calls the ledger in its template build's view. `Settle` gives a token through
+/// `asset`'s interface, and `token` 1.0.0's `give_to`, which runs the contract under its creation
+/// build, creates the new token in 1.0.0's shape; the vetting names 1.1.0 for new tokens, so the
+/// argument gains its `memo` on the way in.
+#[tokio::test]
+async fn an_update_method_creates_in_its_builds_view() {
+    let i = interp(ledger(market_1_0(), token_1_0(), token_v1_0())).with_packages([
+        ("token".to_string(), token_1_1()), ("asset".to_string(), fixture_package("asset"))].into());
+    let tx = i.run_exercise_command(vec![PartyId("alice".into()), PartyId("bob".into())], Seed([6; 32]), "l0", "Settle",
+        fm!{"asset" => Value::ContractId("t0".into()), "buyer" => party("bob")}).await.unwrap();
+    let (package, args) = created(&tx);
+    assert_eq!((package, args), (token_1_1(),
+        fm!{"issuer" => party("acme"), "owner" => party("bob"), "amount" => 5i64, "memo" => none()}));
+}
