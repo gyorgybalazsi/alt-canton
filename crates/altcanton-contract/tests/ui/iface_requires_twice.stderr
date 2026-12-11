@@ -1,0 +1,5 @@
+error: `requires(..)` names each interface once
+  --> tests/ui/iface_requires_twice.rs:13:38
+   |
+13 | #[interface(view = V, requires(Base, Base))]
+   |                                      ^^^^

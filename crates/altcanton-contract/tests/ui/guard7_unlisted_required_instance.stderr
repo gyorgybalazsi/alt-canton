@@ -1,0 +1,13 @@
+error[E0080]: evaluation panicked: guest!: T: Derived requires an interface whose instance for T is not listed in instances:
+  --> tests/ui/guard7_unlisted_required_instance.rs:30:1
+   |
+30 | / altcanton_contract::guest! {
+31 | |     module:    "t",
+32 | |     version:   "1.0.0",
+33 | |     templates: [T],
+34 | |     choices:   [],
+35 | |     instances: [T: Derived],
+36 | | }
+   | |_^ evaluation of `_` failed here
+   |
+   = note: this error originates in the macro `$crate::panic::panic_2021` which comes from the expansion of the macro `altcanton_contract::guest` (in Nightly builds, run with -Z macro-backtrace for more info)

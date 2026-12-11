@@ -46,7 +46,7 @@ pub mod __private {
 use prelude::*;
 
 mod guest;
-pub use guest::{count_pair, count_quad, count_triple, str_eq, ListedIn};
+pub use guest::{all_listed, count_pair, count_quad, count_triple, instance_requires_listed, str_eq, ListedIn};
 pub use altcanton_contract_macros::{choice, implements, interface, template, Payload};
 
 pub mod int;
@@ -61,7 +61,7 @@ pub mod schema;
 pub use schema::PayloadType;
 
 pub mod interface;
-pub use interface::{Iface, Implements, Interface, InterfaceChoice};
+pub use interface::{Iface, Implements, Interface, InterfaceChoice, Requires};
 
 pub mod payload;
 pub use payload::{

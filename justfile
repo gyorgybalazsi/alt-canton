@@ -52,9 +52,9 @@ demo-multidomain-up ordering="grpc":
 demo-multihost-up:
     @{{tasks}} demo-up demo_multihost grpc
 
-# One-shot: start SurrealDB, open SurrealDB Explorer on the bank's, the organizer's and the buyer's stores, then run the ticket purchase demo, three purchases on three participants (gRPC only)
-demo-tickets-up:
-    @{{tasks}} demo-up demo_tickets grpc
+# One-shot: start SurrealDB, open SurrealDB Explorer on the bank's, the organizer's and the buyer's stores, then run the ticket purchase demo, three purchases on three participants (gRPC only); `auth` runs it with TLS and tokens
+demo-tickets-up mode="":
+    @{{tasks}} demo-up demo_tickets grpc {{mode}}
 
 # Stop a demo and everything it started: its processes, the explorer windows, SurrealDB and its data, and the Solana validator and its ledger
 demo-stop:
@@ -86,6 +86,10 @@ topology *args:
 party *args:
     #!/bin/sh
     exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" party "$@"
+
+# Print an hour's bearer token for a node under `--auth unsafe-hmac256=<secret file>` (issue #317): `audience` is `https://daml.com/jwt/aud/participant/<id>` or `https://daml.com/jwt/aud/synchronizer/<domain>`
+token secret user audience="":
+    @{{tasks}} token {{secret}} {{user}} {{audience}}
 
 # A participant's party management (issue #315), on its `--admin-listen` address: `parties allocate <admin-url> [<hint>] [--domain <id>]`, `parties list <admin-url> [--filter <prefix>]`, `parties get <admin-url> <party>...` or `parties id <admin-url>`; under `--auth`, `--token-file <path>` sends an admin's token
 [positional-arguments]
