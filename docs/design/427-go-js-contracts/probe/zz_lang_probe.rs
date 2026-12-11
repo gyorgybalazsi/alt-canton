@@ -1,4 +1,4 @@
-//! Scratch probe for issue #427 (not committed): runs one component through admission, the
+//! Scratch probe for issue #427, kept beside the report and not in a crate: runs one component through admission, the
 //! registry, and the counter's create and Increment.
 use altcanton_execution::interp::Interpreter;
 use altcanton_execution::reader::InMemoryContracts;

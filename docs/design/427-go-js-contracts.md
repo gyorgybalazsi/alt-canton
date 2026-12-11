@@ -28,7 +28,7 @@ part of this PR.
 | wasm-tools | 1.264.0 | crates.io |
 | binaryen (wasm-opt) | 132.0.0 | npm |
 | Porffor | 0.61.13, the last release with a Wasm target, and 0.0.0-alpha.27 (2026-11-28), the newest | npm |
-| ComponentizeJS | 0.23.0 | npm |
+| ComponentizeJS | 0.25.0 | npm |
 | AssemblyScript | 0.28.21 | npm |
 | Rust | 1.100.0, the repository's pin | `rust-toolchain.toml` |
 
@@ -36,19 +36,23 @@ part of this PR.
 
 ## 1. Recommendation
 
-**Go: go, for a subset, behind a flag.** A Go counter built by TinyGo's bare `wasm-unknown` target
+**Go: feasible, for a subset, behind a flag; we recommend recording the result and building it only
+when a user asks for Go** (section 11, question 1). A Go counter built by TinyGo's bare `wasm-unknown` target
 passes the load check after one post-processing step, loads in the registry, and produces the same
 transactions as the Rust counter: the same create, the same consuming exercise, the same nested
 exercise, the same authorization refusal. It costs about a fifth of the Rust guest's fuel and is a
-fifteenth of its size (section 5). Its build reproduces byte for byte. What it lacks is everything
+fifteenth of its size (section 5), though the Go version decodes payloads far less strictly, so the
+fuel figures are not like for like. Its build reproduces byte for byte. What it lacks is everything
 the Rust SDK gives the author: a Go contract wraps on overflow, has no typed contract ids, writes its
-own payload encoding, and its `schema()` is a second copy of its types that nothing checks against
+own payload encoding (TinyGo's plain `int` is 32 bits on this target), and its `schema()` is a second copy of its types that nothing checks against
 its behaviour (section 7). The subset is "TinyGo on `wasm-unknown`, with the leaking GC, through a
 Go SDK that is still to be written".
 
-**JavaScript: no-go.** No route measured gets a JavaScript contract past the no-float rule, and
-none can: a JavaScript number is an `f64`, so every arithmetic operation compiles to a float
-instruction. Porffor 0.61.13's output carries 910 `f64.const` and 137 `f64.add` for a three-function
+**JavaScript: no-go.** No route we measured gets a JavaScript contract past the no-float rule:
+Porffor and ComponentizeJS (SpiderMonkey). We did not try QuickJS-based tools such as Javy, but the
+reason is general: JavaScript's `Number` is an IEEE `f64`, so any engine or compiler that
+implements it carries float instructions, and a contract that used only `BigInt` would still run
+inside an engine that implements `Number`. Porffor 0.61.13's output carries 910 `f64.const` and 137 `f64.add` for a three-function
 counter; its `--valtype=i32` mode drops the floats only for code that never touches a builtin, gives
 `count + 1` 32-bit wrapping semantics, which is not JavaScript any more, and emits an invalid module
 as soon as a builtin such as `Error` is reached. Porffor's current line no longer emits Wasm at all:
@@ -119,10 +123,11 @@ Two things were missing, and the prototype adds each by hand:
   leaking GC it is safe: nothing is ever freed, and the host makes a fresh instance per call.
 - **A type mismatch between import and export.** The generated `ledger.Exercise` returns
   `cm.Result[ledger.ValueShape, …]` and the export expects `cm.Result[contract.ValueShape, …]`, the
-  same WIT type under two Go shapes, so relaying a nested exercise's result needs a 7-line copy.
+  same WIT type under two Go shapes, so relaying a nested exercise's result needs a 6-line copy.
 
 The bindings' successor, `componentize-go` (with `go.bytecodealliance.org/pkg`), targets big Go and
-WASI 0.2, so it would be refused at rule 1; `wit-bindgen-go` is the generator that fits.
+WASI 0.2, so we expect rule 1 to refuse its output; we did not build with it. `wit-bindgen-go` is the
+generator that fits.
 
 `module()` and `version()` are one-line functions. **`schema()` is the hard one**: it must return
 the canonical bytes of `altcanton-schema-v2`, which the Rust `module!` and `#[derive(Payload)]`
@@ -165,13 +170,21 @@ own users get a wrong count unless the author remembers the check.
 
 ### 3.5 Reproducibility
 
-Two builds in different folders, mounted at different container paths, gave the same core module,
-`d77afaaa…`, and `build.sh` run twice in a scratch copy gave the same component,
-`11a6debb…`, which is also the package id the interpreter reported. The post-processing step is
+The committed source built at `-opt=z` gives the core module `958ad3a9…` (16,482 bytes) and the
+component `11a6debb…`, which is also the package id the interpreter reported. That held in the
+working folder, in two `build.sh` runs in a scratch copy, and in the reviewer's own clean run in
+another folder. An earlier source, before the `MapOrder` probe, gave the same core `d77afaaa…` when
+built at two different container paths. The post-processing step is
 deterministic for fixed flags; adding `--enable-bulk-memory` to `wasm-opt` changed the bytes,
 because it rewrites the target-features section, so the recipe pins the flags.
 
 ## 4. JavaScript
+
+**No JavaScript counter equivalent to the Rust guest was built.** Every JavaScript output we
+produced is refused at rule 2 before WIT exports could matter, and no JavaScript toolchain we found
+generates bindings for our world without an engine that uses floats. So the inputs here are the
+smallest programs that show each refusal, not a full counter, and section 5 has no JavaScript
+column: nothing loads, so there is no fuel to measure.
 
 ### 4.1 Porffor 0.61.13, the last Wasm release
 
@@ -211,7 +224,7 @@ Compiling that C to Wasm would carry the same floats. porffor.dev was not reacha
 container (it is outside the network allowlist); the README in the npm package and the repository
 say the same.
 
-### 4.3 ComponentizeJS 0.23.0
+### 4.3 ComponentizeJS 0.25.0
 
 ComponentizeJS embeds the SpiderMonkey engine. For a one-function world
 (`export increment: func(count: s64) -> s64`) with `disableFeatures: ['random', 'stdio', 'clocks',
@@ -266,12 +279,12 @@ the dispatch, the encoding and the schema.
 
 | Risk | Go (TinyGo, `wasm-unknown`) | JavaScript | Excluded by the load check? |
 |---|---|---|---|
-| Clock | `time.Now()` answers the epoch, 0 s (`runtime_tinygowasm_unknown.go`). | `Date.now()` would need an import. | Yes: no import but the ledger. A contract reads `ledger-time`. |
-| Randomness | `hardwareRand` answers "none", so the runtime's PRNG starts from the constant seed 1. | `Math.random` would need an import or a constant seed. | Yes, the same rule; what is left is a constant. |
+| Clock | `time.Now()` answers the epoch, 0 s (`runtime_tinygowasm_unknown.go`). | Not measured: nothing loads. A clock would need an import. | Yes: no import but the ledger. A contract reads `ledger-time`. |
+| Randomness | `hardwareRand` answers "none", so the runtime's PRNG starts from the constant seed 1. | Not measured. Porffor has a `--prng` option, so `Math.random` is an in-module PRNG. | Yes, the same rule; what is left is a constant. |
 | Map iteration order | Go leaves it unspecified, and TinyGo randomizes it from that PRNG. Measured: the `MapOrder` probe ranged over a 12-key map and saw `cegikbdfhjla` in two separate commands, and the same at `-opt=z` and `-opt=2`. Scrambled but stable, because every call is a fresh instance from the same seed. A different TinyGo version may change it, but that is a different package. | Object key order is specified. | Not by the check, but deterministic per package. An SDK lint should still flag `range` over a map, because an author who expects sorted order gets a stable wrong order. |
 | Floats | Absent once the four exports are stripped; the check proves it per build. | Inherent. | Yes, rule 2. |
 | GC timing | The leaking GC never collects. The conservative GC collects inside the guest, in linear memory, under fuel, so its timing is a deterministic function of the allocations. | — | Yes, rule 5 keeps GC Wasm out; a linear-memory collector is ordinary guest code. |
-| Out of memory | A growth past the store's 16 MiB limit traps the same way on every participant. | — | Yes, the store limits. |
+| Out of memory | A growth past the store's 16 MiB limit traps the same way on every participant. Under the leaking GC every allocation of a call counts toward that limit, so a long Go body reaches it much sooner than a Rust one would; the conservative GC trades that for fuel (section 5). | Not measured: nothing loads. | Yes, the store limits. |
 | Panics | A TinyGo panic writes its message through a `putchar` that does nothing, then traps with `unreachable`: deterministic, but the reason is lost. An SDK can `recover` in every export and call `ledger.Abort`. | — | Deterministic; the message is an SDK concern. |
 | Schema against behaviour | **New.** The `MapOrder` choice is not in the `schema()` the component exports, yet the host dispatched it and ran its body. The host never reads the schema's choice list, consuming flags or argument types when it runs an exercise; it reads them only for upgrades. With `guest!` the schema and the dispatch come from one macro, so they agree by construction. In any other language they are two hand-kept copies. | Same. | **No.** It needs a new host guard (section 8). |
 
@@ -282,7 +295,7 @@ JavaScript SDK could give it back.
 
 | Guarantee | Go SDK | JavaScript | Cost in Go |
 |---|---|---|---|
-| Checked arithmetic (the overflow guarantee) | **Partly.** An `Int` type with `Add`, `Sub` and `Mul` methods that abort on overflow, as `altcanton-contract::Int` does. Go has no operator overloading, so `a + b` on a plain `int64` still wraps, and only a linter can forbid it. | No: numbers are `f64`. | A type and a `go vet` analyzer. The analyzer is the part that makes it a guarantee. |
+| Checked arithmetic (the overflow guarantee) | **Partly.** An `Int` type with `Add`, `Sub` and `Mul` methods that abort on overflow, as `altcanton-contract::Int` does. Go has no operator overloading, so `a + b` on a plain `int64` still wraps, and only a linter can forbid it. TinyGo's plain `int` is 32 bits on `wasm-unknown` (its `goarch` is `arm`), so it wraps at 2^31, not 2^63 as in big Go. | No: numbers are `f64`. | A type and a `go vet` analyzer. The analyzer is the part that makes it a guarantee. |
 | Typed contract ids (`ContractId<T>`) | **Yes**, with generics: `ContractId[T]`. | No. | Small. |
 | No `unsafe` (B7) | **Partly.** A check that refuses `import "unsafe"` and `//go:linkname` in the author's package, as `check-guests` refuses a root without `forbid(unsafe_code)`. The SDK itself needs `unsafe` for `cabi_realloc`. | — | Small, but the source bundle must carry it, so `verify` can run it. |
 | Memory safety | **Yes**, Go is memory-safe without `unsafe`. | Yes. | — |
@@ -297,22 +310,25 @@ arithmetic at all.
 
 ## 8. A guard the host needs before any second language
 
-The host should check an exercise against the package's own schema: refuse a choice the schema does
-not declare, check that `consuming()` agrees with the schema's consuming flag, and type-check the
+The host should check every create and exercise against the package's own schema: refuse a
+template or a choice the schema does not declare, check that `consuming()` agrees with the schema's consuming flag, and type-check the
 choice argument and result values against the declared types. Today `guest!` makes these agree, so
 the gap cannot be reached from Rust built with our SDK; a hand-written Rust component could reach it
 too, but the load check does not stop one, and a second language makes the hand-written path the
-normal one. Canton has no such gap because a Daml-LF package is its own type description and the
-engine type-checks values against it. We propose filing this as its own issue, blocking any build of
+normal one. Canton does not separate the two: a Daml-LF package is both the code and its type
+description, so there is no second copy to disagree (we did not read Canton's engine for this). We propose filing this as its own issue, blocking any build of
 section 9.
 
 ## 9. Feature-flag sketch, for Go
 
-**Canton's precedent.** Canton gates package languages per participant, off by default:
-`ParticipantNodeParameterConfig.devVersionSupport` "will turn on Daml LF dev version"
+**Canton's precedent.** Canton has one contract language, so it has no language switch. The
+nearest thing is a per-participant switch, off by default, for the non-stable protocol and LF
+versions: `ParticipantNodeParameterConfig.devVersionSupport`, which "will turn on Daml LF dev
+version"
 (`community/participant/src/main/scala/com/digitalasset/canton/participant/config/ParticipantNodeConfig.scala`,
-`ParticipantNodeParameterConfig`, read 2026-12-11 at `3694e3f`), and a package declares its own LF
-version, which the engine checks against what the participant allows. We follow that shape.
+`ParticipantNodeParameterConfig`, read 2026-12-11 at `3694e3f`). We borrow its shape, an opt-in per
+participant that defaults to off; how Canton's engine applies it to a package we did not read, so
+the steps below are our own.
 
 1. **The language is the bundle's recipe, and the vetting names it.** `altcanton-bundle` already
    names its recipe, `RECIPE = "altcanton-wasm-1"`, in the bundle's manifest, and the `SourceId` a
@@ -320,12 +336,16 @@ version, which the engine checks against what the participant allows. We follow 
    by digest, `wit-bindgen-go`, the float-export step with its pinned flags, and wasm-tools. Because
    a participant that receives a vetting does not hold the bundle, `VettedPackage` gains a `recipe`
    field, under the topology key's and the participant's signatures, so every participant can see
-   the language without the bundle. A missing field reads as `altcanton-wasm-1`. This is a change
-   to the topology's wire and on-disk format.
+   the language without the bundle. It needs an encoding under which every existing vetting's
+   signed bytes stay as they are, as #332 U1 did when it added the version under a new tag, `0x0A`
+   (`altcanton-validation/src/topology.rs`): a vetting without a recipe keeps its old form and reads
+   as `altcanton-wasm-1`. This is a change to the topology's wire and on-disk format.
 2. **A participant opts in.** A new participant setting, `--contract-recipe altcanton-tinygo-1`
    (repeatable; `altcanton-wasm-1` is always on), says which recipes it will run. `just topology … add
    vet` refuses to order a vetting whose recipe the local participant has not enabled, and
-   `ComponentRegistry::new` refuses to load a component configured with such a recipe.
+   `ComponentRegistry::new` refuses to load a component configured with such a recipe. The registry
+   sees only bytes today, so `--component` would carry the recipe, read from the bundle the
+   component was vetted with.
 3. **A confirmer refuses what it has not opted in to.** A view that runs a package whose vetting
    names a recipe the confirming participant has not enabled is rejected, as `unvetted_package` is
    today; the submitter checks the same before ordering, as it does for vettings. That keeps a
@@ -338,6 +358,13 @@ version, which the engine checks against what the participant allows. We follow 
 5. **Admission stays the same.** The load check is language-blind, which is the point: a Go
    component passes or fails it exactly as a Rust one does.
 
+**What the flag protects, and what it does not.** The `recipe` is a claim by the vetting
+participant, signed but unchecked by a confirmer, who holds no bundle; only the vetting side
+rebuilds. A dishonest vetter could label a Go build `altcanton-wasm-1`. That does not weaken the
+ledger's safety, because admission and the interpreter treat every component the same whatever it
+claims. The flag only records what an honest participant agreed to run, as a vetting records which
+builds it agreed to run.
+
 Nothing here touches the ledger model. Steps 1 and 3 are a wire change and a confirmation check, so
 a build would be high-risk under CLAUDE.md's review rule.
 
@@ -345,7 +372,8 @@ a build would be high-risk under CLAUDE.md's review rule.
 
 - **Canton's approach** is one contract language, Daml-LF, with a per-participant switch for LF
   versions that are not yet stable (section 9). The Polyglot Canton white paper's §4 is the
-  precedent for Wasm contracts beside Daml, in Rust and AssemblyScript; it, too, puts the language
+  precedent for Wasm contracts beside Daml, in Rust and AssemblyScript
+  ([our comparison](2026-07-11-wasm-boundary-vs-polyglot-canton.md)); it, too, puts the language
   boundary at the host functions. A second language here is a departure from Canton's practice in
   the same direction the white paper points.
 - **The equivalence problem stays open.** [Motivation](../book/src/motivation.md) says a hash names
@@ -361,7 +389,8 @@ a build would be high-risk under CLAUDE.md's review rule.
   porffor.dev is outside the network allowlist.
 - **The book's text.** [Motivation](../book/src/motivation.md#contracts-in-webassembly) says Go is
   ruled out because TinyGo's runtime imports WASI. That holds for TinyGo's WASI target, not for
-  `wasm-unknown`. If György accepts section 1, that paragraph changes with the build, as #375
+  `wasm-unknown`. The same paragraph says ComponentizeJS's runtime imports WASI; with its features
+  disabled it imports nothing, and floats are what rule it out (section 4.3). If György accepts section 1, that paragraph changes with the build, as #375
   anticipated.
 
 ## 11. Questions for György
@@ -376,19 +405,22 @@ a build would be high-risk under CLAUDE.md's review rule.
 
 ## 12. Reproducing
 
-- **Go:** `docs/design/427-go-js-contracts/go-counter/build.sh [z|2]` (needs Docker, Go,
-  wasm-tools 1.264.0 and npm). It prints the component's SHA-256: `11a6debb…` at `z`, `3b1e866b…` at
+- **Go:** copy `docs/design/427-go-js-contracts/go-counter/` to a scratch folder beside a copy of
+  `crates/altcanton-execution/wit/` at the same relative path, or run it in place and delete the
+  generated `gen/`, `vendor/`, `wit/` and `out/` afterwards, then run `build.sh [z|2]` (needs
+  Docker, Go, wasm-tools 1.264.0 and npm). It prints the component's SHA-256: `11a6debb…` at `z`, `3b1e866b…` at
   `2`.
 - **Probe:** apply [`probe/instrumentation.patch`](427-go-js-contracts/probe/instrumentation.patch),
   copy [`probe/zz_lang_probe.rs`](427-go-js-contracts/probe/zz_lang_probe.rs) into
   `crates/altcanton-execution/tests/`, and run
-  `PROBE_TRACE=1 PROBE_MAP=1 PROBE_WASM=<component> cargo test -p altcanton-execution --test zz_lang_probe -- --nocapture`.
+  `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 PROBE_TRACE=1 PROBE_MAP=1 PROBE_WASM=<absolute path to the component> cargo test -p altcanton-execution --test zz_lang_probe -- --nocapture`.
+  The path must be absolute, because the test runs in the crate's folder.
 - **Porffor:** `npm i porffor@0.61.13`, then `porf wasm -O1 --module counter.js counter.wasm`, and
   `--valtype=i32` for the i32 runs. Wrap a core module for the check with an empty world:
-  `printf 'package probe:empty;\nworld empty {}\n' > w/w.wit`,
+  `mkdir -p w && printf 'package probe:empty;\nworld empty {}\n' > w/w.wit`,
   `wasm-tools component embed w --world empty counter.wasm -o e.wasm`,
   `wasm-tools component new e.wasm -o counter.component.wasm`.
-- **ComponentizeJS:** `npm i @bytecodealliance/componentize-js@0.23.0`, then
+- **ComponentizeJS:** `npm i @bytecodealliance/componentize-js@0.25.0`, then
   `node componentize-build.mjs` in [`js/`](427-go-js-contracts/js/), with the one-function world in
   `wit/w.wit`.
 - **AssemblyScript:** `npm i assemblyscript@0.28.21`, then
