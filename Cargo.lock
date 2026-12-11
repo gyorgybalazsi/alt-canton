@@ -399,6 +399,7 @@ name = "altcanton-participant"
 version = "0.1.0"
 dependencies = [
  "altcanton-auth",
+ "altcanton-bundle",
  "altcanton-chain",
  "altcanton-contract",
  "altcanton-execution",

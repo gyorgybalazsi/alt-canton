@@ -106,3 +106,23 @@ async fn a_view_of_a_contract_whose_build_is_not_loaded_names_none() {
     assert_eq!(served.package, None);
     assert!(matches!(served.view, Err(ExErr::MissingModule(_))), "{:?}", served.view);
 }
+
+/// A package uploaded at runtime (#315 R10) replaces the participant's registry whole; the views
+/// read the registry in place at each call, so the next filter matches the new build.
+#[test]
+fn a_package_uploaded_at_runtime_reaches_the_filter() {
+    use altcanton_execution::host::Packages;
+    let packages = Packages::load(vec![
+        ("asset".into(), fixture_path("asset").into()),
+        ("token".into(), fixture_path("token").into()),
+    ]).unwrap();
+    let views = InterfaceViews::over(packages.clone());
+    let before = views.implementers(&asset()).unwrap();
+    assert_eq!(before, BTreeSet::from([(v1_0(), token())]));
+
+    let bytes = std::fs::read(fixture_path("iou")).unwrap();
+    let (next, iou, _) = packages.current().with_component(None, bytes).unwrap();
+    packages.replace(next);
+    let after = views.implementers(&asset()).unwrap();
+    assert_eq!(after, BTreeSet::from([(v1_0(), token()), (iou, CodeRef::new("iou", "Iou"))]));
+}

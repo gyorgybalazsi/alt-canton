@@ -151,7 +151,7 @@ async fn precond_failing_reinterpret_is_nonconformant_reject() {
 }
 
 // Interp (operational, NOT a verdict): an exercise whose target is not resolvable by the
-// reader (default EmptyReader) fails re-interpretation with NotFound -> ConformanceError::Interp.
+// reader (default NoContracts) fails re-interpretation with NotFound -> ConformanceError::Interp.
 #[tokio::test]
 async fn unresolvable_target_is_interp_error() {
     let interp = counter_interp();

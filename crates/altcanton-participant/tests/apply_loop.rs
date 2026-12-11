@@ -2016,7 +2016,7 @@ async fn p1_answers_a_create_vetted_as(built_with: &str, p1_components: &[&str],
     let mut c = client::connect(addr.clone()).await.unwrap();
     let stream = run::subscribe(&mut c, "p1").await.unwrap().map(|item| item.map(Delivery::from));
     let (outcomes, _) = tokio::sync::broadcast::channel(altcanton_participant::run::QUEUE);
-    let components = p1_components.iter().map(|b| ("counter".to_string(), fixture(b).into())).collect();
+    let components: Vec<(String, std::path::PathBuf)> = p1_components.iter().map(|b| ("counter".to_string(), fixture(b).into())).collect();
     let _apply = tokio::spawn(run::apply_stream(vec![(dom(), Box::pin(stream) as Boxed)], store,
         "p1".to_string(),
         run::default_route("mediator".to_string(), c.clone(), altcanton_validation::testing::topology_public(),

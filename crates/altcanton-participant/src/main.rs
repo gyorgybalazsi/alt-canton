@@ -50,12 +50,14 @@ async fn main() -> Result<(), BoxError> {
             "domain configured"
         );
     }
-    // Every component is loaded once here, so a refused one stops the node at startup:
-    // admission, a module configured twice, one set of bytes under two names, or a component
-    // whose `module()` names another module. The apply loop and the submission service each
-    // build their own registry later, and would otherwise first fail on a delivered envelope.
-    altcanton_execution::host::ComponentRegistry::new(cfg.components.clone())
-        .map_err(|e| format!("node {}: {e:#}", cfg.id))?;
+    // Without a store every component is loaded once here, so a refused one stops the node at
+    // startup: admission, a module configured twice, one set of bytes under two names, or a
+    // component whose `module()` names another module. With a store, `serve` loads them into the
+    // package table and runs the same checks there (issue #315, R10).
+    if cfg.store_uri.is_none() {
+        altcanton_execution::host::ComponentRegistry::new(cfg.components.clone())
+            .map_err(|e| format!("node {}: {e:#}", cfg.id))?;
+    }
     // Issue #315, R2 and Q7: one member key on every domain, so a party has one id everywhere.
     cfg.check_one_member_key().map_err(|e| format!("node {}: {e}", cfg.id))?;
     if cfg.store_uri.is_some() {
@@ -197,6 +199,11 @@ async fn connect_store(cfg: &ParticipantConfig, uri: &str) -> Result<Participant
 async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     let uri = cfg.store_uri.clone().expect("serve runs with a store");
     let store = connect_store(&cfg, &uri).await?;
+    // Issue #315, R10: one registry for the node's whole life, from the store's package table
+    // after each `--component` file is imported into it. The apply loop, the submission service
+    // and the package admin share it, and an upload replaces it whole.
+    let packages = altcanton_participant::packages::load_at_start(&cfg.id, &store.inner, &cfg.components).await
+        .map_err(|e| format!("node {}: {e}", cfg.id))?;
     // Issue #317, stage A2: the verifier, loaded before anything listens, so a bad key file or an
     // unreachable JWKS URL stops the node at startup.
     let verifier = cfg.auth.load(altcanton_auth::jwt::participant_audience(&cfg.id)).await
@@ -309,20 +316,16 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     // without `--listen` builds none. Without either, nothing would ever read its
     // receiver, and a live, never-read receiver would make `send`'s "nothing is
     // subscribed" comment in `run.rs` false for this binary.
-    // #264 (I11): interface filters and views, over a registry of their own, read by both the
-    // read services and a submission that waits for its transaction.
-    let views = match cfg.listen {
-        Some(_) => Some(Arc::new(altcanton_participant::interface_views::ServedViews::new(
-            cfg.components.clone(), &cfg.id, Some(topologies.clone()))
-            .map_err(|e| format!("node {}: {e}", cfg.id))?)),
-        None => None,
-    };
+    // #264 (I11): interface filters and views, over the node's shared registry, read by both
+    // the read services and a submission that waits for its transaction.
+    let views = cfg.listen.is_some().then(|| Arc::new(altcanton_participant::interface_views::ServedViews::new(
+        packages.clone(), &cfg.id, Some(topologies.clone()))));
     let svc = (cfg.listen.is_some() || cfg.auto_assign_delay.is_some()).then(|| {
         let s = SubmissionService::new(
             cfg.id.clone(),
             submit_routes,
             submission_store,
-            cfg.components.clone(),
+            packages.clone(),
             outcomes.subscribe(),
             topologies.clone(),
         )
@@ -369,24 +372,28 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     let admin = match &cfg.admin_listen {
         Some(addr) => {
             let admin = altcanton_participant::admin::PartyAdmin::new(cfg.id.clone(), admin_routes, topologies.clone());
+            let package_admin = altcanton_participant::packages::PackageAdmin::new(admin.clone(), store.inner.clone(),
+                packages.clone());
             let parsed: std::net::SocketAddr = addr.parse().map_err(|e| format!("--admin-listen {addr}: {e}"))?;
             let listener = tokio::net::TcpListener::bind(parsed).await
                 .map_err(|e| format!("--admin-listen {addr}: {e}"))?;
             tracing::info!(node = %cfg.id, admin_listen = %addr, "admin services starting");
             // R13 leaves the admin port's guard to #317: until then anyone who reaches it may
-            // allocate parties, so say so when it is reachable from beyond this machine.
+            // allocate parties and upload packages, so say so when it is reachable from beyond this machine.
             if !parsed.ip().is_loopback() {
                 tracing::warn!(node = %cfg.id, admin_listen = %addr,
                     "the admin services are plaintext and unauthenticated, and listen beyond loopback");
             }
-            Some((admin, listener))
+            Some((admin, package_admin, listener))
         }
         None => None,
     };
     let mut admin_serving = match admin {
-        Some((admin, listener)) => {
-            let router = Server::builder().add_service(
-                altcanton_proto::admin::party_management_service_server::PartyManagementServiceServer::new(admin));
+        Some((admin, package_admin, listener)) => {
+            let router = Server::builder()
+                .add_service(altcanton_proto::admin::party_management_service_server::PartyManagementServiceServer::new(admin))
+                .add_service(altcanton_proto::admin::package_management_service_server::PackageManagementServiceServer::new(
+                    package_admin));
             tokio::spawn(altcanton_auth::tls::serve(router, listener, None, cfg.id.clone()))
         }
         // Never finishes: a node without `--admin-listen` serves no admin call.
@@ -398,7 +405,7 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
         store,
         cfg.id.clone(),
         routes,
-        cfg.components.clone(),
+        packages.clone(),
         outcomes,
         queue_wait,
         topologies,

@@ -3,6 +3,7 @@
 //! participant vets, and puts the answer in the wire's shape.
 
 use crate::topology::{Topologies, LATEST};
+use altcanton_execution::host::Packages;
 use altcanton_execution::views::InterfaceViews;
 use altcanton_model::{CodeRef, DomainId, PackageId};
 use altcanton_proto::ledger as pb;
@@ -21,12 +22,10 @@ pub struct ServedViews {
 }
 
 impl ServedViews {
-    /// Loads `components` into a registry of its own, as the submission service and the apply
-    /// loop do.
-    pub fn new(components: Vec<(String, std::path::PathBuf)>, participant: &str, topologies: Option<Topologies>)
-        -> Result<ServedViews, String>
-    {
-        Ok(ServedViews { views: InterfaceViews::new(components).map_err(|e| format!("{e:#}"))?, participant: participant.to_string(), topologies })
+    /// Over the participant's shared registry (#315 R10), so a package uploaded at runtime
+    /// serves views and filters from the next read on.
+    pub fn new(packages: Packages, participant: &str, topologies: Option<Topologies>) -> ServedViews {
+        ServedViews { views: InterfaceViews::over(packages), participant: participant.to_string(), topologies }
     }
 
     /// Every `(package, template)` that implements `interface` among the loaded builds. An

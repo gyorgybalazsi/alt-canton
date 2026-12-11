@@ -81,12 +81,14 @@ async fn start() -> (TestServer, Node) {
         signer: altcanton_validation::testing::signer(NODE) })]);
     let topologies = Topologies::from_genesis([(domain.clone(), map)]);
     let components = vec![fixture("asset"), fixture("token"), fixture("iou"), fixture("counter")];
-    let views = Arc::new(ServedViews::new(components.clone(), NODE, Some(topologies.clone())).unwrap());
+    // One registry for the node, as the binary shares it (#315 R10).
+    let packages: altcanton_execution::host::Packages = components.into();
+    let views = Arc::new(ServedViews::new(packages.clone(), NODE, Some(topologies.clone())));
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let api = Arc::new(LedgerApi::new(api_store, outcomes.subscribe()).with_views(views.clone()));
     let svc = SubmissionService::new(NODE.to_string(), submit_routes, svc_store.inner.clone(),
-        components.clone(), outcomes.subscribe(), topologies.clone()).with_views(views);
-    tokio::spawn(run::apply_stream(vec![(domain, stream)], store, NODE.to_string(), routes, components, outcomes,
+        packages.clone(), outcomes.subscribe(), topologies.clone()).with_views(views);
+    tokio::spawn(run::apply_stream(vec![(domain, stream)], store, NODE.to_string(), routes, packages, outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT, topologies));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
@@ -338,7 +340,7 @@ async fn the_build_a_view_runs_in_follows_the_participants_vettings() {
         salt: altcanton_model::Salt([0; 32]), include_blob: false, interface_views: vec![] };
     let asset = altcanton_model::CodeRef::new("asset", "Asset");
     for (topology, domain, want) in [(base.clone(), &a, "token"), (newer.clone(), &a, "token_1_1"), (newer, &b, "token")] {
-        let views = ServedViews::new(components.clone(), NODE, Some(Topologies::from_genesis([(a.clone(), topology)]))).unwrap();
+        let views = ServedViews::new(components.clone().into(), NODE, Some(Topologies::from_genesis([(a.clone(), topology)])));
         let v = views.view(&event, domain, &asset).await;
         assert_eq!(v.view_status.as_ref().map(|s| s.code), Some(0), "{v:?}");
         assert_eq!(v.implementation_package, fixture_package(want).0.to_vec(), "{domain}: expected {want}");
