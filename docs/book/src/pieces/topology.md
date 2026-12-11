@@ -69,7 +69,7 @@ Read against Canton at `c548c9b` on 2026-09-27. **Adopted:** topology per synchr
 - The admin call is unauthenticated; consent limits what a caller can do, but the topology key alone can still remove a member that hosts and vets nothing, or change the domain parameters.
 - Since the owners sign their own mappings, a member that hosts one party or vets one package can no longer be removed without its cooperation, because removal still refuses a member that hosts or vets. Canton removes it and drops the dangling host at read time; that eviction is a follow-up decision (#315's Q8).
 - Nothing rate-limits a member's topology broadcasts; Canton's answer is sequencer traffic control.
-- A message that mixes topology with envelopes addressed to some nodes only is not refused, because only broadcast envelopes reach every node alike; a participant then reads only its topology, and the sender's own addressed envelopes are lost.
+- A message that mixes broadcast topology with envelopes addressed to some nodes only is not refused, because only broadcast envelopes reach every node alike; a participant then reads only its topology, and the sender's own addressed envelopes are lost. A topology transaction in an addressed envelope is discarded with a warning, and the rest of its message read as if it were absent, as Canton discards a topology broadcast not addressed to all members (#430).
 - One topology key per domain at a time; losing it freezes the domain's topology, because only it signs its own rotation.
 - No party replication, so no host joins a party after its first hosting; no party migration and no pruning.
 

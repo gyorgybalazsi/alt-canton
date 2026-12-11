@@ -215,8 +215,10 @@ pub fn decode_topology_transaction_bytes(b: &[u8]) -> Result<SignedTopologyTrans
 ///
 /// **Only broadcast envelopes count**, because every node receives exactly those. An addressed
 /// envelope reaches its recipients alone (§7.1), so a rule that counted it would fold on one node
-/// and refuse on another. A topology transaction in an addressed envelope is refused anyway, as
-/// not a broadcast.
+/// and refuse on another. A topology transaction in an addressed envelope never folds: a
+/// participant discards it before this rule runs and reads the rest of its message as though it
+/// were absent (#430), so the nodes it does not reach read the same, and the mediator refuses it
+/// as not a broadcast.
 pub fn mixes_topology(envelopes: &[crate::Envelope]) -> bool {
     let (mut topology, mut other) = (false, false);
     for e in envelopes.iter().filter(|e| e.recipients.is_empty()) {
