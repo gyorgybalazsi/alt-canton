@@ -124,6 +124,10 @@ fn command_of(c: ProtoCommand) -> Result<Command, Status> {
             code_ref: code_ref_of(x.code_ref, "CreateCommand.code_ref")?,
             args: args_of(x.arguments)?,
         }),
+        // #264 (I11): an interface command knows no template, so a template claim beside it
+        // could only be a mistake; refused rather than ignored.
+        Kind::Exercise(x) if x.code_ref.is_some() && x.interface.is_some() => Err(Status::invalid_argument(
+            "an exercise command names a template in code_ref and an interface in interface; name one")),
         Kind::Exercise(x) => Ok(Command::Exercise {
             target: x.target,
             // A claim of `None` asserts nothing, and the target's own code ref
@@ -1847,14 +1851,14 @@ where
     {
         let (_, ext, r) = request.into_parts();
         let mut commands = r.commands.ok_or_else(|| Status::invalid_argument("commands is not set"))?;
-        let format = crate::ledger_api::submission_format(r.transaction_format.as_ref(), &commands.act_as,
-            self.views.as_deref())?;
+        let mut format = crate::ledger_api::submission_format(r.transaction_format.as_ref(), &commands.act_as)?;
         let mut needs: Vec<Need> = commands.act_as.iter().map(|p| Need::ActAs(p.clone())).collect();
         // Canton's rule: a format's reads only when the client gives one.
         if r.transaction_format.is_some() {
             needs.extend(crate::auth::event_format_needs(&format.event_format));
         }
         self.caller_as(&ext, &mut commands.user_id, &needs).await?;
+        crate::ledger_api::resolve_event_format(&mut format.event_format, self.views.as_deref())?;
         let result = self.submit_checked(commands).await?.into_inner();
         self.and_transaction(result, &format).await
     }
@@ -1872,13 +1876,14 @@ where
         // The submitters, read before Execute takes the prepared request away.
         let act_as: Vec<String> = self.prepared.lock().expect("not poisoned").get(&(domain, root))
             .map(|p| p.submitters.iter().map(|s| s.0.clone()).collect()).unwrap_or_default();
-        let format = crate::ledger_api::submission_format(r.transaction_format.as_ref(), &act_as, self.views.as_deref())?;
+        let mut format = crate::ledger_api::submission_format(r.transaction_format.as_ref(), &act_as)?;
         // As Canton's `getExecuteSubmissionAndWaitForTransactionClaims`: a format's reads are
         // needed only when the client gives one. The default reads the submitters, which the
         // execute right already covers.
         let reads = r.transaction_format.as_ref().map(|_| crate::auth::event_format_needs(&format.event_format))
             .unwrap_or_default();
         let caller = self.caller_as(&ext, &mut execute.user_id, &[]).await?;
+        crate::ledger_api::resolve_event_format(&mut format.event_format, self.views.as_deref())?;
         let result = self.execute_checked(execute, &caller, &reads).await?.into_inner();
         self.and_transaction(result, &format).await
     }

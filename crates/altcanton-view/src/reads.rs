@@ -81,8 +81,8 @@ pub struct CreatedEvent {
     /// Whether a filter that matched this event asked for its disclosable form (#316,
     /// D2). The wire then carries [`CreatedEvent::disclosable`] as `created_event_blob`.
     pub include_blob: bool,
-    /// The interfaces whose matching filter asked for the contract's view (#264, I11), in
-    /// order. The participant computes each view as it serves the event.
+    /// The interfaces whose matching filter asked for the contract's view (#264, I11), sorted
+    /// by interface. The participant computes each view as it serves the event.
     pub interface_views: Vec<CodeRef>,
 }
 

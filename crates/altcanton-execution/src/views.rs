@@ -26,6 +26,15 @@ use crate::interp::{identity_of, instance_view, ExErr, HandleEntry, InterpCtx};
 /// function of its contract, interface and build, so a dropped entry costs only a recomputation.
 const CACHE_ENTRIES: usize = 10_000;
 
+/// Why [`InterfaceViews::implementers`] answered no set.
+#[derive(Debug)]
+pub enum Implementers {
+    /// No loaded build declares the interface.
+    Unknown(String),
+    /// A loaded build's identity could not be read.
+    Internal(String),
+}
+
 /// One served view: the build that computed it, and the view or why it failed.
 #[derive(Debug)]
 pub struct ServedView {
@@ -53,20 +62,23 @@ impl InterfaceViews {
     pub fn builds_of(&self, module: &str) -> Vec<PackageId> { self.registry.packages_of(module).to_vec() }
 
     /// Every template build this participant loaded that declares an instance of `interface`,
-    /// as `(package, template)`: what an interface filter matches. Refused when no loaded build
-    /// of the interface's module declares it, as Canton refuses a filter naming an interface
-    /// no known package defines.
-    pub fn implementers(&self, interface: &CodeRef) -> Result<BTreeSet<(PackageId, CodeRef)>, String> {
-        let declared = self.registry.packages_of(&interface.module).iter().any(|p| {
-            identity_of(&self.registry, *p).is_ok_and(|i| i.schema.interfaces.contains_key(&interface.name))
-        });
+    /// as `(package, template)`: what an interface filter matches. Refused as
+    /// [`Implementers::Unknown`] when no loaded build of the interface's module declares it, as
+    /// Canton refuses a filter naming an interface no known package defines.
+    pub fn implementers(&self, interface: &CodeRef) -> Result<BTreeSet<(PackageId, CodeRef)>, Implementers> {
+        let identity = |p: &PackageId| identity_of(&self.registry, *p).map_err(|e| Implementers::Internal(format!("{e:#}")));
+        let mut declared = false;
+        for p in self.registry.packages_of(&interface.module) {
+            declared |= identity(p)?.schema.interfaces.contains_key(&interface.name);
+        }
         if !declared {
-            return Err(format!("no loaded build of module {} declares interface {}", interface.module, interface.name));
+            return Err(Implementers::Unknown(format!("no loaded build of module {} declares interface {}",
+                interface.module, interface.name)));
         }
         let mut out = BTreeSet::new();
         for (module, packages) in self.registry.modules() {
             for p in packages {
-                let identity = identity_of(&self.registry, *p).map_err(|e| format!("{e:#}"))?;
+                let identity = identity(p)?;
                 for (tpl, m, n) in identity.schema.instances.keys() {
                     if *m == interface.module && *n == interface.name {
                         out.insert((*p, CodeRef::new(module, tpl)));
@@ -93,6 +105,9 @@ impl InterfaceViews {
             if *p == creation || !vetted(p) { continue; }
             let identity = identity_of(&self.registry, *p).map_err(ExErr::Trap)?;
             if identity.version <= floor { continue; }
+            // Defence in depth: U3's lineage check already refuses a later build that drops an
+            // instance (`MissingImplementation`), so no loaded build above the creation build
+            // lacks one the creation build declares.
             if identity.schema.instance(&template.name, &interface.module, &interface.name).is_none() { continue; }
             if best.as_ref().is_none_or(|(v, _)| identity.version > *v) { best = Some((identity.version, *p)); }
         }
@@ -114,6 +129,7 @@ impl InterfaceViews {
             return ServedView { package: Some(package), view: Ok(v.clone()) };
         }
         let view = self.compute(creation, package, cid, template, arguments, interface).await;
+        // Only a success is kept: a failed view is computed again on every read that asks.
         if let Ok(v) = &view {
             let mut cache = self.cache.lock().expect("view cache lock poisoned");
             if cache.len() >= CACHE_ENTRIES { cache.clear(); }
@@ -126,6 +142,8 @@ impl InterfaceViews {
         arguments: &FieldMap, interface: &CodeRef) -> Result<Value, ExErr>
     {
         let identity = identity_of(&self.registry, package).map_err(ExErr::Trap)?;
+        // A contract of a template whose creation build has no instance reaches here only when
+        // a caller asks for a view no filter matched; no participant path does.
         if identity.schema.instance(&template.name, &interface.module, &interface.name).is_none() {
             return Err(ExErr::Reject(format!("{template} (package {package}) does not implement interface {interface}")));
         }

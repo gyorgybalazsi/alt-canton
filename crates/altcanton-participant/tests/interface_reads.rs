@@ -26,7 +26,7 @@ use altcanton_store::testing::TestServer;
 use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::{SequencerHandle, SequencerService};
 use altcanton_view::ParticipantStore;
-use asset_lib::{Asset, AssetView, Give};
+use asset_lib::{Asset, AssetView, Describe, Give};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -218,16 +218,31 @@ async fn a_client_exercises_and_fetches_through_the_interface() {
     let (_s, mut n) = start().await;
     let (token, iou) = seed(&mut n).await;
     let iou: altcanton_contract::ContractId<dyn Asset> = altcanton_contract::ContractId::new(iou);
-    let effects = pb::TransactionFormat { event_format: Some(by_interface("alice", asset_ref(), true)),
+    let effects = || pb::TransactionFormat { event_format: Some(by_interface("alice", asset_ref(), true)),
         transaction_shape: pb::TransactionShape::LedgerEffects as i32 };
     let t = submit(&mut n, &["alice", "bob"], 4, lc::interface_exercise_command(&iou, &Give { to: "bob".into() }),
-        Some(effects)).await;
+        Some(effects())).await;
     let exercised: Vec<&pb::ExercisedEvent> = t.events.iter()
         .filter_map(|e| match &e.event { Some(Event::Exercised(x)) => Some(x), _ => None }).collect();
     let [give] = exercised.as_slice() else { panic!("one exercise: {:?}", t.events) };
     assert_eq!((give.choice.as_str(), give.interface_id.as_ref()), ("Give", Some(&asset_ref())));
     assert_eq!(give.template_id.as_ref().map(|t| t.name.as_str()), Some("Iou"));
     assert_eq!(give.implemented_interfaces, vec![asset_ref()], "a consuming exercise names the matched interface");
+    // The IOU `give_to` created is an asset too, and its created event in this transaction,
+    // which the submission waited for, carries its view.
+    let created: Vec<&pb::CreatedEvent> = t.events.iter()
+        .filter_map(|e| match &e.event { Some(Event::Created(c)) => Some(c), _ => None }).collect();
+    let [new_iou] = created.as_slice() else { panic!("one create: {:?}", t.events) };
+    assert_eq!(lc::interface_view::<dyn Asset>(new_iou).unwrap().1, AssetView { owner: "bob".into(), amount: Int::new(5) });
+
+    // A nonconsuming interface choice names its interface, and no implemented interface,
+    // which Canton gives a consuming exercise only.
+    let token_iface: altcanton_contract::ContractId<dyn Asset> = altcanton_contract::ContractId::new(token.as_str().to_string());
+    let td = submit(&mut n, &["alice"], 6, lc::interface_exercise_command(&token_iface, &Describe), Some(effects())).await;
+    let described: Vec<&pb::ExercisedEvent> = td.events.iter()
+        .filter_map(|e| match &e.event { Some(Event::Exercised(x)) => Some(x), _ => None }).collect();
+    let [d] = described.as_slice() else { panic!("one exercise: {:?}", td.events) };
+    assert_eq!((d.consuming, d.interface_id.as_ref(), d.implemented_interfaces.len()), (false, Some(&asset_ref()), 0));
 
     // The same transaction under ACS_DELTA: the archive names the interface too.
     let offset = t.offset;
@@ -247,9 +262,87 @@ async fn a_client_exercises_and_fetches_through_the_interface() {
     let views: Vec<AssetView> = bobs.iter().map(|c| lc::interface_view::<dyn Asset>(c).unwrap().1).collect();
     assert!(views.contains(&AssetView { owner: "bob".into(), amount: Int::new(5) }), "{views:?}");
 
-    // A fetch through the interface, by a client that names no template, records it.
-    let token: altcanton_contract::ContractId<dyn Asset> = altcanton_contract::ContractId::new(token.as_str().to_string());
-    submit(&mut n, &["alice"], 5, lc::interface_fetch_command(&token), None).await;
+    // A fetch through the interface, by a client that names no template, runs; the same fetch
+    // of the counter, which implements no Asset, is refused, so the interface reached the host.
+    submit(&mut n, &["alice"], 5, lc::interface_fetch_command(&token_iface), None).await;
+    let counter = acs(&mut n, lc::wildcard_for(["alice"])).await.unwrap().into_iter()
+        .find(|c| c.template_id.as_ref().is_some_and(|t| t.name == "Counter")).expect("the counter");
+    let counter: altcanton_contract::ContractId<dyn Asset> = altcanton_contract::ContractId::new(counter.contract_id);
+    let err = refused(&mut n, &["alice"], 7, lc::interface_fetch_command(&counter)).await;
+    assert!(err.contains("does not implement interface asset:Asset"), "{err}");
+}
+
+/// What a refused submission says: the gRPC error's message, or the outcome's reason.
+async fn refused(n: &mut Node, act_as: &[&str], seed: u8, command: Command) -> String {
+    let r = n.submit.submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
+        command_id: altcanton_participant::dedup::fresh_command_id(), domain: None,
+        act_as: act_as.iter().map(|p| p.to_string()).collect(), seed: vec![seed; 32],
+        commands: vec![command], user_id: String::new() }).await;
+    match r {
+        Err(s) => s.message().to_string(),
+        Ok(r) => {
+            let r = r.into_inner();
+            assert_ne!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "the command applied");
+            r.reason
+        }
+    }
+}
+
+/// A command that names a template and an interface could be read two ways: refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_naming_a_template_and_an_interface_is_refused() {
+    let (_s, mut n) = start().await;
+    let (token, _) = seed(&mut n).await;
+    let iface: altcanton_contract::ContractId<dyn Asset> = altcanton_contract::ContractId::new(token.as_str().to_string());
+    let mut cmd = lc::interface_exercise_command(&iface, &Describe);
+    let Some(altcanton_proto::participant::command::Kind::Exercise(x)) = &mut cmd.kind else { unreachable!() };
+    x.code_ref = Some(tx::CodeRef { module: "token".into(), name: "Token".into() });
+    let err = refused(&mut n, &["alice"], 8, cmd).await;
+    assert!(err.contains("name one"), "{err}");
+}
+
+/// An interface filter's own flags: its blob, and a view asked for by any party.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interface_filter_asks_for_blobs_and_serves_any_party() {
+    let (_s, mut n) = start().await;
+    let (token, _) = seed(&mut n).await;
+    let found = acs(&mut n, lc::with_blobs(interface_for::<dyn Asset>(["alice"]))).await.unwrap();
+    assert_eq!(found.len(), 2);
+    for c in &found {
+        assert_eq!(lc::blob_contract(c).unwrap().contract_id.0, c.contract_id, "the blob is the contract's own");
+    }
+    let mut any = interface_for::<dyn Asset>(["alice"]);
+    any.filters_for_any_party = any.filters_by_party.remove("alice");
+    let found = acs(&mut n, any).await.unwrap();
+    let t = found.iter().find(|c| c.contract_id == token.as_str()).expect("the token");
+    assert_eq!(lc::interface_view::<dyn Asset>(t).unwrap().1, AssetView { owner: "alice".into(), amount: Int::new(7) });
+}
+
+/// The design's Q8 through the participant's own vettings: a token created under 1.0.0 is viewed
+/// under 1.0.0 while only it is vetted, and under 1.1.0 once that is vetted too; on a domain the
+/// participant has no topology for, nothing is vetted.
+#[tokio::test]
+async fn the_build_a_view_runs_in_follows_the_participants_vettings() {
+    use altcanton_execution::testing::{fixture_package, fixture_source};
+    let base = altcanton_execution::testing::vet_fixtures(altcanton_validation::testing::keyed(Topology::parse(MAP).unwrap()));
+    let newer = base.clone().with_vetting(NODE, "token", fixture_package("token_1_1"),
+        altcanton_model::schema::Version::parse("1.1.0").unwrap(), fixture_source("token_1_1"));
+    let (a, b) = (DomainId::new("a").unwrap(), DomainId::new("b").unwrap());
+    let components = vec![fixture("asset"), fixture("token"),
+        ("token".to_string(), altcanton_execution::testing::fixture_path("token_1_1").into())];
+    let event = altcanton_view::reads::CreatedEvent {
+        offset: 1, node_id: 0, contract_id: altcanton_model::ContractId("t".into()),
+        package: fixture_package("token"), template: altcanton_model::CodeRef::new("token", "Token"),
+        create_arguments: altcanton_model::fm!{"issuer" => party("acme"), "owner" => party("alice"), "amount" => 7i64},
+        witness_parties: vec![], signatories: vec![], observers: vec![], created_at: 0,
+        salt: altcanton_model::Salt([0; 32]), include_blob: false, interface_views: vec![] };
+    let asset = altcanton_model::CodeRef::new("asset", "Asset");
+    for (topology, domain, want) in [(base.clone(), &a, "token"), (newer.clone(), &a, "token_1_1"), (newer, &b, "token")] {
+        let views = ServedViews::new(components.clone(), NODE, Some(Topologies::from_genesis([(a.clone(), topology)]))).unwrap();
+        let v = views.view(&event, domain, &asset).await;
+        assert_eq!(v.view_status.as_ref().map(|s| s.code), Some(0), "{v:?}");
+        assert_eq!(v.implementation_package, fixture_package(want).0.to_vec(), "{domain}: expected {want}");
+    }
 }
 
 /// The interface the typed helpers name is the trait's own module and name.

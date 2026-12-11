@@ -71,7 +71,7 @@ pub fn coded_status_as(code: tonic::Code, id: &str, message: String, context: &[
 // ---------------------------------------------------------------------------------------
 // Wire to model
 
-fn filters_of(f: &pb::Filters, views: Option<&ServedViews>) -> Result<Filters, Status> {
+fn filters_of(f: &pb::Filters) -> Result<Filters, Status> {
     use pb::cumulative_filter::IdentifierFilter;
     let mut out = Filters::default();
     for c in &f.cumulative {
@@ -88,15 +88,14 @@ fn filters_of(f: &pb::Filters, views: Option<&ServedViews>) -> Result<Filters, S
                 if t.include_created_event_blob && !out.template_blobs.contains(&id) { out.template_blobs.push(id.clone()); }
                 out.templates.push(id);
             }
-            // #264 (I11): the builds that implement the interface are found here, from the
-            // builds this participant loaded, and the store reads match on them.
+            // #264 (I11): the builds that implement the interface are found by `resolve_*`,
+            // once the caller is authorized, so a caller without rights learns nothing of
+            // which interfaces this participant loaded.
             Some(IdentifierFilter::InterfaceFilter(i)) => {
                 let id = i.interface_id.as_ref()
                     .ok_or_else(|| Status::invalid_argument("an interface filter names no interface"))?;
-                let interface = CodeRef::new(&id.module, &id.name);
-                let views = views.ok_or_else(|| Status::failed_precondition(
-                    "this participant serves no interface filters: it loaded no contract builds"))?;
-                out.interfaces.push(reads::InterfaceFilter { implementers: views.implementers(&interface)?, interface,
+                out.interfaces.push(reads::InterfaceFilter { implementers: Default::default(),
+                    interface: CodeRef::new(&id.module, &id.name),
                     include_view: i.include_interface_view, include_blob: i.include_created_event_blob });
             }
         }
@@ -104,16 +103,37 @@ fn filters_of(f: &pb::Filters, views: Option<&ServedViews>) -> Result<Filters, S
     Ok(out)
 }
 
-/// A wire event format. It must name a party or use `filters_for_any_party` (R14). `views`
-/// resolves an interface filter; without it, one is refused.
-pub fn event_format_of(f: Option<&pb::EventFormat>, views: Option<&ServedViews>) -> Result<EventFormat, Status> {
+/// Finds the builds every interface filter in `f` matches (#264, I11), among those `views`
+/// loaded. Called after the caller is authorized. An interface no loaded build declares is
+/// refused `NOT_FOUND`; without `views`, any interface filter is refused.
+pub fn resolve_event_format(f: &mut EventFormat, views: Option<&ServedViews>) -> Result<(), Status> {
+    for filters in f.by_party.values_mut().chain(f.any_party.as_mut()) {
+        for i in &mut filters.interfaces {
+            let views = views.ok_or_else(|| Status::failed_precondition(
+                "this service was built without interface views, so it serves no interface filter"))?;
+            i.implementers = views.implementers(&i.interface)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`resolve_event_format`] for both halves of an update format.
+pub fn resolve_update_format(f: &mut UpdateFormat, views: Option<&ServedViews>) -> Result<(), Status> {
+    if let Some(t) = &mut f.transactions { resolve_event_format(&mut t.event_format, views)?; }
+    if let Some(e) = &mut f.reassignments { resolve_event_format(e, views)?; }
+    Ok(())
+}
+
+/// A wire event format. It must name a party or use `filters_for_any_party` (R14). Its
+/// interface filters match nothing until [`resolve_event_format`] runs.
+pub fn event_format_of(f: Option<&pb::EventFormat>) -> Result<EventFormat, Status> {
     let f = f.ok_or_else(|| Status::invalid_argument("event_format is not set"))?;
     let mut out = EventFormat::default();
     for (party, filters) in &f.filters_by_party {
         if party.is_empty() { return Err(Status::invalid_argument("a filter names an empty party")); }
-        out.by_party.insert(PartyId(party.clone()), filters_of(filters, views)?);
+        out.by_party.insert(PartyId(party.clone()), filters_of(filters)?);
     }
-    out.any_party = f.filters_for_any_party.as_ref().map(|f| filters_of(f, views)).transpose()?;
+    out.any_party = f.filters_for_any_party.as_ref().map(filters_of).transpose()?;
     if out.is_empty() {
         return Err(Status::invalid_argument("an event format must name a party or use filters_for_any_party"));
     }
@@ -128,16 +148,16 @@ fn shape_of(s: i32) -> Result<Shape, Status> {
     }
 }
 
-pub fn transaction_format_of(f: &pb::TransactionFormat, views: Option<&ServedViews>) -> Result<TransactionFormat, Status> {
-    Ok(TransactionFormat { event_format: event_format_of(f.event_format.as_ref(), views)?,
+pub fn transaction_format_of(f: &pb::TransactionFormat) -> Result<TransactionFormat, Status> {
+    Ok(TransactionFormat { event_format: event_format_of(f.event_format.as_ref())?,
         shape: shape_of(f.transaction_shape)? })
 }
 
-pub fn update_format_of(f: Option<&pb::UpdateFormat>, views: Option<&ServedViews>) -> Result<UpdateFormat, Status> {
+pub fn update_format_of(f: Option<&pb::UpdateFormat>) -> Result<UpdateFormat, Status> {
     let f = f.ok_or_else(|| Status::invalid_argument("update_format is not set"))?;
     let out = UpdateFormat {
-        transactions: f.include_transactions.as_ref().map(|t| transaction_format_of(t, views)).transpose()?,
-        reassignments: f.include_reassignments.as_ref().map(|e| event_format_of(Some(e), views)).transpose()?,
+        transactions: f.include_transactions.as_ref().map(transaction_format_of).transpose()?,
+        reassignments: f.include_reassignments.as_ref().map(|e| event_format_of(Some(e))).transpose()?,
     };
     if out.transactions.is_none() && out.reassignments.is_none() {
         return Err(Status::invalid_argument("an update format must include transactions or reassignments"));
@@ -324,9 +344,10 @@ impl pb::state_service_server::StateService for LedgerApi {
     async fn get_active_contracts(&self, request: Request<pb::GetActiveContractsRequest>)
         -> Result<Response<Self::GetActiveContractsStream>, Status>
     {
-        let format = event_format_of(request.get_ref().event_format.as_ref(), self.views.as_deref())?;
+        let mut format = event_format_of(request.get_ref().event_format.as_ref())?;
         let needs = event_format_needs(&format);
         let caller = self.guard.authorize(request.extensions(), &needs).await?;
+        resolve_event_format(&mut format, self.views.as_deref())?;
         let r = request.into_inner();
         if r.include_incomplete_reassignments {
             return Err(Status::unimplemented("contracts in transit are not returned yet (#260, Q4)"));
@@ -386,9 +407,10 @@ impl pb::update_service_server::UpdateService for LedgerApi {
     async fn get_updates(&self, request: Request<pb::GetUpdatesRequest>)
         -> Result<Response<Self::GetUpdatesStream>, Status>
     {
-        let format = update_format_of(request.get_ref().update_format.as_ref(), self.views.as_deref())?;
+        let mut format = update_format_of(request.get_ref().update_format.as_ref())?;
         let needs = update_format_needs(&format);
         let caller = self.guard.authorize(request.extensions(), &needs).await?;
+        resolve_update_format(&mut format, self.views.as_deref())?;
         let r = request.into_inner();
         // The race rule (R7): the receiver is taken before the first read, so a write
         // that lands between a read and the wait is seen as a message.
@@ -453,8 +475,9 @@ impl pb::update_service_server::UpdateService for LedgerApi {
     async fn get_update_by_offset(&self, request: Request<pb::GetUpdateByOffsetRequest>)
         -> Result<Response<pb::GetUpdateResponse>, Status>
     {
-        let format = update_format_of(request.get_ref().update_format.as_ref(), self.views.as_deref())?;
+        let mut format = update_format_of(request.get_ref().update_format.as_ref())?;
         self.guard.authorize(request.extensions(), &update_format_needs(&format)).await?;
+        resolve_update_format(&mut format, self.views.as_deref())?;
         let r = request.into_inner();
         let found = reads::update_at(&self.store, r.offset, &format).await.map_err(read_status)?;
         let u = found.ok_or_else(|| Status::not_found(format!("no visible update at offset {}", r.offset)))?;
@@ -464,8 +487,9 @@ impl pb::update_service_server::UpdateService for LedgerApi {
     async fn get_update_by_id(&self, request: Request<pb::GetUpdateByIdRequest>)
         -> Result<Response<pb::GetUpdateResponse>, Status>
     {
-        let format = update_format_of(request.get_ref().update_format.as_ref(), self.views.as_deref())?;
+        let mut format = update_format_of(request.get_ref().update_format.as_ref())?;
         self.guard.authorize(request.extensions(), &update_format_needs(&format)).await?;
+        resolve_update_format(&mut format, self.views.as_deref())?;
         let r = request.into_inner();
         let found = reads::update_by_id(&self.store, &r.update_id, &format).await.map_err(read_status)?;
         let u = found.ok_or_else(|| Status::not_found(format!("no visible update {}", r.update_id)))?;
@@ -484,11 +508,11 @@ async fn one(u: &reads::Update, views: Option<&ServedViews>) -> pb::GetUpdateRes
 /// The format a submission waits for its transaction under (R10). Without one, Canton's
 /// default: `ACS_DELTA`, wildcard for every `act_as`. Parsed before anything is submitted,
 /// so a malformed format never answers an error for a command that committed.
-pub fn submission_format(format: Option<&pb::TransactionFormat>, act_as: &[String], views: Option<&ServedViews>)
+pub fn submission_format(format: Option<&pb::TransactionFormat>, act_as: &[String])
     -> Result<TransactionFormat, Status>
 {
     match format {
-        Some(f) => transaction_format_of(f, views),
+        Some(f) => transaction_format_of(f),
         None => Ok(TransactionFormat { event_format: EventFormat::wildcard_for(act_as.iter().cloned().map(PartyId)),
             shape: Shape::AcsDelta }),
     }

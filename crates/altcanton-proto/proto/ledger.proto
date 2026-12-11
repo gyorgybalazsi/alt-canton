@@ -171,15 +171,17 @@ message CreatedEvent {
   repeated InterfaceView interface_views = 12;
 }
 // #264 (I11), as Canton's InterfaceView. The participant computes it as it serves the
-// event, under the newest build of the template's module it loaded and vets that still
-// implements the interface, translating the stored argument to it, and else under the
-// creation build. A failure is this view's own, not the read's.
+// event, under the newest build of the template's module it loaded and vets on the
+// contract's domain, at its latest topology, that still implements the interface and whose
+// version is above the creation build's, translating the stored argument to it, and else
+// under the creation build. Canton may also pick an older build; this never does. A failure
+// is this view's own, not the read's.
 message InterfaceView {
   altcanton.transaction.CodeRef interface_id = 1;
   ViewStatus view_status = 2;
   // Set when view_status.code is 0.
   altcanton.transaction.Value view_value = 3;
-  // The template build that computed it: 32 bytes when it was chosen, else empty.
+  // The template build that computed it, 32 bytes; empty when the view failed, as Canton's.
   bytes implementation_package = 4;
 }
 // Canton's google.rpc.Status, without details: a gRPC status code, 0 for OK, and a message.
