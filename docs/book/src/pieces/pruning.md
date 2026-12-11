@@ -27,10 +27,13 @@ configured or not, `o` lies below that domain's first unsafe update, the earlies
   proof that both sides agreed) with it.
 - **Deduplication.** The earliest transaction a command accepted within the 7-day deduplication
   window produced: a resubmission of that command is answered with it.
-- **Ledger time.** The first update stamped within twice the ledger time tolerance of the domain's
-  latest record time. A contract id commits to the contract's creation time, so an id older than
-  that can never be created again. Canton has no such bound; we added it so that a pruned id cannot
-  be recreated (design Q9, and issue #407 for its open edges).
+- **Ledger time.** The first update on a domain stamped at or after the earliest
+  `latest record time − tolerance` over every domain this node has used, less that domain's own
+  tolerance, where a tolerance is the greatest the domain has ever held. A contract id commits to
+  the contract's creation time, so an id older than that can never be created again, on any
+  domain; the domain whose clock lags most is the one that would still accept it. Canton has no
+  such bound; we added it so that a pruned id cannot be recreated (design Q9). A tolerance raised
+  after a prune, and a domain never read, are not covered (issue #457).
 - **The ledger end.**
 
 A refusal names the domain, the bound and the largest safe offset. `GetSafePruningOffset` answers

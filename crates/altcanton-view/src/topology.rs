@@ -276,6 +276,22 @@ pub async fn stored_topology(store: &ParticipantStore, domain: &DomainId)
     Ok(out)
 }
 
+/// The greatest ledger time tolerance any stored `DomainParameters` of `domain` sets, whatever
+/// its operation, or `None` when none is stored (issue #407). **It reads the rows, folds nothing,
+/// so it needs no genesis**: a domain whose genesis this node no longer holds, a chain domain's
+/// included, still answers. Every stored transaction passed the fold before it was written, so
+/// reading them unfolded is sound for a bound that only needs "ever held".
+pub async fn greatest_stored_tolerance(store: &ParticipantStore, domain: &DomainId)
+    -> Result<Option<i64>, StoreError>
+{
+    Ok(stored_topology(store, domain).await?.into_iter()
+        .filter_map(|(_, s)| match s.tx.mapping {
+            Mapping::DomainParameters { ledger_time_tolerance_micros, .. } => Some(ledger_time_tolerance_micros),
+            _ => None,
+        })
+        .max())
+}
+
 /// `domain`'s topology as this store holds it: `genesis` with every stored
 /// transaction folded in order.
 ///

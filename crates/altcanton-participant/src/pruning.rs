@@ -23,9 +23,9 @@
 //! counter-participant it knows; `GetSafePruningOffset` answers none for a `ledger_end` at or
 //! below 0 rather than refusing it.
 //!
-//! **Each call folds the stored topology of every domain no `--domain` names**, to read its
-//! tolerance. That is a store read per call, which a manual call can afford; P3's schedule may
-//! want it cached.
+//! **Each call reads every domain's stored `DomainParameters`**, to take the greatest tolerance the
+//! domain has held. That is a store read per call, which a manual call can afford; P3's schedule
+//! may want it cached.
 
 use crate::auth::Guard;
 use crate::run::{PruneCommitments, PruneControl};
@@ -153,35 +153,23 @@ impl PruningApi {
         self
     }
 
-    /// The gate's parameters as of now. Each domain's tolerance is its latest: a domain this
-    /// node reads comes from the live topology, and one it no longer names with `--domain`
-    /// is folded from the store over a gRPC genesis. A domain whose topology does not fold
-    /// that way (a chain domain, whose genesis names its mediator) gets no tolerance, so
-    /// nothing on it is safe; the gate refuses rather than guesses.
+    /// The gate's parameters as of now. Each domain's tolerance is the greatest it has ever
+    /// held (issue #407): the greatest of its genesis value, its live latest, and every stored
+    /// `DomainParameters` (`altcanton_view::greatest_stored_tolerance`, read without folding, so
+    /// without a genesis). A domain no `--domain` names has no genesis here, so it is read as
+    /// the default, which no stored value lowers; a chain domain is placed the same way.
     pub async fn params(&self, state: Option<i32>) -> Result<GateParams, Status> {
         let accepted = safe_state_of(state)?;
         let window = i64::try_from(self.dedup_window.as_micros()).unwrap_or(i64::MAX);
         let dedup_cutoff = altcanton_view::dedup::now_micros().saturating_sub(window);
         let mut tolerances = BTreeMap::new();
         for d in prune::known_domains(&self.store).await.map_err(store_status)? {
-            // A configured domain's live topology holds only its genesis until the apply worker
-            // has rebuilt it from the store, and a tolerance raised since genesis would be read
-            // too small; until then the domain gets none, so nothing on it is safe (found by
-            // independent review). The worker marks a domain seen once it is rebuilt.
-            let live = self.topologies.read().get(&d)
-                .map(|t| self.topologies.seen(&d).map(|_| t.ledger_time_tolerance(LATEST)));
-            let tolerance = match live {
-                Some(t) => t,
-                None => match altcanton_view::rebuild_topology(&self.store, &d, Topology::genesis()).await {
-                    Ok(t) => Some(t.ledger_time_tolerance(LATEST)),
-                    Err(e) => {
-                        tracing::warn!(node = %self.store.node, domain = %d, error = ?e,
-                            "the pruning gate cannot place a domain no --domain names: nothing on it is safe to prune");
-                        None
-                    }
-                },
+            let base = match self.topologies.read().get(&d) {
+                Some(t) => t.ledger_time_tolerance(0).max(t.ledger_time_tolerance(LATEST)),
+                None => Topology::genesis().ledger_time_tolerance(0),
             };
-            if let Some(t) = tolerance { tolerances.insert(d, t); }
+            let stored = altcanton_view::greatest_stored_tolerance(&self.store, &d).await.map_err(store_status)?;
+            tolerances.insert(d, base.max(stored.unwrap_or(i64::MIN)));
         }
         Ok(GateParams { accepted, dedup_cutoff, tolerances })
     }

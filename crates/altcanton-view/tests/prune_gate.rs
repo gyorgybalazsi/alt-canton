@@ -270,7 +270,8 @@ async fn every_domain_the_store_used_bounds_the_prune() {
     let (a, b) = (dom("domain-a"), dom("domain-b"));
     assert_eq!(apply(&s, &a, 0, 50).await, 1);
     assert_eq!(apply(&s, &a, 1, 150).await, 2);
-    assert_eq!(apply(&s, &b, 0, 60).await, 3);
+    // b's clock leads a's, so a's own bound is the earliest and this test isolates the checkpoint.
+    assert_eq!(apply(&s, &b, 0, 400).await, 3);
     assert_eq!(apply(&s, &a, 2, 250).await, 4);
     assert_eq!(apply(&s, &a, 3, 350).await, 5);
     commitments(&s, &a, 10_000, &[]).await;
@@ -381,4 +382,63 @@ async fn the_gate_never_mixes_two_saves_of_the_commitment_state() {
         // 900 is offset 10's stamp (950) onwards, 1,900 offset 20's.
         assert!(matches!(got, Some((10 | 20, Bound::AcsCommitments))), "a mixed read: {seen:?}");
     }
+}
+
+/// Issue #407, decision 1: the ledger time bound compares every domain's clock. Domain `lag`'s
+/// clock reads 350 where `lead`'s reads 1,350, a lag of 1,000 and well over twice the
+/// tolerance (100). A contract pruned from `lead` stamped 1,000 could be created again on `lag`
+/// (a create there may be stamped up to 100 before `lag`'s clock, 250), so it must be unsafe
+/// although it is 350 behind `lead`'s own head, beyond that domain's own `2 * 100`.
+#[tokio::test]
+async fn a_lagging_domain_clock_keeps_the_other_domains_recent_updates() {
+    let server = TestServer::start().await;
+    let s = store(&server, "lag").await;
+    let (lead, lag) = (dom("lead"), dom("lag"));
+    assert_eq!(apply(&s, &lead, 0, 150).await, 1);
+    assert_eq!(apply(&s, &lead, 1, 1_000).await, 2);
+    assert_eq!(apply(&s, &lead, 2, 1_350).await, 3);
+    assert_eq!(apply(&s, &lag, 0, 150).await, 4);
+    assert_eq!(apply(&s, &lag, 1, 350).await, 5);
+    commitments(&s, &lead, 100_000, &[]).await;
+    commitments(&s, &lag, 100_000, &[]).await;
+    let p = params(&[(&lead, 100), (&lag, 100)]);
+    // earliest = min(1350 - 100, 350 - 100) = 250. Each domain's threshold is 250 - 100 = 150.
+    let g = prune::gate(&s, &p).await.unwrap();
+    assert_eq!(first_unsafe(&g, &lead), Some((1, Bound::LedgerTime)), "stamped 150 is at the threshold");
+    assert_eq!(first_unsafe(&g, &lag), Some((4, Bound::LedgerTime)));
+    assert_eq!(g.largest_safe(), 0, "lead's own bound alone (1350 - 200) would have left offsets 1 and 2");
+    // With lag's clock only 100 behind, the bound is the old one for lead: 1250 - 100 = 1150.
+    let s2 = store(&server, "lag2").await;
+    assert_eq!(apply(&s2, &lead, 0, 150).await, 1);
+    assert_eq!(apply(&s2, &lead, 1, 1_000).await, 2);
+    assert_eq!(apply(&s2, &lead, 2, 1_350).await, 3);
+    assert_eq!(apply(&s2, &lag, 0, 1_250).await, 4);
+    commitments(&s2, &lead, 100_000, &[]).await;
+    commitments(&s2, &lag, 100_000, &[]).await;
+    let g = prune::gate(&s2, &params(&[(&lead, 100), (&lag, 100)])).await.unwrap();
+    assert_eq!(first_unsafe(&g, &lead), Some((3, Bound::LedgerTime)));
+    assert_eq!(first_unsafe(&g, &lag), Some((4, Bound::LedgerTime)));
+}
+
+/// The bound is `min(R - tolerance)` over the domains, and each domain subtracts its own
+/// tolerance: boundaries, and a domain whose tolerance is unknown.
+#[test]
+fn the_ledger_time_threshold_is_the_earliest_clock_less_the_domains_own_tolerance() {
+    let (a, b) = (dom("a"), dom("b"));
+    let clocks = [(a.clone(), Some(1_000)), (b.clone(), Some(700))];
+    let t = |ta: i64, tb: i64| prune::ledger_time_thresholds(&clocks, &[(a.clone(), ta), (b.clone(), tb)].into());
+    // earliest = min(1000 - 10, 700 - 50) = 650.
+    assert_eq!(t(10, 50), [(a.clone(), 640), (b.clone(), 600)].into());
+    // One microsecond of tolerance on b moves the earliest clock by one, and both thresholds.
+    assert_eq!(t(10, 51), [(a.clone(), 639), (b.clone(), 598)].into());
+    // One domain reduces to R - 2 * tolerance.
+    let one = prune::ledger_time_thresholds(&[(a.clone(), Some(1_000))], &[(a.clone(), 100)].into());
+    assert_eq!(one, [(a.clone(), 800)].into());
+    // A domain with a record time and no tolerance leaves nothing safe anywhere.
+    let none = prune::ledger_time_thresholds(&clocks, &[(a.clone(), 10)].into());
+    assert_eq!(none, [(a.clone(), i64::MIN), (b.clone(), i64::MIN)].into());
+    // A domain with no record time is no recreation target, and its own updates stay unsafe.
+    let nt = prune::ledger_time_thresholds(&[(a.clone(), Some(1_000)), (b.clone(), None)],
+        &[(a.clone(), 100)].into());
+    assert_eq!(nt, [(a.clone(), 800), (b.clone(), i64::MIN)].into());
 }

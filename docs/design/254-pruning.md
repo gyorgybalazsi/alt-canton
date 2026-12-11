@@ -150,14 +150,24 @@ first unsafe offset is the least of them, and the prune fails if `o >= U_d` on a
    `ledger_offset` instead. A resubmitted command inside the window is answered with that
    transaction. Canton's bound is by publication time over all offsets; this one is narrower and
    exact (§11).
-3. **Ledger time.** `U` is the first update on `d` with `record_time >= R_d - 2 × tolerance`, where
-   `R_d` is the domain's latest record time and `tolerance` its `ledger_time_tolerance`. A contract
-   id commits to the contract's creation time (T3), and a new create's ledger time must lie within
-   `tolerance` of its record time (L5), so a create whose creation time is older than
-   `R_d - tolerance` can never be submitted again. The factor 2 covers a creation stamped `tolerance`
-   after its own record time. Without this bound, a pruned contract's id could be recreated by a
-   submitter that picks its salt freely, and nothing in the store would refuse the second create
-   (§11, Q9).
+3. **Ledger time** (amended by issue #407). `U` on domain `d` is the first update with
+   `record_time >= B - tolerance_d`, where `B = min over every domain e this store has applied of
+   (R_e - tolerance_e)`, `R_e` is `e`'s latest record time, and `tolerance_e` is the greatest
+   `ledger_time_tolerance` `e` has ever held (its genesis value, its live latest, or any stored
+   `DomainParameters`, read without folding). A contract id commits to the contract's creation time
+   (T3), and a new create's ledger time must lie within `tolerance_e` of its record time (L5), so
+   on domain `e` an id whose creation time is below `R_e - tolerance_e` can never be created again.
+   A pruned update's contract was created at most `tolerance_d` after the update's record time, so
+   it is out of reach on every domain exactly when the update is older than `B - tolerance_d`. With
+   one domain this is `R - 2 × tolerance`, the first form of this bound. Without it, a pruned
+   contract's id could be recreated by a submitter that picks its salt freely, and nothing in the
+   store would refuse the second create (§11, Q9). **Why the least clock and not the latest:** the
+   domain whose clock lags most is the one that still accepts an old creation time. **Why the
+   greatest tolerance:** a tolerance lowered after a raise does not shrink what a create accepted
+   under the raise could reach, and a raise already ordered before the prune is covered. A domain
+   whose tolerance cannot be placed makes every update unsafe. The tolerance of a domain no
+   `--domain` names (a chain domain included) is read from its stored rows, with the default as
+   its genesis value.
 4. **Ledger end.** `o` must be at most the ledger end, or the prune fails `after_ledger_end`.
 
 Canton's other bounds have no counterpart here, because nothing alt-canton reads after a crash
@@ -453,10 +463,13 @@ active contracts, and counting every domain the store has used.
 
 **What the tests cannot catch:**
 
-- A contract id recreated on **another** domain: the ledger time bound uses each domain's own record
-  time, and two domains' clocks are not compared. Recreating needs a creation time older than
-  `2 × tolerance` before the pruned domain's head; a domain whose clock lags by more than that could
-  accept it. It holds today because the demos' domains share one clock; the build files an issue.
+- A contract id recreated after the prune, in two ways the bound cannot reach (#407, filed as
+  #457): a tolerance **raised after** the prune, which widens what a later create may carry, and a
+  domain this store has **never applied anything from**, whose clock may lag by any amount. Both
+  need a horizon the confirmer enforces, which is a protocol decision. A dropped domain whose
+  genesis set a tolerance above the default and never stored it is read as the default; a domain
+  that was ever configured stores every `DomainParameters` it folds, so only a genesis value can
+  be missed.
 - A second archival of a contract whose record was pruned is refused only by the confirmers'
   check (#364), as in Canton; while the contract's record stays, its stub's `consumes` edge refuses
   it at the store too.

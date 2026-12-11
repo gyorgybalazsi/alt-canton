@@ -18,4 +18,4 @@ pub use pipeline::{apply_sequenced, apply_views, apply_views_with, ApplyMeta, Ev
     ApplyOutcome};
 pub use reassign::{apply_reassignment, apply_reassignment_with, in_transit, reassignment_state, unassignment_of, TransitPage, Unassignment};
 pub use store::ParticipantStore;
-pub use topology::{apply_topology, rebuild_topology, stored_topology};
+pub use topology::{apply_topology, greatest_stored_tolerance, rebuild_topology, stored_topology};
