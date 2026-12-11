@@ -39,7 +39,7 @@
 
 use crate::confirmation::{ConfirmationResponse, SettlementNotice, Verdict};
 use crate::commitment::AcsCommitment;
-use crate::hash::{hash_with, Hash, ACS_COMMITMENT_SIG_DS, PARTY_SIG_DS, REQUEST_SIG_DS, RESPONSE_SIG_DS, VERDICT_SIG_DS};
+use crate::hash::{hash_with, Hash, ACS_COMMITMENT_SIG_DS, MEMBER_AUTH_DS, PARTY_SIG_DS, REQUEST_SIG_DS, RESPONSE_SIG_DS, VERDICT_SIG_DS};
 use crate::reason::ViewRejection;
 use altcanton_model::canon::{put_bool, put_bytes, put_parties, put_str, put_u32, put_u64};
 use altcanton_model::{DomainId, PublicKey, SigningScheme};
@@ -57,6 +57,17 @@ pub fn request_hash(domain: &DomainId, root_hash: &Hash) -> Hash {
     put_str(&mut out, domain.as_str());
     out.extend_from_slice(&root_hash.0);
     hash_with(REQUEST_SIG_DS, &out)
+}
+
+/// What a member signs to authenticate to `domain`'s sequencer (issue #387): the nonce its
+/// challenge gave, then the domain, as Canton's `MemberAuthentication.hashSynchronizerNonce`
+/// concatenates the nonce with the synchronizer's id (canton 3694e3f, read 2026-12-11). The
+/// domain is what stops a signature made for one synchronizer from opening another.
+pub fn member_auth_hash(domain: &DomainId, nonce: &[u8; 32]) -> Hash {
+    let mut out = Vec::new();
+    put_bytes(&mut out, nonce);
+    put_str(&mut out, domain.as_str());
+    hash_with(MEMBER_AUTH_DS, &out)
 }
 
 /// What an external submitter signs for one request (K4, K9): the same root

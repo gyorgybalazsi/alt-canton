@@ -11,6 +11,7 @@ use tokio_stream::{Stream, StreamExt};
 
 pub mod config;
 pub mod logging;
+pub mod member_auth;
 pub mod mediator;
 pub mod on_chain;
 pub mod order_locks;
@@ -23,6 +24,7 @@ pub mod topology;
 pub mod testing;
 
 pub use config::{MediatorLimits, SyncConfig};
+pub use member_auth::{MemberAuth, MemberAuthMode, MemberAuthService};
 pub use relay::RelayService;
 pub use mediator::{check_tree, check_tree_size, Aggregator, ConfirmationResponse, CountedResponse, Ignored,
     Verdict, VerdictNotOrdered, ViewResponse};

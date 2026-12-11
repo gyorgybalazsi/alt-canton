@@ -66,8 +66,16 @@ pub mod topology;
 pub use sequencer::{
     sequencer_client::SequencerClient,
     sequencer_server::{Sequencer, SequencerServer},
+    sequencer_authentication_client::SequencerAuthenticationClient,
+    sequencer_authentication_server::{SequencerAuthentication, SequencerAuthenticationServer},
+    AuthenticateRequest, AuthenticateResponse, ChallengeRequest, ChallengeResponse,
     Envelope, SequencedMessage, SubmitRequest, SubmitResponse, SubscribeRequest,
 };
+
+/// Issue #387: the metadata entry that carries a member's sequencer token on `Submit` and
+/// `Subscribe`, as 64 lowercase hex digits. Canton's is `authToken`, beside `memberId`
+/// (`Constant.scala`, canton 3694e3f); ours names no member, because the token does.
+pub const MEMBER_TOKEN_METADATA: &str = "altcanton-member-token";
 
 impl Envelope {
     /// An envelope every subscriber receives. §7.1's one documented special

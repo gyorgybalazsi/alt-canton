@@ -445,3 +445,25 @@ async fn the_admin_token_flags_parse_and_refuse_half_a_configuration() {
     assert!(wide.tokens_in_clear());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Issue #387: member authentication is on unless `--member-auth off` says otherwise. Both
+/// values are asserted, so a parse arm that ignored the flag fails one of them.
+#[test]
+fn member_auth_is_on_by_default_and_off_on_request() {
+    use altcanton_sync::MemberAuthMode;
+    assert_eq!(SyncConfig::parse(sync_args(&[])).unwrap().member_auth, MemberAuthMode::On);
+    assert_eq!(SyncConfig::parse(sync_args(&["--member-auth", "off"])).unwrap().member_auth, MemberAuthMode::Off);
+    assert_eq!(SyncConfig::parse(sync_args(&["--member-auth", "on"])).unwrap().member_auth, MemberAuthMode::On);
+    let e = SyncConfig::parse(sync_args(&["--member-auth", "maybe"])).unwrap_err();
+    assert!(e.contains("--member-auth maybe"), "{e}");
+}
+
+/// Under `--ordering solana` no sequencer runs, so the flag would be dropped in silence.
+#[test]
+fn member_auth_needs_ordering_grpc() {
+    let dir = tempdir("sync-member-auth");
+    let key = write_keypair(&dir, "relay.json");
+    let e = SyncConfig::parse(sync_args(&["--ordering", "solana", "--relay-keypair", key.to_str().unwrap(),
+        "--batch-dir", dir.to_str().unwrap(), "--member-auth", "off"])).unwrap_err();
+    assert!(e.starts_with("--member-auth needs --ordering grpc"), "{e}");
+}

@@ -64,14 +64,14 @@ use altcanton_proto::participant::{
 };
 use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
 use altcanton_proto::transaction as tx;
-use altcanton_proto::{codec, SequencerServer};
+use altcanton_proto::{codec, SequencerAuthenticationServer, SequencerServer};
 use altcanton_store::{StoreConfig, SurrealStore};
 use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::on_chain::{self, ChainDomainConfig, Running};
 use altcanton_participant::admin::PartyAdmin;
 use altcanton_sync::topology::{describe as topology_line, order_remote};
-use altcanton_sync::{SequencerHandle, SequencerService, SharedTopology, TopologyAdminService,
-    TopologyKey};
+use altcanton_sync::{MemberAuth, MemberAuthMode, MemberAuthService, SequencerHandle, SequencerService, SharedTopology,
+    TopologyAdminService, TopologyKey};
 use altcanton_validation::topology::SigningKey;
 use altcanton_view::ParticipantStore;
 use altcanton_contract::Template as _;
@@ -477,12 +477,17 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
     };
     let inbox = handle.subscribe(MEDIATOR.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
-    let svc = SequencerService::new(handle.clone());
+    // Issue #387: the sequencer authenticates each participant with its member key, a candidate
+    // until its member transaction folds.
+    let member_auth = MemberAuth::new(MemberAuthMode::On, DomainId::default_domain(), MEDIATOR, state.clone(),
+        altcanton_sync::member_auth::Limits::default());
+    let svc = SequencerService::with_member_auth(handle.clone(), member_auth.clone());
     let admin = TopologyAdminService { orderer: handle, sender: "synchronizer".to_string(),
         signers: signer.into(), domain: DomainId::default_domain(), state };
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
+            .add_service(SequencerAuthenticationServer::new(MemberAuthService::new(member_auth)))
             .add_service(TopologyAdminServer::new(admin))
             .serve_with_incoming(TcpListenerStream::new(listener))
             .await
@@ -967,8 +972,14 @@ async fn main() -> Result<(), BoxError> {
             println!("sequencer:     {addr}\n");
             // Piece 5: each gRPC participant's member key, which signs its requests and responses
             // as `--signing-keypair` does in the binary.
-            let member_keys = [("alice-node".to_string(), Arc::new(Keypair::new())),
+            let member_keys: std::collections::BTreeMap<String, Arc<Keypair>> =
+                [("alice-node".to_string(), Arc::new(Keypair::new())),
                 ("bob-node".to_string(), Arc::new(Keypair::new()))].into();
+            // Issue #387: each authenticates to the sequencer with that key.
+            let member = |id: &str| client::MemberClient::connect(&addr, None, id.to_string(),
+                DomainId::default_domain(), Arc::new(SigningKey::from_bytes(member_keys[id].secret_bytes())));
+            let mut alice_client = member("alice-node").await?;
+            let mut bob_client = member("bob-node").await?;
             let admin = Admin { url: addr.clone(), key, member_keys };
 
             // Each participant runs the same loop the binary runs. Subscribe here rather
@@ -976,11 +987,8 @@ async fn main() -> Result<(), BoxError> {
             // so once these return every submission below is delivered. Delivery is
             // live-only, so a message missed while a subscription was still registering
             // would be gone, and sleeping and hoping is a race.
-            let mut alice_client = client::connect(addr.clone()).await?;
-            let mut bob_client = client::connect(addr).await?;
-            let alice_stream =
-                run::subscribe(&mut alice_client, "alice-node").await?;
-            let bob_stream = run::subscribe(&mut bob_client, "bob-node").await?;
+            let alice_stream = alice_client.subscribe().await?;
+            let bob_stream = bob_client.subscribe().await?;
             // The gRPC stream carries no cursor, so no delivery ever reads this bound; the
             // binary passes the same default for the same reason.
             let topology = Topology::genesis();

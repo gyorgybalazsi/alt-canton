@@ -451,6 +451,14 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   lists ignored files too, because `.gitignore` hides `crates/*/log/` from a plain `git status`.
   `altcanton-sync` and `altcanton-participant` each hold a copy of `logging.rs`, because neither may depend on the other, and
   `the_two_copies_of_the_logging_module_agree` keeps them identical.
+- **The sequencer authenticates its members, on by default** (issue #387,
+  `altcanton-sync::member_auth`). A test that drives the `altcanton-sync` binary with a bare
+  `SequencerClient` passes `--member-auth off`; one that drives an in-process sequencer either
+  builds it with `SequencerService::new`, which checks nothing, or with `with_member_auth` and
+  connects through `altcanton_participant::client::MemberClient`. A participant subscribes as a
+  candidate before its member transaction is ordered, so a test's topology has to be folded where
+  the authentication reads it (the `SharedTopology` the mediator folds), or the participant can
+  never submit.
 - **A node never waits on its stderr reader or its disk** (issues #62 and #363). `logging` writes
   each sink through its own lossy background queue of 16,384 lines: a reader that stops draining
   a pipe, or a disk that stalls, loses events, never ordering, applies or requests, and a WARN
@@ -596,7 +604,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   hashes, and every participant then rejects every view.
 - **A domain separator carries no length prefix**, so `DS ‖ body` names one domain only while no
   separator is a prefix of another. The bodies are attacker-influenced and the separators are not,
-  so the twenty-two constants in `hash.rs`, with `crypto.rs`'s `FINGERPRINT_DS` and `ids.rs`'s `TX_SEED_DS`, `CID_DS`, `SEED_DS`, `SALT_DS` and `SOURCE_DS`, are the whole guarantee.
+  so the twenty-three constants in `hash.rs`, with `crypto.rs`'s `FINGERPRINT_DS` and `ids.rs`'s `TX_SEED_DS`, `CID_DS`, `SEED_DS`, `SALT_DS` and `SOURCE_DS`, are the whole guarantee.
   `no_domain_separator_is_a_prefix_of_another` checks them, and a new separator has to pass it.
 - **A party a topology hosts is `name::fingerprint`, and only the fold checks it** (K12).
   `Topology::from_pairs` and `Topology::parse` build a genesis without the fold, so Layer 1 tests

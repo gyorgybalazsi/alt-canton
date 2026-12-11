@@ -1,6 +1,8 @@
 syntax = "proto3";
 package altcanton.sequencer;
 
+import "crypto.proto";
+
 // Minimal sequencer: total ordering + addressed delivery. A payload is opaque
 // here. From 3d one sequenced event carries different bytes for different
 // recipients, so one payload per submit no longer serves (spec 7.1).
@@ -13,6 +15,29 @@ service Sequencer {
   // It receives every sequence, carrying only its own envelopes.
   rpc Subscribe(SubscribeRequest) returns (stream SequencedMessage);
 }
+
+// Issue #387, after Canton's SequencerAuthenticationService
+// (sequencer_authentication_service.proto, canton 3694e3f, read 2026-12-11): a member
+// proves it holds its topology key, and gets a token that Submit and Subscribe then
+// require, sent as the `altcanton-member-token` metadata entry in lowercase hex.
+service SequencerAuthentication {
+  // A 32-byte nonce for `member`, the same one until it is consumed or 60 s pass.
+  rpc Challenge(ChallengeRequest) returns (ChallengeResponse);
+  // A signature by the member's key over the nonce and the domain's id, for a token.
+  rpc Authenticate(AuthenticateRequest) returns (AuthenticateResponse);
+}
+
+// `key` is the key the caller will sign with. A member the topology holds must name
+// its topology key. A name the topology does not hold yet may still authenticate with
+// the key its member transaction will name (a candidate, our departure: Canton onboards
+// a member before it connects, and serves it the topology it missed).
+message ChallengeRequest      { string member = 1; altcanton.crypto.PublicKey key = 2; }
+// `candidate` is true when `member` is not a member yet.
+message ChallengeResponse     { bytes nonce = 1; bool candidate = 2; }
+message AuthenticateRequest   { string member = 1; bytes nonce = 2; altcanton.crypto.PublicKey key = 3;
+                                altcanton.crypto.Signature signature = 4; }
+// `expires_at` is microseconds since the Unix epoch on the synchronizer's clock.
+message AuthenticateResponse  { bytes token = 1; int64 expires_at = 2; bool candidate = 3; }
 
 // `nullifiers` and `release` are piece 4's (N6, N8). One 32-byte nullifier per
 // contract the request consumes, outside the batch: the ordering authority reads

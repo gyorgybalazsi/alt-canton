@@ -262,16 +262,22 @@ pub fn status_of_refusal(error: &OrderError) -> Option<tonic::Status> {
             error.to_string(), Bytes::copy_from_slice(&nullifier.0)),
         OrderError::StaleRelease { release } => Status::with_details(Code::FailedPrecondition,
             error.to_string(), Bytes::copy_from_slice(&release.to_be_bytes())),
-        OrderError::NotTheMediator { .. } => Status::new(Code::PermissionDenied, error.to_string()),
+        // Marked, because the sequencer's member authentication refuses with `PERMISSION_DENIED`
+        // too (issue #387), and that refusal is not this one.
+        OrderError::NotTheMediator { .. } => Status::with_details(Code::PermissionDenied,
+            error.to_string(), Bytes::from_static(NOT_THE_MEDIATOR)),
         OrderError::OrderedTooLate { max_record_time } => Status::with_details(Code::DeadlineExceeded,
             error.to_string(), Bytes::copy_from_slice(&max_record_time.to_be_bytes())),
         _ => return None,
     })
 }
 
+/// The details that mark a `PERMISSION_DENIED` as piece 4's `NotTheMediator`.
+const NOT_THE_MEDIATOR: &[u8] = b"not-the-mediator";
+
 /// The inverse of [`status_of_refusal`]. `sender` is the caller's own, which a
 /// `NotTheMediator` names.
-fn refusal_of(status: tonic::Status, sender: &str) -> OrderError {
+pub fn refusal_of(status: tonic::Status, sender: &str) -> OrderError {
     use tonic::Code;
     let details = status.details();
     match (status.code(), details.len()) {
@@ -280,7 +286,8 @@ fn refusal_of(status: tonic::Status, sender: &str) -> OrderError {
             OrderError::DuplicateNullifier { nullifier: Hash(details.try_into().expect("32")) },
         (Code::FailedPrecondition, 8) =>
             OrderError::StaleRelease { release: u64::from_be_bytes(details.try_into().expect("8")) },
-        (Code::PermissionDenied, _) => OrderError::NotTheMediator { sender: sender.to_string() },
+        (Code::PermissionDenied, _) if details == NOT_THE_MEDIATOR =>
+            OrderError::NotTheMediator { sender: sender.to_string() },
         (Code::DeadlineExceeded, 8) =>
             OrderError::OrderedTooLate { max_record_time: i64::from_be_bytes(details.try_into().expect("8")) },
         _ => OrderError::Rpc(status),
@@ -294,6 +301,17 @@ mod tests {
     /// L8's refusal crosses gRPC and comes back as itself, and a `DEADLINE_EXCEEDED` without
     /// the server's 8 bytes, such as a transport timeout, stays `Rpc`: read as a refusal it
     /// would free a command whose request may have landed (found by independent review).
+    /// Issue #387: the member authentication's `PERMISSION_DENIED` is no `NotTheMediator`, and
+    /// the mediator's refusal still reads back as itself.
+    #[test]
+    fn only_the_marked_permission_denied_reads_back_as_not_the_mediator() {
+        let refusal = OrderError::NotTheMediator { sender: "p1".into() };
+        let status = status_of_refusal(&refusal).expect("a refusal");
+        assert!(matches!(refusal_of(status, "p1"), OrderError::NotTheMediator { .. }));
+        let auth = tonic::Status::permission_denied("a token of p1 cannot submit as p2");
+        assert!(matches!(refusal_of(auth, "p2"), OrderError::Rpc(_)));
+    }
+
     #[test]
     fn only_the_servers_late_refusal_reads_back_as_ordered_too_late() {
         let late = OrderError::OrderedTooLate { max_record_time: 1_764_000_123_456_789 };

@@ -8,16 +8,18 @@ on every call, and users with rights on the participant. The
 [design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/317-api-auth.md) gives
 the Canton sources it reimplements and every departure.
 
-Everything here is off by default. A node without these flags serves and dials plaintext and
-reads no token, exactly as before.
+Everything here but the sequencer's member authentication is off by default. A node without
+these flags serves and dials plaintext and reads no user token, exactly as before. Issue #387 adds
+the one that is on: the sequencer requires each member to prove it holds its topology key, as
+Canton's does.
 
 ## TLS
 
 `--tls-cert <pem>` and `--tls-key <pem>` put TLS 1.3 on a participant's `--listen` and on a
 synchronizer's, on either ordering path. `--tls-client-ca <pem>` also requires a client
 certificate that CA signed: on every call to a participant, and on a synchronizer only for
-`TopologyAdmin`, since its sequencer and relay take none (members prove who they are by their
-signatures).
+`TopologyAdmin`, since its sequencer and relay take none (members prove who they are with their
+member keys instead, below).
 
 A client uses TLS when its URL is `https://`, and is then given the CA to check the server by:
 `--synchronizer-ca` inside a participant's `--domain` block (with an optional
@@ -90,8 +92,45 @@ altcanton-sync --listen 127.0.0.1:50051 --topology-keypair topology.json \
 just topology http://127.0.0.1:50051 add member p1 <key> --sign p1.json --token-file operator.jwt
 ```
 
-The sequencer and the relay on the same port take no token. Members authenticate by their
-signatures today, and by Canton's challenge once issue #387 builds it.
+The sequencer and the relay on the same port take no admin token. The sequencer asks its
+members for a token of their own, next.
+
+## The sequencer's members
+
+Issue #387 reimplements Canton's `MemberAuthenticationService`. Before it, `Submit` believed its
+`sender` and `Subscribe` its `subscriber`, so anyone who reached the port could subscribe as a
+participant, or as the mediator, and read the views addressed to it. Now a gRPC synchronizer
+serves `SequencerAuthentication` beside the sequencer:
+
+1. `Challenge(member, key)` answers a 32-byte nonce. It is the same nonce for every caller until it
+   is consumed or 60 s pass, and only a valid signature consumes it, so nobody can knock a member's
+   nonce away with junk.
+2. The member signs `altcanton-member-auth-v1 ‖ nonce ‖ domain` with its topology key, the one its
+   member transaction names, and `Authenticate` answers a random 32-byte token valid for an hour.
+   The domain in the signature keeps a signature for one synchronizer from opening another.
+3. Every `Submit` and `Subscribe` carries the token as the `altcanton-member-token` metadata entry.
+   A `Submit` whose `sender` is not the token's member is refused, and so is a `Subscribe` for
+   another member.
+
+The mediator's name and `synchronizer` cannot be claimed this way: both order inside the
+synchronizer's process. When the topology removes a member or replaces its key, every token of
+that member under the old key is dropped and its open streams end with `UNAUTHENTICATED`.
+
+A participant does all of this by itself, with its `--signing-keypair`; there is nothing to
+configure. `altcanton-sync --member-auth off` turns the check off, for a test that drives the
+sequencer with a bare client. The chain path has no sequencer, and refuses the flag.
+
+**A participant subscribes before the domain admits it**, because delivery is live-only and it
+must see its own member transaction. So a name the topology does not hold yet may authenticate as
+a *candidate*, with the key its member transaction will carry. A candidate may subscribe but not
+submit; when the domain admits the name under that key its tokens and stream become a member's,
+and when it admits the name under any other key they are dropped and the stream ends. Canton has
+no candidate: it onboards a member before it connects and sends it the topology it missed. At most
+256 candidate nonces, tokens and streams live at once.
+
+Two more departures: a token's expiry does not end a stream that is already open, since a
+participant stops when its stream ends and would stop every hour; and the lifetime is a flat hour,
+where Canton draws each token's from a random spread.
 
 ## Seeing it run
 
@@ -110,8 +149,13 @@ shows three refusals and fails unless each answers its code:
 
 ## Limits
 
-- **Members are not authenticated yet.** Anyone who reaches a synchronizer can still subscribe as
-  any member and read its views in clear. Issue #387 adds Canton's member challenge.
+- **A removed member may see a few more sequences.** Its stream ends once the synchronizer's
+  mediator folds the removal, which runs beside delivery rather than inside it. Canton's
+  revocation is asynchronous in the same way.
+- **Anyone may hold a candidate's place** until the domain admits the name, and up to 256 of them
+  at once can keep a real participant from connecting before its admission. A candidate receives
+  only broadcasts, which carry the topology, and what is addressed to its name, which nothing is
+  before the name is a member.
 - **The admin address is plaintext.** Under `--auth`, party and package management on
   `--admin-listen`, and the pruning service on `--listen`, need a `ParticipantAdmin` user's token
   (issue #415), but no `--tls-*` flag reaches `--admin-listen`, so keep it on loopback.
