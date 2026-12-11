@@ -544,6 +544,8 @@ async fn only_an_admin_manages_packages() {
     let validate = || adm::ValidatePackageRequest { component: component.clone(), domain: String::new() };
     let list = || adm::ListKnownPackagesRequest {};
     let vet = || adm::UpdateVettedPackagesRequest { domain: String::new(), changes: vec![] };
+    let remove = || adm::RemovePackageRequest {
+        package_id: altcanton_execution::testing::fixture_package("counter").to_hex(), force: true };
     for (who, want) in [(None, Code::Unauthenticated), (Some("operator"), Code::PermissionDenied)] {
         let t = who.map(token);
         let p = &mut n.packages;
@@ -552,6 +554,7 @@ async fn only_an_admin_manages_packages() {
             ("validate", p.validate_package(Bearer::request(t.as_ref(), validate())).await.map(|_| ())),
             ("list", p.list_known_packages(Bearer::request(t.as_ref(), list())).await.map(|_| ())),
             ("vet", p.update_vetted_packages(Bearer::request(t.as_ref(), vet())).await.map(|_| ())),
+            ("remove", p.remove_package(Bearer::request(t.as_ref(), remove())).await.map(|_| ())),
         ];
         for (call, r) in r {
             let e = r.expect_err(call);
@@ -559,7 +562,8 @@ async fn only_an_admin_manages_packages() {
             if want == Code::PermissionDenied { assert!(e.message().contains("ParticipantAdmin"), "{call}: {e}"); }
         }
     }
-    // Nothing the refused upload carried was stored: only the counter, loaded at start, is known.
+    // Nothing the refused upload carried was stored, and the refused forced removal removed
+    // nothing: only the counter, loaded at start, is known.
     let known = n.packages.list_known_packages(with(ADMIN, list())).await.expect("the admin lists")
         .into_inner().package_details;
     assert_eq!(known.len(), 1, "{known:?}");

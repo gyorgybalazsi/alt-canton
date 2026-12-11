@@ -7,6 +7,7 @@
 //! altcanton-packages validate <admin-url> <bundle-dir|component.wasm>
 //! altcanton-packages list <admin-url>
 //! altcanton-packages vet|unvet <admin-url> <package-hex>... [--domain <id>]
+//! altcanton-packages remove <admin-url> <package-hex> [--force]
 //! ```
 //!
 //! `just packages` runs it. **`upload` rebuilds a source bundle here, not on the participant**
@@ -21,7 +22,7 @@
 
 use altcanton_proto::admin::package_management_service_client::PackageManagementServiceClient;
 use altcanton_proto::admin::{upload_package_request::VettingChange, vetted_packages_change, ListKnownPackagesRequest,
-    PackageDetails, UpdateVettedPackagesRequest, UploadPackageRequest, ValidatePackageRequest, VettedPackagesChange,
+    PackageDetails, RemovePackageRequest, UpdateVettedPackagesRequest, UploadPackageRequest, ValidatePackageRequest, VettedPackagesChange,
     VettedPackagesRef};
 use altcanton_auth::layer::Bearer;
 use std::path::{Path, PathBuf};
@@ -33,7 +34,8 @@ const USAGE: &str = "usage: altcanton-packages upload <admin-url> <bundle-dir> [
     \x20      altcanton-packages upload <admin-url> <component.wasm> <source-hex> [--domain <id>] [--no-vet]\n\
     \x20      altcanton-packages validate <admin-url> <bundle-dir|component.wasm>\n\
     \x20      altcanton-packages list <admin-url>\n\
-    \x20      altcanton-packages vet|unvet <admin-url> <package-hex>... [--domain <id>]";
+    \x20      altcanton-packages vet|unvet <admin-url> <package-hex>... [--domain <id>]\n\
+    \x20      altcanton-packages remove <admin-url> <package-hex> [--force]";
 
 /// What to send: a bundle to rebuild, or a component and the source id it names.
 #[derive(Debug, PartialEq, Eq)]
@@ -49,6 +51,7 @@ enum Command {
     Validate { url: String, path: PathBuf },
     List { url: String },
     Vet { url: String, packages: Vec<String>, domain: String, vet: bool },
+    Remove { url: String, package: String, force: bool },
 }
 
 fn parse(args: &[String]) -> Result<Command, String> {
@@ -66,6 +69,11 @@ fn parse(args: &[String]) -> Result<Command, String> {
         Some(i) => { rest.remove(i); true }
         None => false,
     };
+    let force = match rest.iter().position(|a| a == "--force") {
+        Some(i) => { rest.remove(i); true }
+        None => false,
+    };
+    if force && verb != "remove" { return Err(format!("--force applies to remove only\n{USAGE}")); }
     let only_upload = |ok: bool| if ok { Ok(()) } else { Err(format!("--no-vet applies to upload only\n{USAGE}")) };
     match verb.as_str() {
         "upload" => {
@@ -84,6 +92,9 @@ fn parse(args: &[String]) -> Result<Command, String> {
         "vet" | "unvet" if !rest.is_empty() => {
             only_upload(!no_vet)?;
             Ok(Command::Vet { url, packages: rest, domain, vet: verb == "vet" })
+        }
+        "remove" if rest.len() == 1 && domain.is_empty() && !no_vet => {
+            Ok(Command::Remove { url, package: rest.remove(0), force })
         }
         _ => Err(USAGE.into()),
     }
@@ -160,6 +171,13 @@ async fn run(command: Command, token: Option<Bearer>) -> Result<(), BoxError> {
             let r = connect(url).await?.list_known_packages(Bearer::request(token, ListKnownPackagesRequest {})).await?.into_inner();
             for d in &r.package_details { println!("{}", line(d)); }
         }
+        Command::Remove { url, package, force } => {
+            let r = connect(url).await?.remove_package(Bearer::request(token,
+                RemovePackageRequest { package_id: package.clone(), force })).await?.into_inner();
+            println!("{package}\tremoved");
+            if !r.vetted_on.is_empty() { eprintln!("still vetted on {}", r.vetted_on.join(",")); }
+            if r.in_use { eprintln!("contracts of this package are not archived"); }
+        }
         Command::Vet { url, packages, domain, vet } => {
             let packages = packages.into_iter().map(|package_id| VettedPackagesRef { package_id }).collect();
             let operation = if vet { vetted_packages_change::Operation::Vet(vetted_packages_change::Vet { packages }) }
@@ -214,6 +232,10 @@ mod tests {
             vet: false }));
         assert_eq!(parse(&args("validate http://x b")), Ok(Command::Validate { url: "http://x".into(), path: "b".into() }));
         assert_eq!(parse(&args("list http://x")), Ok(Command::List { url: "http://x".into() }));
+        assert_eq!(parse(&args("remove http://x p")), Ok(Command::Remove { url: "http://x".into(), package: "p".into(),
+            force: false }));
+        assert_eq!(parse(&args("remove http://x --force p")), Ok(Command::Remove { url: "http://x".into(),
+            package: "p".into(), force: true }));
         assert_eq!(parse(&args("unvet http://x p q --domain d")), Ok(Command::Vet { url: "http://x".into(),
             packages: vec!["p".into(), "q".into()], domain: "d".into(), vet: false }));
     }
@@ -230,7 +252,8 @@ mod tests {
     #[test]
     fn a_malformed_line_is_refused() {
         for bad in ["", "upload", "upload http://x", "upload http://x a b c", "list http://x extra",
-            "list http://x --no-vet", "vet http://x", "vet http://x p --no-vet", "validate http://x",
+            "list http://x --no-vet", "vet http://x", "vet http://x p --no-vet", "remove http://x", "remove http://x p q", "remove http://x p --domain d",
+            "remove http://x p --no-vet", "vet http://x p --force", "validate http://x",
             "frobnicate http://x"] {
             assert!(parse(&args(bad)).is_err(), "{bad}");
         }

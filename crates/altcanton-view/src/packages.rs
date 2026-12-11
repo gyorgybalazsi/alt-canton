@@ -10,8 +10,8 @@
 //! **The record id is the package id, the SHA-256 of the bytes**, so storing a package twice is
 //! a no-op that keeps the first `known_since`, and the bytes a row holds always hash to its id.
 //! **A source, once known, never changes**: a package imported from a `--component` file has
-//! none, and [`set_source`] fills it in once, from an upload that names its bundle. **A package is never removed** (the design's section 8), so a restart loads every
-//! package ever stored. The bytes are checked by the caller before they are written here, and
+//! none, and [`set_source`] fills it in once, from an upload that names its bundle. **A package is
+//! removed only by [`remove`]** (issue #443), so a restart loads every package stored and not removed. The bytes are checked by the caller before they are written here, and
 //! read back strictly: a row whose bytes do not hash to its id is a store error, not a package.
 
 use altcanton_model::{PackageId, SourceId};
@@ -85,6 +85,29 @@ pub async fn set_source(store: &SurrealStore, package: &PackageId, source: &Sour
     let mut resp = store.run(s).await?;
     let v = script::take(&mut resp, i)?;
     Ok(rows(&v)?.first().map(meta_of).transpose()?.and_then(|m| m.source))
+}
+
+/// Whether any contract created under `package` is not archived: a contract that is active here,
+/// or in transit (a reassigned-away contract may come back, so it counts). The scan reads every
+/// `created` record of the package, and a removal is a rare administrator's call.
+pub async fn in_use(store: &SurrealStore, package: &PackageId) -> Result<bool, StoreError> {
+    let mut s = Script::new();
+    let p = s.bind(string(package.to_hex()));
+    let i = s.stmt(format!("RETURN array::len(SELECT VALUE id FROM created WHERE package = {p} \
+        AND array::len(<-consumes) = 0 LIMIT 1) > 0"));
+    let mut resp = store.run(s).await?;
+    Ok(matches!(script::take(&mut resp, i)?, surrealdb::types::Value::Bool(true)))
+}
+
+/// Delete the stored package, and answer whether a row was there.
+pub async fn remove(store: &SurrealStore, package: &PackageId) -> Result<bool, StoreError> {
+    let mut s = Script::transaction();
+    let r = record_of(&mut s, package);
+    let held = s.let_var(format!("{r}.package_id != NONE"));
+    s.stmt(format!("DELETE {r} RETURN NONE"));
+    let i = s.stmt(format!("RETURN {held}"));
+    let mut resp = store.run(s).await?;
+    Ok(matches!(script::take(&mut resp, i)?, surrealdb::types::Value::Bool(true)))
 }
 
 /// Every stored package, without its bytes, in the order they became known (ties by id).

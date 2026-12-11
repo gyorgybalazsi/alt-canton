@@ -51,15 +51,29 @@ on its own set, and the next request sees the new package. Uploads run one at a 
 table holds, then imports each `--component` file the table lacks, with the same checks. A file
 already stored is skipped, and one stored under another module name stops the node. So a restart
 keeps every uploaded package with no flag for it, and a store-backed participant may start with
-no `--component` at all. A package is never removed.
+no `--component` at all. A package leaves only through `RemovePackage` (below).
 
 **What a kept build means.** A module that gains a second build, by an upload or by a changed
 `--component` file on a store that ran before, has no single default build any more, so a create
 on a domain with no vetting of the module fails as a missing module; with a vetting, the vetted
 build runs, as before. And a start refuses a store that holds a package this build of the node
 cannot load: one whose new build is no lineage of the old, or one built against an earlier
-`contract.wit`. Nothing removes a package yet, so the way out is to delete its row,
-`DELETE package:⟨package id⟩`, in the participant's database, or to start on a fresh one.
+`contract.wit`. The way out is to remove its row, with `DELETE package:⟨package id⟩` in the
+participant's database (the node does not run at that point, so `RemovePackage` is not reachable),
+or to start on a fresh one.
+
+**Removing a package** (issue #443). `RemovePackage` takes a package id and a `force` flag. Without
+`force` it is refused, as `FAILED_PRECONDITION`, while this participant vets the package on any
+domain (unvet it first), and while a contract created under it is not archived, one in transit
+included, because a contract whose build is not loaded fails every later use as a missing module.
+With `force` it goes regardless, and the answer lists the vettings and the unarchived contracts it
+left behind. A package that was never taken, or was removed already, is `INVALID_ARGUMENT`. The
+removal builds the registry without the package first, and every check a registry passes runs
+again over what is left; it then deletes the row, and then swaps the registry in. So a refusal or
+a store that fails changes nothing, the running registry never holds a package a restart would not
+load, a request in flight finishes on the registry it started with, and a restart does not load
+the package. The vetting is not unvetted by the removal, as in Canton: `UpdateVettedPackages` does
+that. The package can be uploaded again, and is then stored and loaded as new.
 
 **A file has no source.** A package imported from a `--component` file has no source bundle on
 record, so it cannot be vetted through this service until an upload of the same bytes names its
@@ -96,6 +110,7 @@ just packages validate http://127.0.0.1:50071 bundles/counter
 just packages list http://127.0.0.1:50071
 just packages vet http://127.0.0.1:50071 <package-hex> --domain domain-a
 just packages unvet http://127.0.0.1:50071 <package-hex>
+just packages remove http://127.0.0.1:50071 <package-hex> [--force]
 ```
 
 A bundle comes from `cargo run -p altcanton-bundle -- pack <guest-crate> <out-dir>`.
@@ -121,4 +136,12 @@ The service and its field names follow Canton's (`package_management_service.pro
 - **`UpdateVettedPackages` is not atomic**, and its answer lists each package's outcome rather
   than Canton's past and new vetted sets.
 - **`known_since` is microseconds since the epoch**, not a `Timestamp`.
+- **`RemovePackage` also looks at the ledger.** Canton's participant refuses a package that is
+  vetted and says in a comment that removing one still in use by the Ledger API is not safe
+  (`package_service.proto`, `TODO(#17635)`). Here a package with a contract that is not archived is
+  refused as well, unless forced. The check reads each `created` record of the package, so it is
+  not free on a large ledger, and it is not atomic with a request in flight: a node that creates
+  under a package it does not vet (a domain with no vettings, which runs a module's one configured
+  build) can create a contract after the check and before the swap. Its answer lists what `force`
+  left behind, which Canton's empty answer does not.
 - **An upload can fill in a source** that a `--component` import left unknown.
