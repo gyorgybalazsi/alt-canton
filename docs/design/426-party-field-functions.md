@@ -4,8 +4,10 @@
 should generate one function per party field, so that `signatory`, `observer` and `controller`
 read as Daml's do.
 
-**Status:** research report. No implementation is proposed. The recommendation is in §6, and the
-decisions that are György's are in §7.
+**Status:** research report, decided by György on 2026-12-11. Q1: drop the generated functions,
+as recommended. Q2: keep #372's stage S2b, the refusal of a choice argument that shares a field
+name with its template, so #372 is built exactly as designed. No implementation follows from
+this issue.
 
 **Sources.** alt-canton was read at `09cb2af` (main). The prototype is the throwaway branch
 [`prototype-party-field-functions-426`](https://github.com/gyorgybalazsi/alt-canton/tree/prototype-party-field-functions-426)
