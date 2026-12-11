@@ -326,6 +326,44 @@ fn runs_everywhere(views: &[altcanton_validation::View], topology: &altcanton_mo
     Ok(())
 }
 
+/// Issue #405: whether `versions`, this node's vettings on one domain, state the version every
+/// package the `views` use really is, as the interpreter checks the packages it runs (U1).
+/// **Deliberately a little stricter**: it also takes inputs a view only fetches, which the
+/// interpreter never checks, so a domain misstating one of those is dropped too. A package this node has not vetted there is not checked here, as there; the vetting
+/// check ([`runs_everywhere`]) covers that. Without it the router would rank a domain whose
+/// vetting misstates a version and could send the request there from another domain's pass.
+fn versions_stated(views: &[altcanton_validation::View], registry: &Arc<altcanton_execution::host::ComponentRegistry>,
+    versions: &BTreeMap<altcanton_model::PackageId, altcanton_model::schema::Version>) -> Result<(), String>
+{
+    let mut packages: BTreeSet<altcanton_model::PackageId> = BTreeSet::new();
+    for top in views {
+        for v in crate::confirm::views_in_order(top) {
+            let sub = v.subtree()
+                .map_err(|e| format!("a view this node decomposed does not reassemble: {e:?}"))?;
+            let tx = altcanton_model::transaction::Transaction { seed: Seed::ZERO, submitters: vec![], roots: vec![sub] };
+            for (_, a) in tx.preorder() {
+                match a {
+                    altcanton_model::transaction::Action::Create(c) => { packages.insert(c.package); }
+                    altcanton_model::transaction::Action::Exercise(e) => { packages.extend(e.interface.as_ref().map(|i| i.package)); }
+                    altcanton_model::transaction::Action::Fetch(f) => { packages.extend(f.interface.as_ref().map(|i| i.package)); }
+                }
+            }
+            packages.extend(v.inputs_deep().iter().map(|c| c.package));
+        }
+    }
+    for package in packages {
+        let Some(vetted) = versions.get(&package) else { continue };
+        if registry.component(&package).is_none() { continue; }
+        let served = altcanton_execution::interp::identity_of(registry, package)
+            .map_err(|e| format!("package {package} has no readable identity: {e}"))?;
+        if *vetted != served.version {
+            return Err(format!("package {package} is version {}, and this node's vetting there says {vetted}",
+                served.version));
+        }
+    }
+    Ok(())
+}
+
 pub struct SubmissionService<O> {
     id: String,
     /// Every domain's topology, which the apply loop folds and this reads.
@@ -1222,7 +1260,7 @@ where
                 None => status_of(e),
             }
         })?;
-        let routed = self.route(txn, submitters, named, dead, disclosed).await?;
+        let routed = self.route(txn, submitters, named, dead, disclosed, registry).await?;
         let target = routed.rank.target.clone();
         Ok((routed, target))
     }
@@ -1239,7 +1277,8 @@ where
     /// rank the domains. The index and the views name no domain and no counter
     /// (2a, D3), so the views decomposed here are the ones ordered after any move.
     async fn route(&self, txn: altcanton_model::transaction::Transaction, submitters: &[PartyId],
-        named: Option<&DomainId>, dead: &BTreeMap<DomainId, String>, disclosed: &Disclosures)
+        named: Option<&DomainId>, dead: &BTreeMap<DomainId, String>, disclosed: &Disclosures,
+        registry: &Arc<altcanton_execution::host::ComponentRegistry>)
         -> Result<Routed, Status>
     {
         // #316 (D7): the domain the used disclosed contracts name prescribes the request's,
@@ -1278,6 +1317,17 @@ where
         let mut unusable: BTreeMap<DomainId, String> = maps.iter()
             .filter_map(|(d, topology)| runs_everywhere(&views, topology).err().map(|why| (d.clone(), why)))
             .collect();
+        // Issue #405: and one where this node's own vetting misstates the version of a package
+        // the request ran, which the interpretation ran under another domain's vettings and so
+        // did not check against this one's. It is unusable, as a domain where this node's own
+        // confirmation would refuse the package is, and only that domain. Another recipient's own
+        // misstated version is not checked here.
+        for d in maps.keys() {
+            if unusable.contains_key(d) { continue; }
+            if let Err(why) = versions_stated(&views, registry, &self.vettings(d).versions) {
+                unusable.insert(d.clone(), why);
+            }
+        }
         // Issue #256: a domain an input would have to move to, where a stakeholder's
         // host has not vetted that input's package, is dropped too. The move's own
         // unassignment would refuse it, after the other moves had already committed
