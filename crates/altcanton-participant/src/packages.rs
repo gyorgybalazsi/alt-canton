@@ -303,8 +303,10 @@ pub async fn load_at_start(node: &str, store: &SurrealStore, components: &[(Stri
 
 /// Serve both admin services on a fresh loopback port and return the address, as `--admin-listen`
 /// does for a node (R13), for a demo that runs its participants as tasks of one process. The
-/// address takes `altcanton-packages` and `altcanton-parties` calls like a node's.
+/// address takes `altcanton-packages` and `altcanton-parties` calls like a node's, but checks no token:
+/// a node under `--auth` serves its own router, as `demo_tickets` does.
 pub async fn serve_admin(party: PartyAdmin, package: PackageAdmin) -> std::io::Result<String> {
+    let node = party.participant_id().to_string();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let router = tonic::transport::Server::builder()
@@ -312,7 +314,7 @@ pub async fn serve_admin(party: PartyAdmin, package: PackageAdmin) -> std::io::R
         .add_service(wire::package_management_service_server::PackageManagementServiceServer::new(package));
     tokio::spawn(async move {
         if let Err(e) = router.serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)).await {
-            tracing::error!(error = %e, "the admin services stopped");
+            tracing::error!(node = %node, error = %e, "the admin services stopped");
         }
     });
     Ok(format!("http://{addr}"))

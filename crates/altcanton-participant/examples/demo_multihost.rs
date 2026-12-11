@@ -2,7 +2,9 @@
 //! rejects and the transaction still commits.
 //!
 //! 1. Start the server and its databases: `just surreal`
-//! 2. Run this demo: `cargo run -p altcanton-participant --example demo_multihost`
+//! 2. Pack the guest's source bundle, which the demo uploads (issue #444): `just demo-bundles demo_multihost`
+//!    (`DEMO_BUNDLES` names another folder)
+//! 3. Run this demo: `cargo run -p altcanton-participant --example demo_multihost`
 //!    (or `just demo-multihost-up` for both steps at once, which also opens SurrealDB Explorer on
 //!    each participant's database)
 //!
@@ -98,8 +100,9 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
     Ok((format!("http://{addr}"), key))
 }
 
-/// The three members, their vettings of the contract's build, dave's own key, and dave's hosting on all three at 2 of 3, each signed by
-/// the topology key and co-signed by those whose consent it needs (K7, H7). Waits until every node
+/// The three members, dave's own key, and dave's hosting on all three at 2 of 3, each signed by the
+/// topology key and co-signed by those whose consent it needs (K7, H7). Between the members and
+/// dave, p1 and p2 upload the guest, which vets it, and p3's vetting is ordered directly (issue #444). Waits until every node
 /// has folded the hosting, and returns dave's id.
 async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, dave: &Keypair,
     nodes: &[&Topologies], admin_urls: &BTreeMap<&str, String>) -> Result<PartyId, BoxError>
@@ -119,6 +122,12 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, dave:
     // vetting is ordered directly, as `just topology vet p3 <module> <bundle-dir>` does.
     let (bundle_dir, bundle) = altcanton_participant::packages::client::rebuild_for_demo("disclosure-guest")?;
     for (id, url) in admin_urls {
+        // A node orders its vetting under its admission, so it uploads once it has folded its own membership.
+        for node in nodes {
+            while !node.read()[&DomainId::default_domain()].members(LATEST).contains_key(*id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
         altcanton_participant::packages::client::upload_for_demo(id, url, &bundle_dir, &bundle, "", None).await?;
     }
     println!("{DISSENTER} has no code to upload, so its vetting is ordered directly:");

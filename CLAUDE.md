@@ -375,7 +375,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   guest's source bundle into `.demo/bundles` (`just demo-bundles`, gitignored, `DEMO_BUNDLES`
   names another folder), and the demo rebuilds it under the pinned recipe, as `just packages
   upload` does, and uploads the bytes to each participant's admin services, which it serves on a
-  loopback port with `altcanton_participant::packages::serve_admin`. The demos no longer run
+  loopback port with `altcanton_participant::packages::serve_admin` (no token check; `demo_tickets`
+  builds its own router, so `--auth` applies). The demos no longer run
   `build-contracts`, so they leave the committed fixtures alone. `demo_multihost`'s `p3` has no
   code, so its vetting is ordered directly.
 - **`altcanton-contract` generates the WIT bindings, once, for every guest** (the SDK fold, S3 of

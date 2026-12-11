@@ -2,7 +2,9 @@
 //! stream, each in its own SurrealDB database.
 //!
 //! 1. Start the server and its databases: `just surreal`
-//! 2. Run this demo: `cargo run -p altcanton-participant --example demo_network`
+//! 2. Pack the guest's source bundle, which the demo uploads (issue #444): `just demo-bundles demo_network`
+//!    (`DEMO_BUNDLES` names another folder)
+//! 3. Run this demo: `cargo run -p altcanton-participant --example demo_network`
 //!    (or `just demo-network-up` for both steps at once)
 //! 3. Watch the two stores in SurrealDB Explorer: `just explorer alice` and
 //!    `just explorer bob` open its Canton view on each (`just demo-network-up` opens
@@ -38,8 +40,8 @@
 //! The demo submits every command to alice's own 3c submission service, which runs the
 //! `disclosure` example contracts in WASM through the Layer 2 interpreter, so the party
 //! sets, the consuming flags and the content-addressed ids are all the contracts' own
-//! work rather than this file's. Run `just build-contracts` first, or use
-//! `just demo-network-up`, which does it for you.
+//! work rather than this file's. Run `just demo-bundles demo_network` first, or use
+//! `just demo-network-up`, which does it for you: the guest arrives by upload, not from a file.
 //!
 //! It builds its commands with `altcanton_contract::create_args` and `exercise_args`, from the very
 //! types `disclosure-lib` defines and the `disclosure` component compiles. Nothing below writes the

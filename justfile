@@ -36,8 +36,8 @@ demo-contracts:
 # One-shot: start SurrealDB, build the guest fixtures, then run the contracts demo
 demo-contracts-up: surreal build-contracts demo-contracts
 
-# Run the network demo (Layer 3: alice's and bob's participant processes and a synchronizer) against an already-running SurrealDB, with the guest fixtures already built
-demo-network:
+# Run the network demo (Layer 3: alice's and bob's participant processes and a synchronizer) against an already-running SurrealDB; the guest is uploaded from a source bundle that `demo-bundles` packs
+demo-network: (demo-bundles "demo_network")
     cargo run -p altcanton-participant --example demo_network
 
 # One-shot: start SurrealDB, open SurrealDB Explorer on alice's and bob's stores, then run the network demo; `ordering` is grpc or solana

@@ -3,7 +3,9 @@
 //! move a contract from one domain to the other and exercise it where it arrived.
 //!
 //! 1. Start the server and its databases: `just surreal` (this demo uses alice's)
-//! 2. Run this demo: `cargo run -p altcanton-participant --example demo_multidomain`
+//! 2. Pack the guest's source bundle, which the demo uploads (issue #444): `just demo-bundles demo_multidomain`
+//!    (`DEMO_BUNDLES` names another folder)
+//! 3. Run this demo: `cargo run -p altcanton-participant --example demo_multidomain`
 //!    (or `just demo-multidomain-up` for both steps at once)
 //! 3. Watch the store in SurrealDB Explorer: `just explorer alice` opens its Canton view
 //!    (`just demo-multidomain-up` opens it itself) on `ws://localhost:8000`, namespace
@@ -352,8 +354,8 @@ where
         .serve_with_incoming(TcpListenerStream::new(listener)));
     let mut client = SubmissionClient::connect(format!("http://{svc_addr}")).await?;
     println!("Order {NODE} as a member of both domains through each domain's admin call, co-signed by");
-    println!("{NODE}'s own key, its consent to each. Then {NODE} uploads the counter, which vets it on");
-    println!("the domain, and allocates alice there itself, through its own party management (issue #315).");
+    println!("{NODE}'s own key, its consent to each. Then {NODE} uploads the counter to each domain, which vets it");
+    println!("there, and allocates alice there itself, through its own party management (issue #315).");
     // Issue #444: the node's admin services, on an address of its own as `--admin-listen` serves them.
     let package_admin = altcanton_participant::packages::PackageAdmin::new(party_admin.clone(), reader.inner.clone(),
         components.clone());

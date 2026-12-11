@@ -52,6 +52,8 @@ A first hosting needs every host's consent and the party's own key when it has o
 
 ## Compared with Canton
 
+- **A host may vet a package it does not hold.** The demo's `p3` vets the build and loads no component for it, which stages the dissent. Canton's topology manager refuses a vetting of a package the participant lacks, unless forced (not checked against its source here). Ours checks it only on the upload path, which stores before it vets; an ordered `VettedPackage` is not checked against the node's registry.
+
 Read against Canton at `c548c9b` on 2026-11-30. **Adopted:** the host set with three permissions and a threshold (`PartyToParticipant`); no participant weights; the voting rule, abstain included (`ConsortiumVotingState`); every host informed; no local submission at `t > 1`; consent read off the difference between the old hosting and the new; the gap rule counting every host; reassigning participants counted on both domains. **Departs:** a host named twice is refused, where Canton merges it; the fold checks that the confirming hosts can reach `t`, where Canton's check is advisory and counts observers; check 4 rejects an unreachable party at once, where Canton waits for the deadline; no onboarding flag or party replication, so no host joins a live party; an outvoted host writes only views it rejected on authorization grounds, where Canton commits through an activeness rejection too, because a second archival cannot be stored here.
 
 ## Limits

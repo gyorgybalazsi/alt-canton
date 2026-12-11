@@ -2,7 +2,9 @@
 //! each with its own database.
 //!
 //! 1. Start the server and its databases: `just surreal`
-//! 2. Run this demo: `cargo run -p altcanton-participant --example demo_tickets`
+//! 2. Pack the guest's source bundle, which the demo uploads (issue #444): `just demo-bundles demo_tickets`
+//!    (`DEMO_BUNDLES` names another folder)
+//! 3. Run this demo: `cargo run -p altcanton-participant --example demo_tickets`
 //!    (or `just demo-tickets-up` for both steps at once, which also opens SurrealDB Explorer on
 //!    each participant's database)
 //!
@@ -218,9 +220,9 @@ async fn start_sequencer(security: Option<&Security>) -> Result<(String, altcant
     Ok((format!("{scheme}://{addr}"), key))
 }
 
-/// The three members and their vettings of the `ticket` build through the synchronizer's admin
-/// call, each co-signed by the member it names (K7); then each participant allocates its own party
-/// through its party management (issue #315). Waits until every node has folded every hosting, and
+/// The three members through the synchronizer's admin call, each co-signed by the member it names
+/// (K7); then each participant uploads the `ticket` guest, which vets it (issue #444), and allocates
+/// its own party through its party management (issue #315). Waits until every node has folded every hosting, and
 /// returns each party's id, `name::fingerprint` under its host's key (K12), by node.
 async fn order_topology(url: &str, security: Option<&Security>, members: &BTreeMap<&str, Arc<Keypair>>,
     nodes: &[&Topologies], admins: &BTreeMap<&str, NodeAdmin>) -> Result<BTreeMap<&'static str, PartyId>, BoxError>
@@ -258,12 +260,11 @@ async fn order_topology(url: &str, security: Option<&Security>, members: &BTreeM
     }
     // Issue #315: no synchronizer call. Each participant signs its party's hosting with its own
     // member key and orders it, and the call answers once that participant has folded it.
-    for ((node, name), topologies) in NODES.iter().zip(nodes) {
-        let _ = topologies;
+    for (node, name) in NODES {
         let admin = &admins[node].party;
         let allocated = admin.allocate_party(name, "").await.map_err(|e| format!("{node} allocating {name}: {e:?}"))?;
         println!("  {node} allocates {} at sequence {}", allocated.party.0, allocated.sequence);
-        parties.insert(*node, allocated.party);
+        parties.insert(node, allocated.party);
     }
     println!();
     for node in nodes {
