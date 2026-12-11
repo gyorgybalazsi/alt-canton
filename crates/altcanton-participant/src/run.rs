@@ -422,9 +422,15 @@ where
                 // **Only a broadcast envelope carries topology here** (#430). An addressed
                 // one reaches its recipients alone (§7.1), so the rest of its message must
                 // read the same with or without it, or one node drops what the others read.
-                // It is discarded with a warning, as Canton's `TopologyTransactionProcessor`
-                // discards a topology broadcast not addressed to `AllMembersOfSynchronizer`,
-                // and the rest of the delivery is read as any delivery's.
+                // It is discarded with a warning, and the rest of the delivery is read as
+                // though it were absent, as Canton's `TopologyTransactionProcessor`
+                // (`validateEnvelopes`, `extractTopologyUpdatesWithValidRecipients`, read at
+                // `3694e3f` on 2026-12-11) discards a topology broadcast whose recipients lack
+                // `AllMembersOfSynchronizer`. Canton accepts that group beside other recipients
+                // and explains why (a bcc'd node must not discard what the rest fold); here an
+                // envelope is either broadcast (no recipients) or addressed, so the case cannot
+                // arise. **Departs:** Canton raises a `TopologyManagerAlarm`; this is a WARN,
+                // plus a `Refused` outcome for a caller waiting on it (#315 R3).
                 let (topology, addressed): (Vec<_>, Vec<_>) = msg.envelopes.iter()
                     .filter_map(|e| decode_topology_transaction_bytes(&e.payload).ok()
                         .map(|t| (t, e.recipients.is_empty())))
@@ -436,7 +442,11 @@ where
                         addressed = addressed.len(),
                         "discarded the topology transactions of addressed envelopes; \
                          a topology transaction must be broadcast");
-                    msg.envelopes.retain(|e| !e.recipients.is_empty()
+                    // Only what the logs say rests on this: no decoder below takes a topology
+                    // transaction, and the watermark moves either way. It keeps a message that
+                    // carried only addressed topology on the "nothing addressed here" path,
+                    // and the `others` count below honest.
+                    msg.envelopes.retain(|e| e.recipients.is_empty()
                         || decode_topology_transaction_bytes(&e.payload).is_err());
                     discarded.extend(addressed.into_iter().map(|(signed, _)| (signed.tx,
                         crate::topology::TopologyOutcome::Refused(
@@ -464,9 +474,10 @@ where
                     topologies.record_outcomes(domain, msg.sequence, std::mem::take(&mut discarded));
                 } else if !topology.is_empty() {
                     // Every broadcast envelope of this message is topology, since it mixes
-                    // nothing, so every node reads only the topology. What else this node
-                    // holds is addressed and non-topology, and the sender's own to lose:
-                    // nothing else of the delivery is read, here or on any other node.
+                    // nothing, so every participant reads only the topology. What else this
+                    // node holds is addressed and non-topology, and the sender's own to lose:
+                    // no participant reads anything else of the delivery. (The mediator still
+                    // reads an envelope addressed to it, `mediator::run` after `fold_message`.)
                     let others = msg.envelopes.len() - topology.len();
                     if others > 0 {
                         tracing::warn!(node = %id, %domain, seq = msg.sequence, others,

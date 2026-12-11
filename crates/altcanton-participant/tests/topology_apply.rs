@@ -218,6 +218,7 @@ async fn an_owners_hosting_folds_unsigned_and_topology_travels_alone() {
 /// p1 alone read only the hosting and dropped the commitment the other nodes read. Now p1 folds
 /// nothing and stores the commitment, as a node the hosting never reached would. Then a broadcast
 /// hosting beside an addressed one: only the broadcast one folds, and both report an outcome.
+/// Last, a message refused for mixing, with an addressed hosting too: both report their refusal.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_addressed_topology_envelope_never_hides_a_broadcast() {
     use altcanton_validation::commitment::AcsCommitment;
@@ -257,26 +258,40 @@ async fn an_addressed_topology_envelope_never_hides_a_broadcast() {
             nullifiers: vec![], release: None, record_time: 10_000_001 },
         cursor: None, root: None,
     });
+    // Sequence 4: a broadcast hosting beside a broadcast that is not topology, refused for
+    // mixing, and an addressed hosting, refused as not a broadcast. Both report their outcome.
+    let refused = Ok(Delivery {
+        message: SequencedMessage { sequence: 4, sender: "p2".into(), domain: "default".into(),
+            envelopes: vec![
+                Envelope::broadcast(signed(&key, &[&p1_key], Op::Replace, 1, hosting("jack"))),
+                Envelope::broadcast(b"not topology".to_vec()),
+                Envelope::to(vec!["p1".into()], signed(&key, &[&p1_key], Op::Replace, 1, hosting("kate"))),
+            ],
+            nullifiers: vec![], release: None, record_time: 10_000_002 },
+        cursor: None, root: None,
+    });
     for d in [
         delivery(0, Envelope::broadcast(signed(&key, &[&p1_key], Op::Replace, 1, member("p1", &p1_key)))),
         delivery(1, Envelope::broadcast(signed(&key, &[&p2_key], Op::Replace, 1, member("p2", &p2_key)))),
         mixed,
         both,
+        refused,
     ] {
         feed.send(d).await.unwrap();
     }
     let reader = ParticipantStore::connect("p1", &uri).await.unwrap();
-    wait_until("the node reads sequence 3", || topologies.seen(&dom()) == Some(3)).await;
+    wait_until("the node reads sequence 4", || topologies.seen(&dom()) == Some(4)).await;
     for _ in 0..600 {
-        if reader.applied_seq(&dom()).await.unwrap() >= 3 { break; }
+        if reader.applied_seq(&dom()).await.unwrap() >= 4 { break; }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(reader.applied_seq(&dom()).await.unwrap(), 3);
+    assert_eq!(reader.applied_seq(&dom()).await.unwrap(), 4);
     assert!(topologies.read()[&dom()].members(LATEST).contains_key("p2"), "the control: p2 is a member");
     assert_eq!(topologies.hosts(&dom(), &party("grace"), LATEST), None, "an addressed topology transaction never folds");
     assert_eq!(topologies.hosts(&dom(), &party("henry"), LATEST).as_deref(), Some("p1"), "a broadcast one beside it does");
     assert_eq!(topologies.hosts(&dom(), &party("ivy"), LATEST), None);
-    assert_eq!(stored_topology(&reader, &dom()).await.unwrap().len(), 3, "p1, p2 and henry only");
+    let stored = stored_topology(&reader, &dom()).await.unwrap();
+    assert_eq!(stored.len(), 3, "p1, p2 and henry only: {stored:?}");
     let received = altcanton_view::commitment::received(&reader.inner, &dom()).await.unwrap();
     assert_eq!(received.len(), 1, "p1 reads the broadcast every other node reads: {received:?}");
 
@@ -289,6 +304,10 @@ async fn an_addressed_topology_envelope_never_hides_a_broadcast() {
     assert_eq!(outcome(2, "grace").await, not_broadcast);
     assert_eq!(outcome(3, "henry").await, Awaited::Outcome(TopologyOutcome::Folded));
     assert_eq!(outcome(3, "ivy").await, not_broadcast);
+    assert_eq!(outcome(4, "jack").await,
+        Awaited::Outcome(TopologyOutcome::Refused("a topology transaction must travel alone".into())));
+    assert_eq!(outcome(4, "kate").await, not_broadcast);
+    assert_eq!(topologies.hosts(&dom(), &party("jack"), LATEST), None);
 }
 
 /// **#315 R16 at the confirmer.** p2 vets the counter package at a version it is not, and sends a
