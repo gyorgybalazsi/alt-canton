@@ -75,7 +75,7 @@ A template's `signatory(..)` and `observer(..)` each take a comma-separated list
 pub struct Bond { pub issuer: Party, pub owner: Party, pub auditor: Party, pub regulator: Party, pub co_signed: bool }
 ```
 
-`self` is refused in a template's party clauses, because in a choice's party clauses `self` is the choice's argument, and a template has none. The clauses are pure: they get no ledger, and a panic aborts the transaction. An expression that yields no signatory compiles and is refused when the contract is created, as Canton refuses it. A choice's `controller(..)` and `observer(..)` still take fields and paths only; expressions there are the next stage of issue #372.
+A bare name alone is read as a field, so `signatory(ADMIN)` means a field `ADMIN`; write `signatory((ADMIN))` for a constant. `self` is refused in a template's party clauses, because in a choice's party clauses `self` is the choice's argument, and a template has none. The clauses are pure: they get no ledger, and a panic aborts the transaction. An expression that yields no signatory compiles and is refused when the contract is created, as Canton refuses it. A choice's `controller(..)` and `observer(..)` still take fields and paths only; expressions there are the next stage of issue #372.
 
 A party list is a set, as in Daml. The host sorts each list the party functions return and drops repeats, so a party named twice, such as an issuer who is also the owner, is one stakeholder, and the contract's id is derived over that set. `disclosure`'s `Joint` is that case. Unlike Canton, a party that is both a signatory and an observer stays in both lists.
 

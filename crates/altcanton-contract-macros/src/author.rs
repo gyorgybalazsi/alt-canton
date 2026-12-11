@@ -125,12 +125,19 @@ fn party_list(body: &TokenStream, base: &TokenStream, allow_self: bool, what: &s
 ///   only paths compiles to the same bytes. A chain rooted at `this` (`this.owner`) is a path too,
 ///   rooted at the contract.
 /// - **Anything else is an expression** over the template's fields, named bare or through `this`,
-///   as in `ensure`: `this` becomes `self`, then `rewrite_fields` rewrites every bare field. A
-///   field named `this` stays reachable as `this.this`, because a name after a `.` is never
-///   rewritten. The value of each item is anything that implements `Parties`.
+///   as in `ensure`: `this` becomes `self`, then `rewrite_fields` rewrites every bare field. The
+///   value of each item is anything that implements `Parties`.
+///
+/// **A bare name alone is always a path**, so it is read as a field: `signatory(ADMIN)` is
+/// `self.ADMIN`, while `signatory((ADMIN))` is an expression and names the constant. That holds
+/// for a bare `this` too: alone it reads a field named `this`, while inside an expression it is
+/// the contract, so a field named `this` is `this.this` there (a name after a `.` is never
+/// rewritten). Like `rewrite_fields`, the `this` rewrite works by name, not scope, so a closure
+/// parameter or a binding named `this` becomes `self` and fails to compile.
 ///
 /// `self` is refused anywhere in an item (Q6), before the `this` rewrite runs, so `this.owner`
 /// is never caught by it: in a party clause `self` is a choice's argument, and a template has none.
+/// A module path, `self::helpers::f(..)`, is not refused, since there `self` names the module.
 fn template_party_list(body: &TokenStream, fields: &[String], what: &str) -> syn::Result<TokenStream> {
     let base = quote!(self);
     let mut pushes = Vec::new();
@@ -168,10 +175,16 @@ fn template_party_list(body: &TokenStream, fields: &[String], what: &str) -> syn
     })
 }
 
-/// The span of the first `self` token in `tokens`, groups included.
+/// The span of the first `self` token in `tokens` that is not a module path's root (`self::`),
+/// groups included.
 fn find_self(tokens: TokenStream) -> Option<proc_macro2::Span> {
-    tokens.into_iter().find_map(|tt| match tt {
-        TokenTree::Ident(id) if id == "self" => Some(id.span()),
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    trees.iter().enumerate().find_map(|(i, tt)| match tt {
+        TokenTree::Ident(id) if id == "self" => {
+            let module = matches!(trees.get(i + 1),
+                Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == Spacing::Joint);
+            (!module).then(|| id.span())
+        }
         TokenTree::Group(g) => find_self(g.stream()),
         _ => None,
     })
@@ -179,7 +192,7 @@ fn find_self(tokens: TokenStream) -> Option<proc_macro2::Span> {
 
 /// Rewrites every bare `this` in `tokens` to `base`. A `this` after a `.` or a `::`, or before a
 /// `::` or a macro's `!`, names something else and stays as written.
-fn replace_this(tokens: TokenStream, base: &TokenStream) -> TokenStream {
+pub fn replace_this(tokens: TokenStream, base: &TokenStream) -> TokenStream {
     let trees: Vec<TokenTree> = tokens.into_iter().collect();
     let mut out = TokenStream::new();
     for (i, tt) in trees.iter().enumerate() {
@@ -190,8 +203,10 @@ fn replace_this(tokens: TokenStream, base: &TokenStream) -> TokenStream {
                 let after_dot = punct(i.checked_sub(1), '.')
                     && !(i > 1 && matches!(&trees[i - 2],
                         TokenTree::Punct(p) if p.as_char() == '.' && p.spacing() == Spacing::Joint));
-                let after_path = punct(i.checked_sub(1), ':') && punct(i.checked_sub(2), ':');
-                let before_path = punct(Some(i + 1), ':') && punct(Some(i + 2), ':');
+                let after_path = punct(i.checked_sub(1), ':') && i > 1 && matches!(&trees[i - 2],
+                    TokenTree::Punct(p) if p.as_char() == ':' && p.spacing() == Spacing::Joint);
+                let before_path = matches!(trees.get(i + 1),
+                    Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == Spacing::Joint);
                 let before_macro = punct(Some(i + 1), '!')
                     && matches!(trees.get(i + 2), Some(TokenTree::Group(_)));
                 if after_dot || after_path || before_path || before_macro {
