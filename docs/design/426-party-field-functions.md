@@ -9,7 +9,7 @@ decisions that are György's are in §7.
 
 **Sources.** alt-canton was read at `09cb2af` (main). The prototype is the throwaway branch
 [`prototype-party-field-functions-426`](https://github.com/gyorgybalazsi/alt-canton/tree/prototype-party-field-functions-426)
-(`61f5dae`), which must never merge. Daml was read on 2026-12-11 in `digital-asset/daml` at
+(`f3ac943`), which must never merge. Daml was read on 2026-12-11 in `digital-asset/daml` at
 `430a2e5` (main, 2026-12-10):
 
 - `sdk/compiler/damlc/daml-opts/daml-opts/DA/Daml/Options.hs`, `xExtensionsSet`, the GHC
@@ -43,7 +43,8 @@ Every measurement below used rustc 1.100.0, the pin.
   spelling.
 - **Recommendation: drop** (§6). #372's build needs no change from this issue.
 - **A finding for #372's stage S2b:** Daml's compiler accepts a choice argument that shares a name
-  with a template field, and the argument wins. The language reference says the opposite (§2,
+  with a template field, and the argument wins (its test silences the `ambiguous-fields`
+  warning, so a default build may warn). The language reference says the opposite (§2,
   §7 Q2).
 
 ## 2. What Daml does
@@ -98,8 +99,10 @@ share a name, the argument's wins**.
 have a field `p`. Its header says "Check that name shadowing is allowed in choices, and that the
 argument takes precedence over the template", and its script asserts the new contract takes the
 argument's `p`. The language reference, read the same day, says instead "A template parameter
-can't have the same name as any choice arguments inside the template". We could not run `damlc`
-here, so the compiler's own test is the stronger evidence; it is at `main`.
+can't have the same name as any choice arguments inside the template". The file turns off
+`-Wambiguous-fields` (`{-# OPTIONS_GHC -Wno-ambiguous-fields #-}`), so a default build may warn on
+the case, but it compiles. We could not run `damlc` here, so the compiler's own test is the
+stronger evidence; it is at `main`.
 
 ## 3. The prototype
 
@@ -137,9 +140,11 @@ would remove the need.
 
 ## 4. Side by side
 
-Two of the ticket model's templates, each with its choice, against the Daml original in
-canton-event-graph-demo (`daml/daml/Main.daml`). Only the party clauses differ between the
-alt-canton columns.
+The issue asks for one real template and two of its choices against its Daml original. The
+ticket model's Daml (`daml/daml/Main.daml` in canton-event-graph-demo) has no template with two
+choices, so the comparison takes two of its templates, each with its one choice, against that
+original, and then `market`'s `Listing` for one template with two choices, whose Daml column is
+our own translation. Only the party clauses differ between the alt-canton columns.
 
 **`Cash` and `Transfer`**
 
@@ -185,7 +190,7 @@ longer than both. Where the clause is more than a field, a conditional controlle
 - **Free functions** (`fn owner(this: &Cash) -> &Party` beside the template) cannot work in
   general: two templates with an `owner` field in one module emit two `fn owner`, which rustc
   refuses as E0428, "the name `owner` is defined multiple times" (case `c1`). `ticket-lib`
-  already has that pair: `Cash` and `TicketAgreement` both have `owner`, and three of its
+  already has that pair: `Cash` and `TicketAgreement` both have `owner`, and four of its
   templates have `organizer`.
 - **A generated module per template** (`mod cash { pub fn owner(..) }`) avoids E0428 but needs a
   module name derived from the type, which collides with the author's own items, and a choice
@@ -251,19 +256,21 @@ whether to keep it as a deliberate departure.
   `asset` and `iface_probe` do not; `probes` fails (`c7`). The functions alone, with the clauses
   unchanged, give the same seven hashes, so it is the extra items, not the calls. In `counter`
   261 bytes differ, at the same size, and the strings show the data section's constants in
-  another order: the code is the same and the layout moved. Every guest would get a new package
-  id, so each needs a new vetting, which is a cost to deployments that this design brings no
-  behaviour for.
+  another order: the code is the same and the layout moved. Each of those seven
+  guests would get a new package id, and so need a new vetting, a cost to deployments for no
+  change in behaviour.
 - **`schema()`.** Unchanged: the schema comes from `#[derive(Payload)]`, and associated functions
   are not part of it.
 - **Compile errors.** Slightly different, not better (Q3, `c6`, `c8`), plus three new ones (E0592,
   E0034, E0599 on hand-written templates).
 - **rust-analyzer.** The issue's premise was that nothing in an attribute can be followed. That
-  is not so today. A `rust-analyzer lsif` dump of the pass case, read with
-  `prototype-426/lsif_defs.py`, resolves every party name in both attributes to the field's
-  declaration, on main and on the prototype alike: `#[template(signatory(issuer, terms.issuer),
+  is not so today. A `rust-analyzer lsif` dump, read with `prototype-426/lsif_defs.py`, resolves every party
+  name in both attributes to the field's declaration, on main and on the prototype alike. Main's
+  macro refuses `pass.rs`'s function paths, so the main dump is of
+  `prototype-426/guest/src/main_compatible.rs`, the same guest with only bare names and
+  `terms.issuer`; the prototype's dump is of `pass.rs`. In both, `#[template(signatory(issuer, terms.issuer),
   observer(owner, witness))]` resolves `issuer`, `terms`, `owner` and `witness` to their fields,
-  and `#[choice(controller(owner), observer(terms.issuer))]` resolves `owner` to `Cash`'s field.
+  and the `Transfer` choice's `controller(owner)` resolves `owner` to `Cash`'s field.
   The macro keeps the author's spans, and rust-analyzer maps through them.
 
 ## 6. Recommendation: drop
@@ -305,9 +312,10 @@ and the `c2`, `c3`, `c7` cases.
 language reference. alt-canton's bare names resolve to the template, the opposite of Daml's
 precedence, so a refusal keeps an author coming from Daml from meeting either reading.
 (b) Drop S2b and document that a bare name in a party clause is the template's field.
-(c) Follow Daml's compiler: make the argument's field win. A proc macro on the choice cannot see
-the argument's fields any more than the template's, so this has no build path short of the
-schema check S2b already uses, and it would change the meaning of today's path form.
+(c) Follow Daml's compiler: make the argument's field win. This has no build path: the macro on
+the choice sees neither record's fields, and a load-time schema check can only refuse a
+component, not change which field the guest's code reads. It would also change the meaning of
+today's path form.
 **Recommend (a):** the rustc help hazard of #372's E3 stays real, and refusing cannot surprise
 anyone. If György agrees, #372's design gets a one-line amendment in E8 and §7 naming the
 departure.
