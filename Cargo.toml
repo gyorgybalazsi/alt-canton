@@ -29,7 +29,7 @@ surrealdb = "4.1.0"
 # hyper-util, so `tokio::time` compiles today without it; the mediator's backstop
 # timer is this workspace's own use of it, and a crate declares what it uses.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "net", "time"] }
-wasmtime = "50"
+wasmtime = "51"
 anyhow = "1"
 sha2 = "0.10"
 tonic = "0.14"
