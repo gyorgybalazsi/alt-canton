@@ -5,7 +5,7 @@
 
 use altcanton_execution::interp::ExErr;
 use altcanton_execution::testing::{fixture_package, fixture_path};
-use altcanton_execution::views::InterfaceViews;
+use altcanton_execution::views::{Implementers, InterfaceViews};
 use altcanton_model::fieldmap::FieldMap;
 use altcanton_model::{fm, CodeRef, ContractId, PackageId, Value};
 use std::collections::BTreeSet;
@@ -48,10 +48,14 @@ fn an_interface_filter_matches_every_loaded_build_that_implements_it() {
 /// a name the interface module does not declare and for a module nothing loaded.
 #[test]
 fn an_interface_no_loaded_build_declares_is_refused() {
-    let err = views().implementers(&CodeRef::new("asset", "Nothing")).unwrap_err();
-    assert!(err.contains("declares interface Nothing"), "{err}");
-    let err = views().implementers(&CodeRef::new("nowhere", "Asset")).unwrap_err();
-    assert!(err.contains("module nowhere"), "{err}");
+    let unknown = |i: CodeRef| match views().implementers(&i) {
+        Err(Implementers::Unknown(m)) => m,
+        other => panic!("{i:?}: expected Unknown, got {other:?}"),
+    };
+    let m = unknown(CodeRef::new("asset", "Nothing"));
+    assert!(m.contains("declares interface Nothing"), "{m}");
+    let m = unknown(CodeRef::new("nowhere", "Asset"));
+    assert!(m.contains("module nowhere"), "{m}");
 }
 
 /// With nothing vetted, the creation build computes the view.
