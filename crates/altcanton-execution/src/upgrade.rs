@@ -114,8 +114,10 @@ impl Translate<'_> {
             // Every other type carries no named type inside it, so a value of it crosses as it is,
             // once both builds agree on the type. A contract id is an id whatever template it names.
             (Value::ContractId(_), Ty::ContractId(_), Ty::ContractId(_)) => Ok(v.clone()),
-            // A stored value conforms to its creation build's type, which the strict decoder and
-            // the id check guarantee, so a scalar is not checked against its kind again here.
+            // A scalar is not checked against its kind here. A stored value conforms to its
+            // creation build's type, which the strict decoder and the id check guarantee; a value
+            // a guest sends across packages (#366) may not, and passes as it is, for the receiving
+            // guest's strict decoder to refuse as its own error.
             (_, a, b) if a == b && !matches!(a, Ty::Named(_)) => Ok(v.clone()),
             (_, a, b) => Err(format!("a value of type {} cannot become {}", a.render(), b.render())),
         }

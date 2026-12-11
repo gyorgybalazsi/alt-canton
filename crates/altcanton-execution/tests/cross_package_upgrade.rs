@@ -6,8 +6,10 @@
 //! (`market_1_1.wasm`) against `token` 1.1.0's, whose `Token` gains an optional `memo`. Each mints
 //! (`Mint`, a create of `Token`), fetches (`Inspect`, which answers the fetched `Token`) and
 //! transfers (`Resell`, a nested exercise of `Transfer`) tokens running under the other `token`
-//! build. A guest's payload decoder is strict both ways, so without the translation the first
-//! fails with `unknown field memo` and the second with `missing field memo`.
+//! build. A guest's payload decoder is strict both ways, so without the translation each call
+//! fails on `memo`: as a missing field where the receiving side is 1.1.0's (`token` 1.1.0 for a
+//! mint by `market` 1.0.0, `market` 1.1.0 for a fetch from `token` 1.0.0), and as an unknown field
+//! where it is 1.0.0's.
 //!
 //! Contracts are seeded by hand: `acme` issues, `alice` holds, and `alice` sells.
 
@@ -226,14 +228,12 @@ async fn a_call_into_a_module_the_callers_schema_does_not_record_is_refused() {
     ]).unwrap().with_reader(Arc::new(r));
     let swallow = |how: i64| Command::Exercise { target: "t0".into(), code_ref: None, choice: "Swallow".into(),
         arg: fm!{"other" => Value::ContractId("c0".into()), "how" => how}, interface: None };
-    for (how, what) in [(2, "The argument of choice Increment on counter#Counter"),
-        (3, "The argument of a create of counter#Counter")]
+    for (how, what, ty) in [(2, "The argument of choice Increment on counter#Counter", "counter:Increment"),
+        (3, "The argument of a create of counter#Counter", "counter:Counter")]
     {
         let err = i.run_commands(alice(), Seed::ZERO, &[swallow(how)]).await.unwrap_err();
         assert!(matches!(&err, ExErr::Upgrade(m) if m.contains(what)
-            && m.contains("type counter:Increment is not in probes 1.0.0's view of counter")
-            || m.contains(what) && m.contains("type counter:Counter is not in probes 1.0.0's view of counter")),
-            "how {how}: got {err:?}");
+            && m.contains(&format!("type {ty} is not in probes 1.0.0's view of counter"))), "how {how}: got {err:?}");
     }
     // The control: the fetch of the same counter goes through.
     i.run_commands(alice(), Seed::ZERO, &[swallow(0)]).await.unwrap();
@@ -292,4 +292,19 @@ async fn an_update_method_creates_in_its_builds_view() {
     let (package, args) = created(&tx);
     assert_eq!((package, args), (token_1_1(),
         fm!{"issuer" => party("acme"), "owner" => party("bob"), "amount" => 5i64, "memo" => none()}));
+}
+
+/// A party that may not see a contract learns nothing of its shape: the fetch's authorization
+/// check comes before the translation, so carol's token, whose `memo` could not cross to
+/// `market` 1.0.0's view, fails as an unauthorized fetch, not as an upgrade failure that would
+/// say what the token holds.
+#[tokio::test]
+async fn a_fetch_is_authorized_before_its_payload_crosses() {
+    let mut r = InMemoryContracts::new();
+    r.insert(market_1_0(), "l0", CodeRef::new("market", "Listing"), fm!{"seller" => party("alice")}, &["alice"], &[]);
+    r.insert(token_1_1(), "t0", CodeRef::new("token", "Token"),
+        fm!{"issuer" => party("acme"), "owner" => party("carol"), "amount" => 5i64, "memo" => some_text("paid")},
+        &["acme"], &["carol"]);
+    let err = inspect(&interp(r)).await.unwrap_err();
+    assert!(matches!(&err, ExErr::Reject(m) if m.contains("Fetch of t0 is not authorized")), "got {err:?}");
 }

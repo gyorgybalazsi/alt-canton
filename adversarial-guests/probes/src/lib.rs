@@ -207,15 +207,17 @@ impl Choice for Stamp {
 }
 
 /// Calls `fetch` (`how` 0) or exercises `Tick` (`how` 1) on `other`, ignores the answer, and
-/// succeeds. `how` 2 exercises a counter's `Increment` on `other` and `how` 3 creates a counter,
-/// each a call into a module this package's schema records nothing of, which the host refuses
-/// before the call runs (#366): `tests/cross_package_upgrade.rs` drives those two. An authorization failure in either call must abort the whole transaction, as
+/// succeeds. An authorization failure in either call must abort the whole transaction, as
 /// Speedy's `FailedAuthorization` does, so the host traps rather than letting this body carry on.
 /// `tests/authorization_as_it_goes.rs` drives it. `other` is typed `()`, "any template", because
 /// this body goes through the raw payload calls on purpose: the fetch names a counter it cannot
 /// import. The exercise names this package's own `Tick`, because a choice argument of a module
 /// this package's schema does not record is refused before any authorization check, as a
 /// dependency used only from a body has no view to translate from (#366, #350).
+///
+/// `how` 2 exercises a counter's `Increment` on `other`, and `how` 3 creates a counter: each a
+/// call into a module this package's schema records nothing of, which the host refuses before it
+/// runs, whatever this body makes of the answer. `tests/cross_package_upgrade.rs` drives them.
 #[derive(Payload)]
 pub struct Swallow { pub other: ContractId<()>, pub how: Int }
 #[altcanton_contract::choice]

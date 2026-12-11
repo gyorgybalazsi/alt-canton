@@ -575,15 +575,23 @@ enum Way { In, Out }
 /// view of `token`'s types, which U2's schema records, to the running build's, and back"), or
 /// `None` when the payload crosses as it is.
 ///
-/// It crosses as it is when no body made the call (a client command: the Ledger API's own shape
-/// is the creation build's, as U4 says of reads), when one build is both sides, and when the
+/// It crosses as it is when no body made the call, when one build is both sides, and when the
 /// caller was compiled against the running build's version of its module: a caller of the same
 /// module at the same version, or one whose schema records the module at that version. Two builds
 /// of one module at one version have equal schemas (U3's lineage rule), so their types agree. The
 /// caller's view is its schema's types alone, never another loaded build's, so every confirmer
 /// translates the same way whatever else it has loaded. A caller whose schema records nothing of
 /// the module (a dependency used only from a body, #350) has no view, and each named type the
-/// translation reaches is then refused, naming it.
+/// translation reaches is then refused, naming it. That holds with one build loaded too: such a
+/// caller cannot say which version it was compiled against, where a Daml package links its
+/// dependencies statically.
+///
+/// **A client command is not translated**, a departure from Canton, whose command preprocessing
+/// accepts a record without trailing optional fields under upgrading: its arguments must be in
+/// the running build's shape, which U6 will let a client name. **Interface calls are not
+/// translated either** (`exercise-interface`, `interface-view`, `call-method`): their types are
+/// the interface module's, which no later build may change (#264, `TriedToUpgradeIface`), so
+/// every view of them agrees.
 fn crossing(ctx: &InterpCtx, caller: Option<PackageId>, running: PackageId)
     -> Result<Option<(Identity, Identity)>, ExErr>
 {
@@ -633,18 +641,17 @@ fn cross_args(ctx: &InterpCtx, caller: Option<PackageId>, running: PackageId, co
         // they did before #366: there is nothing to translate to.
         return Ok(args);
     };
-    if way == Way::Out {
-        if let Ty::Named(key) = &ty {
-            if !c.schema.types.contains_key(key) {
-                // A fetch whose caller has no view of the template: it cannot decode the payload
-                // but through a dependency its schema does not record (#350), and it may never
-                // try, as `fetch_from_interface` fetches first and compares the template after.
-                // So the payload goes in the running build's shape, which a strict decoder of
-                // another shape refuses. A departure from Canton, whose `fetchFromInterface`
-                // knows the expected template before it imports the contract.
-                return Ok(args);
-            }
-        }
+    if way == Way::Out && c.module != r.module && !c.schema.dependencies().contains_key(&r.module) {
+        // A fetch by a caller whose schema records nothing of the contract's module: it cannot
+        // decode the payload but through a dependency its schema does not record (#350), and it
+        // may never try, as `fetch_from_interface` fetches first and compares the template after
+        // (`market`'s `Appraise` on an IOU). So the payload goes in the running build's shape,
+        // which a strict decoder of another shape refuses as a guest error, not as
+        // `upgrade_validation`. A departure from Canton, whose `fetchFromInterface` knows the
+        // expected template before it imports the contract, and from #366's rule that a call
+        // with no view is refused. A caller that records the module at another version, and not
+        // this template, is refused as an exercise or a create is.
+        return Ok(args);
     }
     let what = match way { Way::In => format!("The argument of a create of {code_ref}"),
         Way::Out => format!("The argument of fetched {code_ref}") };
