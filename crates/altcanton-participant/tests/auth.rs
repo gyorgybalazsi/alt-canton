@@ -531,8 +531,8 @@ async fn only_an_admin_prunes_or_changes_the_no_wait_list() {
 }
 
 /// Issue #415, for #315 P3's package service on the same address: every call needs
-/// `ParticipantAdmin`. A refused upload or vetting change reaches no store or topology, because
-/// the check runs before the request is read; the administrator lists the loaded packages.
+/// `ParticipantAdmin`. A refused upload stores nothing, because the check runs before the
+/// request is read; the administrator lists the loaded packages.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_an_admin_manages_packages() {
     let mut n = start(Duration::from_secs(5)).await;

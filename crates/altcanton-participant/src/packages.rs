@@ -94,7 +94,9 @@ fn source_of(raw: &[u8]) -> Result<SourceId, AdminError> {
 fn store_error(e: impl std::fmt::Debug) -> AdminError { AdminError::Unavailable(format!("the package store: {e:?}")) }
 
 impl PackageAdmin {
-    /// The service over this node's store and shared registry. `parties` orders the vettings.
+    /// The service over this node's store and shared registry. `parties` orders the vettings, and
+    /// its guard (`PartyAdmin::with_guard`, applied before it is passed in) checks every call
+    /// (issue #415); without one, every caller passes.
     pub fn new(parties: PartyAdmin, store: SurrealStore, packages: Packages) -> PackageAdmin {
         PackageAdmin { parties, store, packages, loading: Arc::new(tokio::sync::Mutex::new(())) }
     }
