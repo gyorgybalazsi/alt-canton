@@ -10,12 +10,12 @@ The graph database choice is central: Canton's data (contracts, their creation/a
 
 ## Key Decisions
 
-- **Multi-crate Cargo workspace** — fifteen focused crates under `crates/` rather than one, plus the fifteen guest crates as members. See Architecture Notes for what each owns.
+- **Multi-crate Cargo workspace** — fifteen focused crates under `crates/` rather than one, plus the seventeen guest crates as members. See Architecture Notes for what each owns.
 - **The `surrealdb` client with a typed query layer** — store access goes through the `surrealdb` crate over WebSocket, wrapped in a typed query layer (`altcanton_store::script`) so callers work with domain types rather than raw SurrealQL strings and untyped rows. SurrealQL is confined to `altcanton-store` and `altcanton-view`, and every value in it is a bound parameter.
 
 ## Status
 
-**Layers 1, 2 and 3 are built and merged.** The repo holds fifteen crates under `crates/`, fifteen
+**Layers 1, 2 and 3 are built and merged.** The repo holds fifteen crates under `crates/`, seventeen
 guest crates, and a Layer 3 demo. The demo runs two participant processes against a real gRPC
 synchronizer. The Solana ordering program and its test probe sit under `solana-programs/ordering/`, in a Cargo workspace of its own.
 
@@ -170,9 +170,9 @@ repository, and without a `cd`, run `just --justfile <repo>/justfile <task>`. Ev
 from the repository root.
 
 - Build: `cargo build --workspace`
-- Lint: `just lint` — clippy at `-D warnings` over the workspace, which includes the fifteen guest
+- Lint: `just lint` — clippy at `-D warnings` over the workspace, which includes the seventeen guest
   crates, and over the Anchor programs.
-- Guest fixtures: `just build-contracts` — builds the ten `no_std` WASM components for
+- Guest fixtures: `just build-contracts` — builds the eleven `no_std` WASM components for
   `wasm32-unknown-unknown` with plain `cargo build` (no `cargo component`), with the toolchain's
   `wasm-component-ld` as the linker and `overflow-checks` on, and copies them into
   `crates/altcanton-execution/tests/fixtures/`. It builds `counter` once more with
@@ -231,7 +231,7 @@ from the repository root.
   `altcanton-contract`, `altcanton-contract-macros` or WIT differs from the files the tool's
   `build.rs` recorded, another crate that takes their names, a file outside every member crate,
   and any build script or proc macro that `cargo metadata` finds in the publisher's crates. So a tool
-  verifies only bundles packed at the same `Cargo.lock`, pin and platform crates. CI's `fixtures` job packs and verifies all ten components. A pack
+  verifies only bundles packed at the same `Cargo.lock`, pin and platform crates. CI's `fixtures` job packs and verifies all eleven components. A pack
   vendors the registry sources, about 55 MB, and takes about 20 s.
 - Sabotage table: no task regenerates it any more. `docs/sabotage.md` holds its last reading and
   says how to restore the task from git.
@@ -275,7 +275,7 @@ Ctrl-C does not stop it first. Cleanup can take 20 s after a SIGINT to the whole
 after a killed run, wait 30 s and check `pgrep -fl solana-test-validator`; the watchdog's own command
 line also matches that pattern.
 
-**The workspace group runs the fifteen guest crates' tests too.** `just test-contracts` runs them
+**The workspace group runs the seventeen guest crates' tests too.** `just test-contracts` runs them
 alone, and it is not a suite group.
 
 **The store tests need the `surreal` program, not Docker.** `altcanton_store::testing::TestServer`,
@@ -687,7 +687,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 ## Architecture Notes
 
-**Workspace layout.** Fifteen crates under `crates/`, roughly by layer. The fifteen guest crates are workspace members too, and this table does not list them:
+**Workspace layout.** Fifteen crates under `crates/`, roughly by layer. The seventeen guest crates are workspace members too, and this table does not list them:
 
 | Crate | Owns |
 |---|---|

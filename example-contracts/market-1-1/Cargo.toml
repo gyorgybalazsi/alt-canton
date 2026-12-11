@@ -1,0 +1,20 @@
+[package]
+name = "market-1-1-guest"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+altcanton-contract = { path = "../../crates/altcanton-contract" }
+asset-lib = { path = "../asset-lib" }
+# `token` 1.1.0's types, under the name `market`'s source uses for 1.0.0's.
+token-lib = { package = "token-1-1-lib", path = "../token-1-1-lib" }
+
+# Read by `scripts/tasks.nu` and CI through `cargo metadata`: this crate is a guest, and a
+# component whose `just build-contracts` fixture is `market_1_1.wasm`.
+[package.metadata.altcanton]
+guest = true
+fixture = "market_1_1"

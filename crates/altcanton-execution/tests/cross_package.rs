@@ -148,7 +148,8 @@ async fn a_package_exercises_another_packages_choice() {
             Seed::ZERO,
             "1#0",
             "Resell",
-            fm!{"token" => altcanton_model::Value::ContractId("2#0".into()), "to" => altcanton_model::Value::Party("bob".into())},
+            fm!{"token" => altcanton_model::Value::ContractId("2#0".into()),
+                "transfer" => altcanton_model::Value::Record(fm!{"to" => altcanton_model::Value::Party("bob".into())}.0)},
         ).await
         .unwrap();
 
