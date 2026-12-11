@@ -47,6 +47,8 @@ name = "altcanton-topology"
 path = "src/bin/topology.rs"
 
 [dev-dependencies]
+# Issue #317, D10: `admin_token.rs` mints its tokens with the crate's test verifier.
+altcanton-auth = { path = "../altcanton-auth", features = ["testing"] }
 # Issue #317: the TLS test makes its certificates at test time, so no key is committed.
 rcgen = "0.14"
 # `test-util` for `start_paused`: the drain test's negative waits must elapse only
