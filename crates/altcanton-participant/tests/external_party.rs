@@ -6,7 +6,10 @@ use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
 use altcanton_model::{DomainId, PartyId, Topology};
 use altcanton_participant::run::{self, Route};
 use altcanton_participant::submission::{SubmissionService, SubmitRoute};
+use altcanton_participant::admin::PartyAdmin;
 use altcanton_participant::topology::Topologies;
+use altcanton_proto::admin::party_management_service_client::PartyManagementServiceClient;
+use altcanton_proto::admin::party_management_service_server::PartyManagementServiceServer;
 use altcanton_participant::{client, wallet};
 use altcanton_proto::participant::submission_client::SubmissionClient;
 use altcanton_proto::participant::submission_server::SubmissionServer;
@@ -78,13 +81,22 @@ async fn start_cold(uri: &StoreConfig) -> (ParticipantStore, SubmissionClient<Ch
 }
 
 async fn start_cold_with(uri: &StoreConfig, map: Topology) -> (ParticipantStore, SubmissionClient<Channel>) {
+    let (store, client, _) = start_node(uri, map, false).await;
+    (store, client)
+}
+
+/// p1 and its domain on `map`. With `admin`, the mediator folds topology under the domain's key,
+/// as a deployed one does, and p1 serves its party management service too (#315 P4).
+async fn start_node(uri: &StoreConfig, map: Topology, admin: bool)
+    -> (ParticipantStore, SubmissionClient<Channel>, Option<PartyManagementServiceClient<Channel>>)
+{
     let handle = SequencerHandle::spawn_on(dom(), "mediator", 1024);
     let cfg = MediatorConfig {
         mediator: "mediator".into(),
         parties: map.clone().into(),
         confirmation_timeout_ms: 30_000,
         deadline_backstop_ms: 30_000,
-        topology_key: None,
+        topology_key: admin.then(|| altcanton_sync::TopologyKey { domain: dom(), key: topology_public() }),
         domain: dom(),
         signers: topology_key().into(),
         limits: altcanton_sync::MediatorLimits::default(),
@@ -104,9 +116,12 @@ async fn start_cold_with(uri: &StoreConfig, map: Topology) -> (ParticipantStore,
     let stream = run::subscribe(&mut c, NODE).await.unwrap().map(|i| i.map(Delivery::from));
     let routes = BTreeMap::from([(dom(), Route { mediator: "mediator".into(), orderer: c.clone(),
         topology_key: topology_public(), signer: signer(NODE) })]);
+    let admin_orderer = c.clone();
     let submit_routes = BTreeMap::from([(dom(), SubmitRoute { orderer: c, mediator: "mediator".into(),
         signer: signer(NODE) })]);
     let topologies = Topologies::from_genesis([(dom(), map)]);
+    let party_admin = admin.then(|| PartyAdmin::new(NODE.to_string(),
+        BTreeMap::from([(dom(), (admin_orderer, signer(NODE)))]), topologies.clone()));
     let components = vec![("counter".to_string(), COUNTER_WASM.into())];
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let submission_outcomes = outcomes.subscribe();
@@ -117,8 +132,14 @@ async fn start_cold_with(uri: &StoreConfig, map: Topology) -> (ParticipantStore,
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let svc_addr = listener.local_addr().unwrap();
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
+        .add_optional_service(party_admin.map(PartyManagementServiceServer::new))
         .serve_with_incoming(TcpListenerStream::new(listener)));
-    (reader, SubmissionClient::connect(format!("http://{svc_addr}")).await.unwrap())
+    let url = format!("http://{svc_addr}");
+    let admin_client = match admin {
+        true => Some(PartyManagementServiceClient::connect(url.clone()).await.unwrap()),
+        false => None,
+    };
+    (reader, SubmissionClient::connect(url).await.unwrap(), admin_client)
 }
 
 async fn surreal() -> (TestServer, StoreConfig) {
@@ -307,4 +328,28 @@ async fn a_request_its_own_node_refuses_is_reported_to_its_client() {
         .await.expect("the client hears an outcome").unwrap();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Rejected);
     assert!(r.reason.contains("is not hosted by the sender p1 with permission to submit at sequence 0"), "{}", r.reason);
+}
+
+/// **#315 P4 (R14): a wallet onboards carol through p1's party management service, and she
+/// submits at once.** No synchronizer admin call and no participant key file take part: p1
+/// generates the key set and the hosting, the wallet checks and signs them, p1 co-signs and
+/// orders them, and the mediator folds them too, so carol's request is confirmed and committed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wallet_allocates_its_party_through_the_participant_and_submits_as_it() {
+    let (_c, uri) = surreal().await;
+    let map = altcanton_execution::testing::vet_fixtures(keyed(Topology::parse("alice=p1").unwrap()));
+    let (_store, mut client, admin) = start_node(&uri, map, true).await;
+    let mut admin = admin.unwrap();
+    let (reviewed, allocated) = wallet::allocate(&mut admin, "", "carol", &carol_key(), None).await.unwrap();
+    assert_eq!(allocated.party_id, carol().0);
+    assert_eq!(reviewed.host, NODE);
+
+    let (_, r) = wallet::submit(&mut client, create_counter(&carol(), 1), &carol(), &[&carol_key()])
+        .await.unwrap();
+    assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);
+    assert!(r.sequence > allocated.sequence);
+
+    // The same onboarding again: carol is hosted now, so it is refused before anything is ordered.
+    let e = wallet::allocate(&mut admin, "", "carol", &carol_key(), None).await.unwrap_err();
+    assert!(matches!(&e, wallet::WalletError::Refused(s) if s.code() == tonic::Code::AlreadyExists), "{e}");
 }

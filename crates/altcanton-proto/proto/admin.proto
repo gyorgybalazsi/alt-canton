@@ -1,6 +1,8 @@
 syntax = "proto3";
 package altcanton.admin;
 
+import "crypto.proto";
+
 // Issue #315 (the runtime party allocation design, R13): a participant's admin
 // services, shaped after Canton's Ledger API admin services
 // (`com/daml/ledger/api/v2/admin/party_management_service.proto` in
@@ -25,6 +27,14 @@ service PartyManagementService {
   // Every party this participant's topology knows, by party id, in pages that
   // all read the state the first page read (R8).
   rpc ListKnownParties(ListKnownPartiesRequest) returns (ListKnownPartiesResponse);
+  // Stage P4 (R14): the topology transactions that onboard an external party hosted here, for
+  // its wallet to check and sign. Nothing is ordered or stored.
+  rpc GenerateExternalPartyTopology(GenerateExternalPartyTopologyRequest)
+      returns (GenerateExternalPartyTopologyResponse);
+  // Stage P4 (R14): onboard an external party from the transactions GenerateExternalPartyTopology
+  // built, signed by the party's own keys. The participant co-signs the hosting, orders both in
+  // one message, and answers once its own apply loop has folded them, as AllocateParty does.
+  rpc AllocateExternalParty(AllocateExternalPartyRequest) returns (AllocateExternalPartyResponse);
 }
 
 message GetParticipantIdRequest {}
@@ -79,6 +89,63 @@ message ListKnownPartiesResponse {
   repeated PartyDetails party_details = 1;
   // Empty on the last page.
   string next_page_token = 2;
+}
+
+// Stage P4 (R14), shaped after Canton's GenerateExternalPartyTopologyRequest. Canton's
+// local_participant_observation_only (4), other_confirming_participant_uids (5),
+// confirmation_threshold (6), observing_participant_uids (7) and protocol_version (8) are
+// reserved: the party is hosted on this participant alone, with Confirmation, because H6 fixes
+// a party's hosts at creation and an external party needs a confirming host. `just topology`
+// builds a multi-host one.
+message GenerateExternalPartyTopologyRequest {
+  // The domain to onboard on. Empty: the participant's one domain; with several, refused.
+  // Canton's synchronizer.
+  string domain = 1;
+  // The party's name, before `::`. Required, and it follows AllocateParty's hint rule.
+  string party_hint = 2;
+  // The party's key, which names it: `<party_hint>::<fingerprint of this key>` (K12).
+  altcanton.crypto.PublicKey public_key = 3;
+  reserved 4, 5, 6, 7, 8;
+}
+
+message GenerateExternalPartyTopologyResponse {
+  string party_id = 1;
+  // The key's fingerprint, in hex.
+  string public_key_fingerprint = 2;
+  // Two encoded altcanton.topology.TopologyTransaction messages, unsigned: the party's key
+  // first, then its hosting on this participant, each at the serial after its key's last one.
+  repeated bytes topology_transactions = 3;
+  // Canton's multi_hash: one signature over every transaction is not offered here.
+  reserved 4;
+  // The hash each transaction is signed over, in the same order: the topology signing hash,
+  // which binds the domain. A wallet recomputes it rather than trusting this.
+  repeated bytes hashes = 16;
+  // The domain the transactions are for, named or inferred: the hashes bind it.
+  string domain = 17;
+}
+
+message AllocateExternalPartyRequest {
+  message SignedTransaction {
+    // An encoded altcanton.topology.TopologyTransaction, as GenerateExternalPartyTopology
+    // returned it, carrying no signature itself.
+    bytes transaction = 1;
+    // The party's signatures over the transaction's signing hash: every key of its key set on
+    // the party key, and at least the set's threshold on the hosting.
+    repeated altcanton.crypto.Signature signatures = 2;
+  }
+  // Canton's synchronizer. Empty: the participant's one domain.
+  string domain = 1;
+  // Exactly the party's key and its hosting, in either order.
+  repeated SignedTransaction onboarding_transactions = 2;
+  // Canton's multi_hash_signatures (3), identity_provider_id (4), wait_for_allocation (5): the
+  // call always waits, and user_id (6), as on AllocateParty.
+  reserved 3, 4, 5, 6;
+}
+
+message AllocateExternalPartyResponse {
+  string party_id = 1;
+  // The sequence both transactions were ordered at. The party is usable from the next.
+  uint64 sequence = 16;
 }
 
 // Issue #315, stage P3 (R9 to R12): a participant takes packages while it runs, shaped after
