@@ -36,6 +36,16 @@
 //!
 //! Override the connection with env vars: SURREAL_URL, SURREAL_NAMESPACE, STORE_PASSWORD. Each
 //! participant signs in as its own database's user, `bank`, `organizer` or `buyer`.
+//!
+//! **`--auth` runs the same story with authentication on** (issue #317's design, Q6;
+//! `just demo-tickets-up auth`). Every listener takes TLS, under a CA the demo makes at start, and
+//! every node verifies `unsafe-hmac256` tokens over a secret it draws at start; both are written
+//! under `.demo/auth/`. The synchronizer's admin service admits only the user `operator` (D10).
+//! Each participant creates, as `participant_admin`, one user for its party, `scroogebank`,
+//! `ticketwizard` or `alice`, with `CanActAs` that party, and every command and read goes with that
+//! user's token. Before the purchases the demo shows three refusals: an admin call without a
+//! token, the bank's user acting as Alice through its own participant, and the bank's token at
+//! Alice's participant, whose audience it does not name.
 
 use altcanton_contract::{Int, Template as _};
 use altcanton_model::topology::{Mapping, Op};
@@ -71,8 +81,15 @@ use std::time::Duration;
 use ticket_lib::{Accept, Cash, Decimal, Purchase, TicketAgreement, TicketOffer, TicketRules};
 use tokio_stream::StreamExt as _;
 use tokio::net::TcpListener;
-use tokio_stream::wrappers::TcpListenerStream;
+use tonic::service::interceptor::InterceptedService;
 use tonic::transport::{Channel, Server};
+use altcanton_auth::admin::{synchronizer_audience, AdminAuth};
+use altcanton_auth::jwt::{mint_unsafe_hmac256, now_secs, participant_audience, AuthFlags, AuthKind};
+use altcanton_auth::layer::{AuthLayer, Bearer};
+use altcanton_auth::tls::{ClientCertificates, ClientTls, ServerTls};
+use altcanton_participant::auth::Guard;
+use altcanton_proto::user_management::{self as um, user_management_service_client::UserManagementServiceClient,
+    user_management_service_server::UserManagementServiceServer};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -90,13 +107,87 @@ const TICKET_QUERY: &str = "SELECT offset, \
     array::first(->target->created.create_arguments.price) AS price \
     FROM exercised WHERE choice_name = 'Accept' ORDER BY offset";
 
+/// The one user the synchronizer's admin service admits under `--auth` (D10).
+const OPERATOR: &str = "operator";
+
+/// `--auth`'s keys: a CA and a certificate for 127.0.0.1 it signed, and the HMAC secret every
+/// node verifies tokens with. Written under `.demo/auth/`, so `just token .demo/auth/secret <user>
+/// <audience>` mints a token the demo's nodes accept.
+struct Security {
+    server: ServerTls,
+    client: ClientTls,
+    secret_file: PathBuf,
+    secret: Vec<u8>,
+}
+
+impl Security {
+    fn create() -> Result<Security, BoxError> {
+        use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.demo/auth"));
+        std::fs::create_dir_all(&dir)?;
+        let mut ca = CertificateParams::new(Vec::<String>::new())?;
+        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = CertifiedIssuer::self_signed(ca, KeyPair::generate()?)?;
+        let key = KeyPair::generate()?;
+        let cert = CertificateParams::new(vec!["127.0.0.1".to_string()])?.signed_by(&key, &ca)?;
+        std::fs::write(dir.join("ca.pem"), ca.pem())?;
+        std::fs::write(dir.join("server.pem"), cert.pem())?;
+        private(&dir.join("server.key"), key.serialize_pem().as_bytes())?;
+        // 32 random bytes, as hex, so the file is printable and has no newline to trim.
+        let secret: Vec<u8> = (0..2).flat_map(|_| altcanton_participant::dedup::fresh_command_id().into_bytes())
+            .filter(u8::is_ascii_hexdigit).take(64).collect();
+        let secret_file = dir.join("secret");
+        private(&secret_file, &secret)?;
+        let server = ServerTls::load(&dir.join("server.pem"), &dir.join("server.key"), None, ClientCertificates::AdminOnly)?;
+        let client = ClientTls::load(&dir.join("ca.pem"), None)?;
+        println!("auth: TLS under a fresh CA, and unsafe-hmac256 tokens; keys in {}", dir.display());
+        Ok(Security { server, client, secret_file, secret })
+    }
+
+    /// The verifier a node with `audience` loads, as `--auth unsafe-hmac256=<file>` would.
+    async fn verifier(&self, audience: String) -> Result<Arc<altcanton_auth::jwt::Verifier>, BoxError> {
+        let flags = AuthFlags { kind: AuthKind::UnsafeHmac256(self.secret_file.clone()), ..AuthFlags::default() };
+        Ok(flags.load(audience).await?.expect("a verifier was named"))
+    }
+
+    /// `user`'s token for `audience`, valid for an hour.
+    fn token(&self, user: &str, audience: &str) -> Result<Bearer, BoxError> {
+        Ok(Bearer::new(&mint_unsafe_hmac256(&self.secret, user, audience, Some(now_secs() + 3600))?)?)
+    }
+}
+
+/// Write `bytes` to `path`, readable by this user alone where the platform says so: the key and
+/// the secret are only a demo's, but whoever reads the secret mints any token.
+fn private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(path);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::io::Write::write_all(&mut options.open(path)?, bytes)
+}
+
+/// A token on every call, or none.
+#[derive(Clone)]
+struct Token(Option<Bearer>);
+
+impl tonic::service::Interceptor for Token {
+    fn call(&mut self, mut request: tonic::Request<()>) -> Result<tonic::Request<()>, tonic::Status> {
+        if let Some(b) = &self.0 { b.apply(&mut request); }
+        Ok(request)
+    }
+}
+
+type Authed = InterceptedService<Channel, Token>;
+
 fn wasm_path() -> String {
     format!("{}/../altcanton-execution/tests/fixtures/ticket.wasm", env!("CARGO_MANIFEST_DIR"))
 }
 
 /// The sequencer and its mediator, starting from an empty topology, with the admin call beside
-/// them. Returns the address and the topology key's public half.
-async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxError> {
+/// them. Returns the address and the topology key's public half. Under `--auth` the port takes
+/// TLS, and the admin call only [`OPERATOR`]'s token.
+async fn start_sequencer(security: Option<&Security>) -> Result<(String, altcanton_model::PublicKey), BoxError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let handle = SequencerHandle::spawn(1024);
@@ -119,24 +210,27 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
     let svc = SequencerService::new(handle.clone());
     let admin = TopologyAdminService { orderer: handle, sender: "synchronizer".to_string(),
         signers: signer.into(), domain: DomainId::default_domain(), state };
-    tokio::spawn(async move {
-        Server::builder()
-            .add_service(SequencerServer::new(svc))
-            .add_service(TopologyAdminServer::new(admin))
-            .serve_with_incoming(TcpListenerStream::new(listener))
-            .await
-            .unwrap();
-    });
-    Ok((format!("http://{addr}"), key))
+    let admin_auth = match security {
+        Some(s) => AdminAuth::users(s.verifier(synchronizer_audience(DomainId::DEFAULT)).await?, [OPERATOR.to_string()]),
+        None => AdminAuth::open(),
+    };
+    let router = Server::builder()
+        .add_service(SequencerServer::new(svc))
+        .add_service(admin_auth.wrap(TopologyAdminServer::new(admin)));
+    tokio::spawn(altcanton_auth::tls::serve(router, listener, security.map(|s| s.server.clone()), "synchronizer".into()));
+    let scheme = if security.is_some() { "https" } else { "http" };
+    Ok((format!("{scheme}://{addr}"), key))
 }
 
 /// The three members and their vettings of the `ticket` build through the synchronizer's admin
 /// call, each co-signed by the member it names (K7); then each participant allocates its own party
 /// through its party management (issue #315). Waits until every node has folded every hosting, and
 /// returns each party's id, `name::fingerprint` under its host's key (K12), by node.
-async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, nodes: &[&Topologies])
-    -> Result<BTreeMap<&'static str, PartyId>, BoxError>
+async fn order_topology(url: &str, security: Option<&Security>, members: &BTreeMap<&str, Arc<Keypair>>,
+    nodes: &[&Topologies]) -> Result<BTreeMap<&'static str, PartyId>, BoxError>
 {
+    let tls = security.map(|s| &s.client);
+    let operator = security.map(|s| s.token(OPERATOR, &synchronizer_audience(DomainId::DEFAULT))).transpose()?;
     println!("topology: three members, each vetting the ticket package, and one party on each.");
     let package = altcanton_model::PackageId::of_bytes(&std::fs::read(wasm_path())?);
     // The demo vets the committed fixture without rebuilding it, so it names a stand-in source
@@ -150,7 +244,7 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, nodes
             Mapping::VettedPackage { participant: node.to_string(), module: Cash::MODULE.to_string(), package,
                 version: altcanton_execution::testing::fixture_version(Cash::MODULE), source },
         ] {
-            let (seq, _) = order_remote(url, None, Op::Replace, &m, &[key]).await?;
+            let (seq, _) = order_remote(url, tls, operator.as_ref(), Op::Replace, &m, &[key]).await?;
             println!("  {} at sequence {seq}", topology_line(&m));
         }
     }
@@ -158,7 +252,7 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, nodes
     // member key and orders it, and the call answers once that participant has folded it.
     for ((node, name), topologies) in NODES.iter().zip(nodes) {
         let admin = PartyAdmin::new(node.to_string(), BTreeMap::from([(DomainId::default_domain(),
-            (altcanton_participant::client::connect(url.to_string()).await?,
+            (altcanton_participant::client::connect_with(url, tls).await?,
              Arc::new(SigningKey::from_bytes(members[node].secret_bytes()))))]), (*topologies).clone());
         let allocated = admin.allocate_party(name, "").await.map_err(|e| format!("{node} allocating {name}: {e:?}"))?;
         println!("  {node} allocates {} at sequence {}", allocated.party.0, allocated.sequence);
@@ -175,30 +269,63 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, nodes
     Ok(parties)
 }
 
-/// A participant's clients: its submission service and its read API, on one port.
+/// A participant's clients: its submission service and its read API, on one port, each call with
+/// `token`, and the one party this participant hosts, which every read names.
 #[derive(Clone)]
 struct Api {
-    submit: SubmissionClient<Channel>,
-    state: StateServiceClient<Channel>,
-    updates: UpdateServiceClient<Channel>,
+    submit: SubmissionClient<Authed>,
+    state: StateServiceClient<Authed>,
+    updates: UpdateServiceClient<Authed>,
+    users: UserManagementServiceClient<Authed>,
+    channel: Channel,
+    party: String,
+}
+
+impl Api {
+    fn new(channel: Channel, token: Option<Bearer>, party: String) -> Api {
+        let t = Token(token);
+        Api { submit: SubmissionClient::with_interceptor(channel.clone(), t.clone()),
+            state: StateServiceClient::with_interceptor(channel.clone(), t.clone()),
+            updates: UpdateServiceClient::with_interceptor(channel.clone(), t.clone()),
+            users: UserManagementServiceClient::with_interceptor(channel.clone(), t), channel, party }
+    }
+
+    /// The same participant, as another user, reading for `party`.
+    fn with(&self, token: Option<Bearer>, party: &PartyId) -> Api { Api::new(self.channel.clone(), token, party.0.clone()) }
 }
 
 /// One participant: its store, its apply loop, its submission service and its read API. Returns
 /// the store and the clients.
-async fn start_node(node: &str, addr: &str, store_cfg: &StoreConfig, topology_key: altcanton_model::PublicKey,
-    signer: Arc<SigningKey>, components: Vec<(String, PathBuf)>)
+async fn start_node(node: &str, addr: &str, security: Option<&Security>, store_cfg: &StoreConfig,
+    topology_key: altcanton_model::PublicKey, signer: Arc<SigningKey>, components: Vec<(String, PathBuf)>)
     -> Result<(ParticipantStore, Api, Topologies), BoxError>
 {
     let store = ParticipantStore::connect(node, store_cfg).await?;
     store.bootstrap().await?;
     println!("{node}'s store: {}, database {}/{}", store_cfg.url, store_cfg.namespace, store_cfg.database);
-    let mut sequencer = client::connect(addr.to_string()).await?;
+    let tls = security.map(|s| &s.client);
+    let mut sequencer = client::connect_with(addr, tls).await?;
     // Subscribe before anything is ordered, since delivery is live-only.
     let stream = run::subscribe(&mut sequencer, node).await?;
     let t = Topologies::from_genesis([(DomainId::default_domain(), Topology::genesis())]);
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let reported = outcomes.subscribe();
-    let api = Arc::new(LedgerApi::new(ParticipantStore::connect(node, store_cfg).await?, outcomes.subscribe()));
+    // Issue #317: under `--auth` the participant verifies tokens for its own audience, and keeps
+    // its users in its store, `participant_admin` among them, as the binary does under `--auth`.
+    let verifier = match security {
+        Some(s) => Some(s.verifier(participant_audience(node)).await?),
+        None => None,
+    };
+    let guard = Arc::new(match &verifier {
+        Some(v) => {
+            altcanton_view::users::ensure_admin(&store.inner, altcanton_auth::rights::PARTICIPANT_ADMIN).await
+                .map_err(|e| format!("{node}: {e:?}"))?;
+            Guard::users(store.inner.clone(), v.leeway())
+        }
+        None => Guard::wildcard(),
+    });
+    let api = Arc::new(LedgerApi::new(ParticipantStore::connect(node, store_cfg).await?, outcomes.subscribe())
+        .with_guard(guard.clone()));
     tokio::spawn(run::apply_stream(vec![(DomainId::default_domain(), stream)],
         ParticipantStore::connect(node, store_cfg).await?, node.to_string(),
         run::default_route(MEDIATOR.to_string(), sequencer.clone(), topology_key, signer.clone()),
@@ -209,15 +336,21 @@ async fn start_node(node: &str, addr: &str, store_cfg: &StoreConfig, topology_ke
     let svc = SubmissionService::new(node.to_string(),
         altcanton_participant::submission::one_route(DomainId::default_domain(), MEDIATOR.to_string(),
             sequencer, signer),
-        store.inner.clone(), components, reported, t.clone());
-    tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
+        store.inner.clone(), components, reported, t.clone()).with_guard(guard.clone());
+    let users = verifier.is_some().then(|| UserManagementServiceServer::new(
+        altcanton_participant::users::UserManagement::new(store.inner.clone(), guard)));
+    // The layer verifies every call's token before a service sees it; with no verifier it reads
+    // none, as `--auth none` does.
+    let router = Server::builder().layer(AuthLayer::new(verifier))
+        .add_optional_service(users)
+        .add_service(SubmissionServer::new(svc))
         .add_service(StateServiceServer::from_arc(api.clone()))
-        .add_service(UpdateServiceServer::from_arc(api))
-        .serve_with_incoming(TcpListenerStream::new(listener)));
-    let channel = Channel::from_shared(format!("http://{svc_addr}"))?.connect().await?;
-    let api = Api { submit: SubmissionClient::new(channel.clone()), state: StateServiceClient::new(channel.clone()),
-        updates: UpdateServiceClient::new(channel) };
-    Ok((store, api, t))
+        .add_service(UpdateServiceServer::from_arc(api));
+    tokio::spawn(altcanton_auth::tls::serve(router, listener, security.map(|s| s.server.clone()), node.to_string()));
+    let scheme = if security.is_some() { "https" } else { "http" };
+    let channel = altcanton_auth::tls::endpoint(&format!("{scheme}://{svc_addr}"), tls)?.connect().await?;
+    let admin = security.map(|s| s.token(altcanton_auth::rights::PARTICIPANT_ADMIN, &participant_audience(node))).transpose()?;
+    Ok((store, Api::new(channel, admin, String::new()), t))
 }
 
 /// Submits `command` as `act_as` and waits for the transaction it applied, under
@@ -259,13 +392,21 @@ fn rand_seed() -> Vec<u8> {
     altcanton_participant::dedup::fresh_command_id().into_bytes().into_iter().cycle().take(32).collect()
 }
 
+/// Every transaction `api`'s party sees, under `LEDGER_EFFECTS`. Each participant hosts one party,
+/// so this is everything it holds; naming the party rather than any party is what lets a user with
+/// only `CanActAs` that party read it under `--auth`.
+fn own_party(api: &Api) -> pb::UpdateFormat {
+    pb::UpdateFormat { include_transactions: Some(pb::TransactionFormat {
+        event_format: Some(pb::EventFormat {
+            filters_by_party: [(api.party.clone(), pb::Filters::default())].into_iter().collect(),
+            filters_for_any_party: None, verbose: false }),
+        transaction_shape: pb::TransactionShape::LedgerEffects as i32 }), include_reassignments: None }
+}
+
 /// Waits until `name`'s participant has applied `update_id`: an update id names one transaction
 /// on every participant that holds it, so another participant's id finds this one's copy.
 async fn wait_for(api: &mut Api, name: &str, update_id: &str) -> Result<(), BoxError> {
-    let any = pb::UpdateFormat { include_transactions: Some(pb::TransactionFormat {
-        event_format: Some(pb::EventFormat { filters_by_party: Default::default(),
-            filters_for_any_party: Some(pb::Filters::default()), verbose: false }),
-        transaction_shape: pb::TransactionShape::LedgerEffects as i32 }), include_reassignments: None };
+    let any = own_party(api);
     for _ in 0..100 {
         match api.updates.get_update_by_id(pb::GetUpdateByIdRequest { update_id: update_id.to_string(),
             update_format: Some(any.clone()) }).await
@@ -311,20 +452,17 @@ async fn is_active<T: altcanton_contract::Template>(api: &mut Api, party: &Party
     Ok(false)
 }
 
-/// The `Accept` exercises `api`'s participant shows any of its parties, with each one's result.
+/// The `Accept` exercises `api`'s participant shows its party, with each one's result.
 async fn purchases(api: &mut Api) -> Result<Vec<(i64, altcanton_contract::ContractId<TicketAgreement>)>, BoxError> {
     exercises(api, "Accept").await
 }
 
-/// The exercises of `choice` `api`'s participant shows any of its parties, with each one's result.
+/// The exercises of `choice` `api`'s participant shows its party, with each one's result.
 async fn exercises(api: &mut Api, choice: &str)
     -> Result<Vec<(i64, altcanton_contract::ContractId<TicketAgreement>)>, BoxError>
 {
     let end = api.state.get_ledger_end(pb::GetLedgerEndRequest {}).await?.into_inner().offset;
-    let any = pb::UpdateFormat { include_transactions: Some(pb::TransactionFormat {
-        event_format: Some(pb::EventFormat { filters_by_party: Default::default(),
-            filters_for_any_party: Some(pb::Filters::default()), verbose: false }),
-        transaction_shape: pb::TransactionShape::LedgerEffects as i32 }), include_reassignments: None };
+    let any = own_party(api);
     let mut s = api.updates.get_updates(pb::GetUpdatesRequest { begin_exclusive: 0, end_inclusive: Some(end),
         update_format: Some(any) }).await?.into_inner();
     let mut out = Vec::new();
@@ -396,6 +534,67 @@ async fn disclosed_purchase(apis: &mut BTreeMap<&str, Api>, bank: &PartyId, wiza
     Ok(())
 }
 
+/// The user `participant_admin` creates on each participant for its party (issue #317, Q6).
+fn user_of(party: &PartyId) -> String { party.name().to_lowercase() }
+
+/// On each participant, `participant_admin` creates a user with `CanActAs` its party, and the
+/// demo talks to that participant as that user from here on.
+async fn users(s: &Security, apis: &mut BTreeMap<&str, Api>, parties: &BTreeMap<&'static str, PartyId>)
+    -> Result<(), BoxError>
+{
+    println!("users: participant_admin on each participant creates one user, with CanActAs its party.");
+    for (node, api) in apis.iter_mut() {
+        let party = &parties[node];
+        let user = user_of(party);
+        let act_as = um::Right { kind: Some(um::right::Kind::CanActAs(um::right::CanActAs { party: party.0.clone() })) };
+        api.users.create_user(um::CreateUserRequest {
+            user: Some(um::User { id: user.clone(), primary_party: party.0.clone(), is_deactivated: false }),
+            rights: vec![act_as] }).await?;
+        println!("  {node}: user {user}, CanActAs {}", party.name());
+        *api = api.with(Some(s.token(&user, &participant_audience(node))?), party);
+    }
+    println!();
+    Ok(())
+}
+
+/// The three refusals `--auth` adds, each checked: an admin call without a token, the bank's user
+/// acting as Alice through its own participant, and the bank's token at Alice's participant: a
+/// token names the one participant it is for.
+async fn refusals(s: &Security, url: &str, apis: &BTreeMap<&str, Api>, alice: &PartyId) -> Result<(), BoxError> {
+    println!("refusals:");
+    let anyone = Mapping::Member { id: "intruder".into(),
+        key: Some(altcanton_model::PublicKey::ed25519(Keypair::new().pubkey().to_bytes())) };
+    let refused = order_remote(url, Some(&s.client), None, Op::Replace, &anyone, &[]).await
+        .err().and_then(|e| e.downcast::<tonic::Status>().ok())
+        .ok_or("the synchronizer ordered a topology transaction without a token")?;
+    expect(&refused, tonic::Code::Unauthenticated)?;
+    println!("  the synchronizer's admin call without a token: {:?}", refused.code());
+
+    let mut bank = apis["bank"].clone();
+    let refused = bank.submit.submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
+        command_id: altcanton_participant::dedup::fresh_command_id(), domain: None, act_as: vec![alice.0.clone()],
+        seed: rand_seed(), commands: vec![lc::create_command(&Cash { issuer: alice.0.as_str().into(),
+            owner: alice.0.as_str().into(), amount: Decimal::from_int(Int::new(1_000_000)) })],
+        user_id: String::new() }).await.err().ok_or("the bank's user submitted as Alice")?;
+    expect(&refused, tonic::Code::PermissionDenied)?;
+    println!("  scroogebank acting as Alice through bank: {:?}, {}", refused.code(), refused.message());
+
+    let bank_token = s.token(&user_of(&PartyId(apis["bank"].party.clone())), &participant_audience("bank"))?;
+    let mut at_buyer = apis["buyer"].with(Some(bank_token), alice);
+    let refused = at_buyer.state.get_ledger_end(pb::GetLedgerEndRequest {}).await.err()
+        .ok_or("buyer answered the bank's token")?;
+    expect(&refused, tonic::Code::Unauthenticated)?;
+    println!("  scroogebank's token at buyer: {:?}, {}\n", refused.code(), refused.message());
+    Ok(())
+}
+
+fn expect(status: &tonic::Status, code: tonic::Code) -> Result<(), BoxError> {
+    if status.code() != code {
+        return Err(format!("expected {code:?}, and the answer was {status}").into());
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
     // The same subscriber as the binaries; the story stays on stdout.
@@ -411,7 +610,10 @@ async fn main() -> Result<(), BoxError> {
     let store_cfg = |db: &str| StoreConfig { url: url.clone(), namespace: namespace.clone(),
         database: db.to_string(), username: db.to_string(), password: pass.clone() };
 
-    let (addr, topology_key) = start_sequencer().await?;
+    // Issue #317, Q6: `--auth` runs the same story with TLS and tokens.
+    let security = if std::env::args().skip(1).any(|a| a == "--auth") { Some(Security::create()?) } else { None };
+    let security = security.as_ref();
+    let (addr, topology_key) = start_sequencer(security).await?;
     println!("sequencer: {addr}");
     let members: BTreeMap<&str, Arc<Keypair>> = NODES.iter().map(|(n, _)| (*n, Arc::new(Keypair::new()))).collect();
     let components = vec![(Cash::MODULE.to_string(), PathBuf::from(wasm_path()))];
@@ -421,15 +623,22 @@ async fn main() -> Result<(), BoxError> {
     let mut topologies = Vec::new();
     for (node, _) in NODES {
         let signer = Arc::new(SigningKey::from_bytes(members[node].secret_bytes()));
-        let (store, api, t) = start_node(node, &addr, &store_cfg(node), topology_key.clone(), signer,
+        let (store, api, t) = start_node(node, &addr, security, &store_cfg(node), topology_key.clone(), signer,
             components.clone()).await?;
         stores.insert(node, store);
         apis.insert(node, api);
         topologies.push(t);
     }
     println!();
-    let parties = order_topology(&addr, &members, &topologies.iter().collect::<Vec<_>>()).await?;
+    let parties = order_topology(&addr, security, &members, &topologies.iter().collect::<Vec<_>>()).await?;
     let (bank, wizard, alice) = (&parties["bank"], &parties["organizer"], &parties["buyer"]);
+    match security {
+        Some(s) => {
+            users(s, &mut apis, &parties).await?;
+            refusals(s, &addr, &apis, alice).await?;
+        }
+        None => for (node, api) in apis.iter_mut() { *api = api.with(None, &parties[node]) },
+    }
 
     for (i, price) in PRICES.into_iter().enumerate() {
         let amount = Decimal::from_int(Int::new(price));

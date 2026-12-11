@@ -50,11 +50,14 @@
 //! same arm. Since #264 its E0050 names the trait by its full path, because `InterfaceChoice` in
 //! the prelude declares an `exercise` too.
 //!
-//! `iface*` and `guard6*` cover interfaces (#264, I-2): a supertrait, which would be Daml's
-//! `requires` and is not built yet, a method named `view`, which every interface declares itself,
-//! a method named after one of `Iface`'s own, a method attribute the macro would drop,
-//! an interface module's choice whose interface it does not list, and guard 6, an instance whose
-//! template `templates:` does not list.
+//! `iface*`, `guard6*` and `guard7*` cover interfaces (#264, I-2 and I-3): a supertrait, which
+//! Rust would read as Daml's `requires` and the macro refuses in favour of `requires(...)`, a
+//! method named `view`, which every interface declares itself, a method named after one of
+//! `Iface`'s own, a method attribute the macro would drop, an interface module's choice whose
+//! interface it does not list, and guard 6, an instance whose template `templates:` does not list.
+//! I-3's `requires` cases: a list that is not transitively closed, one naming the interface
+//! itself, one naming an interface twice, an empty `requires()`, an instance whose template lacks
+//! an instance the interface requires, and guard 7, a required instance `instances:` does not list.
 //!
 //! Each case's expected output lives beside it in `tests/ui/<case>.stderr`. Regenerate with
 //! `TRYBUILD=overwrite cargo test -p altcanton-contract --test compile_fail`, then read the diff:

@@ -72,7 +72,7 @@ fn method(f: &syn::TraitItemFn) -> syn::Result<Method> {
 
 /// `#[interface(view = V)]` on a trait.
 pub fn interface(attr: TokenStream, t: ItemTrait) -> syn::Result<TokenStream> {
-    let view: Type = {
+    let (view, requires): (Type, Vec<syn::Path>) = {
         let parser = |input: syn::parse::ParseStream| {
             let k: syn::Ident = input.parse()?;
             if k != "view" {
@@ -80,10 +80,35 @@ pub fn interface(attr: TokenStream, t: ItemTrait) -> syn::Result<TokenStream> {
             }
             input.parse::<syn::Token![=]>()?;
             let ty: Type = input.parse()?;
+            let mut requires = Vec::new();
             if !input.is_empty() {
-                return Err(input.error("`#[interface]` takes only `view = YourViewType`"));
+                input.parse::<syn::Token![,]>()?;
+                let k: syn::Ident = input.parse()?;
+                if k != "requires" {
+                    return Err(Error::new(k.span(),
+                        "`#[interface]` takes `view = YourViewType` and, optionally, `requires(OtherInterface, ..)`"));
+                }
+                let content;
+                syn::parenthesized!(content in input);
+                requires = content.parse_terminated(syn::Path::parse_mod_style, syn::Token![,])?
+                    .into_iter().collect();
+                if requires.is_empty() {
+                    return Err(Error::new(k.span(), "`requires()` names at least one interface; leave it out otherwise"));
+                }
+                // Two equal paths name one interface. Two different paths to one interface
+                // fail later, at the const assert below or as conflicting `Requires` impls.
+                for (i, p) in requires.iter().enumerate() {
+                    let text = quote!(#p).to_string();
+                    if requires[..i].iter().any(|q| quote!(#q).to_string() == text) {
+                        return Err(Error::new_spanned(p, "`requires(..)` names each interface once"));
+                    }
+                }
+                input.parse::<Option<syn::Token![,]>>()?;
             }
-            Ok(ty)
+            if !input.is_empty() {
+                return Err(input.error("`#[interface]` takes only `view = YourViewType` and `requires(..)`"));
+            }
+            Ok((ty, requires))
         };
         syn::parse::Parser::parse2(parser, attr)?
     };
@@ -91,7 +116,8 @@ pub fn interface(attr: TokenStream, t: ItemTrait) -> syn::Result<TokenStream> {
         return Err(Error::new(t.generics.span(), "an interface may not be generic: its name is a wire identity"));
     }
     if !t.supertraits.is_empty() {
-        return Err(Error::new(t.supertraits.span(), "an interface names no supertrait; `requires` is not built yet"));
+        return Err(Error::new(t.supertraits.span(),
+            "an interface names no supertrait; write `#[interface(view = .., requires(OtherInterface))]` for Daml's `requires`"));
     }
     let mut methods = Vec::new();
     for it in &t.items {
@@ -180,8 +206,9 @@ pub fn interface(attr: TokenStream, t: ItemTrait) -> syn::Result<TokenStream> {
         }
 
         /// What a template gives to implement the interface: its view and every method. Write
-        /// `#[implements(..)]` on the impl.
-        #vis trait #instance: #ac::Template {
+        /// `#[implements(..)]` on the impl. A template implements every interface this one
+        /// requires first.
+        #vis trait #instance: #ac::Template #(+ #ac::Implements<dyn #requires>)* {
             fn view(&self) -> #view;
             #(#inst_sigs)*
         }
@@ -197,12 +224,33 @@ pub fn interface(attr: TokenStream, t: ItemTrait) -> syn::Result<TokenStream> {
             const NAME: &'static str = #name_str;
             const VERSION: &'static str = crate::__ALTCANTON_VERSION;
             const METHODS: &'static [(&'static str, bool)] = &[#(#metas),*];
+            const REQUIRES: &'static [(&'static str, &'static str)] = &[
+                #((<dyn #requires as #ac::Interface>::MODULE, <dyn #requires as #ac::Interface>::NAME)),*
+            ];
             type View = #view;
             fn describe_methods(b: &mut #ac::schema::SchemaBuilder) -> #ac::__private::Vec<#ac::interface::MethodDesc> {
                 let _ = &b;
                 #ac::__private::vec![#(#descs),*]
             }
         }
+
+        #(impl #ac::Requires<dyn #requires> for dyn #name {})*
+
+        // Daml's `requires` (I10): no interface twice, not itself, and the list transitively
+        // closed, so every interface a listed one requires is listed too.
+        const _: () = {
+            const LIST: &[(&str, &str)] = <dyn #name as #ac::Interface>::REQUIRES;
+            assert!(#ac::count_pair(LIST, crate::__ALTCANTON_MODULE, #name_str) == 0,
+                concat!("#[interface]: ", #name_str, " requires itself"));
+            #(assert!(
+                #ac::count_pair(LIST, <dyn #requires as #ac::Interface>::MODULE,
+                    <dyn #requires as #ac::Interface>::NAME) == 1,
+                concat!("#[interface]: ", #name_str, " requires ", stringify!(#requires), " twice"));
+            assert!(
+                #ac::all_listed(<dyn #requires as #ac::Interface>::REQUIRES, LIST),
+                concat!("#[interface]: ", #name_str, " requires ", stringify!(#requires),
+                        ", and not every interface that one requires; list them all, as Daml does"));)*
+        };
 
         impl #ac::schema::PayloadType for dyn #name {
             fn describe(_: &mut #ac::schema::SchemaBuilder) -> #ac::schema::Ty {

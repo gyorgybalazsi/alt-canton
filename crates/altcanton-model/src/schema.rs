@@ -78,6 +78,9 @@ pub struct InterfaceDef {
     pub methods: BTreeMap<String, MethodSig>,
     /// The interface's choices, by name.
     pub choices: BTreeMap<String, ChoiceSig>,
+    /// The interfaces every instance of this one must also implement, Daml's `requires`
+    /// (#264, I10), as code refs `module:Name`. Transitively closed, as Daml requires.
+    pub requires: BTreeSet<String>,
 }
 
 /// An instance a template build implements, with the interface's types as the build was compiled
@@ -163,6 +166,18 @@ pub enum SchemaError {
     UnlistedInterface(String),
     /// An interface code ref that is not `module:Name` (#264).
     BadInterfaceRef(String),
+    /// A module that declares templates and interfaces both (#264, I1): an interface lives in a
+    /// module of its own.
+    TemplatesAndInterfaces,
+    /// An interface whose `requires` names itself, or is not transitively closed within its
+    /// module (#264, I10).
+    RequiresNotClosed(String),
+    /// An instance of an interface of the package's own module, which declares templates and
+    /// so no interface (#264, I1).
+    InstanceOfOwnModule(String),
+    /// An instance that records one version of its interface's module while the schema's types
+    /// of that module record another (#264, I9).
+    InstanceVersion { instance: String, recorded: String, types: String },
 }
 
 impl fmt::Display for SchemaError {
@@ -189,6 +204,13 @@ impl fmt::Display for SchemaError {
             SchemaError::NotARecord(w) => write!(f, "{w} is not a named record"),
             SchemaError::UnlistedInterface(i) => write!(f, "a choice of interface {i:?}, which the schema does not list"),
             SchemaError::BadInterfaceRef(i) => write!(f, "{i:?} is not an interface's module:Name"),
+            SchemaError::TemplatesAndInterfaces =>
+                write!(f, "the module declares templates and interfaces both; an interface lives in a module of its own"),
+            SchemaError::RequiresNotClosed(w) => write!(f, "{w}"),
+            SchemaError::InstanceOfOwnModule(i) =>
+                write!(f, "an instance of {i}, an interface of the package's own module, which declares templates"),
+            SchemaError::InstanceVersion { instance, recorded, types } => write!(f,
+                "the instance {instance} records its interface's module at {recorded}, and the schema's types of that module at {types}"),
         }
     }
 }
@@ -267,6 +289,23 @@ impl<'a> Reader<'a> {
         }
         Ok(methods)
     }
+    /// An interface's `requires`, code refs `module:Name` in canonical order (#264, I10).
+    fn requires(&mut self) -> Result<BTreeSet<String>, SchemaError> {
+        let mut out = BTreeSet::new();
+        let mut last: Option<String> = None;
+        for _ in 0..self.count()? {
+            let k = self.str()?;
+            if !is_code_ref(&k) {
+                return Err(SchemaError::BadInterfaceRef(k));
+            }
+            if last.as_ref().is_some_and(|l| *l >= k) {
+                return Err(SchemaError::NotCanonical("requires"));
+            }
+            last = Some(k.clone());
+            out.insert(k);
+        }
+        Ok(out)
+    }
     fn flag(&mut self) -> Result<bool, SchemaError> {
         match self.u8()? {
             0 => Ok(false),
@@ -305,10 +344,10 @@ impl<'a> Reader<'a> {
             14 => Ty::Record(self.fields(depth + 1, "record fields")?),
             15 => {
                 let k = self.str()?;
-                match k.split_once(':') {
-                    Some((m, n)) if crate::value::is_name(m) && crate::value::is_name(n) => Ty::Interface(k),
-                    _ => return Err(SchemaError::BadInterfaceRef(k)),
+                if !is_code_ref(&k) {
+                    return Err(SchemaError::BadInterfaceRef(k));
                 }
+                Ty::Interface(k)
             }
             t => return Err(SchemaError::UnknownTyTag(t)),
         })
@@ -350,6 +389,11 @@ impl<'a> Reader<'a> {
             t => return Err(SchemaError::UnknownDefTag(t)),
         })
     }
+}
+
+/// Whether `k` is an interface's code ref, `module:Name`, both names identifiers.
+fn is_code_ref(k: &str) -> bool {
+    matches!(k.split_once(':'), Some((m, n)) if crate::value::is_name(m) && crate::value::is_name(n))
 }
 
 fn method_refs<'t>(ms: &'t BTreeMap<String, MethodSig>, out: &mut Vec<&'t str>) {
@@ -427,7 +471,8 @@ pub fn decode(bytes: &[u8]) -> Result<Schema, SchemaError> {
         last = Some(name.clone());
         let view = r.ty(0)?;
         let methods = r.methods()?;
-        interfaces.insert(name, InterfaceDef { view, methods, choices: BTreeMap::new() });
+        let requires = r.requires()?;
+        interfaces.insert(name, InterfaceDef { view, methods, choices: BTreeMap::new(), requires });
     }
     for ((iface, ch), sig) in r.choices("interface choices")? {
         let Some(i) = interfaces.get_mut(&iface) else { return Err(SchemaError::UnlistedInterface(iface)) };
@@ -457,6 +502,11 @@ pub fn decode(bytes: &[u8]) -> Result<Schema, SchemaError> {
 }
 
 fn check(s: &Schema) -> Result<(), SchemaError> {
+    // #264, I1: an interface module declares no template, so a template build cannot change
+    // the interface beside it. Canton's compiler only warns; its documentation forbids it.
+    if !s.templates.is_empty() && !s.interfaces.is_empty() {
+        return Err(SchemaError::TemplatesAndInterfaces);
+    }
     let is_record = |t: &Ty| matches!(t, Ty::Named(k) if matches!(s.types.get(k), Some(NamedType { def: TyDef::Record(_), .. })));
     for (name, t) in &s.templates {
         if !is_record(t) {
@@ -481,6 +531,21 @@ fn check(s: &Schema) -> Result<(), SchemaError> {
                 return Err(SchemaError::NotARecord(format!("choice {name}.{ch}'s argument")));
             }
         }
+        // #264, I10: `requires` never names the interface itself, and is transitively closed
+        // over the interfaces of this module, which is all one schema can see. The macro checks
+        // the same at compile time across crates.
+        let own = format!("{}:{name}", s.module);
+        if i.requires.contains(&own) {
+            return Err(SchemaError::RequiresNotClosed(format!("interface {own} requires itself")));
+        }
+        for r in &i.requires {
+            let Some(n) = r.strip_prefix(&format!("{}:", s.module)) else { continue };
+            let Some(j) = s.interfaces.get(n) else { return Err(SchemaError::UnlistedInterface(n.to_string())) };
+            if let Some(missing) = j.requires.iter().find(|k| !i.requires.contains(*k)) {
+                return Err(SchemaError::RequiresNotClosed(format!(
+                    "interface {own} requires {r}, which requires {missing}, and {own} does not list it")));
+            }
+        }
     }
     for ((tpl, m, n), i) in &s.instances {
         if !s.templates.contains_key(tpl) {
@@ -488,6 +553,15 @@ fn check(s: &Schema) -> Result<(), SchemaError> {
         }
         if !is_record(&i.view) {
             return Err(SchemaError::NotARecord(format!("{tpl}'s instance of {m}:{n}'s view")));
+        }
+        if *m == s.module {
+            return Err(SchemaError::InstanceOfOwnModule(format!("{m}:{n}")));
+        }
+        // The version the instance names is the version of the interface module this build was
+        // compiled against, so its types of that module carry the same one (#264, I9).
+        if let Some(t) = s.types.values().find(|t| t.module == *m && t.version != i.version) {
+            return Err(SchemaError::InstanceVersion { instance: format!("{tpl}: {m}:{n}"),
+                recorded: i.version.to_string(), types: t.version.to_string() });
         }
     }
 
@@ -534,7 +608,9 @@ fn check(s: &Schema) -> Result<(), SchemaError> {
 /// Whether template build `build`'s instance of `module:name` was compiled against the interface
 /// `iface` declares (#264, I9): the same view type and the same methods, each with the same
 /// argument and result types and update flag, down through every named type they reach. Versions
-/// are not compared, so every build of a frozen interface module (I1) matches.
+/// are not compared, so every build of a frozen interface module (I1) matches. And, Daml's
+/// `requires` (I10): the build declares the template's instance of every interface `iface`'s
+/// interface requires.
 pub fn check_instance(build: &Schema, template: &str, module: &str, name: &str, iface: &Schema)
     -> Result<(), String>
 {
@@ -544,20 +620,11 @@ pub fn check_instance(build: &Schema, template: &str, module: &str, name: &str, 
     let Some(def) = iface.interfaces.get(name) else {
         return Err(format!("{module} {} declares no interface {name}", iface.version));
     };
-    let mut pending: Vec<String> = Vec::new();
     let differs = |what: &str| Err(format!(
         "{template}'s instance of {module}:{name} was compiled against another {what} than {module} {} declares",
         iface.version));
-    let same = |a: &Ty, b: &Ty, pending: &mut Vec<String>| {
-        if a != b {
-            return false;
-        }
-        let mut refs = Vec::new();
-        named_refs(a, &mut refs);
-        pending.extend(refs.into_iter().map(str::to_string));
-        true
-    };
-    if !same(&inst.view, &def.view, &mut pending) {
+    let mut deep = Deep::new(build, iface);
+    if !deep.ty(&inst.view, &def.view) {
         return differs("view type");
     }
     if inst.methods.len() != def.methods.len() {
@@ -565,25 +632,99 @@ pub fn check_instance(build: &Schema, template: &str, module: &str, name: &str, 
     }
     for (m, sig) in &inst.methods {
         let Some(d) = def.methods.get(m) else { return differs("method list") };
-        if sig.update != d.update || !same(&sig.arg, &d.arg, &mut pending) || !same(&sig.result, &d.result, &mut pending) {
+        if sig.update != d.update || !deep.ty(&sig.arg, &d.arg) || !deep.ty(&sig.result, &d.result) {
             return differs(&format!("method {m}"));
         }
     }
-    let mut done = BTreeSet::new();
-    while let Some(k) = pending.pop() {
-        if !done.insert(k.clone()) {
-            continue;
-        }
-        match (build.types.get(&k), iface.types.get(&k)) {
-            (Some(a), Some(b)) if a.module == b.module && a.def == b.def => {
-                let mut refs = Vec::new();
-                def_refs(&a.def, &mut refs);
-                pending.extend(refs.into_iter().map(str::to_string));
-            }
-            _ => return differs(&format!("type {k}")),
+    if let Err(k) = deep.finish() {
+        return differs(&format!("type {k}"));
+    }
+    for r in &def.requires {
+        let (rm, rn) = r.split_once(':').expect("a decoded requires entry is module:Name");
+        if build.instance(template, rm, rn).is_none() {
+            return Err(format!(
+                "{template} implements {module}:{name}, which requires {r}, and declares no instance of {r}"));
         }
     }
     Ok(())
+}
+
+/// A deep comparison of types across two schemas, by key and definition and never by version:
+/// two named types are the same when their keys, modules and definitions are, down through every
+/// named type they reach. A worklist, not recursion, as `Compare` is.
+struct Deep<'a> {
+    a: &'a Schema,
+    b: &'a Schema,
+    pending: Vec<String>,
+}
+
+impl<'a> Deep<'a> {
+    fn new(a: &'a Schema, b: &'a Schema) -> Self { Deep { a, b, pending: Vec::new() } }
+
+    /// Whether `x` and `y` are the same type on their face; their named types are queued.
+    fn ty(&mut self, x: &Ty, y: &Ty) -> bool {
+        if x != y {
+            return false;
+        }
+        let mut refs = Vec::new();
+        named_refs(x, &mut refs);
+        self.pending.extend(refs.into_iter().map(str::to_string));
+        true
+    }
+
+    /// Compares every queued named type, answering the first key that differs.
+    fn finish(mut self) -> Result<(), String> {
+        let mut done = BTreeSet::new();
+        while let Some(k) = self.pending.pop() {
+            if !done.insert(k.clone()) {
+                continue;
+            }
+            match (self.a.types.get(&k), self.b.types.get(&k)) {
+                (Some(x), Some(y)) if x.module == y.module && x.def == y.def => {
+                    let mut refs = Vec::new();
+                    def_refs(&x.def, &mut refs);
+                    self.pending.extend(refs.into_iter().map(str::to_string));
+                }
+                _ => return Err(k),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether interface `name` is declared alike in `earlier` and `later`, two builds of its module
+/// (#264, I1 and I9): the same view type, methods, `requires` and choices, deep and without the
+/// versions. `Err` names what differs.
+fn same_interface(earlier: &Schema, later: &Schema, name: &str) -> Result<(), String> {
+    let (Some(e), Some(l)) = (earlier.interfaces.get(name), later.interfaces.get(name)) else {
+        return Err("the interface is declared in one build only".into());
+    };
+    let mut deep = Deep::new(earlier, later);
+    if !deep.ty(&e.view, &l.view) {
+        return Err("the view type".into());
+    }
+    if e.requires != l.requires {
+        return Err("requires".into());
+    }
+    if e.methods.keys().ne(l.methods.keys()) {
+        return Err("the method list".into());
+    }
+    for (m, sig) in &e.methods {
+        let n = &l.methods[m];
+        if sig.update != n.update || !deep.ty(&sig.arg, &n.arg) || !deep.ty(&sig.result, &n.result) {
+            return Err(format!("method {m}"));
+        }
+    }
+    if e.choices.keys().ne(l.choices.keys()) {
+        return Err("the choice list".into());
+    }
+    for (c, sig) in &e.choices {
+        let n = &l.choices[c];
+        if sig.consuming != n.consuming || !deep.ty(&sig.arg, &n.arg) || !deep.ty(&sig.result, &n.result) {
+            return Err(format!("choice {c}"));
+        }
+    }
+    deep.finish().map_err(|k| format!("type {k}"))
 }
 
 /// Which upgrade rule a later build breaks (the smart contract upgrading design, U3). A case
@@ -625,6 +766,19 @@ pub enum UpgradeRule {
     /// Not a case of its own in Canton, where `checkIdentifiers` refuses it: a named type from
     /// another module at a lower version than the earlier build was compiled against.
     DependencyDowngraded,
+    /// A later build drops an instance an earlier one declared (#264, I9). Canton's
+    /// `MissingImplementation`, which `Upgrading.scala` enforces at `3694e3f`. The instance's
+    /// implementation may change.
+    MissingImplementation,
+    /// A later build of an interface module declares its interfaces otherwise: one added or
+    /// removed, or a view type, method, `requires` or choice signature changed (#264, I1).
+    /// Named after Canton's `TriedToUpgradeIface`, and **a departure from both Canton's code and
+    /// its documentation** (design Q3). Canton's `checkContinuedIfaces` (`3694e3f`) builds that
+    /// error for any interface continued into a later package and discards it, and its upgrade
+    /// documentation asks that an interface be removed from every later version. An interface's
+    /// identity here is `module:Name`, with no package, so a later build cannot drop it or carry
+    /// another one of the same name; we freeze it instead, and only the choices' bodies change.
+    TriedToUpgradeIface,
 }
 
 /// A later build that is no upgrade of an earlier one: the rule, the two versions, and where.
@@ -646,8 +800,10 @@ impl fmt::Display for UpgradeError {
 
 impl std::error::Error for UpgradeError {}
 
-/// Checks that `later` upgrades `earlier` (U3): Canton's rules, minus keys and interfaces, which
-/// alt-canton does not have, plus the consuming flag. No template or choice goes away; a record
+/// Checks that `later` upgrades `earlier` (U3): Canton's rules, minus keys, which alt-canton
+/// does not have, plus the consuming flag. Interfaces (#264, I9): a later build keeps every
+/// instance (`MissingImplementation`), and an interface module's builds all declare the same
+/// interfaces (`TriedToUpgradeIface`). No template or choice goes away; a record
 /// keeps its fields, in order, with compatible types, and adds only optional fields at its end; a
 /// variant or an enum only appends constructors; a record stays a record and a variant a
 /// variant. Canton compares named types by name; our schemas carry every named type's
@@ -681,6 +837,13 @@ pub fn check_upgrade(earlier: &Schema, later: &Schema) -> Result<(), UpgradeErro
         cmp.ty(&sig.arg, &new.arg, UpgradeRule::ChoiceChangedArgType, &at).map_err(|(r, at)| fail(r, at))?;
         cmp.ty(&sig.result, &new.result, UpgradeRule::ChoiceChangedReturnType, &format!("{at}'s result"))
             .map_err(|(r, at)| fail(r, at))?;
+    }
+    if let Some((t, m, n)) = earlier.instances.keys().find(|k| !later.instances.contains_key(*k)) {
+        return Err(fail(UpgradeRule::MissingImplementation, format!("{t}'s instance of {m}:{n}")));
+    }
+    for name in earlier.interfaces.keys().chain(later.interfaces.keys()) {
+        same_interface(earlier, later, name)
+            .map_err(|what| fail(UpgradeRule::TriedToUpgradeIface, format!("interface {name}, {what}")))?;
     }
     // Named types are compared from a worklist, not by recursion, so a chain of thousands of
     // types, each holding the next, cannot overflow the stack, as the decoder's own check avoids.

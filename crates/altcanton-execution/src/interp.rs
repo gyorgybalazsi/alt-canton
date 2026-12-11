@@ -122,8 +122,8 @@ pub struct Identity {
 }
 
 /// A component's [`Identity`], through its `module()`, `version()` and `schema()` exports. Read
-/// once per package per process: `ComponentRegistry::new` runs per request and calls this for
-/// every component, and the answer is a property of the bytes. A version that is not one, a
+/// once per package per process: every registry built calls this for every component it holds,
+/// an upload's included (issue #315, R10), and the answer is a property of the bytes. A version that is not one, a
 /// schema that does not decode, and a schema whose module or version differs from the exports'
 /// are all refused.
 pub fn identity_of(registry: &Arc<ComponentRegistry>, package: PackageId) -> anyhow::Result<Identity> {
@@ -636,6 +636,17 @@ fn interface_package(ctx: &InterpCtx, iface: &CodeRef, recorded: Option<PackageI
                     served.module)));
             }
             check_version(ctx, &p, &iface.module)?;
+            // #432: with vettings, the recorded build is the one the sender's vettings resolve
+            // to, as a create's is. Without this a submitter could make a confirmer run any build
+            // of the interface module it has loaded, vetted or not.
+            if ctx.packages.is_some() {
+                let resolved = package_for_create(ctx, iface)?;
+                if resolved != p {
+                    return Err(ExErr::Reject(format!(
+                        "the action through interface {iface} records package {p}, and the submitting \
+                         participant's vettings resolve the module to {resolved}")));
+                }
+            }
             p
         }
         None => package_for_create(ctx, iface)?,
@@ -801,6 +812,32 @@ pub async fn do_fetch_interface(ctx: &InterpCtx, authorizers: &[PartyId], cid: &
         iface: iface.clone(), iface_package: ipkg }))
 }
 
+/// Handle `e`'s contract as interface `to` (#264, I10): a new entry, for the same contract and
+/// template build, when that build declares an instance of `to`; `None` when it does not.
+///
+/// The new entry's interface build supplies only the method update flags, read from its schema;
+/// none of its code runs, and no node records it. So it is not resolved through the vettings, as
+/// an exercise's is, but taken as the first build of `to`'s module this registry loaded: every
+/// build of an interface module declares the same interfaces (I1, `TriedToUpgradeIface`, which
+/// the registry checks at load across the builds it loads), so any one answers alike, at the
+/// submitter and at every confirmer. A node that loaded no build of the module fails as missing
+/// code, which the vetting check does not foresee, since the cast records nothing (#264 I-3's
+/// named limit).
+pub fn cast_interface(ctx: &InterpCtx, e: &HandleEntry, to: &CodeRef) -> Result<Option<u32>, ExErr> {
+    let identity = identity_of(&ctx.registry, e.package).map_err(ExErr::Trap)?;
+    if identity.schema.instance(&e.code_ref.name, &to.module, &to.name).is_none() {
+        return Ok(None);
+    }
+    let iface_package = *ctx.registry.packages_of(&to.module).first()
+        .ok_or_else(|| ExErr::MissingModule(format!("{} (no build of it is loaded)", to.module)))?;
+    let served = identity_of(&ctx.registry, iface_package).map_err(ExErr::Trap)?;
+    if !served.schema.interfaces.contains_key(&to.name) {
+        return Err(ExErr::Reject(format!(
+            "module {} (package {iface_package}) declares no interface {}", to.module, to.name)));
+    }
+    Ok(Some(ctx.new_handle(HandleEntry { iface: to.clone(), iface_package, ..e.clone() })))
+}
+
 /// The view of the contract `e` names, by its template build's `instance-view`, with no ledger.
 pub async fn instance_view(ctx: &InterpCtx, e: &HandleEntry) -> Result<Value, ExErr> {
     let comp = component(ctx, &e.package, &e.code_ref)?;
@@ -941,9 +978,13 @@ pub struct Interpreter {
 
 impl Interpreter {
     pub fn new(components: Vec<(String, std::path::PathBuf)>) -> anyhow::Result<Self> {
-        Ok(Self { registry: Arc::new(ComponentRegistry::new(components)?), reader: Arc::new(EmptyReader),
-            packages: None, versions: None, targets: None, core_budget: Arc::new(Budget::new()),
-            core_upgraded: Arc::default(), ledger_time: None })
+        Ok(Self::with_registry(Arc::new(ComponentRegistry::new(components)?)))
+    }
+    /// An interpreter over a registry already loaded, such as a participant's shared one
+    /// (`host::Packages::current`, issue #315 R10), so no component is read or compiled again.
+    pub fn with_registry(registry: Arc<ComponentRegistry>) -> Self {
+        Self { registry, reader: Arc::new(EmptyReader), packages: None, versions: None, targets: None,
+            core_budget: Arc::new(Budget::new()), core_upgraded: Arc::default(), ledger_time: None }
     }
     pub fn with_reader(mut self, reader: Arc<dyn ContractReader>) -> Self { self.reader = reader; self }
 

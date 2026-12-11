@@ -7,7 +7,7 @@ use altcanton_contract::bindings;
 use bindings::Guest;
 use bindings::alt::contract::ledger as imports;
 use altcanton_contract::{self as ac, Choice, ContractId, Ledger, Party, Payload, Template};
-use iface_probe_lib::{Probe, ProbeInstance, ProbeView};
+use iface_probe_lib::{Badge, BadgeInstance, BadgeView, Probe, ProbeInstance, ProbeView};
 
 altcanton_contract::module!("probes", "1.0.0");
 
@@ -282,6 +282,13 @@ impl ProbeInstance for Ticker {
     }
 }
 
+/// #264, I10: `Ticker` is a `Badge` too, which requires its `Probe` instance above.
+#[altcanton_contract::implements(Badge)]
+impl BadgeInstance for Ticker {
+    fn view(&self) -> BadgeView { BadgeView { owner: self.owner.clone(), label: format!("ticker {}", self.seq.get()) } }
+    fn shout(&self) -> String { format!("TICKER {}", self.seq.get()) }
+}
+
 struct HostLedger;
 impl Ledger for HostLedger {
     // No macro generates this one, so it converts by hand, through the bridge.
@@ -430,6 +437,7 @@ impl Guest for Component {
         a.choice::<Peek>();
         a.choice::<Selfish>();
         a.instance::<Ticker, dyn Probe>();
+        a.instance::<Ticker, dyn Badge>();
         a.encode(crate::__ALTCANTON_MODULE, crate::__ALTCANTON_VERSION)
     }
     // #264: `Ticker`'s instance of `Probe`, by hand, like the rest of this table.
@@ -438,6 +446,8 @@ impl Guest for Component {
         match (code.module.as_str(), code.name.as_str(), i.module.as_str(), i.name.as_str()) {
             ("probes", "Ticker", "iface_probe", "Probe") =>
                 ac::interface::instance_view::<Ticker, dyn Probe>(ca).map(|v| __altcanton_bridge::value_out(&v)),
+            ("probes", "Ticker", "iface_probe", "Badge") =>
+                ac::interface::instance_view::<Ticker, dyn Badge>(ca).map(|v| __altcanton_bridge::value_out(&v)),
             _ => Err("no instance".into()),
         }
     }
@@ -448,6 +458,9 @@ impl Guest for Component {
         match (code.module.as_str(), code.name.as_str(), i.module.as_str(), i.name.as_str()) {
             ("probes", "Ticker", "iface_probe", "Probe") =>
                 ac::interface::instance_method::<Ticker, dyn Probe>(&HostLedger, ca, &m, a)
+                    .map(|v| __altcanton_bridge::value_out(&v)),
+            ("probes", "Ticker", "iface_probe", "Badge") =>
+                ac::interface::instance_method::<Ticker, dyn Badge>(&HostLedger, ca, &m, a)
                     .map(|v| __altcanton_bridge::value_out(&v)),
             _ => Err("no instance".into()),
         }

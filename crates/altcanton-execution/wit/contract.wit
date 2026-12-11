@@ -95,6 +95,13 @@ interface ledger {
   /// the method's arguments as one value: unit for none, else a record `_1`, `_2`, …. A method the
   /// interface's schema marks as an update traps in a party-set function.
   call-method: func(handle: u32, method: string, arg: value) -> result<value, string>;
+  /// The contract `handle` names, seen as interface `to` (#264, I10): a new handle when its
+  /// template build declares an instance of `to`, else `none`. Daml's `toInterface` from an
+  /// interface to one it requires, whose instance a loaded template build always declares, and
+  /// `fromInterface` back to a requiring one, which may answer `none`. Any interface the template
+  /// implements is answered, related or not; the typed calls offer only related ones. Allowed in a
+  /// party-set function too: it reads no contract.
+  cast-interface: func(handle: u32, to: code-ref) -> result<option<u32>, string>;
 }
 
 world contract {

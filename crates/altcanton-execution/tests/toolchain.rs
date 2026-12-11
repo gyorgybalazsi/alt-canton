@@ -25,6 +25,9 @@ impl ledger::Host for S {
     async fn call_method(&mut self, _h: u32, _m: String, _a: ledger::Value) -> wasmtime::Result<Result<ledger::Value, String>> {
         Err(wasmtime::Error::msg("no"))
     }
+    async fn cast_interface(&mut self, _h: u32, _to: ledger::CodeRef) -> wasmtime::Result<Result<Option<u32>, String>> {
+        Err(wasmtime::Error::msg("no"))
+    }
 }
 
 #[test]

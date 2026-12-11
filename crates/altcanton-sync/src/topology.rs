@@ -423,6 +423,23 @@ pub fn folded_as_ordered(topology: &Topology, key: &altcanton_model::MappingKey,
     topology.last_entry(key) == Some((seq.saturating_add(1), tx))
 }
 
+/// The admin service as a synchronizer serves it, on either ordering path (issue #317): the client
+/// certificate gate of `--tls-client-ca` outside (D1), then the admin token check of `--auth`
+/// (D10), then the service. **One function for both paths**, so the `--ordering solana` path
+/// cannot serve the service unwrapped while the gRPC path's tests stay green.
+pub fn admin_service<O>(admin: TopologyAdminService<O>, tls: Option<&altcanton_auth::tls::ServerTls>,
+    auth: &altcanton_auth::admin::AdminAuth)
+    -> tonic::service::interceptor::InterceptedService<altcanton_auth::admin::AdminTokenService<
+        altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer<TopologyAdminService<O>>>,
+        altcanton_auth::tls::AdminGate>
+where
+    O: Orderer + Send + Sync + 'static,
+{
+    use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
+    tonic::service::interceptor::InterceptedService::new(auth.wrap(TopologyAdminServer::new(admin)),
+        altcanton_auth::tls::AdminGate::for_listener(tls))
+}
+
 /// The admin call's client half: order `mapping` under `op` through the
 /// synchronizer at `url`, co-signed by each of `co_signers`, and return the
 /// sequence and serial it took. The demos and the `altcanton-topology` binary
@@ -431,9 +448,10 @@ pub fn folded_as_ordered(topology: &Topology, key: &altcanton_model::MappingKey,
 /// **The client builds the hash it signs itself.** It asks the synchronizer
 /// only for the serial and the domain, so a synchronizer cannot have a member
 /// sign a transaction other than the one this call names.
-/// `tls` is the client's TLS, for an `https://` `url` (issue #317's design, D1).
-pub async fn order_remote(url: &str, tls: Option<&altcanton_auth::tls::ClientTls>, op: Op, mapping: &Mapping,
-    co_signers: &[&dyn CoSigner])
+/// `tls` is the client's TLS, for an `https://` `url` (issue #317's design, D1), and `token` the
+/// admin user's bearer token, for a synchronizer under `--auth` (D10).
+pub async fn order_remote(url: &str, tls: Option<&altcanton_auth::tls::ClientTls>,
+    token: Option<&altcanton_auth::layer::Bearer>, op: Op, mapping: &Mapping, co_signers: &[&dyn CoSigner])
     -> Result<(u64, u32), Box<dyn std::error::Error + Send + Sync>>
 {
     use altcanton_proto::topology::{co_signatures_to_wire, hosting_to_wire, member_to_wire,
@@ -458,27 +476,30 @@ pub async fn order_remote(url: &str, tls: Option<&altcanton_auth::tls::ClientTls
             prepare_topology_request::Mapping::DomainKey(domain_key_to_wire(key))),
     };
     let mut client = TopologyAdminClient::new(altcanton_auth::tls::endpoint(url, tls)?.connect().await?);
-    let prepared = client.prepare(PrepareTopologyRequest { mapping: Some(prepare_wire) }).await?
+    let prepared = client.prepare(altcanton_auth::layer::Bearer::request(token, PrepareTopologyRequest { mapping: Some(prepare_wire) })).await?
         .into_inner();
     let domain = DomainId::new(prepared.domain)?;
     let tx = TopologyTransaction { op, serial: prepared.serial, mapping: mapping.clone() };
     let hash = signing_hash(&domain, &tx);
     let co_signatures: Vec<altcanton_validation::topology::CoSignature> = co_signers.iter()
         .map(|k| k.co_sign(&hash)).collect();
-    let r = client.order(OrderTopologyRequest { op: op_to_wire(op), mapping: Some(order_wire),
-        co_signatures: co_signatures_to_wire(&co_signatures), serial: prepared.serial }).await?
+    let r = client.order(altcanton_auth::layer::Bearer::request(token, OrderTopologyRequest { op: op_to_wire(op), mapping: Some(order_wire),
+        co_signatures: co_signatures_to_wire(&co_signatures), serial: prepared.serial })).await?
         .into_inner();
     Ok((r.sequence, r.serial))
 }
 
 /// The builds `participant` vets for `module` on the synchronizer at `url`, as its topology
-/// stands, each with its version (the smart contract upgrading design, U3).
-pub async fn lineage_remote(url: &str, tls: Option<&altcanton_auth::tls::ClientTls>, participant: &str, module: &str)
+/// stands, each with its version (the smart contract upgrading design, U3). `token` as
+/// [`order_remote`]'s.
+pub async fn lineage_remote(url: &str, tls: Option<&altcanton_auth::tls::ClientTls>,
+    token: Option<&altcanton_auth::layer::Bearer>, participant: &str, module: &str)
     -> Result<Vec<(altcanton_model::PackageId, altcanton_model::schema::Version)>, Box<dyn std::error::Error + Send + Sync>>
 {
     use altcanton_proto::topology_proto::topology_admin_client::TopologyAdminClient;
     let mut client = TopologyAdminClient::new(altcanton_auth::tls::endpoint(url, tls)?.connect().await?);
-    let r = client.lineage(LineageRequest { participant: participant.into(), module: module.into() }).await?
+    let r = client.lineage(altcanton_auth::layer::Bearer::request(token,
+        LineageRequest { participant: participant.into(), module: module.into() })).await?
         .into_inner();
     r.vettings.into_iter().map(|v| {
         let package = altcanton_model::PackageId(v.package.as_slice().try_into()

@@ -11,18 +11,23 @@
 //! `just parties` runs it. `allocate` prints the new party's id and the sequence its hosting was
 //! ordered at; with no hint the participant draws a name. `list` reads every page, and prints one
 //! party a line, with `local` when the participant hosts it and the domains it is hosted on.
+//!
+//! **`--token-file <path>`**, anywhere after the verb, sends the token in that file on every
+//! call, for a participant started with `--auth` (issue #415), where every call needs a user
+//! holding `ParticipantAdmin`. The admin address is plaintext, so there is no TLS flag.
 
 use altcanton_proto::admin::party_management_service_client::PartyManagementServiceClient;
 use altcanton_proto::admin::{AllocatePartyRequest, GetParticipantIdRequest, GetPartiesRequest,
     ListKnownPartiesRequest, PartyDetails};
+use altcanton_auth::layer::Bearer;
 use std::process::ExitCode;
 
 type BoxError = Box<dyn std::error::Error>;
 
-const USAGE: &str = "usage: altcanton-parties allocate <admin-url> [<hint>] [--domain <id>]\n\
-    \x20      altcanton-parties list <admin-url> [--filter <prefix>]\n\
-    \x20      altcanton-parties get <admin-url> <party>...\n\
-    \x20      altcanton-parties id <admin-url>";
+const USAGE: &str = "usage: altcanton-parties allocate <admin-url> [<hint>] [--domain <id>] [--token-file <path>]\n\
+    \x20      altcanton-parties list <admin-url> [--filter <prefix>] [--token-file <path>]\n\
+    \x20      altcanton-parties get <admin-url> <party>... [--token-file <path>]\n\
+    \x20      altcanton-parties id <admin-url> [--token-file <path>]";
 
 /// One parsed command line.
 #[derive(Debug, PartialEq, Eq)]
@@ -63,16 +68,29 @@ fn parse(args: &[String]) -> Result<Command, String> {
     }
 }
 
+/// Takes `--token-file <path>` out of the arguments after the verb, wherever it stands.
+fn token_file(args: &[String]) -> Result<(Vec<String>, Option<String>), String> {
+    let mut rest = args.to_vec();
+    let Some(i) = rest.iter().skip(1).position(|a| a == "--token-file").map(|i| i + 1) else {
+        return Ok((rest, None));
+    };
+    if i + 1 >= rest.len() { return Err("--token-file needs a value".into()); }
+    let path = rest.remove(i + 1);
+    rest.remove(i);
+    if rest.iter().skip(1).any(|a| a == "--token-file") { return Err("--token-file given twice".into()); }
+    Ok((rest, Some(path)))
+}
+
 fn line(d: &PartyDetails) -> String {
     format!("{}{}\t{}", d.party, if d.is_local { "\tlocal" } else { "" }, d.domains.join(","))
 }
 
-async fn run(command: Command) -> Result<(), BoxError> {
+async fn run(command: Command, token: Option<Bearer>) -> Result<(), BoxError> {
     let connect = |url: String| PartyManagementServiceClient::connect(url);
     match command {
         Command::Allocate { url, hint, domain } => {
             let r = connect(url).await?
-                .allocate_party(AllocatePartyRequest { party_id_hint: hint, domain }).await?.into_inner();
+                .allocate_party(Bearer::request(token.as_ref(), AllocatePartyRequest { party_id_hint: hint, domain })).await?.into_inner();
             let party = r.party_details.ok_or("the answer names no party")?.party;
             println!("{party}");
             eprintln!("hosted from sequence {}", r.sequence + 1);
@@ -81,19 +99,19 @@ async fn run(command: Command) -> Result<(), BoxError> {
             let mut client = connect(url).await?;
             let mut page_token = String::new();
             loop {
-                let r = client.list_known_parties(ListKnownPartiesRequest {
-                    page_token, page_size: 0, filter_party: filter.clone() }).await?.into_inner();
+                let r = client.list_known_parties(Bearer::request(token.as_ref(), ListKnownPartiesRequest {
+                    page_token, page_size: 0, filter_party: filter.clone() })).await?.into_inner();
                 for d in &r.party_details { println!("{}", line(d)); }
                 if r.next_page_token.is_empty() { break; }
                 page_token = r.next_page_token;
             }
         }
         Command::Get { url, parties } => {
-            let r = connect(url).await?.get_parties(GetPartiesRequest { parties }).await?.into_inner();
+            let r = connect(url).await?.get_parties(Bearer::request(token.as_ref(), GetPartiesRequest { parties })).await?.into_inner();
             for d in &r.party_details { println!("{}", line(d)); }
         }
         Command::Id { url } => {
-            let r = connect(url).await?.get_participant_id(GetParticipantIdRequest {}).await?.into_inner();
+            let r = connect(url).await?.get_participant_id(Bearer::request(token.as_ref(), GetParticipantIdRequest {})).await?.into_inner();
             println!("{}", r.participant_id);
         }
     }
@@ -103,11 +121,16 @@ async fn run(command: Command) -> Result<(), BoxError> {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let command = match parse(&args) {
+    let parsed = token_file(&args).and_then(|(args, path)| Ok((parse(&args)?, path)));
+    let (command, path) = match parsed {
         Ok(c) => c,
         Err(e) => { eprintln!("{e}"); return ExitCode::from(2); }
     };
-    match run(command).await {
+    let token = match path.map(|p| Bearer::from_file(std::path::Path::new(&p))).transpose() {
+        Ok(t) => t,
+        Err(e) => { eprintln!("{e}"); return ExitCode::from(2); }
+    };
+    match run(command, token).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             // A gRPC refusal reads best as its own message and code.
@@ -148,5 +171,15 @@ mod tests {
             assert!(parse(&args(bad)).is_err(), "{bad}");
         }
         assert_eq!(parse(&args("allocate http://x --domain")), Err("--domain needs a value".into()));
+    }
+
+    #[test]
+    fn the_token_file_is_taken_from_anywhere_after_the_verb() {
+        assert_eq!(token_file(&args("id http://x --token-file t")), Ok((args("id http://x"), Some("t".into()))));
+        assert_eq!(token_file(&args("allocate --token-file t http://x a")),
+            Ok((args("allocate http://x a"), Some("t".into()))));
+        assert_eq!(token_file(&args("list http://x")), Ok((args("list http://x"), None)));
+        assert_eq!(token_file(&args("id http://x --token-file")), Err("--token-file needs a value".into()));
+        assert!(token_file(&args("id http://x --token-file a --token-file b")).is_err());
     }
 }

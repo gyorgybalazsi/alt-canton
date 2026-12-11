@@ -71,7 +71,7 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   files, modules or branch as a running task. Hold back the rest until they are clear. One thread
   per issue is the default, because György asks a thread about its work; small related issues may
   share a thread, which is then titled after its current issue. A thread decides for itself
-  whether to use subagents; independent review (one reviewer, two for a high-risk PR) is the only
+  whether to use subagents; independent review (one reviewer, two for a large high-risk PR) is the only
   required delegation.
 - A session that hits a problem with its environment or its task, such as a missing tool, a
   credential that fails, a quota that runs out, or a tool that fails without an error, appends one
@@ -123,11 +123,16 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   - **Re-check a blocker only when its fix changes code the finding did not name.** A fix
     confined to the named code is confirmed by its test, where it has one, and CI. Any other fix
     gets a second quick look, reading only the fix.
-  - **A high-risk PR gets a second independent reviewer, on Fable** (a subagent with model
+  - **A large high-risk PR gets a second independent reviewer, on Fable** (a subagent with model
     `fable`), briefed exactly as the first. High risk means consensus or mediator logic, crypto or
-    keys, or a change to an on-disk or wire format. Every other PR keeps one reviewer, on the
-    session's own model. A second model misses different things than a second copy of the
-    first: in the 2026-12-10 comparison each side found real issues the other did not.
+    keys, or a change to an on-disk or wire format. Large means it adds a new protocol rule, check
+    or format, or changes more than about 200 lines outside tests. A second model misses
+    different things than a second copy of the first: in the 2026-12-10 comparison of larger PRs
+    each side found real issues the other did not, while on PR 440, a 60-line lock fix, Fable
+    added one finding for 165k tokens (György, 2026-12-11). **A small high-risk fix keeps one
+    reviewer, on the session's own model**, whose checklist adds: what did this change remove or
+    weaken, and which remaining check now guards it? Name the test that pins that check. Every
+    other PR keeps one reviewer, on the session's own model.
   - **The PR body lists the findings and their status**, and each reviewer with its model and
     token count (the Agent tool's `subagent_tokens`, re-checks included), so review cost can be
     compared across PRs.
@@ -188,14 +193,20 @@ from the repository root.
   TicketAgreement, ported from canton-event-graph-demo's Daml) on three participants, `bank`,
   `organizer` and `buyer`, one party each, playing three purchases. It runs the explorer's ticket
   query, in alt-canton's shapes (`template_name`, not `template.entity_name`), on each store, and
-  fails unless `bank` sees no purchase and the other two see all three.
+  fails unless `bank` sees no purchase and the other two see all three. `just demo-tickets-up auth`
+  runs it with TLS and `unsafe-hmac256` tokens (issue #317, Q6), keys under `.demo/auth/`, one user
+  per party, and first checks three refusals.
+- Tokens (issue #317): `just token <secret file> <user> [<audience>]` prints an hour's HS256 token
+  for a node under `--auth unsafe-hmac256=<secret file>`.
 - Party management (issue #315): `just parties allocate <admin-url> [<hint>] [--domain <id>]`,
   `list`, `get` or `id`, against a participant's `--admin-listen` address, which serves
-  `PartyManagementService` and nothing else.
+  `PartyManagementService` and #315 P3's `PackageManagementService` and nothing else. Under
+  `--auth` every call there needs a `ParticipantAdmin` user's token (issue #415);
+  `--token-file <path>` sends one, to `just parties` and `just packages` alike.
 - Pruning (issue #254): `just prune <url> <offset>`, `just prune-safe <url>
   [<before-or-at-micros>]` and `just prune-no-wait get|set|reset ...`, against a participant's
-  `--listen` address, which serves `PruningService` behind #317's token check;
-  `--token-file <path>` sends the token.
+  `--listen` address, which serves `PruningService`; under `--auth` every call needs a
+  `ParticipantAdmin` user's token (issue #415), and `--token-file <path>` sends it.
 - Explorer: `just explorer <database>` opens SurrealDB Explorer's Canton view on one demo
   database. It installs the release `explorer_tag` in `scripts/tasks.nu` pins into `.demo/`
   (gitignored), and writes each window's `config.toml` under `.demo/explorer/<database>/`.
@@ -535,17 +546,26 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **An interface is a module of its own, and its values are host handles** (#264, I-2,
   `altcanton_execution::interp::run_interface_exercise`). An interface module's component lists
   `interfaces:` and their choices and no template; a template's component lists `instances:`.
-  The schema (`altcanton-schema-v2`) carries both, and the registry refuses at load an instance
-  whose view or method types differ, deep, from a loaded build of its interface module
-  (`schema::check_instance`). An exercise or fetch through an interface checks the target's
+  The schema (`altcanton-schema-v3`, which adds each interface's `requires`) carries both, and
+  the registry refuses at load an instance whose view or method types differ, deep, from a
+  loaded build of its interface module, or which lacks an instance its interface requires
+  (`schema::check_instance`). The decoder refuses a schema with templates and interfaces both
+  (I-3), and the lineage check refuses an interface module whose later build changes an
+  interface (`TriedToUpgradeIface`) and a template build that drops an instance
+  (`MissingImplementation`). An exercise or fetch through an interface checks the target's
   build declares the instance before any interface code runs, resolves the interface's build as
-  a create's is (a confirmer reruns the recorded one), and records both on the action. An
+  a create's is (a confirmer reruns the recorded one, which with vettings must be the one the
+  sender's vettings resolve to, #432), and records both on the action; the recorded interface
+  build joins the vetting check's packages (I8). An
   `Iface` is a `u32` naming an entry of `InterpCtx`'s handle table, numbered per store: `this` is
-  0 and each `fetch-interface` answers the next, so a confirmer's core sees the numbers the
+  0 and each `fetch-interface` or `cast-interface` (`to_required`, `from_requiring`) answers the
+  next, so a confirmer's core sees the numbers the
   submitter's run saw, and any number the store was not given traps. Whether a method is an
   update is read from the interface build's schema, never from the guest; an update method
   that fails aborts the transaction, since its actions sit in the caller's frame.
-  `tests/interfaces.rs` pins the rules and `adversarial-guests/iface-probe` breaks each.
+  `tests/interfaces.rs` and `tests/interface_upgrades.rs` pin the rules, and
+  `adversarial-guests/iface-probe` breaks each. A test that needs another build of an interface
+  module patches `asset.wasm` as `interface_upgrades.rs` does: its version sits in two strings.
   `MockLedger` needs `.with_instance::<T, dyn I>()` for each instance a test reaches, and is
   laxer than the host in the three ways its documentation lists.
 - **A vetting names the source bundle its package was rebuilt from** (the overflow guarantee
@@ -676,7 +696,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 | `altcanton-chain` | The `Orderer` trait, which assigns a sequence to a batch of envelopes, its error type, and its implementation for the synchronizer's gRPC client. `altcanton-sync` implements it for `SequencerHandle`. The Solana ordering design puts a chain behind the same trait. It holds the ordering program's address and the program's LiteSVM tests, which load the committed `.so`. `altcanton_chain::relay` holds what the Solana ordering design's relay and its members agree on: the bytes each one signs, the member-key map, and the wire's conversions to the batch commitment. `altcanton_chain::solana` holds the Solana submitter, `SolanaOrderer`, and `initialize`. It exists apart from `altcanton-sync` and `altcanton-participant` because both need it and neither may depend on the other. |
 | `altcanton-sync`, `altcanton-participant` | The synchronizer and participant processes, and the Layer 3 demo. `altcanton-participant::wallet` and the `altcanton-wallet` binary are an external party's wallet: it recomputes the root hash `Prepare` answers with and signs it for `Execute`. `altcanton-sync::mediator` holds the informee tree's checks, the aggregation, the deadlines and the verdict. `altcanton-sync::relay` holds the Solana ordering design's relay service: it writes a batch to disk before it signs a receipt, serves a member its own leaf and the broadcast leaf, keeps the members' acknowledgements, deletes orphans and compacts ordered batches behind the prune point (#128). `altcanton-sync::on_chain::start` starts a chain domain: the counter, the mediator reading the chain, and the relay. The binary's `--ordering solana` and `altcanton_sync::testing::ChainDomain` both call it. |
 | `altcanton-ledger`, `altcanton-testkit` | `validate_and_commit`; proptest generators and a fake store. |
-| `altcanton-auth` | Issue #317's API authentication. Stage A2 adds `jwt` (the four verifiers and Canton's audience-based token), `layer` (the tower layer that verifies every call's token before any service sees it) and `rights` (the rights, Canton's containments and `authorize`); the participant's `auth` and `users` modules hold the rights cache and the user service. Stage A1 holds TLS: the listener's config (TLS 1.3 only, the client CA required on every call or only by `AdminGate` on the admin service), the handshake loop `tls::serve` runs, and the client's `endpoint`, where TLS follows the URL's scheme. Its `rustls` provider is named, never the process default, because `ring` and `aws-lc-rs` both resolve here. |
+| `altcanton-auth` | Issue #317's API authentication. Stage A2 adds `jwt` (the four verifiers and Canton's audience-based token), `layer` (the tower layer that verifies every call's token before any service sees it) and `rights` (the rights, Canton's containments and `authorize`); the participant's `auth` and `users` modules hold the rights cache and the user service. Stage A3 adds `admin`, the synchronizer's admin token: under `--auth`, `TopologyAdmin` alone admits a token whose user is an `--admin-user`, and the sequencer and relay on the same port take none. Stage A1 holds TLS: the listener's config (TLS 1.3 only, the client CA required on every call or only by `AdminGate` on the admin service), the handshake loop `tls::serve` runs, and the client's `endpoint`, where TLS follows the URL's scheme. Its `rustls` provider is named, never the process default, because `ring` and `aws-lc-rs` both resolve here. |
 | `altcanton-bundle` | The overflow guarantee design's O2: a guest's source bundle (its path crates, the WIT, a pruned lockfile, vendored registry sources, the toolchain pin), its `SourceId`, and the offline rebuild that must reproduce the published component byte for byte. The `altcanton-bundle` binary packs, builds and verifies one. |
 
 **Confirmation's three modules.** `altcanton_validation::confirmation` holds the model types,

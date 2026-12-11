@@ -225,12 +225,12 @@ async fn a_confirmer_runs_each_package_at_its_own_vettings_version() {
         .with_vetting("p1", "counter", package, fixture_version("counter"), fixture_source("counter"))
         .with_vetting("p2", "counter", package, v("9.0.0"), fixture_source("counter"))
         .with_vetting("p3", "counter", package, v("7.0.0"), fixture_source("counter"));
-    let components = vec![("counter".to_string(), std::path::PathBuf::from(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../altcanton-execution/tests/fixtures/counter.wasm")))];
+    let components = altcanton_execution::host::Packages::from(vec![("counter".to_string(), std::path::PathBuf::from(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../altcanton-execution/tests/fixtures/counter.wasm")))]);
     let create = |node: &'static str, t: Topology| {
         let components = components.clone();
         async move {
-            run::confirmer_interpreter(components, &t, node, "p2", 1, 0).unwrap()
+            run::confirmer_interpreter(&components, &t, node, "p2", 1, 0)
                 .run_create_command(vec![PartyId("bob".into())], altcanton_model::Seed([7; 32]),
                     &altcanton_model::CodeRef::new("counter", "Counter"),
                     altcanton_model::fm!{"owner" => altcanton_model::Value::Party("bob".into()), "count" => 0i64})

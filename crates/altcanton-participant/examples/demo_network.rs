@@ -587,6 +587,7 @@ async fn start_chain(rpc_url: &str) -> Result<Chain, BoxError> {
         pruning_interval: altcanton_sync::relay::DEFAULT_PRUNING_INTERVAL,
         retention: altcanton_sync::relay::Retention::default(),
         tls: None,
+        admin_auth: altcanton_auth::admin::AdminAuth::open(),
     };
     let Running { serving, reading, mediator: mediating } = on_chain::start(&mediator, domain, listener).await?;
     // Any of the three ending stops the domain, so each says how it ended, an `Ok` included.
@@ -717,10 +718,10 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
         ledger_time_tolerance_micros: altcanton_model::topology::DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
         reconciliation_interval_secs: RECONCILIATION_INTERVAL_SECS,
         signing_schemes: altcanton_model::topology::default_signing_schemes() };
-    let (seq, serial) = order_remote(url, None, Op::Replace, &parameters, &[]).await?;
+    let (seq, serial) = order_remote(url, None, None, Op::Replace, &parameters, &[]).await?;
     println!("  {} at sequence {seq}, serial {serial}", topology_line(&parameters));
     for (mapping, consent) in &mappings {
-        let (seq, serial) = order_remote(url, None, Op::Replace, mapping, &[*consent]).await?;
+        let (seq, serial) = order_remote(url, None, None, Op::Replace, mapping, &[*consent]).await?;
         println!("  {} at sequence {seq}, serial {serial}", topology_line(mapping));
     }
     // A participant orders its parties under its own admission, so it waits until it has folded
@@ -750,7 +751,7 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
             vec![keys["alice-node"].as_ref(), carol]),
     ] {
         let consent: Vec<&dyn altcanton_sync::topology::CoSigner> = consent.into_iter().map(|k| k as _).collect();
-        let (seq, serial) = order_remote(url, None, Op::Replace, &mapping, &consent).await?;
+        let (seq, serial) = order_remote(url, None, None, Op::Replace, &mapping, &consent).await?;
         println!("  {} at sequence {seq}, serial {serial}", topology_line(&mapping));
     }
     for node in nodes {
@@ -1175,7 +1176,7 @@ where
         ledger_time_tolerance_micros: altcanton_model::topology::DEFAULT_LEDGER_TIME_TOLERANCE_MICROS,
         reconciliation_interval_secs: altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS,
         signing_schemes: altcanton_model::topology::default_signing_schemes() };
-    let (seq, _) = order_remote(&admin.url, None, Op::Replace, &parameters, &[]).await?;
+    let (seq, _) = order_remote(&admin.url, None, None, Op::Replace, &parameters, &[]).await?;
     println!("seq {seq}: the reconciliation interval goes back to {} s while the demo waits.",
         altcanton_model::topology::DEFAULT_RECONCILIATION_INTERVAL_SECS);
 
