@@ -4,9 +4,9 @@
 in Go and in JavaScript as well as in Rust, behind an opt-in feature flag, without weakening what
 the host guarantees?
 
-**Status:** research report, 2026-12-11 (day shift). No code on `main` changes. The prototype code
-sits beside this file, in [`427-go-js-contracts/`](427-go-js-contracts/). The recommendation in
-section 1 and the questions in section 11 wait for György. Section numbers here are this report's
+**Status:** research report, 2026-12-11 (day shift), decided the same day (section 11). No code on
+`main` changes. The prototype code sits beside this file, in
+[`427-go-js-contracts/`](427-go-js-contracts/). Section numbers here are this report's
 own: a bare section sign in this repository names the 3d design spec.
 
 **What was run.** Every verdict below comes from the repository's own load check,
@@ -402,6 +402,14 @@ a build would be high-risk under CLAUDE.md's review rule.
    yes: it closes a gap a hand-built Rust component can reach today.
 3. **JavaScript:** confirm no-go, rather than relaxing the no-float rule for it?
 4. **AssemblyScript:** leave it as a note, or open a research issue like this one?
+
+**Decisions (György, 2026-12-11):**
+
+1. Go is recorded, not built. A build waits for a user who asks for Go.
+2. The schema guard is filed as [#455](https://github.com/gyorgybalazsi/alt-canton/issues/455),
+   at medium priority.
+3. JavaScript is a no-go. The no-float rule stays.
+4. AssemblyScript stays a note in this report. No research issue is opened.
 
 ## 12. Reproducing
 
