@@ -1303,8 +1303,9 @@ where
             .collect();
         // Issue #405: and one where this node's own vetting misstates the version of a package
         // the request ran, which the interpretation ran under another domain's vettings and so
-        // did not check against this one's. It is unusable as a domain whose recipients would
-        // refuse the package is, and only that domain.
+        // did not check against this one's. It is unusable, as a domain where this node's own
+        // confirmation would refuse the package is, and only that domain. Another recipient's own
+        // misstated version is not checked here.
         for d in maps.keys() {
             if unusable.contains_key(d) { continue; }
             if let Err(why) = versions_stated(&views, registry, &self.vettings(d).versions) {
