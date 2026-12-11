@@ -20,8 +20,8 @@
 //! holding `ParticipantAdmin`. The admin address is plaintext, so there is no TLS flag.
 
 use altcanton_proto::admin::package_management_service_client::PackageManagementServiceClient;
-use altcanton_proto::admin::{upload_package_request::VettingChange, vetted_packages_change, ListKnownPackagesRequest,
-    PackageDetails, UpdateVettedPackagesRequest, UploadPackageRequest, ValidatePackageRequest, VettedPackagesChange,
+use altcanton_proto::admin::{vetted_packages_change, ListKnownPackagesRequest,
+    PackageDetails, UpdateVettedPackagesRequest, ValidatePackageRequest, VettedPackagesChange,
     VettedPackagesRef};
 use altcanton_auth::layer::Bearer;
 use std::path::{Path, PathBuf};
@@ -90,19 +90,18 @@ fn parse(args: &[String]) -> Result<Command, String> {
 }
 
 /// The component's bytes and its source id: a bundle rebuilt here, or a file and the id named.
-fn component(source: &Source) -> Result<(Vec<u8>, Vec<u8>), BoxError> {
+fn component(source: &Source) -> Result<(Vec<u8>, altcanton_model::SourceId), BoxError> {
     match source {
         Source::Bundle(dir) => {
-            let (vetting, bytes) = altcanton_bundle::rebuild(dir, None, &std::env::temp_dir())
-                .map_err(|e| format!("{}: {e:#}", dir.display()))?;
-            eprintln!("rebuilt {} as package {} from source {}", dir.display(), vetting.package.to_hex(),
-                vetting.source.to_hex());
-            Ok((bytes, vetting.source.0.to_vec()))
+            let rebuilt = altcanton_participant::packages::client::rebuild(dir)?;
+            eprintln!("rebuilt {} as package {} from source {}", dir.display(), rebuilt.package.to_hex(),
+                rebuilt.source.to_hex());
+            Ok((rebuilt.bytes, rebuilt.source))
         }
         Source::Component(file, hex) => {
             let source = altcanton_model::SourceId::from_hex(hex)
                 .ok_or_else(|| format!("{hex}: a source id is 64 hex digits"))?;
-            Ok((read(file)?, source.0.to_vec()))
+            Ok((read(file)?, source))
         }
     }
 }
@@ -137,9 +136,8 @@ async fn run(command: Command, token: Option<Bearer>) -> Result<(), BoxError> {
     match command {
         Command::Upload { url, source, domain, vet } => {
             let (component, source) = component(&source)?;
-            let vetting_change = if vet { VettingChange::VetAllPackages } else { VettingChange::DontVetAnyPackages };
-            let r = connect(url).await?.upload_package(Bearer::request(token, UploadPackageRequest { component, source, domain,
-                vetting_change: vetting_change as i32 })).await?.into_inner();
+            let r = altcanton_participant::packages::client::upload(&url, component, &source, &domain, vet, token).await
+                .map_err(|e| -> BoxError { e })?;
             let details = r.package_details.ok_or("the answer names no package")?;
             println!("{}", line(&details));
             eprintln!("{}{}", if r.stored { "stored and loaded" } else { "already known" },

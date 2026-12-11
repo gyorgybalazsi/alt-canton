@@ -2,7 +2,9 @@
 //! stream, each in its own SurrealDB database.
 //!
 //! 1. Start the server and its databases: `just surreal`
-//! 2. Run this demo: `cargo run -p altcanton-participant --example demo_network`
+//! 2. Pack the guest's source bundle, which the demo uploads (issue #444): `just demo-bundles demo_network`
+//!    (`DEMO_BUNDLES` names another folder)
+//! 3. Run this demo: `cargo run -p altcanton-participant --example demo_network`
 //!    (or `just demo-network-up` for both steps at once)
 //! 3. Watch the two stores in SurrealDB Explorer: `just explorer alice` and
 //!    `just explorer bob` open its Canton view on each (`just demo-network-up` opens
@@ -38,8 +40,8 @@
 //! The demo submits every command to alice's own 3c submission service, which runs the
 //! `disclosure` example contracts in WASM through the Layer 2 interpreter, so the party
 //! sets, the consuming flags and the content-addressed ids are all the contracts' own
-//! work rather than this file's. Run `just build-contracts` first, or use
-//! `just demo-network-up`, which does it for you.
+//! work rather than this file's. Run `just demo-bundles demo_network` first, or use
+//! `just demo-network-up`, which does it for you: the guest arrives by upload, not from a file.
 //!
 //! It builds its commands with `altcanton_contract::create_args` and `exercise_args`, from the very
 //! types `disclosure-lib` defines and the `disclosure` component compiles. Nothing below writes the
@@ -78,7 +80,6 @@ use altcanton_contract::Template as _;
 use disclosure_lib::{Private, Reveal, Revealed, Shared};
 use solana_keypair::Keypair;
 use solana_signer::Signer as _;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -137,13 +138,6 @@ struct Scenario {
     /// then returned during the second transaction, letting `describe` print
     /// bob's store before bob had applied the rest.
     last_seq: i64,
-}
-
-fn wasm_path() -> String {
-    format!(
-        "{}/../altcanton-execution/tests/fixtures/disclosure.wasm",
-        env!("CARGO_MANIFEST_DIR")
-    )
 }
 
 /// The demo drives the same commands the interpreter used to run in-process. It
@@ -648,7 +642,7 @@ async fn start_submission<O: Orderer + Clone + Send + Sync + 'static>(
     topologies: Topologies,
     mediator: String,
     store: SurrealStore,
-    components: Vec<(String, PathBuf)>,
+    components: altcanton_execution::host::Packages,
     orderer: O,
     signer: Arc<SigningKey>,
     outcomes: tokio::sync::broadcast::Receiver<run::ReportedOutcome>,
@@ -680,38 +674,24 @@ async fn start_submission<O: Orderer + Clone + Send + Sync + 'static>(
 /// Piece 5-3: `carol` is external. Her own key, which only her wallet holds, names her and
 /// consents to her key and to her hosting on alice's participant.
 async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], carol: &Keypair,
-    components: &[(String, PathBuf)], party_admins: &std::collections::BTreeMap<String, PartyAdmin>)
+    admin_urls: &std::collections::BTreeMap<String, String>, party_admins: &std::collections::BTreeMap<String, PartyAdmin>)
     -> Result<std::collections::BTreeMap<String, PartyId>, BoxError>
 {
     let url = &admin.url;
     let domain = DomainId::default_domain();
     let members: Vec<String> = map.members(0).into_keys().collect();
-    println!("topology: the domain starts empty, so order its members, the code each runs, and its");
-    println!("parties. A member is signed by the topology key and co-signed by its own key; a vetting");
-    println!("by the participant it names alone. Each participant then allocates its own parties.");
+    println!("topology: the domain starts empty, so order its members and its parties. A member is signed");
+    println!("by the topology key and co-signed by its own key. Each participant then uploads the code it");
+    println!("runs, which vets it, and allocates its own parties.");
     // Piece 5: every member has a key (K2), and it signs that member's requests and responses.
     // On the chain it is the participant's Solana key.
     let keys: std::collections::BTreeMap<String, Arc<Keypair>> = members.iter()
         .map(|id| (id.clone(), admin.member_keys.get(id).cloned().unwrap_or_else(|| Arc::new(Keypair::new()))))
         .collect();
-    let mut mappings: Vec<(Mapping, &Keypair)> = members.iter()
+    let mappings: Vec<(Mapping, &Keypair)> = members.iter()
         .map(|id| (Mapping::Member { id: id.clone(), key: Some(altcanton_model::PublicKey::ed25519(keys[id].pubkey().to_bytes())) },
             keys[id].as_ref()))
         .collect();
-    // Code identity C5: each participant vets the component it runs, named by the hash of the
-    // file it loads. A participant creates only under a build it vetted, and every recipient
-    // checks that each informee's host vetted every package a view runs. The demo vets the
-    // committed fixtures without rebuilding them, so each names a stand-in source;
-    // `altcanton-topology ... vet <participant> <module> <bundle>` vets from a real one.
-    for id in &members {
-        for (module, path) in components {
-            let package = altcanton_model::PackageId::of_bytes(&std::fs::read(path)?);
-            let source = altcanton_execution::testing::fixture_source(module);
-            mappings.push((Mapping::VettedPackage { participant: id.clone(), module: module.clone(), package,
-                version: altcanton_execution::testing::fixture_version(module), source },
-                keys[id].as_ref()));
-        }
-    }
     let mut parties = std::collections::BTreeMap::new();
     // The ACS commitments design, section 7: a short reconciliation interval, so the demo sees
     // the participants compare their shared contracts within seconds rather than a minute.
@@ -731,6 +711,23 @@ async fn order_topology(admin: &Admin, map: &Topology, nodes: &[&Topologies], ca
     for node in nodes {
         while members.iter().any(|m| !node.read()[&domain].members(LATEST).contains_key(m)) {
             tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    // Issue #444: no `--component`. Each participant takes the guest by upload, as `just packages
+    // upload <admin-url> <bundle-dir>` does: the client rebuilds the source bundle, the participant
+    // checks, stores and loads the bytes, and only then orders its vetting, signed by its own key.
+    // A participant creates only under a build it vetted, and every recipient checks that each
+    // informee's host vetted every package a view runs (code identity C5).
+    let (bundle_dir, bundle) = altcanton_participant::packages::client::rebuild_for_demo("disclosure-guest")?;
+    println!("each participant uploads it:");
+    for (id, url) in admin_urls {
+        altcanton_participant::packages::client::upload_for_demo(id, url, &bundle_dir, &bundle, "", None).await?;
+    }
+    for node in nodes {
+        for id in &members {
+            while !node.read()[&domain].vets(id, Shared::MODULE, &bundle.package, LATEST) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         }
     }
     // Issue #315: no synchronizer call. Each participant signs its party's hosting with its own
@@ -1098,13 +1095,15 @@ where
     // One list, read by both the apply loops and the submission services. §9's
     // check 3 re-interprets every view a recipient receives, so a recipient
     // holding no component would reject everything it is sent.
-    let components = vec![(Shared::MODULE.to_string(), PathBuf::from(wasm_path()))];
+    // Issue #444: both start with no `--component`; each takes the guest by upload below.
+    let alice_packages = altcanton_participant::packages::client::empty_registry();
+    let bob_packages = altcanton_participant::packages::client::empty_registry();
     let _alice_loop = tokio::spawn(run::apply_stream(
         vec![(altcanton_model::DomainId::default_domain(), alice_stream)],
         ParticipantStore::connect("alice-node", &alice_cfg).await?,
         "alice-node".to_string(),
         route(alice_orderer.clone(), "alice-node"),
-        components.clone(),
+        alice_packages.clone(),
         alice_outcomes,
         fetch_timeout,
         alice_topologies.clone()));
@@ -1113,7 +1112,7 @@ where
         ParticipantStore::connect("bob-node", &bob_cfg).await?,
         "bob-node".to_string(),
         route(bob_orderer.clone(), "bob-node"),
-        components.clone(),
+        bob_packages.clone(),
         bob_outcomes,
         fetch_timeout,
         bob_topologies.clone()));
@@ -1127,8 +1126,19 @@ where
         ("bob-node".to_string(), PartyAdmin::new("bob-node".into(), std::collections::BTreeMap::from([
             (DomainId::default_domain(), (bob_orderer.clone(), signer("bob-node")))]), bob_topologies.clone())),
     ]);
+    // Each participant's admin services, on an address of its own, as `--admin-listen` serves them.
+    let mut admin_urls = std::collections::BTreeMap::new();
+    for (id, store, packages) in [("alice-node", &alice_submission_store, &alice_packages),
+        ("bob-node", &bob_submission_store, &bob_packages)]
+    {
+        let package_admin = altcanton_participant::packages::PackageAdmin::new(party_admins[id].clone(),
+            store.clone(), packages.clone());
+        let url = altcanton_participant::packages::serve_admin(party_admins[id].clone(), package_admin).await?;
+        println!("{id}'s admin services: {url}");
+        admin_urls.insert(id.to_string(), url);
+    }
     let parties = order_topology(&admin, &map, &[&alice_topologies, &bob_topologies], &carol_key,
-        &components, &party_admins).await?;
+        &admin_urls, &party_admins).await?;
 
     let alice_orderer_tick = alice_orderer.clone();
     let alice_submission_addr = start_submission(
@@ -1136,7 +1146,7 @@ where
         alice_topologies,
         MEDIATOR.to_string(),
         alice_submission_store,
-        components.clone(),
+        alice_packages,
         alice_orderer,
         signer("alice-node"),
         alice_submission_outcomes,
@@ -1147,7 +1157,7 @@ where
         bob_topologies,
         MEDIATOR.to_string(),
         bob_submission_store,
-        components,
+        bob_packages,
         bob_orderer,
         signer("bob-node"),
         bob_submission_outcomes,

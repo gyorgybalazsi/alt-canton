@@ -2,7 +2,9 @@
 //! rejects and the transaction still commits.
 //!
 //! 1. Start the server and its databases: `just surreal`
-//! 2. Run this demo: `cargo run -p altcanton-participant --example demo_multihost`
+//! 2. Pack the guest's source bundle, which the demo uploads (issue #444): `just demo-bundles demo_multihost`
+//!    (`DEMO_BUNDLES` names another folder)
+//! 3. Run this demo: `cargo run -p altcanton-participant --example demo_multihost`
 //!    (or `just demo-multihost-up` for both steps at once, which also opens SurrealDB Explorer on
 //!    each participant's database)
 //!
@@ -48,7 +50,6 @@ use disclosure_lib::Private;
 use solana_keypair::Keypair;
 use solana_signer::Signer as _;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -62,10 +63,6 @@ const MEDIATOR: &str = "mediator";
 const HOSTS: [&str; 3] = ["p1", "p2", "p3"];
 /// The host configured without the contract's code.
 const DISSENTER: &str = "p3";
-
-fn wasm_path() -> String {
-    format!("{}/../altcanton-execution/tests/fixtures/disclosure.wasm", env!("CARGO_MANIFEST_DIR"))
-}
 
 /// The sequencer and its mediator, starting from an empty topology, with the admin call beside
 /// them. Returns the address and the topology key's public half.
@@ -103,11 +100,12 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
     Ok((format!("http://{addr}"), key))
 }
 
-/// The three members, their vettings of the contract's build, dave's own key, and dave's hosting on all three at 2 of 3, each signed by
-/// the topology key and co-signed by those whose consent it needs (K7, H7). Waits until every node
+/// The three members, dave's own key, and dave's hosting on all three at 2 of 3, each signed by the
+/// topology key and co-signed by those whose consent it needs (K7, H7). Between the members and
+/// dave, p1 and p2 upload the guest, which vets it, and p3's vetting is ordered directly (issue #444). Waits until every node
 /// has folded the hosting, and returns dave's id.
 async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, dave: &Keypair,
-    nodes: &[&Topologies]) -> Result<PartyId, BoxError>
+    nodes: &[&Topologies], admin_urls: &BTreeMap<&str, String>) -> Result<PartyId, BoxError>
 {
     println!("topology: three members, each vetting the contract's build, then dave, an external\n\
               party, on all three at 2 of 3.");
@@ -117,17 +115,34 @@ async fn order_topology(url: &str, members: &BTreeMap<&str, Arc<Keypair>>, dave:
         println!("  {} at sequence {seq}", topology_line(&m));
     }
     // Code identity C5: every host of an informee must vet the build a view runs, so all three
-    // vet it, each with its own key. p3 vets it too and still lacks the code, which is the
-    // dissent this demo stages; a host that never vetted it would make p1 and p2 reject as well.
-    // The demo vets without rebuilding, so it names a stand-in source (the overflow guarantee
-    // design's O2); `altcanton-topology ... vet <participant> <module> <bundle>` vets from a real one.
-    let package = altcanton_model::PackageId::of_bytes(&std::fs::read(wasm_path())?);
-    let source = altcanton_execution::testing::fixture_source(Private::MODULE);
-    for (id, key) in members {
-        let v = Mapping::VettedPackage { participant: id.to_string(), module: Private::MODULE.to_string(), package,
-            version: altcanton_execution::testing::fixture_version(Private::MODULE), source };
+    // vet it, each with its own key. Issue #444: p1 and p2 start with no `--component` and take
+    // the guest by upload, as `just packages upload <admin-url> <bundle-dir>` does, which vets it.
+    // p3 vets it too and still lacks the code, which is the dissent this demo stages; a host that
+    // never vetted it would make p1 and p2 reject as well. It has no code to upload, so its
+    // vetting is ordered directly, as `just topology vet p3 <module> <bundle-dir>` does.
+    let (bundle_dir, bundle) = altcanton_participant::packages::client::rebuild_for_demo("disclosure-guest")?;
+    for (id, url) in admin_urls {
+        // A node orders its vetting under its admission, so it uploads once it has folded its own membership.
+        for node in nodes {
+            while !node.read()[&DomainId::default_domain()].members(LATEST).contains_key(*id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        altcanton_participant::packages::client::upload_for_demo(id, url, &bundle_dir, &bundle, "", None).await?;
+    }
+    println!("{DISSENTER} has no code to upload, so its vetting is ordered directly:");
+    for (id, key) in members.iter().filter(|(id, _)| !admin_urls.contains_key(*id)) {
+        let v = Mapping::VettedPackage { participant: id.to_string(), module: Private::MODULE.to_string(),
+            package: bundle.package, version: bundle.version.clone(), source: bundle.source };
         let (seq, _) = order_remote(url, None, None, Op::Replace, &v, &[key.as_ref()]).await?;
         println!("  {} at sequence {seq}", topology_line(&v));
+    }
+    for node in nodes {
+        for id in members.keys() {
+            while !node.read()[&DomainId::default_domain()].vets(id, Private::MODULE, &bundle.package, LATEST) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
     }
     let party = PartyId::with_fingerprint("dave", &altcanton_model::PublicKey::ed25519(dave.pubkey().to_bytes()));
     let key = Mapping::PartyKey { party: party.clone(), keys: altcanton_model::topology::PartyKeys::single(altcanton_model::PublicKey::ed25519(dave.pubkey().to_bytes())) };
@@ -179,13 +194,16 @@ async fn main() -> Result<(), BoxError> {
     println!("sequencer: {addr}");
     let members: BTreeMap<&str, Arc<Keypair>> = HOSTS.iter().map(|h| (*h, Arc::new(Keypair::new()))).collect();
     let signer = |id: &str| Arc::new(SigningKey::from_bytes(members[id].secret_bytes()));
-    let components = vec![(Private::MODULE.to_string(), PathBuf::from(wasm_path()))];
 
     // One apply loop per host. Each subscribes before anything is ordered, since delivery is
     // live-only, and each folds the topology on its own stream.
     let mut stores = BTreeMap::new();
     let mut topologies = BTreeMap::new();
     let mut p1_parts = None;
+    // Issue #444: no host starts with a component. p1 and p2 serve admin services, take the guest
+    // by upload, and share its registry with their apply loop; p3 serves none and never gets it.
+    let mut packages = BTreeMap::new();
+    let mut admin_urls = BTreeMap::new();
     for host in HOSTS {
         let store = ParticipantStore::connect(host, &store_cfg(host)).await?;
         store.bootstrap().await?;
@@ -199,7 +217,17 @@ async fn main() -> Result<(), BoxError> {
         }
         // **The dissenter's configuration**: no guest component, so it cannot re-interpret
         // dave's view and rejects it.
-        let loaded = if host == DISSENTER { Vec::new() } else { components.clone() };
+        let loaded = altcanton_participant::packages::client::empty_registry();
+        if host != DISSENTER {
+            let party_admin = altcanton_participant::admin::PartyAdmin::new(host.to_string(),
+                BTreeMap::from([(DomainId::default_domain(), (sequencer.clone(), signer(host)))]), t.clone());
+            let package_admin = altcanton_participant::packages::PackageAdmin::new(party_admin.clone(),
+                store.inner.clone(), loaded.clone());
+            let admin_url = altcanton_participant::packages::serve_admin(party_admin, package_admin).await?;
+            println!("{host}'s admin services: {admin_url}");
+            admin_urls.insert(host, admin_url);
+        }
+        packages.insert(host, loaded.clone());
         tokio::spawn(run::apply_stream(vec![(DomainId::default_domain(), stream)],
             ParticipantStore::connect(host, &store_cfg(host)).await?, host.to_string(),
             run::default_route(MEDIATOR.to_string(), sequencer, topology_key.clone(), signer(host)),
@@ -212,7 +240,7 @@ async fn main() -> Result<(), BoxError> {
     // dave's wallet key. The demo plays his wallet, and no participant is given it.
     let dave_key = Keypair::new();
     let nodes: Vec<&Topologies> = topologies.values().collect();
-    let dave = order_topology(&addr, &members, &dave_key, &nodes).await?;
+    let dave = order_topology(&addr, &members, &dave_key, &nodes, &admin_urls).await?;
 
     // dave submits through p1's submission service.
     let (orderer, outcomes, store) = p1_parts.expect("p1 is one of the hosts");
@@ -221,7 +249,7 @@ async fn main() -> Result<(), BoxError> {
     let svc = SubmissionService::new("p1".to_string(),
         altcanton_participant::submission::one_route(DomainId::default_domain(), MEDIATOR.to_string(),
             orderer, signer("p1")),
-        store, components, outcomes, topologies["p1"].clone());
+        store, packages["p1"].clone(), outcomes, topologies["p1"].clone());
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
         .serve_with_incoming(TcpListenerStream::new(listener)));
     let mut submitter = SubmissionClient::connect(format!("http://{svc_addr}")).await?;

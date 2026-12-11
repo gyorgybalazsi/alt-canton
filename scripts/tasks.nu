@@ -474,9 +474,36 @@ def "main demo-up" [example: string, ordering: string, mode?: string] {
             print -e $"warning: SurrealDB Explorer did not open \(($err.msg)\); the demo runs without it. `just explorer ($stores | first)` retries."
         }
     }
-    main build-contracts
+    # Issue #444: no demo loads a `--component` file. Each uploads its guest, from the source bundle
+    # packed here, and the client rebuilds it before the participant takes it.
+    main demo-bundles $example
     let auth = (if $mode == "auth" { [--auth] } else { [] })
     ^cargo run -p altcanton-participant --example $example -- --ordering $ordering ...$auth
+}
+
+# Issue #444: packs the source bundle of the guest a demo uploads into `.demo/bundles/<guest>`, as
+# `altcanton-bundle pack` does, where the demo finds it (`DEMO_BUNDLES` names another folder). A
+# pack vendors the registry sources, so it needs the network the first time. With no example it
+# packs every demo's guest.
+@category demo
+def "main demo-bundles" [example?: string] {
+    cd $root
+    let guest = {|e| match $e {
+        "demo_network" | "demo_multihost" => "disclosure-guest"
+        "demo_tickets" => "ticket-guest"
+        "demo_multidomain" => "counter-guest"
+        _ => { die $"no demo is called ($e)" }
+    } }
+    let wanted = (if ($example | default "") == "" { [demo_network demo_tickets demo_multidomain] } else { [$example] })
+    let dest = ($env.DEMO_BUNDLES? | default ($demo_dir | path join bundles))
+    ^cargo build -q -p altcanton-bundle
+    for g in ($wanted | each {|e| do $guest $e } | uniq) {
+        let dir = ($dest | path join $g)
+        rm -rf $dir
+        mkdir $dest
+        let source = (^cargo run -q -p altcanton-bundle -- pack $g $dir | str trim)
+        print $"packed ($g) into ($dir), source ($source)"
+    }
 }
 
 # Issue #317: prints a bearer token for a node started with `--auth unsafe-hmac256=<secret file>`,

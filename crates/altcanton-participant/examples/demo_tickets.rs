@@ -2,7 +2,9 @@
 //! each with its own database.
 //!
 //! 1. Start the server and its databases: `just surreal`
-//! 2. Run this demo: `cargo run -p altcanton-participant --example demo_tickets`
+//! 2. Pack the guest's source bundle, which the demo uploads (issue #444): `just demo-bundles demo_tickets`
+//!    (`DEMO_BUNDLES` names another folder)
+//! 3. Run this demo: `cargo run -p altcanton-participant --example demo_tickets`
 //!    (or `just demo-tickets-up` for both steps at once, which also opens SurrealDB Explorer on
 //!    each participant's database)
 //!
@@ -180,10 +182,6 @@ impl tonic::service::Interceptor for Token {
 
 type Authed = InterceptedService<Channel, Token>;
 
-fn wasm_path() -> String {
-    format!("{}/../altcanton-execution/tests/fixtures/ticket.wasm", env!("CARGO_MANIFEST_DIR"))
-}
-
 /// The sequencer and its mediator, starting from an empty topology, with the admin call beside
 /// them. Returns the address and the topology key's public half. Under `--auth` the port takes
 /// TLS, and the admin call only [`OPERATOR`]'s token.
@@ -222,41 +220,51 @@ async fn start_sequencer(security: Option<&Security>) -> Result<(String, altcant
     Ok((format!("{scheme}://{addr}"), key))
 }
 
-/// The three members and their vettings of the `ticket` build through the synchronizer's admin
-/// call, each co-signed by the member it names (K7); then each participant allocates its own party
-/// through its party management (issue #315). Waits until every node has folded every hosting, and
+/// The three members through the synchronizer's admin call, each co-signed by the member it names
+/// (K7); then each participant uploads the `ticket` guest, which vets it (issue #444), and allocates
+/// its own party through its party management (issue #315). Waits until every node has folded every hosting, and
 /// returns each party's id, `name::fingerprint` under its host's key (K12), by node.
 async fn order_topology(url: &str, security: Option<&Security>, members: &BTreeMap<&str, Arc<Keypair>>,
-    nodes: &[&Topologies]) -> Result<BTreeMap<&'static str, PartyId>, BoxError>
+    nodes: &[&Topologies], admins: &BTreeMap<&str, NodeAdmin>) -> Result<BTreeMap<&'static str, PartyId>, BoxError>
 {
     let tls = security.map(|s| &s.client);
     let operator = security.map(|s| s.token(OPERATOR, &synchronizer_audience(DomainId::DEFAULT))).transpose()?;
     println!("topology: three members, each vetting the ticket package, and one party on each.");
-    let package = altcanton_model::PackageId::of_bytes(&std::fs::read(wasm_path())?);
-    // The demo vets the committed fixture without rebuilding it, so it names a stand-in source
-    // (the overflow guarantee design's O2).
-    let source = altcanton_execution::testing::fixture_source(Cash::MODULE);
     let mut parties = BTreeMap::new();
     for (node, _) in NODES {
         let key = members[node].as_ref();
-        for m in [
-            Mapping::Member { id: node.to_string(), key: Some(altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes())) },
-            Mapping::VettedPackage { participant: node.to_string(), module: Cash::MODULE.to_string(), package,
-                version: altcanton_execution::testing::fixture_version(Cash::MODULE), source },
-        ] {
-            let (seq, _) = order_remote(url, tls, operator.as_ref(), Op::Replace, &m, &[key]).await?;
-            println!("  {} at sequence {seq}", topology_line(&m));
+        let m = Mapping::Member { id: node.to_string(), key: Some(altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes())) };
+        let (seq, _) = order_remote(url, tls, operator.as_ref(), Op::Replace, &m, &[key]).await?;
+        println!("  {} at sequence {seq}", topology_line(&m));
+    }
+    // Issue #444: no participant started with a `--component`. Each takes the ticket package by
+    // upload, as `just packages upload <admin-url> <bundle-dir>` does: the client rebuilds the
+    // source bundle, the participant checks, stores and loads it, and only then orders its vetting
+    // under its own key. Under `--auth` the call carries a `ParticipantAdmin`'s token (issue #415).
+    let (bundle_dir, bundle) = altcanton_participant::packages::client::rebuild_for_demo("ticket-guest")?;
+    for ((node, _), topologies) in NODES.iter().zip(nodes) {
+        // The node orders under its admission, so it uploads once it has folded its own membership.
+        while !topologies.read()[&DomainId::default_domain()].members(LATEST).contains_key(*node) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let a = &admins[node];
+        altcanton_participant::packages::client::upload_for_demo(node, &a.url, &bundle_dir, &bundle, "",
+            a.token.as_ref()).await?;
+    }
+    for topologies in nodes {
+        for (node, _) in NODES {
+            while !topologies.read()[&DomainId::default_domain()].vets(node, Cash::MODULE, &bundle.package, LATEST) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         }
     }
     // Issue #315: no synchronizer call. Each participant signs its party's hosting with its own
     // member key and orders it, and the call answers once that participant has folded it.
-    for ((node, name), topologies) in NODES.iter().zip(nodes) {
-        let admin = PartyAdmin::new(node.to_string(), BTreeMap::from([(DomainId::default_domain(),
-            (altcanton_participant::client::connect_with(url, tls).await?,
-             Arc::new(SigningKey::from_bytes(members[node].secret_bytes()))))]), (*topologies).clone());
+    for (node, name) in NODES {
+        let admin = &admins[node].party;
         let allocated = admin.allocate_party(name, "").await.map_err(|e| format!("{node} allocating {name}: {e:?}"))?;
         println!("  {node} allocates {} at sequence {}", allocated.party.0, allocated.sequence);
-        parties.insert(*node, allocated.party);
+        parties.insert(node, allocated.party);
     }
     println!();
     for node in nodes {
@@ -294,11 +302,20 @@ impl Api {
     fn with(&self, token: Option<Bearer>, party: &PartyId) -> Api { Api::new(self.channel.clone(), token, party.0.clone()) }
 }
 
-/// One participant: its store, its apply loop, its submission service and its read API. Returns
-/// the store and the clients.
+/// A participant's admin services: the address they serve (issue #444), the token of a
+/// `ParticipantAdmin` under `--auth`, and the party service the demo allocates through.
+struct NodeAdmin {
+    url: String,
+    token: Option<Bearer>,
+    party: PartyAdmin,
+}
+
+/// One participant: its store, its apply loop, its submission service, its read API and its admin
+/// services. It starts with no `--component`: the guest arrives by upload. Returns the store, the
+/// clients and the admin services.
 async fn start_node(node: &str, addr: &str, security: Option<&Security>, store_cfg: &StoreConfig,
-    topology_key: altcanton_model::PublicKey, signer: Arc<SigningKey>, components: Vec<(String, PathBuf)>)
-    -> Result<(ParticipantStore, Api, Topologies), BoxError>
+    topology_key: altcanton_model::PublicKey, signer: Arc<SigningKey>)
+    -> Result<(ParticipantStore, Api, Topologies, NodeAdmin), BoxError>
 {
     let store = ParticipantStore::connect(node, store_cfg).await?;
     store.bootstrap().await?;
@@ -324,6 +341,10 @@ async fn start_node(node: &str, addr: &str, security: Option<&Security>, store_c
         }
         None => Guard::wildcard(),
     });
+    let components = altcanton_participant::packages::client::empty_registry();
+    // The admin services below take their own copies of what the others consume.
+    let (admin_orderer, admin_signer, admin_guard, admin_verifier) =
+        (sequencer.clone(), signer.clone(), guard.clone(), verifier.clone());
     let api = Arc::new(LedgerApi::new(ParticipantStore::connect(node, store_cfg).await?, outcomes.subscribe())
         .with_guard(guard.clone()));
     tokio::spawn(run::apply_stream(vec![(DomainId::default_domain(), stream)],
@@ -336,7 +357,7 @@ async fn start_node(node: &str, addr: &str, security: Option<&Security>, store_c
     let svc = SubmissionService::new(node.to_string(),
         altcanton_participant::submission::one_route(DomainId::default_domain(), MEDIATOR.to_string(),
             sequencer, signer),
-        store.inner.clone(), components, reported, t.clone()).with_guard(guard.clone());
+        store.inner.clone(), components.clone(), reported, t.clone()).with_guard(guard.clone());
     let users = verifier.is_some().then(|| UserManagementServiceServer::new(
         altcanton_participant::users::UserManagement::new(store.inner.clone(), guard)));
     // The layer verifies every call's token before a service sees it; with no verifier it reads
@@ -350,7 +371,19 @@ async fn start_node(node: &str, addr: &str, security: Option<&Security>, store_c
     let scheme = if security.is_some() { "https" } else { "http" };
     let channel = altcanton_auth::tls::endpoint(&format!("{scheme}://{svc_addr}"), tls)?.connect().await?;
     let admin = security.map(|s| s.token(altcanton_auth::rights::PARTICIPANT_ADMIN, &participant_audience(node))).transpose()?;
-    Ok((store, Api::new(channel, admin, String::new()), t))
+    // Issue #444: the admin services on an address of their own, behind the same token check, as
+    // `--admin-listen` serves them.
+    let party = PartyAdmin::new(node.to_string(), BTreeMap::from([(DomainId::default_domain(), (admin_orderer, admin_signer))]),
+        t.clone()).with_guard(admin_guard);
+    let package_admin = altcanton_participant::packages::PackageAdmin::new(party.clone(), store.inner.clone(), components.clone());
+    let admin_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let admin_url = format!("http://{}", admin_listener.local_addr()?);
+    let admin_router = Server::builder().layer(AuthLayer::new(admin_verifier))
+        .add_service(altcanton_proto::admin::party_management_service_server::PartyManagementServiceServer::new(party.clone()))
+        .add_service(altcanton_proto::admin::package_management_service_server::PackageManagementServiceServer::new(package_admin));
+    tokio::spawn(altcanton_auth::tls::serve(admin_router, admin_listener, None, node.to_string()));
+    println!("{node}'s admin services: {admin_url}");
+    Ok((store, Api::new(channel, admin.clone(), String::new()), t, NodeAdmin { url: admin_url, token: admin, party }))
 }
 
 /// Submits `command` as `act_as` and waits for the transaction it applied, under
@@ -616,21 +649,22 @@ async fn main() -> Result<(), BoxError> {
     let (addr, topology_key) = start_sequencer(security).await?;
     println!("sequencer: {addr}");
     let members: BTreeMap<&str, Arc<Keypair>> = NODES.iter().map(|(n, _)| (*n, Arc::new(Keypair::new()))).collect();
-    let components = vec![(Cash::MODULE.to_string(), PathBuf::from(wasm_path()))];
 
     let mut stores = BTreeMap::new();
     let mut apis = BTreeMap::new();
     let mut topologies = Vec::new();
+    let mut admins = BTreeMap::new();
     for (node, _) in NODES {
         let signer = Arc::new(SigningKey::from_bytes(members[node].secret_bytes()));
-        let (store, api, t) = start_node(node, &addr, security, &store_cfg(node), topology_key.clone(), signer,
-            components.clone()).await?;
+        let (store, api, t, admin) = start_node(node, &addr, security, &store_cfg(node), topology_key.clone(), signer)
+            .await?;
+        admins.insert(node, admin);
         stores.insert(node, store);
         apis.insert(node, api);
         topologies.push(t);
     }
     println!();
-    let parties = order_topology(&addr, security, &members, &topologies.iter().collect::<Vec<_>>()).await?;
+    let parties = order_topology(&addr, security, &members, &topologies.iter().collect::<Vec<_>>(), &admins).await?;
     let (bank, wizard, alice) = (&parties["bank"], &parties["organizer"], &parties["buyer"]);
     match security {
         Some(s) => {

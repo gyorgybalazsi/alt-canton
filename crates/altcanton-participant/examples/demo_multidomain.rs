@@ -3,7 +3,9 @@
 //! move a contract from one domain to the other and exercise it where it arrived.
 //!
 //! 1. Start the server and its databases: `just surreal` (this demo uses alice's)
-//! 2. Run this demo: `cargo run -p altcanton-participant --example demo_multidomain`
+//! 2. Pack the guest's source bundle, which the demo uploads (issue #444): `just demo-bundles demo_multidomain`
+//!    (`DEMO_BUNDLES` names another folder)
+//! 3. Run this demo: `cargo run -p altcanton-participant --example demo_multidomain`
 //!    (or `just demo-multidomain-up` for both steps at once)
 //! 3. Watch the store in SurrealDB Explorer: `just explorer alice` opens its Canton view
 //!    (`just demo-multidomain-up` opens it itself) on `ws://localhost:8000`, namespace
@@ -96,8 +98,6 @@ struct Domain {
 }
 
 const NODE: &str = "alice-node";
-const COUNTER_WASM: &str = concat!(env!("CARGO_MANIFEST_DIR"),
-    "/../altcanton-execution/tests/fixtures/counter.wasm");
 
 /// One domain: a sequencer stamping `domain`, a mediator named `mediator` behind it, and the
 /// admin call that orders its topology. Returns the address and the topology key's public half.
@@ -340,45 +340,48 @@ where
     }
     // Issue #315: the node's own party management, ordering on each domain itself.
     let party_admin = altcanton_participant::admin::PartyAdmin::new(NODE.to_string(), admin_routes, topologies.clone());
-    let components = vec![("counter".to_string(), COUNTER_WASM.into())];
+    // Issue #444: the node starts with no `--component` and takes the counter by upload.
+    let components = altcanton_participant::packages::client::empty_registry();
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let submission_outcomes = outcomes.subscribe();
     let apply = tokio::spawn(run::apply_stream(streams, store, NODE.to_string(), routes, components.clone(), outcomes,
         altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT,
         topologies.clone()));
     let svc = SubmissionService::new(NODE.to_string(), submit_routes,
-        reader.inner.clone(), components, submission_outcomes,
+        reader.inner.clone(), components.clone(), submission_outcomes,
         topologies.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let svc_addr = listener.local_addr()?;
     tokio::spawn(Server::builder().add_service(SubmissionServer::new(svc))
         .serve_with_incoming(TcpListenerStream::new(listener)));
     let mut client = SubmissionClient::connect(format!("http://{svc_addr}")).await?;
-    println!("Order {NODE} as a member of both domains and its vetting of the counter, through each");
-    println!("domain's admin call, co-signed by {NODE}'s own key, its consent to each. Then {NODE}");
-    println!("allocates alice on each domain itself, through its own party management (issue #315).");
+    println!("Order {NODE} as a member of both domains through each domain's admin call, co-signed by");
+    println!("{NODE}'s own key, its consent to each. Then {NODE} uploads the counter to each domain, which vets it");
+    println!("there, and allocates alice there itself, through its own party management (issue #315).");
+    // Issue #444: the node's admin services, on an address of its own as `--admin-listen` serves them.
+    let package_admin = altcanton_participant::packages::PackageAdmin::new(party_admin.clone(), reader.inner.clone(),
+        components.clone());
+    let admin_url = altcanton_participant::packages::serve_admin(party_admin.clone(), package_admin).await?;
+    println!("{NODE}'s admin services: {admin_url}");
+    let (bundle_dir, bundle) = altcanton_participant::packages::client::rebuild_for_demo("counter-guest")?;
     // K12: alice's id names the key of the node that creates her.
     let alice = PartyId::with_fingerprint("alice", &altcanton_model::PublicKey::ed25519(node_key.pubkey().to_bytes()));
     // Piece 5: one key per participant process, registered on every domain (K2).
     for d in &domains {
         let member = Mapping::Member { id: NODE.to_string(), key: Some(altcanton_model::PublicKey::ed25519(node_key.pubkey().to_bytes())) };
-        // Code identity C5: the node creates only under a build it vetted on the domain. The
-        // demo vets the committed fixture without rebuilding it, so it names a stand-in source;
-        // `altcanton-topology ... vet <participant> counter <bundle>` vets from a real one.
-        let vetting = Mapping::VettedPackage { participant: NODE.to_string(), module: "counter".into(),
-            package: altcanton_model::PackageId::of_bytes(&std::fs::read(COUNTER_WASM)?),
-            version: altcanton_execution::testing::fixture_version("counter"),
-            source: altcanton_execution::testing::fixture_source("counter") };
-        for mapping in [member, vetting] {
-            let (seq, serial) = order_remote(&d.admin, None, None, Op::Replace, &mapping, &[&node_key]).await?;
-            println!("   {}: {} at sequence {seq}, serial {serial}", d.name, describe(&mapping));
-        }
+        let (seq, serial) = order_remote(&d.admin, None, None, Op::Replace, &member, &[&node_key]).await?;
+        println!("   {}: {} at sequence {seq}, serial {serial}", d.name, describe(&member));
         // The admin call returns once the mediator has folded it; the node folds on its own, and
         // orders under its admission only once it has: on the chain its reader attributes an
         // order by the members as of its sequence.
         while !topologies.read()[&d.name].members(LATEST).contains_key(NODE) {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+        // Code identity C5: the node creates only under a build it vetted on the domain. The
+        // upload checks, stores and loads the counter, then orders the vetting; the second
+        // domain's upload finds the package known and vets it there.
+        altcanton_participant::packages::client::upload_for_demo(NODE, &admin_url, &bundle_dir, &bundle, d.name.as_str(), None)
+            .await?;
         // The call answers once the node has folded the hosting it ordered.
         let allocated = party_admin.allocate_party("alice", d.name.as_str()).await
             .map_err(|e| format!("allocating alice on {}: {e:?}", d.name))?;

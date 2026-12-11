@@ -85,6 +85,8 @@ vets it on now.
 
 **Where it is served.** Beside `PartyManagementService`, on `--admin-listen` only.
 
+**The demos use it.** The four demos start every participant with no `--component` and upload their guest through this service, as the lines they print show (issue #444); the exception is the multi-host demo's `p3`, which has no code to upload and whose vetting is ordered directly. A demo runs its participants as tasks of one process, so each serves the two admin services on a loopback port of its own (`altcanton_participant::packages::serve_admin`, which has no token check; the ticket demo builds its own router so that `--auth` applies) and uploads through the same client function `just packages upload` calls.
+
 ## Using it
 
 ```sh
