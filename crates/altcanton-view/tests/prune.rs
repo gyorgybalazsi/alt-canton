@@ -9,7 +9,7 @@ use altcanton_model::transaction::{Action, Create, Exercise};
 use altcanton_model::{fm, CodeRef, ContractId, DomainId, NonEmpty, PartyId};
 use altcanton_store::testing::{count, strings, TestServer};
 use altcanton_validation::{ContractStatus, Hash};
-use altcanton_view::prune::{self, Marks};
+use altcanton_view::prune::{self, BatchStep, Marks};
 use altcanton_view::reads::{self, EventFormat, ReadError, Shape, TransactionFormat, TransactionKey, UpdateFormat};
 use altcanton_view::{apply_views_with, ApplyMeta, ApplyOutcome, ParticipantStore};
 
@@ -294,37 +294,41 @@ async fn every_read_below_the_mark_is_refused() {
     assert_eq!(acs(&store, 3).await, ["k", "n"]);
 }
 
-/// Section 7's race: a reader paging updates from the mark while a prune deletes behind it.
-/// Every page the reader is served holds every update in its range, because the mark is
-/// read in the page's own transaction; a page the prune overtook fails instead. Reading the
-/// mark in a script of its own before the page would break that, but this race does not
-/// catch it: a batch needs three round trips (its mark, its read, its delete) to land in the
-/// one between the reader's two scripts.
+/// Section 7's race, made deterministic (issue #442): a reader paging updates from the mark
+/// while a prune deletes behind it. The prune stops at two points of every batch: once its
+/// `started` mark has committed, before its delete, and once its delete has committed. At
+/// both, the reader asks for the page from the mark it read before the batch, which the
+/// batch has overtaken: that page fails rather than come back whole before the delete or
+/// short after it, because the mark is read in the page's own transaction. The page from
+/// the new mark is served whole. Reading the mark in a script of its own before the page
+/// would break that, but this test does not catch it: the prune's steps can fall between a
+/// read's statements only inside one read call.
 #[tokio::test]
 async fn a_page_a_prune_overtakes_fails_rather_than_skip() {
     let server = TestServer::start().await;
     let store = store(&server, "race").await;
-    const N: u64 = 40;
-    for seq in 0..N { apply(&store, seq, vec![create(&format!("c{seq}")), archive(&format!("c{seq}"))]).await; }
+    const N: i64 = 40;
+    for seq in 0..N as u64 { apply(&store, seq, vec![create(&format!("c{seq}")), archive(&format!("c{seq}"))]).await; }
     let reader = ParticipantStore::connect("alice-node", &server.database("race").await).await.unwrap();
     let all = UpdateFormat { transactions: Some(TransactionFormat {
         event_format: EventFormat::wildcard_for([p("alice")]), shape: Shape::LedgerEffects }), reassignments: None };
-    let pruner = tokio::spawn(async move { prune::prune(&store, N as i64, 1).await.unwrap() });
-    let (mut served, mut refused) = (0, 0);
-    while !pruner.is_finished() {
-        // Read from the mark as it stands; a batch may move it before the page is read.
-        let from = prune::marks(&reader).await.unwrap().started;
-        match reads::updates(&reader, from, N as i64, N as usize, &all).await {
-            Ok((found, _)) => {
-                assert_eq!(found.len() as i64, N as i64 - from, "a page after {from} was served with updates missing");
-                served += 1;
-            }
-            Err(ReadError::Pruned { .. }) => refused += 1,
-            Err(e) => panic!("{e}"),
+    let mut from = prune::marks(&reader).await.unwrap().started;
+    let mut met = Vec::new();
+    let pruned = prune::prune_observed(&store, N, 1, async |step, lo, hi| {
+        // The batch's mark committed before this step, whichever it is.
+        assert_eq!((from, prune::marks(&reader).await.unwrap().started), (lo, hi), "{step:?}");
+        match reads::updates(&reader, from, N, N as usize, &all).await {
+            Err(ReadError::Pruned { earliest }) if earliest == hi => {}
+            other => panic!("at {step:?}, a page after {from}, which the prune overtook, was {:?}",
+                other.map(|(found, _)| found.len())),
         }
-    }
-    pruner.await.unwrap();
-    assert!(refused > 0 && served > 0, "the reader never met the prune ({served} served, {refused} refused)");
+        let (found, _) = reads::updates(&reader, hi, N, N as usize, &all).await.unwrap();
+        assert_eq!(found.len() as i64, N - hi, "at {step:?}, a page after {hi} was served with updates missing");
+        met.push(step);
+        if step == BatchStep::AfterDelete { from = hi; }
+    }).await.unwrap();
+    assert_eq!(pruned.batches, N as usize);
+    assert_eq!(met, [BatchStep::BeforeDelete, BatchStep::AfterDelete].repeat(N as usize));
 }
 
 /// Section 13: a prune never deletes topology, dedup or open activation records, even ones
