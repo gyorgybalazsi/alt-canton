@@ -136,6 +136,10 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   - **The PR body lists the findings and their status**, and each reviewer with its model and
     token count (the Agent tool's `subagent_tokens`, re-checks included), so review cost can be
     compared across PRs.
+- **The PR body also records the thread's own token use for the build**, beside the reviewer
+  table: the tokens the working session spent on the issue (code, tests, CI fixes), its model,
+  and how the number was obtained. Where the session cannot measure it, the body says so in
+  those words rather than guessing (György, 2026-12-11).
 - Watch each PR's CI until it passes, and fix failures.
 - György merges every PR, because he reviews each one. Claude does not merge.
 - An issue that gets stuck or grows much bigger than expected goes back to the backlog with a
@@ -150,10 +154,12 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
 - what was descoped, and why;
 - anything you were unsure about;
 - the problems the shift logged;
+- token use: each thread's build tokens and review tokens by model, as its PR bodies record
+  them, then the shift's totals, noting any thread that could not measure its build;
 - the next shift's scope proposal.
 
-No token estimate: each thread runs in its own container, so no session's logs cover the shift.
-György reads usage on his plan's usage page.
+No session's logs cover a whole shift, because each thread runs in its own container, so the
+totals are the sum of what the threads record. György reads the plan's limit on its usage page.
 
 ## Commands
 
