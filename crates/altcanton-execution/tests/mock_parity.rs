@@ -331,7 +331,7 @@ async fn wasm_give(by: &[&str], to: &str, with_instance: bool) -> (Outcome, Opti
         ("1#0", r)
     };
     let cmd = Command::Exercise { target: target.into(), code_ref: None, choice: "Give".into(),
-        arg: fm!{"to" => Value::Party(to.into())}, interface };
+        arg: fm!{"to" => Value::Party(to.into())}, interface: interface.map(Into::into) };
     match iface_interpreter().with_reader(Arc::new(facts))
         .run_commands(by.iter().map(|p| PartyId((*p).into())).collect(), Seed::ZERO, &[cmd]).await
     {

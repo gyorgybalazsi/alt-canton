@@ -189,7 +189,7 @@ fn increment(target: &str) -> SubmitCommandsRequest {
         act_as: vec!["alice".into()], seed: vec![5; 32],
         commands: vec![Command { kind: Some(Kind::Exercise(ExerciseCommand {
             target: target.into(), choice: "Increment".into(),
-            argument: Some(Arguments { fields: vec![] }), code_ref: None })) }],
+            argument: Some(Arguments { fields: vec![] }), code_ref: None, interface: None })) }],
         user_id: String::new(),
     }
 }

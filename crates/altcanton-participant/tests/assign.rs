@@ -286,7 +286,7 @@ async fn assign_finishes_a_contract_left_in_transit_on_every_host() {
         act_as: vec!["alice".into()], seed: vec![9; 32],
         commands: vec![Command { kind: Some(Kind::Exercise(ExerciseCommand {
             target: cid.0.clone(), choice: "Archive".into(),
-            argument: Some(Arguments { fields: vec![] }), code_ref: None })) }],
+            argument: Some(Arguments { fields: vec![] }), code_ref: None, interface: None })) }],
         user_id: String::new(),
     }).await.unwrap().into_inner();
     assert_eq!((Outcome::try_from(r.outcome).unwrap(), r.domain.as_str()), (Outcome::Applied, "b"),
@@ -337,7 +337,7 @@ async fn assign_refuses_what_is_not_in_transit_and_answers_ok_once_arrived() {
         act_as: vec!["alice".into()], seed: vec![9; 32],
         commands: vec![Command { kind: Some(Kind::Exercise(ExerciseCommand {
             target: cid.0.clone(), choice: "Increment".into(),
-            argument: Some(Arguments { fields: vec![] }), code_ref: None })) }],
+            argument: Some(Arguments { fields: vec![] }), code_ref: None, interface: None })) }],
         user_id: String::new(),
     }).await.unwrap().into_inner();
     assert_eq!(Outcome::try_from(r.outcome).unwrap(), Outcome::Applied, "{}", r.reason);

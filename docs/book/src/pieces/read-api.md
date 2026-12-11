@@ -22,6 +22,8 @@ Before it, a client learned only an outcome and a sequence number from a submiss
 
 **A contract's disclosable form, on request.** A filter, wildcard or template, can set `include_created_event_blob`, as in Canton. Every created event it matches then carries `created_event_blob`: the contract's every field its id commits to (salt, creation time, package, template, signatories, observers, arguments), as a versioned `ContractBlob` around the same `InputContract` a view carries. Where several filters match one event, for one party or several, their flags are ORed. Without the flag the field is empty. The blob is opaque to a client, and a stakeholder hands it to a party that does not see the contract, and that party attaches it to a command: [explicit disclosure](explicit-disclosure.md). A blob proves its own integrity, because its fields recompute its id, but not that the contract exists or is active: that is for the confirmers that hold the contract to judge (issue #364). `ledger_client::blob_contract` decodes one and checks its id.
 
+**Reading by interface.** A filter may name an interface instead of a template, and ask for each matching contract's view of it, which the participant computes as it serves the event. [Interfaces](interfaces.md) describes both.
+
 **Typed clients.** `altcanton_participant::ledger_client` builds commands from a contract's own types and decodes created events and exercise results back into them, so a contract and its client share one type definition. The ticket demo reads every id it needs this way.
 
 A store written before offsets existed, or before the activation records, is refused at startup: start such a participant from an empty database.

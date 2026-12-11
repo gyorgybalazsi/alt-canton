@@ -175,6 +175,7 @@ fn exercise_increment(target: &str) -> altcanton_proto::participant::Command {
             choice: "Increment".into(),
             argument: Some(Arguments { fields: vec![] }),
             code_ref: None,
+            interface: None,
         })),
     }
 }

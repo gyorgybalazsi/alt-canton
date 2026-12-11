@@ -77,7 +77,7 @@ pub async fn check_conformance(interp: &Interpreter, tx: &Transaction) -> Result
 /// **Invariant:** `interp`'s `ContractReader` and `store` must be the **same backend**.
 /// Conformance resolves already-committed contracts through `interp`'s reader (via
 /// `Interpreter::reinterpret`), while `validate_and_commit` reads through `store`. If `interp`
-/// was built without a reader (the default `EmptyReader`, see `Interpreter::new`), any
+/// was built without a reader (the default `NoContracts`, see `Interpreter::new`), any
 /// transaction that exercises or fetches an already-committed contract fails re-interpretation
 /// with `ConformanceError::Interp` (unresolvable target) — not a real verdict. Callers
 /// committing to a `SurrealStore` must construct the interpreter with a `StoreReader` over that
@@ -128,8 +128,8 @@ pub async fn check_view_conformance_with_results(interp: &Interpreter, view: &Vi
         // independent source to claim one from. `reinterpret` says the same.
         CoreKind::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(),
             code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone(),
-            interface: ex.interface.clone() },
-        CoreKind::Fetch(f) => Command::Fetch { target: f.target.0.clone(), interface: f.interface.clone() },
+            interface: ex.interface.clone().map(crate::interp::Through::from) },
+        CoreKind::Fetch(f) => Command::Fetch { target: f.target.0.clone(), interface: f.interface.clone().map(crate::interp::Through::from) },
     };
     match interp.run_core_with_results(action.node_seed, &command, &authorizers, &view.inputs_deep()).await {
         Ok((produced, results)) if produced == expected => Ok(results),

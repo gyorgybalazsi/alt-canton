@@ -362,7 +362,7 @@ fn exercise(target: &str, choice: &str, fields: Vec<(&str, altcanton_model::Valu
     Command { kind: Some(Kind::Exercise(ExerciseCommand { target: target.into(), choice: choice.into(),
         argument: Some(Arguments { fields: fields.into_iter().map(|(k, v)| altcanton_proto::transaction::FieldEntry {
             key: k.into(), value: Some(altcanton_proto::codec::value_to_proto(&v)) }).collect() }),
-        code_ref: counter_ref() })) }
+        code_ref: counter_ref(), interface: None })) }
 }
 
 fn counter(count: i64) -> Command {

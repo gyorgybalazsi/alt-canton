@@ -543,6 +543,11 @@ impl ComponentRegistry {
         self.modules.get(module).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// Every configured module and its builds.
+    pub fn modules(&self) -> impl Iterator<Item = (&str, &[PackageId])> {
+        self.modules.iter().map(|(m, ps)| (m.as_str(), ps.as_slice()))
+    }
+
     /// The module a loaded package serves.
     pub fn module_of(&self, package: &PackageId) -> Option<&str> {
         self.modules.iter().find(|(_, ps)| ps.contains(package)).map(|(m, _)| m.as_str())

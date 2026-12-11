@@ -168,6 +168,7 @@ fn increment_other(on: &str, other: &str) -> Command {
             argument: Some(Arguments { fields: vec![tx::FieldEntry { key: "other".into(),
                 value: Some(altcanton_proto::codec::value_to_proto(&altcanton_model::Value::ContractId(other.into()))) }] }),
             code_ref: None,
+            interface: None,
         })),
     }
 }
@@ -179,6 +180,7 @@ fn increment(target: &str) -> Command {
             choice: "Increment".into(),
             argument: Some(Arguments { fields: vec![] }),
             code_ref: None,
+            interface: None,
         })),
     }
 }

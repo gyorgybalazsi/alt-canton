@@ -774,6 +774,26 @@ pub struct Pruned {
 /// `started`, which a prune that stopped mid-batch left above `done`: reads below it are
 /// already refused. `offset` at or below `done` deletes nothing.
 pub async fn prune(store: &ParticipantStore, offset: i64, batch_size: u64) -> Result<Pruned, StoreError> {
+    prune_observed(store, offset, batch_size, async |_, _, _| {}).await
+}
+
+/// Where in a batch [`prune_observed`] stops for its observer.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchStep {
+    /// The batch's `started` mark has committed and its delete has not run.
+    BeforeDelete,
+    /// The batch's delete has committed and its `done` mark has not moved.
+    AfterDelete,
+}
+
+/// [`prune`], calling `observe(step, lo, hi)` at each [`BatchStep`] of every batch and
+/// waiting for it. A test reads there to meet a prune that has overtaken it at a point it
+/// chooses, rather than racing a timer (issue #442).
+#[doc(hidden)]
+pub async fn prune_observed(store: &ParticipantStore, offset: i64, batch_size: u64,
+    mut observe: impl AsyncFnMut(BatchStep, i64, i64)) -> Result<Pruned, StoreError>
+{
     let batch = i64::try_from(batch_size.max(1)).unwrap_or(i64::MAX);
     let m = marks(store).await?;
     if m.started > m.done {
@@ -787,6 +807,7 @@ pub async fn prune(store: &ParticipantStore, offset: i64, batch_size: u64) -> Re
     while lo < target {
         let hi = lo.saturating_add(batch).min(target);
         mark_started(store, hi).await?;
+        observe(BatchStep::BeforeDelete, lo, hi).await;
         let mut attempt = 0;
         let r = loop {
             match prune_batch(store, lo, hi).await {
@@ -798,6 +819,7 @@ pub async fn prune(store: &ParticipantStore, offset: i64, batch_size: u64) -> Re
                 r => break r?,
             }
         };
+        observe(BatchStep::AfterDelete, lo, hi).await;
         mark_done(store, hi).await?;
         tracing::debug!(node = %store.node, from = lo, to = hi, removed = ?r, "pruned a batch");
         out.removed += r;
