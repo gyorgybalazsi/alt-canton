@@ -1,0 +1,4 @@
+package probe:js;
+world w {
+  export increment: func(count: s64) -> s64;
+}
