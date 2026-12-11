@@ -103,7 +103,7 @@ async fn the_pruning_service_gates_every_domain_and_honours_the_no_wait_list() {
     let got = client.get_safe_pruning_offset(safe(None)).await.unwrap().into_inner().response;
     assert_eq!(got, Some(Safe::SafePruningOffset(1)));
     // ALL accepts p2's outstanding period: the ledger time bounds remain, domain-a's at its
-    // offset 4 (300 s is within 120 s of 400 s) and gone's at offset 6.
+    // offset 4 (300 s is past the 280 s threshold) and gone's at offset 6.
     let got = client.get_safe_pruning_offset(safe(Some(SafeToPruneCommitmentState::All))).await.unwrap().into_inner();
     assert_eq!(got.response, Some(Safe::SafePruningOffset(3)));
     let none = pb::GetSafePruningOffsetRequest { before_or_at: 49 * S, ..safe(None) };
@@ -277,9 +277,13 @@ async fn a_tolerance_that_was_raised_still_counts_after_it_is_lowered() {
     let store = ParticipantStore::connect("alice-node", &server.database("tol").await).await.unwrap();
     store.bootstrap().await.unwrap();
     let (cfg, dropped) = (dom("configured"), dom("dropped"));
-    for d in [&cfg, &dropped] {
-        altcanton_view::apply_topology(&store, d, 0, &[stored_params(300 * S)], None, Some(10 * S)).await.unwrap();
-        altcanton_view::apply_topology(&store, d, 1, &[stored_params(5 * S)], None, Some(20 * S)).await.unwrap();
+    // The dropped domain alone carries the raise, so only reading its stored rows refuses.
+    // Its offsets come first (1 to 4), the configured domain's after (5 to 8).
+    for d in [&dropped, &cfg] {
+        if d == &dropped {
+            altcanton_view::apply_topology(&store, d, 0, &[stored_params(300 * S)], None, Some(10 * S)).await.unwrap();
+            altcanton_view::apply_topology(&store, d, 1, &[stored_params(5 * S)], None, Some(20 * S)).await.unwrap();
+        }
         for (i, t) in [100, 200, 300, 400].into_iter().enumerate() {
             apply(&store, d, 2 + i as u64, t * S).await;
         }
@@ -295,10 +299,10 @@ async fn a_tolerance_that_was_raised_still_counts_after_it_is_lowered() {
     let topologies = Topologies::from_genesis([(cfg.clone(), Topology::genesis())]);
     let store_api = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
     let mut client = serve(PruningApi::new(store_api, topologies)).await;
-    // Heads: configured 400 s (tolerance 300 s), dropped 410 s (the same). The earliest
-    // `record time - tolerance` is 100 s, so the threshold is -200 s: nothing is safe.
-    // The latest tolerance (5 s) alone would put it at 390 s, and the default (60 s) at 280 s:
-    // offsets 1 to 3, or 1 and 2, would be safe.
+    // Heads: dropped 410 s (greatest tolerance 300 s), configured 400 s (the default 60 s). The
+    // earliest `record time - tolerance` is 110 s, so the threshold is below every stamp and
+    // nothing is safe. With the dropped domain read as the default it would be 340 s - 60 s =
+    // 280 s, and offsets 1 and 2 would be safe.
     let refused = client.prune(prune(1)).await.unwrap_err();
     assert_eq!(refused.code(), Code::FailedPrecondition, "{refused:?}");
     assert_eq!((meta(&refused, "bound"), meta(&refused, "largest_safe_offset")), ("ledger_time".into(), "0".into()));

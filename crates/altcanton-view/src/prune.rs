@@ -203,8 +203,12 @@ pub async fn gate(store: &ParticipantStore, params: &GateParams) -> Result<Gate,
 ///
 /// `i64::MIN` (every update unsafe) for every domain when a domain that has a record time has no
 /// tolerance, because its clock cannot be placed and any domain could be the one that lags. A
-/// domain with no record time never stamped an update, so it is no recreation target, and its
-/// own updates are unsafe whatever the threshold (`first_updates`).
+/// domain with no record time never stamped an update, so it is no recreation target (accepted:
+/// an unplaced record time is not treated as an unplaced tolerance, because such a domain has
+/// applied nothing a create could be compared with), and its own updates are unsafe whatever the
+/// threshold (`first_updates`). **The premise `c <= t + tolerance_d` holds for a contract this
+/// node saw created on `d`; one that arrived by assignment carries its origin domain's creation
+/// time, which this bound does not cover (named in design §11, issue #457).**
 pub fn ledger_time_thresholds(clocks: &[(DomainId, Option<i64>)], tolerances: &BTreeMap<DomainId, i64>)
     -> BTreeMap<DomainId, i64>
 {
@@ -218,7 +222,7 @@ pub fn ledger_time_thresholds(clocks: &[(DomainId, Option<i64>)], tolerances: &B
     }
     clocks.iter().map(|(d, r)| {
         let bound = match (r, tolerances.get(d)) {
-            (Some(_), Some(tol)) if earliest != i64::MAX => earliest.saturating_sub(*tol),
+            (Some(_), Some(tol)) => earliest.saturating_sub(*tol),
             _ => i64::MIN,
         };
         (d.clone(), bound)

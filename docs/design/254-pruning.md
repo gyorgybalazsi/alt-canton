@@ -164,7 +164,7 @@ first unsafe offset is the least of them, and the prune fails if `o >= U_d` on a
    store would refuse the second create (§11, Q9). **Why the least clock and not the latest:** the
    domain whose clock lags most is the one that still accepts an old creation time. **Why the
    greatest tolerance:** a tolerance lowered after a raise does not shrink what a create accepted
-   under the raise could reach, and a raise already ordered before the prune is covered. A domain
+   under the raise could reach, and a raise already applied here before the prune is covered. A domain
    whose tolerance cannot be placed makes every update unsafe. The tolerance of a domain no
    `--domain` names (a chain domain included) is read from its stored rows, with the default as
    its genesis value.
@@ -467,9 +467,13 @@ active contracts, and counting every domain the store has used.
   #457): a tolerance **raised after** the prune, which widens what a later create may carry, and a
   domain this store has **never applied anything from**, whose clock may lag by any amount. Both
   need a horizon the confirmer enforces, which is a protocol decision. A dropped domain whose
-  genesis set a tolerance above the default and never stored it is read as the default; a domain
+  genesis set a tolerance above the default and never stored it is read as the default (no genesis
+  built today sets one); a domain
   that was ever configured stores every `DomainParameters` it folds, so only a genesis value can
   be missed.
+- A contract that **arrived by assignment** carries its origin domain's creation time, so the
+  premise that a pruned update's contract is at most `tolerance_d` newer than the update does not
+  hold for it: an origin domain whose clock leads can stamp a creation time past the bound (#457).
 - A second archival of a contract whose record was pruned is refused only by the confirmers'
   check (#364), as in Canton; while the contract's record stays, its stub's `consumes` edge refuses
   it at the store too.
