@@ -116,6 +116,6 @@ contract, which Canton does not do yet; the ledger time bound is ours; and there
 threshold, which Canton documents and does not implement. A contract seen only as a witness goes
 with its tree while it is still active, since its archive may never reach us. An error message
 starts with Canton's error id but not its category and correlation id. One service on `--listen`
-carries what Canton splits between its Ledger API and Admin API, and it checks a token but no
-right yet. A commitment that
+carries what Canton splits between its Ledger API and Admin API, and under `--auth` every call
+needs `ParticipantAdmin` (issue #415). A commitment that
 arrives after a prune for a period the prune passed is stored again until the next prune.

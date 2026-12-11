@@ -15,12 +15,12 @@
 //! behaviour and only logs the ordered stream.
 //! `--submit <payload>` is optional: if given, the node submits that payload
 //! (as UTF-8 bytes) once after subscribing (spec §5 — the participant `Submit`s).
-//! `--listen <host:port>` binds the submission service (3c). Requires `--store-uri`
-//! and at least one `--component`.
+//! `--listen <host:port>` binds the submission service (3c). Requires `--store-uri`.
 //! `--component <package>=<path>` adds a package and its wasm component (3c).
-//! Repeatable, for one module too, once per build the node vets, and required with `--store-uri`: from 3d a recipient
-//! re-interprets every view it receives, so a store-backed node with no
-//! component would reject every transaction it received.
+//! Repeatable, for one module too, once per build the node vets. With `--store-uri` each file
+//! is imported into the store's `package` table at start, and the node runs the table's
+//! packages (issue #315, R10), so a store-backed node may start with none and take its
+//! packages by upload.
 //! `--mediator <name>` is §13's mediator identifier, defaulting to `mediator`.
 //! `--signing-keypair <path>` is this node's member key on its gRPC domains, a
 //! Solana keypair file (piece 5-2, K2). It signs every request and response the
@@ -97,8 +97,8 @@ pub struct ParticipantConfig {
     pub tls: Option<ServerTls>,
     /// The address the admin services bind (issue #315's design, R13). A bare `host:port`.
     pub admin_listen: Option<String>,
-    /// One package and the wasm component that serves it, repeatable (3c). Feeds
-    /// `Interpreter::new` directly.
+    /// One package and the wasm component that serves it, repeatable (3c). With a store, each is
+    /// imported into its `package` table at start (issue #315, R10); without one, loaded directly.
     pub components: Vec<(String, std::path::PathBuf)>,
     /// The ordering authorities this node reads, in command-line order, never empty.
     pub domains: Vec<DomainConfig>,
@@ -393,8 +393,6 @@ impl ParticipantConfig {
         if submit.is_some() && store_uri.is_some() {
             return Err("--submit is not supported with --store-uri: a node applying the stream cannot also submit".into());
         }
-        // The submission service interprets against the participant's own store, and a
-        // participant with no component can interpret nothing.
         let tls_given = tls.cert.is_some() || tls.key.is_some() || tls.client_ca.is_some();
         if tls_given && listen.is_none() {
             return Err("--tls-cert, --tls-key and --tls-client-ca need --listen: they configure its TLS".into());
@@ -418,26 +416,13 @@ impl ParticipantConfig {
                 return Err("--admin-listen must differ from --listen: the admin services get an address of their own".into());
             }
         }
-        if listen.is_some() {
-            if store_uri.is_none() {
-                return Err("--listen requires --store-uri: the service interprets against this participant's store".into());
-            }
-            if components.is_empty() {
-                return Err("--listen requires at least one --component: a participant with none can interpret nothing".into());
-            }
+        if listen.is_some() && store_uri.is_none() {
+            return Err("--listen requires --store-uri: the service interprets against this participant's store".into());
         }
-        // §9's check 3 has a recipient re-interpret every view it receives, and
-        // that needs an interpreter. A store-backed node is a recipient, so a
-        // node with a store and no component would start clean and then reject
-        // every transaction it received under `conformance`. Fail at startup
-        // instead, where the message can say why.
-        //
-        // **`--component` no longer requires `--listen`.** It did while only the
-        // submission service read `components`; from B2 the apply loop reads them
-        // too.
-        if store_uri.is_some() && components.is_empty() {
-            return Err("--store-uri requires at least one --component: a recipient re-interprets every view it receives".into());
-        }
+        // **A store-backed node may start with no `--component`** (issue #315, R10): its packages
+        // live in its database, which `--component` files are only one way to fill, and an upload
+        // through the admin services is the other. Until a package is loaded, §9's check 3 rejects
+        // every view that needs one under `conformance`, as it would a module this node lacks.
         let id = id.ok_or("--id is required")?;
         if id.is_empty() {
             return Err("--id must not be empty: a batch reserves the empty name for its broadcasts".into());

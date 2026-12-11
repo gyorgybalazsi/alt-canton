@@ -1,6 +1,7 @@
 //! Issue #317 stage A2 end to end: one participant on one in-process synchronizer, serving the
 //! submission, read, user management and pruning services behind the auth layer, and its party
-//! management on a second address behind a layer of its own, as the binary serves them (#415),
+//! and package management on a second address behind a layer of its own, as the binary serves
+//! them (#415),
 //! under an `unsafe-hmac256` verifier whose tokens each test mints. alice and bob are both hosted
 //! on `p1`. Needs the `surreal` program and the WASM fixtures; run with `-- --test-threads=1`.
 
@@ -10,6 +11,7 @@ use altcanton_chain::Delivery;
 use altcanton_model::{DomainId, Topology};
 use altcanton_participant::admin::PartyAdmin;
 use altcanton_participant::auth::Guard;
+use altcanton_participant::packages::PackageAdmin;
 use altcanton_participant::pruning::PruningApi;
 use altcanton_participant::client;
 use altcanton_participant::ledger_api::LedgerApi;
@@ -28,7 +30,9 @@ use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateComm
 use altcanton_proto::user_management::{self as um, right::Kind as R,
     user_management_service_client::UserManagementServiceClient,
     user_management_service_server::UserManagementServiceServer};
-use altcanton_proto::admin::{self as adm, party_management_service_client::PartyManagementServiceClient,
+use altcanton_proto::admin::{self as adm, package_management_service_client::PackageManagementServiceClient,
+    package_management_service_server::PackageManagementServiceServer,
+    party_management_service_client::PartyManagementServiceClient,
     party_management_service_server::PartyManagementServiceServer};
 use altcanton_proto::pruning::{self as pr, pruning_service_client::PruningServiceClient,
     pruning_service_server::PruningServiceServer};
@@ -85,6 +89,8 @@ struct Node {
     pruning: PruningServiceClient<Channel>,
     /// On the second address, as `--admin-listen` serves it.
     parties: PartyManagementServiceClient<Channel>,
+    /// On the second address too.
+    packages: PackageManagementServiceClient<Channel>,
 }
 
 /// `p1` behind the auth layer, its guard re-checking streams every `recheck`. Creates
@@ -120,6 +126,8 @@ async fn start(recheck: Duration) -> Node {
         components.clone(), outcomes.subscribe(), topologies.clone()).with_guard(guard.clone());
     let pruning = PruningApi::new(reader(), topologies.clone()).with_guard(guard.clone());
     let parties = PartyAdmin::new(NODE.to_string(), admin_routes, topologies.clone()).with_guard(guard.clone());
+    let loaded = altcanton_participant::packages::load_at_start(NODE, &store.inner, &components).await.unwrap();
+    let package_admin = PackageAdmin::new(parties.clone(), store.inner.clone(), loaded);
     let users = UserManagement::new(store.inner.clone(), guard);
     tokio::spawn(run::apply_stream(vec![(named("a"), stream)], store, NODE.to_string(), routes, components,
         outcomes, altcanton_chain::reader::DEFAULT_FETCH_TIMEOUT, topologies));
@@ -129,6 +137,7 @@ async fn start(recheck: Duration) -> Node {
     let admin_addr = format!("http://{}", admin_listener.local_addr().unwrap());
     tokio::spawn(Server::builder().layer(AuthLayer::new(Some(verifier.clone())))
         .add_service(PartyManagementServiceServer::new(parties))
+        .add_service(PackageManagementServiceServer::new(package_admin))
         .serve_with_incoming(TcpListenerStream::new(admin_listener)));
     tokio::spawn(Server::builder().layer(AuthLayer::new(Some(verifier)))
         .add_service(PruningServiceServer::new(pruning))
@@ -141,7 +150,8 @@ async fn start(recheck: Duration) -> Node {
     Node { _server: server, store: kept, submit: SubmissionClient::new(channel.clone()),
         state: StateServiceClient::new(channel.clone()), updates: UpdateServiceClient::new(channel.clone()),
         users: UserManagementServiceClient::new(channel.clone()), pruning: PruningServiceClient::new(channel),
-        parties: PartyManagementServiceClient::connect(admin_addr).await.unwrap() }
+        parties: PartyManagementServiceClient::connect(admin_addr.clone()).await.unwrap(),
+        packages: PackageManagementServiceClient::connect(admin_addr).await.unwrap() }
 }
 
 /// A token for `user`, an hour long.
@@ -518,4 +528,40 @@ async fn only_an_admin_prunes_or_changes_the_no_wait_list() {
     if let Err(e) = r {
         assert!(!matches!(e.code(), Code::PermissionDenied | Code::Unauthenticated), "{e}");
     }
+}
+
+/// Issue #415, for #315 P3's package service on the same address: every call needs
+/// `ParticipantAdmin`. A refused upload or vetting change reaches no store or topology, because
+/// the check runs before the request is read; the administrator lists the loaded packages.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_admin_manages_packages() {
+    let mut n = start(Duration::from_secs(5)).await;
+    user(&mut n, "operator", vec![act_as("alice"), right(R::CanReadAsAnyParty(um::right::CanReadAsAnyParty {})),
+        right(R::CanExecuteAsAnyParty(um::right::CanExecuteAsAnyParty {}))]).await;
+    let component = std::fs::read(altcanton_execution::testing::fixture_path("token")).unwrap();
+    let upload = || adm::UploadPackageRequest { component: component.clone(), source: vec![7; 32],
+        domain: String::new(), vetting_change: 0 };
+    let validate = || adm::ValidatePackageRequest { component: component.clone(), domain: String::new() };
+    let list = || adm::ListKnownPackagesRequest {};
+    let vet = || adm::UpdateVettedPackagesRequest { domain: String::new(), changes: vec![] };
+    for (who, want) in [(None, Code::Unauthenticated), (Some("operator"), Code::PermissionDenied)] {
+        let t = who.map(token);
+        let p = &mut n.packages;
+        let r = [
+            ("upload", p.upload_package(Bearer::request(t.as_ref(), upload())).await.map(|_| ())),
+            ("validate", p.validate_package(Bearer::request(t.as_ref(), validate())).await.map(|_| ())),
+            ("list", p.list_known_packages(Bearer::request(t.as_ref(), list())).await.map(|_| ())),
+            ("vet", p.update_vetted_packages(Bearer::request(t.as_ref(), vet())).await.map(|_| ())),
+        ];
+        for (call, r) in r {
+            let e = r.expect_err(call);
+            assert_eq!(e.code(), want, "{who:?} {call}: {e}");
+            if want == Code::PermissionDenied { assert!(e.message().contains("ParticipantAdmin"), "{call}: {e}"); }
+        }
+    }
+    // Nothing the refused upload carried was stored: only the counter, loaded at start, is known.
+    let known = n.packages.list_known_packages(with(ADMIN, list())).await.expect("the admin lists")
+        .into_inner().package_details;
+    assert_eq!(known.len(), 1, "{known:?}");
+    n.packages.validate_package(with(ADMIN, validate())).await.expect("the admin validates");
 }

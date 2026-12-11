@@ -286,3 +286,34 @@ fn builds_of_one_module_that_are_no_lineage_are_refused_at_load() {
     let err = load_with_counter(patched("lineage-same", &[rename])).err().expect("one version, two schemas").to_string();
     assert!(err.contains("UpgradeVersion"), "{err}");
 }
+
+/// Issue #315, R9 and R10: a build added to a running registry (`with_component`, an upload) is
+/// checked against every build already loaded, not only against itself. The registry it was built
+/// from is unchanged either way, and the component names its own module.
+#[test]
+fn an_added_build_is_checked_against_the_builds_already_loaded() {
+    let version: (&[u8], &[u8]) = (b"counter1.0.0", b"counter1.0.1");
+    let rename: (&[u8], &[u8]) = (b"ownercount", b"ownercoint");
+    let registry = ComponentRegistry::new(vec![("counter".into(), COUNTER.into())]).unwrap();
+    let read = |path: std::path::PathBuf| { let b = std::fs::read(&path).unwrap(); std::fs::remove_file(path).unwrap(); b };
+
+    let bad = read(patched("added-bad", &[version, rename]));
+    let err = registry.with_component(None, bad).err().expect("a dropped field against the loaded 1.0.0").to_string();
+    assert!(err.contains("no lineage") && err.contains("RecordFieldsMissing"), "{err}");
+    assert_eq!(registry.packages_of("counter").len(), 1, "the registry it was built from is unchanged");
+
+    let good = read(patched("added-ok", &[version]));
+    let package = PackageId::of_bytes(&good);
+    let (next, added, identity) = registry.with_component(None, good.clone()).expect("1.0.1 upgrades 1.0.0");
+    assert_eq!((added, identity.module.as_str()), (package, "counter"));
+    assert_eq!(next.packages_of("counter").len(), 2);
+    assert_eq!(next.module_of(&package), Some("counter"), "registered under the module its export names");
+    assert!(registry.component(&package).is_none());
+
+    let again = next.with_component(None, good).err().expect("a package already loaded").to_string();
+    assert!(again.contains("same component"), "{again}");
+    let empty = ComponentRegistry::from_bytes(Vec::new()).unwrap();
+    let named = empty.with_component(Some("token"), std::fs::read(COUNTER).unwrap()).err()
+        .expect("a module the component does not serve").to_string();
+    assert!(named.contains("serves module counter"), "{named}");
+}

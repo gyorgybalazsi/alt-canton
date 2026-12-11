@@ -121,25 +121,17 @@ fn listen_without_store_uri_is_rejected() {
     assert!(err.contains("--store-uri"), "{err}");
 }
 
+/// Issue #315, R10: a store-backed node keeps its packages in its database, so it may start with
+/// no `--component`, serving or not, and take its packages by upload.
 #[test]
-fn listen_without_a_component_is_rejected() {
-    let err = parse_err(&[
-        "--id", "p1", "--synchronizer", "http://x",
-        "--store-uri", "ws://x", "--signing-keypair", "k.json", "--listen", "127.0.0.1:1",
-    ]);
-    assert!(err.contains("--component"), "{err}");
-}
-
-/// Decision 4. A store-backed node is a recipient, and a recipient that cannot
-/// re-interpret rejects every view it receives under `conformance`. Failing at
-/// startup is what replaces that silence.
-#[test]
-fn store_uri_requires_a_component() {
-    let err = parse_err(&[
-        "--id", "p1", "--synchronizer", "http://x", "--topology-key", KEY,
-        "--store-uri", "ws://127.0.0.1:8000", "--signing-keypair", "k.json",
-    ]);
-    assert!(err.contains("--component"), "{err}");
+fn a_store_backed_node_may_start_without_a_component() {
+    for listen in [&[][..], &["--listen", "127.0.0.1:1"][..]] {
+        let mut args = vec!["--id", "p1", "--synchronizer", "http://127.0.0.1:1", "--topology-key", KEY,
+            "--store-uri", "ws://127.0.0.1:8000", "--signing-keypair", "k.json"];
+        args.extend_from_slice(listen);
+        let cfg = ParticipantConfig::parse(args.iter().map(|a| a.to_string())).unwrap();
+        assert!(cfg.components.is_empty());
+    }
 }
 
 /// The rule this replaces refused exactly this shape. A recipient with no

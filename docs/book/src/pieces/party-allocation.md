@@ -4,7 +4,8 @@ A participant allocates its own parties while it runs, through an admin service 
 Canton participant does through its Ledger API's `PartyManagementService`. No synchronizer admin
 call and no restart is on the path. This is stage P2 of the
 [runtime party allocation design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/315-runtime-party-allocation.md)
-(issue #315). Uploading packages at runtime is stage P3, and still to come.
+(issue #315). Uploading packages at runtime is stage P3, in
+[Uploading packages at runtime](package-upload.md).
 
 ## The problem
 

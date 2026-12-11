@@ -195,8 +195,9 @@ from the repository root.
   for a node under `--auth unsafe-hmac256=<secret file>`.
 - Party management (issue #315): `just parties allocate <admin-url> [<hint>] [--domain <id>]`,
   `list`, `get` or `id`, against a participant's `--admin-listen` address, which serves
-  `PartyManagementService` and nothing else. Under `--auth` every call there needs a
-  `ParticipantAdmin` user's token (issue #415); `--token-file <path>` sends one.
+  `PartyManagementService` and #315 P3's `PackageManagementService` and nothing else. Under
+  `--auth` every call there needs a `ParticipantAdmin` user's token (issue #415);
+  `--token-file <path>` sends one, to `just parties` and `just packages` alike.
 - Pruning (issue #254): `just prune <url> <offset>`, `just prune-safe <url>
   [<before-or-at-micros>]` and `just prune-no-wait get|set|reset ...`, against a participant's
   `--listen` address, which serves `PruningService`; under `--auth` every call needs a

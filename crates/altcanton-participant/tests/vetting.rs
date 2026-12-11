@@ -60,7 +60,7 @@ async fn serve_each(server: &TestServer, topologies: &[(DomainId, Topology)], co
     store.bootstrap().await.unwrap();
     let routes = domains.iter().map(|d| (d.clone(), SubmitRoute { orderer: SequencerHandle::spawn(16),
         mediator: "mediator".into(), signer: signer("p1") })).collect::<BTreeMap<_, _>>();
-    let components = components.iter().map(|(m, b)| (m.to_string(), fixture_path(b).into())).collect();
+    let components: Vec<(String, std::path::PathBuf)> = components.iter().map(|(m, b)| (m.to_string(), fixture_path(b).into())).collect();
     let (_outcomes, received) = tokio::sync::broadcast::channel(16);
     let svc = SubmissionService::new("p1".into(), routes, store.inner.clone(), components, received,
         Topologies::from_genesis(topologies.iter().cloned()));

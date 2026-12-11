@@ -138,7 +138,8 @@ async fn the_binary_allocates_a_party_on_its_admin_address() {
 /// Issue #415 at the process boundary: under `--auth`, the admin address verifies tokens, and
 /// `altcanton-parties --token-file` carries one. No token is `Unauthenticated`; a user without
 /// `ParticipantAdmin` is `PermissionDenied`; `participant_admin`, which the binary creates at
-/// startup, allocates. The pruning service on `--listen` is checked the same way.
+/// startup, allocates. The package service beside it, and the pruning service on `--listen`, are
+/// checked the same way.
 #[tokio::test(flavor = "multi_thread")]
 async fn under_auth_the_admin_address_needs_an_admin_token() {
     use altcanton_auth::jwt::{now_secs, participant_audience, Verifier};
@@ -184,6 +185,20 @@ async fn under_auth_the_admin_address_needs_an_admin_token() {
     }
 
     let url = n.admin_url.clone();
+    // #315 P3's package service, on the same address, takes the same rule.
+    for (args, want) in [(vec![], Some("Unauthenticated")), (vec!["--token-file", operator.as_str()], Some("PermissionDenied")),
+        (vec!["--token-file", admin_token.as_str()], None)]
+    {
+        let mut line = vec!["list".to_string(), url.clone()];
+        line.extend(args.iter().map(|a| a.to_string()));
+        let out = tokio::task::spawn_blocking(move || Command::new(env!("CARGO_BIN_EXE_altcanton-packages"))
+            .args(&line).output().expect("altcanton-packages runs")).await.unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        match want {
+            Some(w) => assert!(!out.status.success() && err.contains(w), "{w}: {err}"),
+            None => assert!(out.status.success(), "the admin lists packages: {err}"),
+        }
+    }
     for (args, want) in [
         (vec![], "Unauthenticated"),
         (vec!["--token-file".to_string(), operator.clone()], "PermissionDenied"),
