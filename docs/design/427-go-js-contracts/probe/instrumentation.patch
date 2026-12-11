@@ -1,0 +1,24 @@
+diff --git a/crates/altcanton-execution/src/host.rs b/crates/altcanton-execution/src/host.rs
+index 66684fc..f780005 100644
+--- a/crates/altcanton-execution/src/host.rs
++++ b/crates/altcanton-execution/src/host.rs
+@@ -489,6 +489,7 @@ pub fn fresh_store(ctx: &InterpCtx, mode: Mode, authorizers: Vec<PartyId>)
+ /// spent its fuel, and its caller may carry on.
+ pub fn refund(store: &Store<HostState>) {
+     let left = store.get_fuel().expect("fuel enabled on engine");
++    if std::env::var_os("PROBE_TRACE").is_some() { eprintln!("PROBE fuel {}", store.data().fuel_given - left); }
+     store.data().ctx.budget.refund_fuel(left.min(store.data().fuel_given));
+ }
+ 
+diff --git a/crates/altcanton-execution/src/interp.rs b/crates/altcanton-execution/src/interp.rs
+index b5ca83a..8559a7b 100644
+--- a/crates/altcanton-execution/src/interp.rs
++++ b/crates/altcanton-execution/src/interp.rs
+@@ -148,6 +148,7 @@ pub fn identity_of(registry: &Arc<ComponentRegistry>, package: PackageId) -> any
+         let version = metered(&store, r).map_err(|e| anyhow!("calling version(): {e:?}"))?;
+         let r = b.call_schema(&mut store).await;
+         let schema = metered(&store, r).map_err(|e| anyhow!("calling schema(): {e:?}"))?;
++        if std::env::var_os("PROBE_TRACE").is_some() { eprintln!("PROBE schema {module} {}", schema.iter().map(|b| format!("{b:02x}")).collect::<String>()); }
+         anyhow::Ok((module, version, schema))
+     })?;
+     let version = Version::parse(&version).map_err(|e| anyhow!("its version(): {e}"))?;
