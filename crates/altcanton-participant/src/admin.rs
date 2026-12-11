@@ -17,13 +17,24 @@
 //! batches are in flight at once, because [`PartyAdmin`] holds at most one transaction per
 //! mapping key in flight (R5), so two batches never compete for one serial.
 //!
+//! **Under `--auth`, every call needs `ParticipantAdmin`** (issue #415): the address verifies
+//! tokens as `--listen` does, and each handler asks the [`Guard`] for the right before it reads
+//! the request. Canton (read 2026-12-10 at `3694e3f`, `PartyManagementServiceAuthorization.scala`
+//! and `Claims.scala`) is laxer in three places, which this service does not follow, because it
+//! has neither API-area claims (#399) nor a `user_id` on its requests: `GetParticipantId` needs
+//! only `baseRead`, which every user holds; `GetParties` lets a user read the parties it can
+//! read as; and `AllocateParty` lets any user allocate a party for itself
+//! (`PartiesWriteOrSelfAllocate`). Here each of the three is the administrator's alone.
+//!
 //! Canton read 2026-12-08 at `digital-asset/canton` `3694e3f`:
 //! `community/ledger/ledger-api-core/.../services/admin/ApiPartyManagementService.scala`
 //! (`allocateParty`, `generatePartyName`), `community/participant/.../topology/PartyOps.scala`
 //! (`allocateParty`) and `community/participant/.../sync/CantonSyncService.scala`
 //! (`allocateParty`).
 
+use crate::auth::Guard;
 use crate::topology::{Awaited, Topologies, TopologyOutcome, LATEST};
+use altcanton_auth::rights::Need;
 use altcanton_chain::Orderer;
 use altcanton_model::topology::{Mapping, MappingKey, Op, Permission, TopologyTransaction};
 use altcanton_model::{DomainId, PartyId};
@@ -141,6 +152,8 @@ type KeyLock = Arc<tokio::sync::Mutex<()>>;
 #[derive(Clone)]
 pub struct PartyAdmin {
     inner: Arc<Inner>,
+    /// Who may call (issue #415): [`Guard::wildcard`] unless [`PartyAdmin::with_guard`] says.
+    guard: Arc<Guard>,
 }
 
 struct Inner {
@@ -173,7 +186,7 @@ impl PartyAdmin {
             (domain, Route { pending, signer })
         }).collect();
         PartyAdmin { inner: Arc::new(Inner { id, routes, topologies, in_flight: Mutex::new(BTreeMap::new()),
-            wait: ADMIN_WAIT }) }
+            wait: ADMIN_WAIT }), guard: Arc::new(Guard::wildcard()) }
     }
 
     /// Wait at most `wait` for an allocation's hosting to fold, rather than [`ADMIN_WAIT`].
@@ -181,7 +194,20 @@ impl PartyAdmin {
     pub fn with_wait(self, wait: Duration) -> PartyAdmin {
         let mut inner = Arc::try_unwrap(self.inner).unwrap_or_else(|_| panic!("with_wait on a shared PartyAdmin"));
         inner.wait = wait;
-        PartyAdmin { inner: Arc::new(inner) }
+        PartyAdmin { inner: Arc::new(inner), guard: self.guard }
+    }
+
+    /// Check every call against `guard` (issue #415): under `--auth`, each needs a token whose
+    /// user holds `ParticipantAdmin`.
+    pub fn with_guard(mut self, guard: Arc<Guard>) -> PartyAdmin {
+        self.guard = guard;
+        self
+    }
+
+    /// Refuse a caller that is not this participant's administrator. The package service
+    /// (`crate::packages`) asks this too, so both admin services take one rule.
+    pub(crate) async fn admin_only<T>(&self, request: &Request<T>) -> Result<(), Status> {
+        self.guard.authorize(request.extensions(), &[Need::Admin]).await.map(|_| ())
     }
 
     pub fn participant_id(&self) -> &str { &self.inner.id }
@@ -579,15 +605,17 @@ fn details(p: KnownParty) -> wire::PartyDetails {
 
 #[tonic::async_trait]
 impl PartyManagementService for PartyAdmin {
-    async fn get_participant_id(&self, _: Request<wire::GetParticipantIdRequest>)
+    async fn get_participant_id(&self, request: Request<wire::GetParticipantIdRequest>)
         -> Result<Response<wire::GetParticipantIdResponse>, Status>
     {
+        self.admin_only(&request).await?;
         Ok(Response::new(wire::GetParticipantIdResponse { participant_id: self.inner.id.clone() }))
     }
 
     async fn allocate_party(&self, request: Request<wire::AllocatePartyRequest>)
         -> Result<Response<wire::AllocatePartyResponse>, Status>
     {
+        self.admin_only(&request).await?;
         let r = request.into_inner();
         let allocated = PartyAdmin::allocate_party(self, &r.party_id_hint, &r.domain).await?;
         Ok(Response::new(wire::AllocatePartyResponse {
@@ -600,6 +628,7 @@ impl PartyManagementService for PartyAdmin {
     async fn get_parties(&self, request: Request<wire::GetPartiesRequest>)
         -> Result<Response<wire::GetPartiesResponse>, Status>
     {
+        self.admin_only(&request).await?;
         // A party named twice is answered once, in the place it was first named.
         let mut named = BTreeSet::new();
         let parties: Vec<PartyId> = request.into_inner().parties.into_iter()
@@ -611,6 +640,7 @@ impl PartyManagementService for PartyAdmin {
     async fn list_known_parties(&self, request: Request<wire::ListKnownPartiesRequest>)
         -> Result<Response<wire::ListKnownPartiesResponse>, Status>
     {
+        self.admin_only(&request).await?;
         let r = request.into_inner();
         let (page, next_page_token) = PartyAdmin::list_known_parties(self, &r.page_token, r.page_size, &r.filter_party)?;
         Ok(Response::new(wire::ListKnownPartiesResponse {

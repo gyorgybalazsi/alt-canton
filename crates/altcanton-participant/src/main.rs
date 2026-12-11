@@ -337,17 +337,16 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     let user_management = verifier.is_some().then(|| altcanton_proto::user_management::user_management_service_server
         ::UserManagementServiceServer::new(altcanton_participant::users::UserManagement::new(
             store.inner.clone(), guard.clone())));
-    // #254's pruning service, on the same address, so under #317's --auth it needs a token; it
-    // checks no right yet, until #315's admin services move behind ParticipantAdmin
-    // (`altcanton_participant::pruning`). Its commitment step runs in the apply worker, which
-    // takes the receiver.
+    // #254's pruning service, on the same address. Under --auth every call needs ParticipantAdmin
+    // (issue #415, `altcanton_participant::pruning`). Its commitment step runs in the apply
+    // worker, which takes the receiver.
     let (prune_control, prune_steps) = match &cfg.listen {
         Some(_) => { let (tx, rx) = tokio::sync::mpsc::channel(1); (Some(tx), Some(rx)) }
         None => (None, None),
     };
     let pruning_api = prune_control.map(|control| altcanton_participant::pruning::PruningApi::new(
         ParticipantStore { inner: store.inner.clone(), node: store.node.clone() }, topologies.clone())
-        .with_control(control).with_batch_size(cfg.pruning_batch_size));
+        .with_control(control).with_batch_size(cfg.pruning_batch_size).with_guard(guard.clone()));
     let assigner = match (&svc, cfg.auto_assign_delay) {
         (Some(svc), Some(delay)) => {
             tracing::info!(node = %cfg.id, delay_ms = delay.as_millis() as u64, "automatic assignment on");
@@ -362,18 +361,26 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     // with the flag's name before it reads anything.
     let admin = match &cfg.admin_listen {
         Some(addr) => {
-            let admin = altcanton_participant::admin::PartyAdmin::new(cfg.id.clone(), admin_routes, topologies.clone());
+            // Issue #415: under --auth every call needs ParticipantAdmin.
+            let admin = altcanton_participant::admin::PartyAdmin::new(cfg.id.clone(), admin_routes, topologies.clone())
+                .with_guard(guard.clone());
+            // The package service asks the party service's guard, so both take one rule.
             let package_admin = altcanton_participant::packages::PackageAdmin::new(admin.clone(), store.inner.clone(),
                 packages.clone());
             let parsed: std::net::SocketAddr = addr.parse().map_err(|e| format!("--admin-listen {addr}: {e}"))?;
             let listener = tokio::net::TcpListener::bind(parsed).await
                 .map_err(|e| format!("--admin-listen {addr}: {e}"))?;
             tracing::info!(node = %cfg.id, admin_listen = %addr, "admin services starting");
-            // R13 leaves the admin port's guard to #317: until then anyone who reaches it may
-            // allocate parties and upload packages, so say so when it is reachable from beyond this machine.
+            // Without --auth anyone who reaches the address may allocate parties and upload
+            // packages; with it, the address is plaintext (no --tls-* reaches it), so a token
+            // crosses the network in clear. Say which when it is reachable from beyond this machine.
             if !parsed.ip().is_loopback() {
-                tracing::warn!(node = %cfg.id, admin_listen = %addr,
-                    "the admin services are plaintext and unauthenticated, and listen beyond loopback");
+                match verifier.is_some() {
+                    false => tracing::warn!(node = %cfg.id, admin_listen = %addr,
+                        "the admin services are plaintext and unauthenticated, and listen beyond loopback"),
+                    true => tracing::warn!(node = %cfg.id, admin_listen = %addr,
+                        "the admin services are plaintext and listen beyond loopback: tokens cross the network in clear"),
+                }
             }
             Some((admin, package_admin, listener))
         }
@@ -381,7 +388,9 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     };
     let mut admin_serving = match admin {
         Some((admin, package_admin, listener)) => {
-            let router = Server::builder()
+            // Issue #415: the same layer as --listen's, so a call without a valid token is
+            // refused before the service sees it, and a service added here later is behind it.
+            let router = Server::builder().layer(altcanton_auth::layer::AuthLayer::new(verifier.clone()))
                 .add_service(altcanton_proto::admin::party_management_service_server::PartyManagementServiceServer::new(admin))
                 .add_service(altcanton_proto::admin::package_management_service_server::PackageManagementServiceServer::new(
                     package_admin));

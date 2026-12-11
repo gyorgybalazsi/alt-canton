@@ -18,6 +18,9 @@
 //! with this node's member key, under the mapping key's lock (R5), answered once this node's own
 //! apply loop has folded it.
 //!
+//! **Under `--auth`, every call needs `ParticipantAdmin`** (issue #415), checked through
+//! [`PartyAdmin`]'s guard before the request is read, so both admin services take one rule.
+//!
 //! Canton read 2026-12-10 at `digital-asset/canton` `3694e3f`:
 //! `community/ledger-api-proto/.../admin/package_management_service.proto`.
 
@@ -91,7 +94,9 @@ fn source_of(raw: &[u8]) -> Result<SourceId, AdminError> {
 fn store_error(e: impl std::fmt::Debug) -> AdminError { AdminError::Unavailable(format!("the package store: {e:?}")) }
 
 impl PackageAdmin {
-    /// The service over this node's store and shared registry. `parties` orders the vettings.
+    /// The service over this node's store and shared registry. `parties` orders the vettings, and
+    /// its guard (`PartyAdmin::with_guard`, applied before it is passed in) checks every call
+    /// (issue #415); without one, every caller passes.
     pub fn new(parties: PartyAdmin, store: SurrealStore, packages: Packages) -> PackageAdmin {
         PackageAdmin { parties, store, packages, loading: Arc::new(tokio::sync::Mutex::new(())) }
     }
@@ -309,9 +314,10 @@ fn package_id(raw: &str) -> Result<PackageId, AdminError> {
 
 #[tonic::async_trait]
 impl PackageManagementService for PackageAdmin {
-    async fn list_known_packages(&self, _: Request<wire::ListKnownPackagesRequest>)
+    async fn list_known_packages(&self, request: Request<wire::ListKnownPackagesRequest>)
         -> Result<Response<wire::ListKnownPackagesResponse>, Status>
     {
+        self.parties.admin_only(&request).await?;
         Ok(Response::new(wire::ListKnownPackagesResponse {
             package_details: self.list().await?.into_iter().map(details).collect() }))
     }
@@ -319,6 +325,7 @@ impl PackageManagementService for PackageAdmin {
     async fn upload_package(&self, request: Request<wire::UploadPackageRequest>)
         -> Result<Response<wire::UploadPackageResponse>, Status>
     {
+        self.parties.admin_only(&request).await?;
         use wire::upload_package_request::VettingChange;
         let r = request.into_inner();
         let vet = match VettingChange::try_from(r.vetting_change) {
@@ -336,6 +343,7 @@ impl PackageManagementService for PackageAdmin {
     async fn validate_package(&self, request: Request<wire::ValidatePackageRequest>)
         -> Result<Response<wire::ValidatePackageResponse>, Status>
     {
+        self.parties.admin_only(&request).await?;
         let r = request.into_inner();
         let v = self.validate(r.component, &r.domain).await?;
         Ok(Response::new(wire::ValidatePackageResponse { package_id: v.package.to_hex(), name: v.module,
@@ -345,6 +353,7 @@ impl PackageManagementService for PackageAdmin {
     async fn update_vetted_packages(&self, request: Request<wire::UpdateVettedPackagesRequest>)
         -> Result<Response<wire::UpdateVettedPackagesResponse>, Status>
     {
+        self.parties.admin_only(&request).await?;
         use wire::vetted_packages_change::Operation;
         let r = request.into_inner();
         let mut changes = Vec::new();

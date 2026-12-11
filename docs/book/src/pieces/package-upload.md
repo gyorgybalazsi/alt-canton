@@ -113,7 +113,8 @@ The service and its field names follow Canton's (`package_management_service.pro
   Each package named is one topology transaction, ordered in the order given.
 - **The bytes are checked by the participant, the source by the client.** Canton's participant
   holds the DAR's sources itself.
-- **A separate address**, as for parties, until issue #317's rights guard these services.
+- **A separate address**, as for parties. Under `--auth` it verifies tokens as `--listen` does, and
+  every call needs `ParticipantAdmin` (issue #415); `--token-file <path>` sends one.
 - **The lineage is checked against every build loaded**, not against the builds vetted on one
   domain, so `ValidatePackage`'s domain only has to name a domain the node is on. Canton checks
   upgrade compatibility against what is vetted on the synchronizer.

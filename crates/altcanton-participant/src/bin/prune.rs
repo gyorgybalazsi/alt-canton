@@ -13,7 +13,8 @@
 //! updates are stamped at or before `<before-or-at>` (microseconds since the epoch; omitted,
 //! any time), or `none`. `--state` is Canton's `SafeToPruneCommitmentState`, `match` by default.
 //! `--token-file <path>`, anywhere on the line, sends the token in that file as
-//! `authorization: Bearer <token>` on every call, for a participant run with `--auth` (#317).
+//! `authorization: Bearer <token>` on every call, for a participant run with `--auth` (#317),
+//! where every call needs a user holding `ParticipantAdmin` (#415).
 //! It speaks plaintext only: no TLS flags.
 
 use altcanton_proto::pruning::get_safe_pruning_offset_response::Response as Safe;
