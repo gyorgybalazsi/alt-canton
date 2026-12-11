@@ -474,10 +474,11 @@ pub fn check_party_quorum(party: &PartyId, keys: &altcanton_model::topology::Par
 /// (read 2026-12-01 at canton `3694e3f`): every package `v`'s subtree runs is vetted, as of
 /// `seq`, by every participant hosting one of `v`'s informees. Otherwise `unvetted_package`.
 ///
-/// **The packages a subtree runs** are every create's own package and every input
-/// contract's recorded package. Every exercise and fetch targets one or the other, because
-/// a target the subtree did not create is an input (§6.3). Canton's `Blinding.partyPackages`
-/// reads the same two sources off the nodes a party sees.
+/// **The packages a subtree runs** are every create's own package, every input contract's
+/// recorded package, and the interface build every exercise and fetch through an interface
+/// records (#264, I8). Every exercise and fetch targets a create or an input, because a target
+/// the subtree did not create is an input (§6.3). Canton's `Blinding.partyPackages` reads the
+/// same sources off the nodes a party sees.
 ///
 /// **It reads the declared informees.** Check 7 recomputes them, so a view that leaves out
 /// a party to skip that party's host here is rejected there. An informee no participant
@@ -491,7 +492,10 @@ pub fn check_view_vetting(v: &View, subtree: &Action, topology: &Topology, seq: 
     let mut packages: BTreeSet<(&str, PackageId)> = tx.preorder().into_iter()
         .filter_map(|(_, a)| match a {
             Action::Create(c) => Some((c.code_ref.module.as_str(), c.package)),
-            _ => None,
+            // #264, I8: the interface build an exercise or a fetch through an interface ran, as
+            // Canton's `packageIds` returns `interfaceId.packageId` beside the template's.
+            Action::Exercise(e) => e.interface.as_ref().map(|i| (i.code_ref.module.as_str(), i.package)),
+            Action::Fetch(f) => f.interface.as_ref().map(|i| (i.code_ref.module.as_str(), i.package)),
         })
         .collect();
     let inputs = v.inputs_deep();

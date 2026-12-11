@@ -1,0 +1,5 @@
+error: `requires()` names at least one interface; leave it out otherwise
+  --> tests/ui/iface_requires_empty.rs:10:23
+   |
+10 | #[interface(view = V, requires())]
+   |                       ^^^^^^^^

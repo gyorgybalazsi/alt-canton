@@ -235,6 +235,9 @@ fn every_malformation_is_refused_by_its_own_check() {
     use SchemaError::*;
     let refused = |r: Raw| decode(&r.bytes()).unwrap_err();
     assert!(matches!(refused(Raw { tag: "altcanton-schema-v0", ..good() }), BadTag(_)));
+    // A build from before I-3 carries v2, whose interfaces have no `requires` list: the
+    // decoder refuses it rather than reading its bytes under v3's layout.
+    assert!(matches!(refused(Raw { tag: "altcanton-schema-v2", ..good() }), BadTag(_)));
     assert!(matches!(refused(Raw { module: "a-b", ..good() }), BadName(_)));
     // Two types, in the wrong order, and one twice.
     let two = |a: &'static str, b: &'static str| Raw { types: vec![
@@ -300,9 +303,13 @@ fn methods(ms: &[(&str, u8)]) -> Vec<u8> {
     for (m, f) in ms { strb(&mut v, m); v.push(0); v.push(0); v.push(*f); }
     v
 }
-fn iface(name: &str, view: Vec<u8>, ms: &[(&str, u8)]) -> Vec<u8> {
+fn iface(name: &str, view: Vec<u8>, ms: &[(&str, u8)]) -> Vec<u8> { iface_req(name, view, ms, &[]) }
+/// An interface with its `requires` list (I-3), written in the order given.
+fn iface_req(name: &str, view: Vec<u8>, ms: &[(&str, u8)], reqs: &[&str]) -> Vec<u8> {
     let mut v = Vec::new();
     strb(&mut v, name); v.extend(view); v.extend(methods(ms));
+    u32b(&mut v, reqs.len() as u32);
+    reqs.iter().for_each(|r| strb(&mut v, r));
     v
 }
 fn iface_choice(i: &str, c: &str, arg: Vec<u8>) -> Vec<u8> {
@@ -312,32 +319,47 @@ fn iface_choice(i: &str, c: &str, arg: Vec<u8>) -> Vec<u8> {
 }
 fn instance(tpl: &str, name: &str, view: Vec<u8>) -> Vec<u8> {
     let mut v = Vec::new();
-    strb(&mut v, tpl); strb(&mut v, "m"); strb(&mut v, name); strb(&mut v, "1.0.0"); v.extend(view);
+    strb(&mut v, tpl); strb(&mut v, "n"); strb(&mut v, name); strb(&mut v, "1.0.0"); v.extend(view);
     v.extend(methods(&[]));
     v
 }
 
-/// #264: each check on the interface sections refuses its own fault.
+/// #264: each check on the interface sections refuses its own fault. An interface module lists
+/// no template (I-3), so the interface cases run on a schema without one, and the instance cases
+/// on `good()`'s template, implementing interfaces of module `n`.
 #[test]
 fn every_interface_section_malformation_is_refused_by_its_own_check() {
     use SchemaError::*;
-    let with = |t| decode(&Raw { tail: t, ..good() }.bytes());
+    let with_i = |t| decode(&Raw { templates: vec![], choices: vec![], tail: t, ..good() }.bytes());
+    let with_t = |t| decode(&Raw { tail: t, ..good() }.bytes());
     let i = || iface("I", named("m:T"), &[("a", 0), ("b", 1)]);
-    let s = with(tail(&[i()], &[iface_choice("I", "Go", named("m:T"))], &[instance("T", "I", named("m:T"))])).unwrap();
+    let s = with_i(tail(&[i()], &[iface_choice("I", "Go", named("m:T"))], &[])).unwrap();
     assert!(s.interfaces["I"].methods["b"].update && !s.interfaces["I"].methods["a"].update);
-    assert!(s.interfaces["I"].choices.contains_key("Go") && s.instance("T", "m", "I").is_some());
+    assert!(s.interfaces["I"].choices.contains_key("Go"));
+    let s = with_t(tail(&[], &[], &[instance("T", "I", named("m:T"))])).unwrap();
+    assert!(s.instance("T", "n", "I").is_some());
 
-    assert_eq!(with(tail(&[iface("J", named("m:T"), &[]), iface("I", named("m:T"), &[])], &[], &[])).unwrap_err(),
+    assert_eq!(with_i(tail(&[iface("J", named("m:T"), &[]), iface("I", named("m:T"), &[])], &[], &[])).unwrap_err(),
         NotCanonical("interfaces"));
-    assert_eq!(with(tail(&[iface("I", named("m:T"), &[("b", 0), ("a", 0)])], &[], &[])).unwrap_err(), NotCanonical("methods"));
-    assert_eq!(with(tail(&[iface("I", named("m:T"), &[("a", 2)])], &[], &[])).unwrap_err(), BadBool(2));
-    assert!(matches!(with(tail(&[iface("I", vec![2], &[])], &[], &[])).unwrap_err(), NotARecord(_)));
-    assert_eq!(with(tail(&[i()], &[iface_choice("J", "Go", named("m:T"))], &[])).unwrap_err(), UnlistedInterface("J".into()));
-    assert!(matches!(with(tail(&[i()], &[iface_choice("I", "Go", vec![2])], &[])).unwrap_err(), NotARecord(_)));
-    assert_eq!(with(tail(&[i()], &[iface_choice("I", "Go", named("m:T")), iface_choice("I", "Ask", named("m:T"))], &[]))
+    assert_eq!(with_i(tail(&[iface("I", named("m:T"), &[("b", 0), ("a", 0)])], &[], &[])).unwrap_err(), NotCanonical("methods"));
+    assert_eq!(with_i(tail(&[iface("I", named("m:T"), &[("a", 2)])], &[], &[])).unwrap_err(), BadBool(2));
+    assert!(matches!(with_i(tail(&[iface("I", vec![2], &[])], &[], &[])).unwrap_err(), NotARecord(_)));
+    assert_eq!(with_i(tail(&[i()], &[iface_choice("J", "Go", named("m:T"))], &[])).unwrap_err(), UnlistedInterface("J".into()));
+    assert!(matches!(with_i(tail(&[i()], &[iface_choice("I", "Go", vec![2])], &[])).unwrap_err(), NotARecord(_)));
+    assert_eq!(with_i(tail(&[i()], &[iface_choice("I", "Go", named("m:T")), iface_choice("I", "Ask", named("m:T"))], &[]))
         .unwrap_err(), NotCanonical("interface choices"));
-    assert_eq!(with(tail(&[], &[], &[instance("T", "J", named("m:T")), instance("T", "I", named("m:T"))])).unwrap_err(),
+    assert_eq!(with_t(tail(&[], &[], &[instance("T", "J", named("m:T")), instance("T", "I", named("m:T"))])).unwrap_err(),
         NotCanonical("instances"));
-    assert_eq!(with(tail(&[], &[], &[instance("U", "I", named("m:T"))])).unwrap_err(), UnlistedTemplate("U".into()));
-    assert!(matches!(with(tail(&[], &[], &[instance("T", "I", vec![2])])).unwrap_err(), NotARecord(_)));
+    assert_eq!(with_t(tail(&[], &[], &[instance("U", "I", named("m:T"))])).unwrap_err(), UnlistedTemplate("U".into()));
+    assert!(matches!(with_t(tail(&[], &[], &[instance("T", "I", vec![2])])).unwrap_err(), NotARecord(_)));
+
+    // I-3: `requires`, code refs in canonical order.
+    let req = |reqs: &[&str]| iface_req("I", named("m:T"), &[], reqs);
+    let s = with_i(tail(&[req(&["n:A", "n:B"])], &[], &[])).unwrap();
+    assert_eq!(s.interfaces["I"].requires.iter().collect::<Vec<_>>(), ["n:A", "n:B"]);
+    assert_eq!(with_i(tail(&[req(&["n:B", "n:A"])], &[], &[])).unwrap_err(), NotCanonical("requires"));
+    assert_eq!(with_i(tail(&[req(&["n:A", "n:A"])], &[], &[])).unwrap_err(), NotCanonical("requires"));
+    assert_eq!(with_i(tail(&[req(&["A"])], &[], &[])).unwrap_err(), BadInterfaceRef("A".into()));
+    // I-3: a module with templates and interfaces both.
+    assert_eq!(with_t(tail(&[i()], &[], &[])).unwrap_err(), TemplatesAndInterfaces);
 }

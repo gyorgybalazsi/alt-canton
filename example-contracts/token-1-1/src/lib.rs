@@ -9,6 +9,7 @@
 #![cfg_attr(not(test), no_std)]
 
 use altcanton_contract::prelude::*;
+use asset_lib::{Asset, AssetInstance, AssetView};
 
 #[template(signatory(issuer), observer(owner),
     ensure(amount > 0 && amount <= 1_000_000, "amount must be positive and at most 1,000,000"))]
@@ -43,9 +44,29 @@ impl Choice for Annotate {
     }
 }
 
+/// 1.0.0's instance, kept: a later build may not drop an instance an earlier one declares (#264,
+/// Canton's `MissingImplementation`). Its implementation may change, and does: the description
+/// carries the memo.
+#[implements(Asset)]
+impl AssetInstance for Token {
+    fn view(&self) -> AssetView {
+        AssetView { owner: self.owner.clone(), amount: self.amount }
+    }
+    fn describe(&self) -> String {
+        match &self.memo {
+            Some(m) => format!("{} tokens issued by {} ({m})", self.amount, self.issuer.0),
+            None => format!("{} tokens issued by {}", self.amount, self.issuer.0),
+        }
+    }
+    fn give_to(&self, l: &dyn Ledger, to: Party) -> Update<ContractId<dyn Asset>> {
+        Ok(l.create(&Token { issuer: self.issuer.clone(), owner: to, amount: self.amount, memo: self.memo.clone() })?.to_interface())
+    }
+}
+
 altcanton_contract::guest! {
     module:    "token",
     version:   "1.1.0",
     templates: [Token],
     choices:   [Transfer, Annotate],
+    instances: [Token: Asset],
 }

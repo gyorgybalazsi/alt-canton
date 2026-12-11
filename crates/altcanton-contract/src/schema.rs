@@ -16,7 +16,7 @@ use crate::prelude::*;
 use crate::interface::{Implements, Interface, InterfaceChoice, MethodDesc};
 
 /// The schema format's tag, the first field of every schema.
-pub const SCHEMA_TAG: &str = "altcanton-schema-v2";
+pub const SCHEMA_TAG: &str = "altcanton-schema-v3";
 
 /// One type, as a field or an argument names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,13 +199,17 @@ impl SchemaBuilder {
             arg.encode(&mut out);
         }
         put_choices(&mut out, &parts.choices);
-        let mut ifs: Vec<&(&str, Ty, Vec<MethodDesc>)> = parts.interfaces.iter().collect();
-        ifs.sort_by(|a, b| a.0.cmp(b.0));
+        let mut ifs: Vec<&IfaceDesc> = parts.interfaces.iter().collect();
+        ifs.sort_by(|a, b| a.name.cmp(b.name));
         put_u32(&mut out, ifs.len() as u32);
-        for (name, view, methods) in ifs {
-            put_str(&mut out, name);
-            view.encode(&mut out);
-            put_methods(&mut out, methods);
+        for i in ifs {
+            put_str(&mut out, i.name);
+            i.view.encode(&mut out);
+            put_methods(&mut out, &i.methods);
+            // `requires` (I10), as code refs, sorted and once each.
+            let reqs: BTreeSet<String> = i.requires.iter().map(|(m, n)| format!("{m}:{n}")).collect();
+            put_u32(&mut out, reqs.len() as u32);
+            reqs.iter().for_each(|r| put_str(&mut out, r));
         }
         put_choices(&mut out, &parts.interface_choices);
         let mut ins: Vec<&Instance> = parts.instances.iter().collect();
@@ -231,10 +235,20 @@ pub struct Parts {
     /// Template (or, for an interface choice, interface) name, choice name, argument, result,
     /// consuming.
     pub choices: Vec<(&'static str, &'static str, Ty, Ty, bool)>,
-    /// Each interface this package declares: its name, its view type and its methods.
-    pub interfaces: Vec<(&'static str, Ty, Vec<MethodDesc>)>,
+    /// Each interface this package declares.
+    pub interfaces: Vec<IfaceDesc>,
     pub interface_choices: Vec<(&'static str, &'static str, Ty, Ty, bool)>,
     pub instances: Vec<Instance>,
+}
+
+/// An interface a package declares: its name, its view type, its methods and the interfaces it
+/// requires (#264, I9 and I10).
+#[doc(hidden)]
+pub struct IfaceDesc {
+    pub name: &'static str,
+    pub view: Ty,
+    pub methods: Vec<MethodDesc>,
+    pub requires: &'static [(&'static str, &'static str)],
 }
 
 /// An instance a template build implements, with the interface's view and method types as this
@@ -448,7 +462,7 @@ impl Assembly {
     pub fn interface<I: Interface + ?Sized>(&mut self) {
         let v = <I::View as PayloadType>::describe(&mut self.builder);
         let ms = I::describe_methods(&mut self.builder);
-        self.parts.interfaces.push((I::NAME, v, ms));
+        self.parts.interfaces.push(IfaceDesc { name: I::NAME, view: v, methods: ms, requires: I::REQUIRES });
     }
     /// A choice of an interface this package declares.
     pub fn interface_choice<C: InterfaceChoice + PayloadType>(&mut self)

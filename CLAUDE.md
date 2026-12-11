@@ -539,17 +539,26 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 - **An interface is a module of its own, and its values are host handles** (#264, I-2,
   `altcanton_execution::interp::run_interface_exercise`). An interface module's component lists
   `interfaces:` and their choices and no template; a template's component lists `instances:`.
-  The schema (`altcanton-schema-v2`) carries both, and the registry refuses at load an instance
-  whose view or method types differ, deep, from a loaded build of its interface module
-  (`schema::check_instance`). An exercise or fetch through an interface checks the target's
+  The schema (`altcanton-schema-v3`, which adds each interface's `requires`) carries both, and
+  the registry refuses at load an instance whose view or method types differ, deep, from a
+  loaded build of its interface module, or which lacks an instance its interface requires
+  (`schema::check_instance`). The decoder refuses a schema with templates and interfaces both
+  (I-3), and the lineage check refuses an interface module whose later build changes an
+  interface (`TriedToUpgradeIface`) and a template build that drops an instance
+  (`MissingImplementation`). An exercise or fetch through an interface checks the target's
   build declares the instance before any interface code runs, resolves the interface's build as
-  a create's is (a confirmer reruns the recorded one), and records both on the action. An
+  a create's is (a confirmer reruns the recorded one, which with vettings must be the one the
+  sender's vettings resolve to, #432), and records both on the action; the recorded interface
+  build joins the vetting check's packages (I8). An
   `Iface` is a `u32` naming an entry of `InterpCtx`'s handle table, numbered per store: `this` is
-  0 and each `fetch-interface` answers the next, so a confirmer's core sees the numbers the
+  0 and each `fetch-interface` or `cast-interface` (`to_required`, `from_requiring`) answers the
+  next, so a confirmer's core sees the numbers the
   submitter's run saw, and any number the store was not given traps. Whether a method is an
   update is read from the interface build's schema, never from the guest; an update method
   that fails aborts the transaction, since its actions sit in the caller's frame.
-  `tests/interfaces.rs` pins the rules and `adversarial-guests/iface-probe` breaks each.
+  `tests/interfaces.rs` and `tests/interface_upgrades.rs` pin the rules, and
+  `adversarial-guests/iface-probe` breaks each. A test that needs another build of an interface
+  module patches `asset.wasm` as `interface_upgrades.rs` does: its version sits in two strings.
   `MockLedger` needs `.with_instance::<T, dyn I>()` for each instance a test reaches, and is
   laxer than the host in the three ways its documentation lists.
 - **A vetting names the source bundle its package was rebuilt from** (the overflow guarantee
