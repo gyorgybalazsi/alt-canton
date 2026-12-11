@@ -34,6 +34,7 @@ Every other task is a `just` recipe, run from any folder inside the repository. 
 | `just demo-tickets-up` | Three ticket purchases, with the bank, the organizer and the buyer each on its own participant |
 | `just demo-stop` | Stop a demo and everything it started, SurrealDB and its data included |
 | `just build-contracts` | Rebuild the example contracts into WASM components |
+| `just demo-bundles` | Pack the source bundles the demos upload their guests from |
 
 ## Your first ledger
 
@@ -70,7 +71,7 @@ Each transaction is a record, its actions hang below it as a tree, and each exer
 
 Contracts are Rust crates compiled to WASM components. Nine are committed, already built, under `crates/altcanton-execution/tests/fixtures/`: the seven `counter`, `iou`, `disclosure`, `token`, `market`, `ticket` and `probes` (adversarial guests for the tests), plus `counter_unchecked`, the counter built without overflow checks, and `token_1_1`, a 1.1.0 build of `token` for the upgrade tests. Rebuild them after editing a contract with `just build-contracts`.
 
-The build is reproducible: a rebuild of unchanged sources writes identical bytes, on Linux or a Mac, at any checkout path. The contracts, network, multi-domain and multi-host demos run this step themselves. If `git status` then shows modified `.wasm` files, your toolchain or `Cargo.lock` differs from the commit's; `git checkout -- crates/altcanton-execution/tests/fixtures/` restores them.
+The build is reproducible: a rebuild of unchanged sources writes identical bytes, on Linux or a Mac, at any checkout path. The demos no longer run this step: each uploads its guest from a source bundle that `just demo-bundles` packs into `.demo/bundles`, and the demo rebuilds it. If `git status` shows modified `.wasm` files after `just build-contracts`, your toolchain or `Cargo.lock` differs from the commit's; `git checkout -- crates/altcanton-execution/tests/fixtures/` restores them.
 
 ## Tests
 

@@ -301,6 +301,103 @@ pub async fn load_at_start(node: &str, store: &SurrealStore, components: &[(Stri
     Ok(Packages::new(registry))
 }
 
+/// Serve both admin services on a fresh loopback port and return the address, as `--admin-listen`
+/// does for a node (R13), for a demo that runs its participants as tasks of one process. The
+/// address takes `altcanton-packages` and `altcanton-parties` calls like a node's.
+pub async fn serve_admin(party: PartyAdmin, package: PackageAdmin) -> std::io::Result<String> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let router = tonic::transport::Server::builder()
+        .add_service(wire::party_management_service_server::PartyManagementServiceServer::new(party))
+        .add_service(wire::package_management_service_server::PackageManagementServiceServer::new(package));
+    tokio::spawn(async move {
+        if let Err(e) = router.serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)).await {
+            tracing::error!(error = %e, "the admin services stopped");
+        }
+    });
+    Ok(format!("http://{addr}"))
+}
+
+/// The client half of `UploadPackage`, shared by the `altcanton-packages` binary and the demos, so
+/// a demo uploads as `just packages upload` does (issue #444).
+pub mod client {
+    use altcanton_auth::layer::Bearer;
+    use altcanton_model::{PackageId, SourceId};
+    use altcanton_proto::admin::package_management_service_client::PackageManagementServiceClient;
+    use altcanton_proto::admin::{upload_package_request::VettingChange, UploadPackageRequest, UploadPackageResponse};
+    use std::path::Path;
+
+    /// A source bundle, rebuilt under the pinned recipe: the bytes to send, and the ids they carry.
+    pub struct Rebuilt { pub package: PackageId, pub version: altcanton_model::schema::Version, pub source: SourceId,
+        pub bytes: Vec<u8> }
+
+    /// Rebuild the bundle in `dir` (Q4: the client rebuilds, the participant never does).
+    pub fn rebuild(dir: &Path) -> Result<Rebuilt, String> {
+        let (vetting, bytes) = altcanton_bundle::rebuild(dir, None, &std::env::temp_dir())
+            .map_err(|e| format!("{}: {e:#}", dir.display()))?;
+        Ok(Rebuilt { package: vetting.package, version: vetting.version, source: vetting.source, bytes })
+    }
+
+    /// A registry that holds nothing, for a node that starts with no `--component` and takes its
+    /// packages by upload.
+    pub fn empty_registry() -> altcanton_execution::host::Packages {
+        altcanton_execution::host::Packages::new(
+            altcanton_execution::host::ComponentRegistry::new(Vec::new()).expect("an empty registry loads"))
+    }
+
+    /// Where a demo finds the source bundle of a guest crate: `$DEMO_BUNDLES/<guest>`, with
+    /// `.demo/bundles` as the default folder. `just demo-up` packs it first.
+    pub fn demo_bundle(guest: &str) -> Result<std::path::PathBuf, String> {
+        let root = std::env::var_os("DEMO_BUNDLES").map(std::path::PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.demo/bundles"));
+        bundle_in(&root, guest)
+    }
+
+    /// `root/<guest>`, or the refusal that names the task that packs it.
+    pub fn bundle_in(root: &Path, guest: &str) -> Result<std::path::PathBuf, String> {
+        let dir = root.join(guest);
+        if dir.is_dir() { Ok(dir.canonicalize().unwrap_or(dir)) } else {
+            Err(format!("{}: no source bundle for {guest}; `just demo-bundles` packs the demos' bundles", dir.display()))
+        }
+    }
+
+    /// Rebuild a demo's bundle once, naming the command a user would run. The caller uploads the
+    /// result to each participant that runs the code.
+    pub fn rebuild_for_demo(guest: &str) -> Result<(std::path::PathBuf, Rebuilt), String> {
+        let dir = demo_bundle(guest)?;
+        println!("rebuilding {guest}'s source bundle under the pinned recipe, as `just packages upload` does ...");
+        let rebuilt = rebuild(&dir)?;
+        println!("  package {} from source {}", rebuilt.package.to_hex(), rebuilt.source.to_hex());
+        Ok((dir, rebuilt))
+    }
+
+    /// Upload a demo's rebuilt bundle to one participant, vetting it, and say what happened. The
+    /// participant stores and loads the package before it orders the vetting (R10).
+    pub async fn upload_for_demo(node: &str, url: &str, dir: &Path, rebuilt: &Rebuilt, domain: &str,
+        token: Option<&Bearer>)
+        -> Result<u64, Box<dyn std::error::Error + Send + Sync>>
+    {
+        let on = if domain.is_empty() { String::new() } else { format!(" --domain {domain}") };
+        let with = if token.is_some() { " --token-file <a ParticipantAdmin's token>" } else { "" };
+        println!("  just packages upload {url} {}{on}{with}   # {node}", dir.display());
+        let r = upload(url, rebuilt.bytes.clone(), &rebuilt.source, domain, true, token).await?;
+        let sequence = r.vetting_sequence.ok_or("the upload ordered no vetting")?;
+        println!("    {node}: {}, vetted at sequence {sequence}", if r.stored { "stored and loaded" } else { "already known" });
+        Ok(sequence)
+    }
+
+    /// Send a component and its source id to the participant's admin address, vetting it on
+    /// `domain` (empty: the node's one domain) when `vet`.
+    pub async fn upload(url: &str, component: Vec<u8>, source: &SourceId, domain: &str, vet: bool,
+        token: Option<&Bearer>) -> Result<UploadPackageResponse, Box<dyn std::error::Error + Send + Sync>>
+    {
+        let vetting_change = if vet { VettingChange::VetAllPackages } else { VettingChange::DontVetAnyPackages };
+        let mut client = PackageManagementServiceClient::connect(url.to_string()).await?;
+        Ok(client.upload_package(Bearer::request(token, UploadPackageRequest { component, source: source.0.to_vec(),
+            domain: domain.to_string(), vetting_change: vetting_change as i32 })).await?.into_inner())
+    }
+}
+
 fn details(k: KnownPackage) -> wire::PackageDetails {
     let p = k.package;
     wire::PackageDetails { package_id: p.package.to_hex(), package_size: p.size, name: p.module, version: p.version,
@@ -368,5 +465,22 @@ impl PackageManagementService for PackageAdmin {
         let results = self.update_vetted(changes, &r.domain).await?;
         Ok(Response::new(wire::UpdateVettedPackagesResponse { results: results.into_iter().map(|v| wire::VettingResult {
             package_id: v.package.to_hex(), vetted: v.vetted, sequence: v.sequence }).collect() }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::client::bundle_in;
+
+    #[test]
+    fn a_demo_without_its_bundle_is_told_which_task_packs_it() {
+        let root = std::env::temp_dir().join(format!("altcanton-444-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let e = bundle_in(&root, "counter-guest").unwrap_err();
+        assert!(e.contains("just demo-bundles") && e.contains("counter-guest"), "{e}");
+        std::fs::create_dir_all(root.join("counter-guest")).unwrap();
+        assert!(bundle_in(&root, "counter-guest").unwrap().ends_with("counter-guest"));
+        assert!(bundle_in(&root, "ticket-guest").is_err(), "another guest's bundle is not this one's");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

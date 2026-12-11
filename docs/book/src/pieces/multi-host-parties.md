@@ -48,7 +48,7 @@ just topology <synchronizer-url> add hosting dave p1:confirm,p2:confirm,p3:confi
 
 A first hosting needs every host's consent and the party's own key when it has one; dave's key is registered first with `add party-key`. A host without `:permission` submits at `t = 1` and confirms above it.
 
-`just demo-multihost-up` runs it, over gRPC only. dave, an external party, sits on `p1`, `p2` and `p3` at 2 of 3. All three vet the contract's build, but `p3` loads no component for it. dave's wallet creates a contract through `p1`. `p1` and `p2` approve, `p3` cannot re-interpret the view and rejects, and the mediator approves at two of three. The contract commits on `p1` and `p2`, and `p3` logs `discarded a view` at gate `conformance`, because a failure to re-interpret blocks. The demo opens an explorer on each of the three databases.
+`just demo-multihost-up` runs it, over gRPC only. dave, an external party, sits on `p1`, `p2` and `p3` at 2 of 3. All three vet the contract's build, but `p3` loads no component for it: `p1` and `p2` take the guest by [upload](package-upload.md), which vets it, and `p3`'s vetting is ordered directly. dave's wallet creates a contract through `p1`. `p1` and `p2` approve, `p3` cannot re-interpret the view and rejects, and the mediator approves at two of three. The contract commits on `p1` and `p2`, and `p3` logs `discarded a view` at gate `conformance`, because a failure to re-interpret blocks. The demo opens an explorer on each of the three databases.
 
 ## Compared with Canton
 

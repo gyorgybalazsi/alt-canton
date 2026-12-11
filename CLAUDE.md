@@ -181,6 +181,8 @@ from the repository root.
 - Program fixtures: `just build-program` — builds the ordering program and its test probe with Anchor and copies
   both `.so` files into `crates/altcanton-chain/tests/fixtures/`. It needs avm, anchor-cli 1.2.0 and
   Agave 4.2.2; the first run installs Agave itself.
+- Demo bundles (issue #444): `just demo-bundles [<example>]` packs the source bundle of the guest each
+  demo uploads into `.demo/bundles`; every `demo-*-up` runs it first.
 - Network demo (Layer 3): `just demo-network-up` for the gRPC ordering, or
   `just demo-network-up solana` for the Solana one. It opens a SurrealDB Explorer window on
   alice's and on bob's database first (`DEMO_EXPLORER=0` skips them). Stop everything with
@@ -369,11 +371,13 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   #226's panic handler, and CI's `fixtures` job caught it: the runner's bytes differed by 4 to 8
   bytes. `build-contracts` remaps the sysroot's `lib/rustlib/src/rust` to `/rustc/<commit>`, the
   path rustc writes without `rust-src`.
-- **The demo rebuilds the fixtures, silently.** `just demo-network-up` runs `just
-  build-contracts` as its second-to-last step. Under the pin, the rebuild reproduces the
-  committed bytes. Modified `.wasm` files after a demo run mean the pin, the root
-  `Cargo.lock` or the guest source differs from the commit's. Restore them
-  with `git checkout -- crates/altcanton-execution/tests/fixtures/`. Never commit them.
+- **A demo uploads its guest and loads no `--component`** (issue #444). `demo-up` packs the
+  guest's source bundle into `.demo/bundles` (`just demo-bundles`, gitignored, `DEMO_BUNDLES`
+  names another folder), and the demo rebuilds it under the pinned recipe, as `just packages
+  upload` does, and uploads the bytes to each participant's admin services, which it serves on a
+  loopback port with `altcanton_participant::packages::serve_admin`. The demos no longer run
+  `build-contracts`, so they leave the committed fixtures alone. `demo_multihost`'s `p3` has no
+  code, so its vetting is ordered directly.
 - **`altcanton-contract` generates the WIT bindings, once, for every guest** (the SDK fold, S3 of
   the contract boilerplate design). `guest!` exports through `$crate::bindings`, so a guest has
   no `bindings.rs` and no wit-bindgen dependency. The crate's own unit tests use the stand-in

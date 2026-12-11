@@ -11,9 +11,9 @@ just demo-network-up            # gRPC ordering
 just demo-network-up solana     # Solana ordering
 ```
 
-Two participants, `alice-node` and `bob-node`, each own a database (`alice` and `bob`) on one SurrealDB server. Their submission services, apply loops, the synchronizer and the mediator share one process, but they talk over real gRPC on localhost and run the real contract interpreter, so only the process boundary is simulated.
+Two participants, `alice-node` and `bob-node`, each own a database (`alice` and `bob`) on one SurrealDB server. Their submission services, apply loops, the synchronizer and the mediator share one process, but they talk over real gRPC on localhost and run the real contract interpreter, so only the process boundary is simulated. No participant starts with a `--component`: each serves its admin services on an address of its own, as `--admin-listen` does, and takes its contract code by upload ([Uploading packages at runtime](../pieces/package-upload.md)). `just demo-network-up` first packs the guest's source bundle into `.demo/bundles` (`just demo-bundles`), and every demo below does the same for its own guest. A demo rebuilds that bundle under the pinned recipe, once, and uploads the bytes to each participant, as `just packages upload <admin-url> <bundle-dir>` does; the line it prints is the command you would run against a node.
 
-**Setup.** The domain starts empty. The demo orders each participant's admission and its vetting of the contract code it runs as topology transactions, co-signed by the participant each names, and an admission signed by the domain's topology key too. Then each participant allocates its own party through its party management, with no synchronizer call ([Allocating parties at runtime](../pieces/party-allocation.md)). It also sets the domain's reconciliation interval to 5 s, so the ACS commitment check runs within seconds rather than once a minute. Party ids appear in full, as `name::fingerprint`. Then **carol**, an external party, is registered under her own key.
+**Setup.** The domain starts empty. The demo orders each participant's admission as a topology transaction, co-signed by the participant it names and signed by the domain's topology key too. Then each participant uploads the `disclosure` guest, which stores and loads it and vets it on the domain, signed by the participant's own key, and allocates its own party through its party management, with no synchronizer call ([Allocating parties at runtime](../pieces/party-allocation.md)). It also sets the domain's reconciliation interval to 5 s, so the ACS commitment check runs within seconds rather than once a minute. Party ids appear in full, as `name::fingerprint`. Then **carol**, an external party, is registered under her own key.
 
 Every command then runs through alice's submission service and the `disclosure` example contracts:
 
@@ -56,7 +56,7 @@ Step 7's move is a separate, earlier commit; only the command itself is atomic. 
 just demo-multihost-up
 ```
 
-Three participants, `p1`, `p2` and `p3`, each own a database of the same name. dave, an external party, is hosted by all three with permission to confirm, at threshold 2 of 3. All three vet the `disclosure` contract's build, but `p3` is started without its code.
+Three participants, `p1`, `p2` and `p3`, each own a database of the same name. dave, an external party, is hosted by all three with permission to confirm, at threshold 2 of 3. All three vet the `disclosure` contract's build, but `p3` is started without its code. `p1` and `p2` take the guest by upload and so vet it; `p3` has nothing to upload, so its vetting is ordered directly, as `just topology vet` does.
 
 dave's wallet creates a `Private` contract through `p1`. Every host receives the view. `p1` and `p2` approve; `p3` cannot re-interpret the view and rejects. Two approvals reach dave's threshold, so the mediator approves. The contract commits on `p1` and `p2`, and `p3` logs `discarded a view` at gate `conformance` and holds nothing. The demo reads each store and fails if any holds something else. [Multi-host parties](../pieces/multi-host-parties.md) explains the rule.
 
@@ -70,7 +70,7 @@ The `ticket` example contract, a port of canton-event-graph-demo's Daml model, o
 
 Each database then holds its own projection of one ledger. `buyer` and `organizer` see every purchase whole. `bank` sees its cash issued and transferred, but never `Accept`, because it is no stakeholder of an offer. The explorer's built-in ticket purchase query reads canton-event-graph-syncer's shapes, where a created record names its template as `template.entity_name`. alt-canton's store names it `template_name`, so the built-in query finds every `Accept` but no buyer. `just explorer` saves the query in alt-canton's shapes in each window, as "Ticket purchase demo query (alt-canton)", and the demo runs that query on each store, prints what it returns, and fails if `bank` sees a purchase or the other two do not see all three.
 
-`just demo-tickets-up auth` plays the same story with TLS on every port and a token on every call: each party acts through a user of its own, and the demo first shows the bank's user refused when it acts as Alice. [Authentication and authorization](../pieces/authentication.md) describes it.
+Each participant takes the `ticket` guest by upload, as in the other demos. `just demo-tickets-up auth` plays the same story with TLS on every port and a token on every call, the uploads included, which carry a `ParticipantAdmin`'s token (issue #415): each party acts through a user of its own, and the demo first shows the bank's user refused when it acts as Alice. [Authentication and authorization](../pieces/authentication.md) describes it.
 
 `Transfer` is Daml's: nonconsuming, ending in `archive self`, which a body writes as `l.archive(&self_id)`. So the graph shows a nested `Archive` of the buyer's cash under each `Transfer`, beside the organizer's new cash.
 

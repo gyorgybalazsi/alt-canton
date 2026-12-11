@@ -429,3 +429,40 @@ async fn a_stored_row_whose_bytes_are_not_its_package_stops_the_start() {
     let e = load_at_start("p1", &store, &[]).await.err().expect("a row holding another package's bytes");
     assert!(e.contains("hash to another id"), "{e}");
 }
+
+/// Issue #444: the demos' route. `serve_admin` serves both admin services on one address, and
+/// `client::upload`, which `just packages upload` and the demos call, takes a package into a node
+/// that started with no component: stored, loaded into the registry its apply loop shares, and
+/// vetted, seen by p2 from its own stream. The party service answers on the same address.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_demos_admin_address_takes_an_upload_through_the_shared_client() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = altcanton_participant::packages::client::empty_registry();
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let (p2, _) = node(&server, &handle, "p2", Packages::from(vec![])).await;
+    let parties = PartyAdmin::new("p1".to_string(), BTreeMap::from([(dom(), (handle.clone(), signer("p1")))]), p1.clone());
+    let url = altcanton_participant::packages::serve_admin(parties.clone(),
+        PackageAdmin::new(parties, store.clone(), packages.clone())).await.unwrap();
+    let counter = fixture_package("counter");
+    assert!(packages.current().component(&counter).is_none(), "the node starts with no component");
+
+    // Not vetting is the flag's own doing: the first upload stores and loads and orders nothing.
+    let unvetted = altcanton_participant::packages::client::upload(&url, bytes("counter"), &fixture_source("counter"), "",
+        false, None).await.unwrap();
+    assert!(unvetted.stored && unvetted.vetting_sequence.is_none());
+    assert!(packages.current().component(&counter).is_some(), "the apply loop's registry holds the upload");
+    assert!(!vets(&p1, "p1", counter));
+
+    // The same bytes again, asked to vet: stored nothing new, and now the vetting is ordered.
+    let answer = altcanton_participant::packages::client::upload(&url, bytes("counter"), &fixture_source("counter"), "",
+        true, None).await.unwrap();
+    assert!(!answer.stored && answer.vetting_sequence.is_some());
+    wait_until("p2 folds p1's vetting", || vets(&p2, "p1", counter)).await;
+    assert!(vets(&p1, "p1", counter));
+
+    let mut parties_client = altcanton_proto::admin::party_management_service_client::PartyManagementServiceClient::connect(url)
+        .await.unwrap();
+    parties_client.list_known_parties(altcanton_proto::admin::ListKnownPartiesRequest::default()).await
+        .expect("the party service is served on the same address");
+}

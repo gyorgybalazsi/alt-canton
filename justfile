@@ -56,6 +56,10 @@ demo-multihost-up:
 demo-tickets-up mode="":
     @{{tasks}} demo-up demo_tickets grpc {{mode}}
 
+# Packs the source bundles the demos upload their guests from (issue #444), into `.demo/bundles`; with an example name, only its guest's
+demo-bundles example="":
+    @{{tasks}} demo-bundles {{example}}
+
 # Stop a demo and everything it started: its processes, the explorer windows, SurrealDB and its data, and the Solana validator and its ledger
 demo-stop:
     @{{tasks}} demo-stop
