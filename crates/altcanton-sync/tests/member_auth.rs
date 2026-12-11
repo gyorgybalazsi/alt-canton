@@ -98,12 +98,22 @@ impl Node {
 
 /// A token for `id`, the long way: challenge, sign, authenticate.
 async fn token(n: &Node, id: &str, key: &SigningKey) -> Vec<u8> {
+    try_token(n, id, key).await.unwrap()
+}
+
+/// [`token`], or the status that refused it.
+async fn try_token(n: &Node, id: &str, key: &SigningKey) -> Result<Vec<u8>, tonic::Status> {
     let mut c = n.auth_client().await;
     let nonce = c.challenge(ChallengeRequest { member: id.into(), key: Some(encode_key(key.public_key())) })
-        .await.unwrap().into_inner().nonce;
+        .await?.into_inner().nonce;
     let sig = key.sign(&member_auth_hash(&domain(), &nonce.as_slice().try_into().unwrap()));
-    c.authenticate(AuthenticateRequest { member: id.into(), nonce, key: Some(encode_key(key.public_key())),
-        signature: Some(encode_signature(&sig)) }).await.unwrap().into_inner().token
+    Ok(c.authenticate(AuthenticateRequest { member: id.into(), nonce, key: Some(encode_key(key.public_key())),
+        signature: Some(encode_signature(&sig)) }).await?.into_inner().token)
+}
+
+/// A stream opened with `token` as `id`.
+async fn stream_with(n: &Node, id: &str, token: &[u8]) -> Result<tonic::Streaming<SequencedMessage>, tonic::Status> {
+    Ok(n.sequencer().await.subscribe(with_token(SubscribeRequest { subscriber: id.into() }, token)).await?.into_inner())
 }
 
 fn with_token<T>(msg: T, token: &[u8]) -> tonic::Request<T> {
@@ -453,4 +463,176 @@ async fn a_fold_not_yet_applied_to_the_tokens_still_refuses_them() {
     n.remove("p1", 2, &key);
     assert_eq!(auth.authorize_subscribe(&md, "p1").unwrap_err().code(), Code::Unauthenticated);
     assert_eq!(auth.authorize_submit(&md, "p1").await.unwrap_err().code(), Code::Unauthenticated);
+}
+
+/// From the review: a name the topology held once and removed is never a candidate's again, so
+/// nobody can subscribe under a removed participant's name and receive its broadcasts.
+#[tokio::test]
+async fn a_removed_name_cannot_return_as_a_candidate() {
+    let mut n = on(Topology::genesis()).await;
+    n.admit("p1", 1, &member_key("p1"), &[]);
+    n.remove("p1", 2, &member_key("p1"));
+    for key in [member_key("p1"), member_key("mallory")] {
+        assert_eq!(try_token(&n, "p1", &key).await.unwrap_err().code(), Code::FailedPrecondition);
+    }
+}
+
+/// A name is checked before anything is stored for it.
+#[tokio::test]
+async fn an_empty_or_overlong_name_is_refused() {
+    let n = on(Topology::genesis()).await;
+    let key = member_key("x");
+    for bad in [String::new(), "a".repeat(256), "p1\n".to_string()] {
+        assert_eq!(try_token(&n, &bad, &key).await.unwrap_err().code(), Code::InvalidArgument, "{bad:?}");
+    }
+    try_token(&n, &"a".repeat(255), &key).await.expect("the control: 255 bytes is a name");
+}
+
+/// Candidates' tokens are bounded too, and an expired one frees its slot without waiting for a
+/// sweep.
+#[tokio::test]
+async fn candidate_tokens_are_bounded_and_an_expired_one_frees_its_slot() {
+    let limits = Limits { max_candidates: 1, token_ttl: Duration::from_millis(300), ..Limits::default() };
+    let n = start(MemberAuthMode::On, Topology::genesis(), limits).await;
+    token(&n, "c1", &member_key("c1")).await;
+    assert_eq!(try_token(&n, "c2", &member_key("c2")).await.unwrap_err().code(), Code::ResourceExhausted);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    token(&n, "c2", &member_key("c2")).await;
+}
+
+/// An admitted candidate's token and stream are a member's from then on, so neither counts
+/// against the candidates' bounds.
+#[tokio::test]
+async fn an_admitted_candidate_frees_its_candidate_slots() {
+    let limits = Limits { max_candidates: 1, ..Limits::default() };
+    let mut n = start(MemberAuthMode::On, Topology::genesis(), limits).await;
+    let t = token(&n, "c1", &member_key("c1")).await;
+    let _stream = stream_with(&n, "c1", &t).await.unwrap();
+    assert_eq!(try_token(&n, "c2", &member_key("c2")).await.unwrap_err().code(), Code::ResourceExhausted);
+    n.admit("c1", 1, &member_key("c1"), &[]);
+    wait_for(|| async {
+        match try_token(&n, "c2", &member_key("c2")).await {
+            Ok(t2) => stream_with(&n, "c2", &t2).await.map(drop).is_ok(),
+            Err(_) => false,
+        }
+    }).await;
+}
+
+/// Retry `ok` for a few seconds: what a fold causes lands in a task of its own.
+async fn wait_for<F, Fut>(ok: F)
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..50 {
+        if ok().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the condition never held");
+}
+
+/// One stream per candidate: a second subscription with the same name and key ends the first.
+/// And candidates' streams are bounded, in case tokens expire faster than streams are swept.
+#[tokio::test]
+async fn a_candidate_holds_one_stream_and_candidate_streams_are_bounded() {
+    let limits = Limits { max_candidates: 1, token_ttl: Duration::from_millis(300), ..Limits::default() };
+    let n = start(MemberAuthMode::On, Topology::genesis(), limits).await;
+    let t = token(&n, "c1", &member_key("c1")).await;
+    let mut first = stream_with(&n, "c1", &t).await.unwrap();
+    let mut second = stream_with(&n, "c1", &t).await.expect("the same candidate subscribes again");
+    assert_eq!(next(&mut first).await.unwrap().unwrap_err().code(), Code::Unauthenticated, "the first stream ended");
+    let seq = n.handle.submit("p9".into(), vec![Envelope::broadcast(vec![1])]).await.unwrap();
+    assert_eq!(next(&mut second).await.unwrap().unwrap().sequence, seq);
+    // c1's token expires and frees the token slot, but its stream stays until a sweep (60 s).
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let t2 = token(&n, "c2", &member_key("c2")).await;
+    assert_eq!(stream_with(&n, "c2", &t2).await.unwrap_err().code(), Code::ResourceExhausted);
+}
+
+/// A candidate's stream ends when its token expires, unless it was admitted first.
+#[tokio::test]
+async fn a_candidates_stream_ends_at_its_token_expiry_unless_admitted() {
+    let limits = Limits { token_ttl: Duration::from_millis(400), sweep_interval: Duration::from_millis(100),
+        ..Limits::default() };
+    let mut n = start(MemberAuthMode::On, Topology::genesis(), limits).await;
+    let mut waiting = stream_with(&n, "c1", &token(&n, "c1", &member_key("c1")).await).await.unwrap();
+    let mut admitted = stream_with(&n, "c2", &token(&n, "c2", &member_key("c2")).await).await.unwrap();
+    n.admit("c2", 1, &member_key("c2"), &[]);
+    assert_eq!(next(&mut waiting).await.unwrap().unwrap_err().code(), Code::Unauthenticated);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let seq = n.handle.submit("p9".into(), vec![Envelope::broadcast(vec![1])]).await.unwrap();
+    assert_eq!(next(&mut admitted).await.unwrap().unwrap().sequence, seq, "an admitted stream outlives its token");
+}
+
+/// From the review: an impostor claiming a candidate's name under another key gets its own
+/// nonce, cannot consume the real one, and its tokens do not evict the real candidate's.
+#[tokio::test]
+async fn an_impostor_neither_shares_nor_evicts_the_real_candidates_nonce_or_token() {
+    let limits = Limits { max_tokens_per_member: 1, ..Limits::default() };
+    let n = start(MemberAuthMode::On, Topology::genesis(), limits).await;
+    let (real, fake) = (member_key("p1"), member_key("mallory"));
+    let mut c = n.auth_client().await;
+    let ask = |k: &SigningKey| ChallengeRequest { member: "p1".into(), key: Some(encode_key(k.public_key())) };
+    let real_nonce = c.challenge(ask(&real)).await.unwrap().into_inner().nonce;
+    let fake_nonce = c.challenge(ask(&fake)).await.unwrap().into_inner().nonce;
+    assert_ne!(real_nonce, fake_nonce);
+    let t_real = token(&n, "p1", &real).await;
+    let t_fake = token(&n, "p1", &fake).await;
+    stream_with(&n, "p1", &t_real).await.expect("the impostor's token did not evict the real one");
+    stream_with(&n, "p1", &t_fake).await.unwrap();
+}
+
+/// A signature over a nonce that is not the live challenge is refused, and the live one survives.
+#[tokio::test]
+async fn a_valid_signature_over_another_nonce_is_refused() {
+    let mut n = on(Topology::genesis()).await;
+    n.admit("p1", 1, &member_key("p1"), &[]);
+    let key = member_key("p1");
+    let mut c = n.auth_client().await;
+    let nonce = c.challenge(ChallengeRequest { member: "p1".into(), key: None }).await.unwrap().into_inner().nonce;
+    let other = [0x55u8; 32];
+    let sig = encode_signature(&key.sign(&member_auth_hash(&domain(), &other)));
+    assert_eq!(c.authenticate(AuthenticateRequest { member: "p1".into(), nonce: other.to_vec(), key: None,
+        signature: Some(sig) }).await.unwrap_err().code(), Code::Unauthenticated);
+    let sig = encode_signature(&key.sign(&member_auth_hash(&domain(), &nonce.as_slice().try_into().unwrap())));
+    c.authenticate(AuthenticateRequest { member: "p1".into(), nonce, key: None, signature: Some(sig) })
+        .await.expect("the live challenge survived");
+}
+
+/// [`a_fold_not_yet_applied_to_the_tokens_still_refuses_them`] for a key replacement: until the
+/// watcher runs, the old key's token is still in the map, and both calls must refuse it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_key_replacement_not_yet_applied_to_the_tokens_still_refuses_them() {
+    let mut n = Node { url: String::new(), handle: SequencerHandle::spawn_on(domain(), MEDIATOR, 8),
+        topology: SharedTopology::new(Topology::genesis()), next: 0 };
+    let auth = MemberAuth::new(MemberAuthMode::On, domain(), MEDIATOR, n.topology.clone(), Limits::default());
+    let (old, new) = (member_key("p1"), member_key("p1-rotated"));
+    n.admit("p1", 1, &old, &[]);
+    let nonce = auth.challenge("p1", None).unwrap().nonce;
+    let sig = old.sign(&member_auth_hash(&domain(), &nonce.as_slice().try_into().unwrap()));
+    let token = auth.authenticate("p1", &nonce, None, &sig).unwrap().token;
+    let mut md = tonic::metadata::MetadataMap::new();
+    md.insert(MEMBER_TOKEN_METADATA, token_header(&token).parse().unwrap());
+    auth.authorize_submit(&md, "p1").await.expect("the control: the token submits");
+    n.admit("p1", 2, &new, &[&old]);
+    assert_eq!(auth.authorize_subscribe(&md, "p1").unwrap_err().code(), Code::Unauthenticated);
+    assert_eq!(auth.authorize_submit(&md, "p1").await.unwrap_err().code(), Code::Unauthenticated);
+}
+
+/// The client's subscribe authenticates again once, as its submit does, when the sequencer has
+/// forgotten its token.
+#[tokio::test]
+async fn the_clients_subscribe_authenticates_again_when_its_token_is_refused() {
+    let limits = Limits { max_tokens_per_member: 1, ..Limits::default() };
+    let mut n = start(MemberAuthMode::On, Topology::genesis(), limits).await;
+    n.admit("p1", 1, &member_key("p1"), &[]);
+    let mut p1 = n.member("p1", member_key("p1")).await;
+    let held = p1.session.token().await.unwrap();
+    let _second = token(&n, "p1", &member_key("p1")).await;
+    let mut stream = p1.subscribe().await.expect("the client authenticated again and the retry passed");
+    assert_ne!(p1.session.token().await.unwrap(), held);
+    let seq = n.handle.submit("p2".into(), vec![Envelope::broadcast(vec![1])]).await.unwrap();
+    assert_eq!(next(&mut stream).await.unwrap().unwrap().sequence, seq);
 }

@@ -27,8 +27,8 @@ service SequencerAuthentication {
   rpc Authenticate(AuthenticateRequest) returns (AuthenticateResponse);
 }
 
-// `key` is the key the caller will sign with. A member the topology holds must name
-// its topology key. A name the topology does not hold yet may still authenticate with
+// `key` is the key the caller will sign with. A member the topology holds may leave it
+// out, or name its topology key. A name the topology does not hold yet may still authenticate with
 // the key its member transaction will name (a candidate, our departure: Canton onboards
 // a member before it connects, and serves it the topology it missed).
 message ChallengeRequest      { string member = 1; altcanton.crypto.PublicKey key = 2; }

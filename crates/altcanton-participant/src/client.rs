@@ -73,8 +73,10 @@ impl MemberSession {
         let nonce: [u8; 32] = challenge.nonce.as_slice().try_into()
             .map_err(|_| tonic::Status::internal("the sequencer's nonce is not 32 bytes"))?;
         let signature = self.signer.sign(&altcanton_validation::signature::member_auth_hash(&self.domain, &nonce));
-        // Measured from before the call, so the token is never believed to outlive the
-        // sequencer's own reckoning.
+        // The lifetime reads the sequencer's expiry against this host's wall clock, so a skew
+        // between the two clocks shifts it; a token the sequencer expires first is refused, and
+        // both calls then authenticate again once. Counted from before the call, so the call's
+        // own duration never lengthens it.
         let asked = std::time::Instant::now();
         let reply = client.authenticate(AuthenticateRequest { member: self.member.clone(), nonce: nonce.to_vec(),
             key: Some(key), signature: Some(altcanton_proto::crypto::encode_signature(&signature)) })
@@ -94,13 +96,24 @@ impl MemberSession {
         Ok(request)
     }
 
-    /// Subscribe as this member, authenticated.
+    /// Subscribe as this member, authenticated, with the same single retry a submit makes when
+    /// the sequencer no longer knows the token.
     pub async fn subscribe(&self, client: &mut SequencerClient<Channel>)
         -> Result<tonic::Streaming<altcanton_proto::SequencedMessage>, tonic::Status>
     {
-        let request = self.attach(tonic::Request::new(
-            altcanton_proto::SubscribeRequest { subscriber: self.member.clone() })).await?;
-        Ok(client.subscribe(request).await?.into_inner())
+        let mut retried = false;
+        loop {
+            let request = self.attach(tonic::Request::new(
+                altcanton_proto::SubscribeRequest { subscriber: self.member.clone() })).await?;
+            match client.subscribe(request).await {
+                Ok(r) => return Ok(r.into_inner()),
+                Err(status) if status.code() == tonic::Code::Unauthenticated && !retried => {
+                    retried = true;
+                    self.forget().await;
+                }
+                Err(status) => return Err(status),
+            }
+        }
     }
 }
 

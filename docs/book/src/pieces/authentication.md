@@ -121,12 +121,14 @@ configure. `altcanton-sync --member-auth off` turns the check off, for a test th
 sequencer with a bare client. The chain path has no sequencer, and refuses the flag.
 
 **A participant subscribes before the domain admits it**, because delivery is live-only and it
-must see its own member transaction. So a name the topology does not hold yet may authenticate as
-a *candidate*, with the key its member transaction will carry. A candidate may subscribe but not
+must see its own member transaction. So a name the topology has never held may authenticate as a
+*candidate*, with the key its member transaction will carry. A candidate may subscribe but not
 submit; when the domain admits the name under that key its tokens and stream become a member's,
-and when it admits the name under any other key they are dropped and the stream ends. Canton has
-no candidate: it onboards a member before it connects and sends it the topology it missed. At most
-256 candidate nonces, tokens and streams live at once.
+and when it admits the name under any other key they are dropped and the stream ends. A name the
+topology held once and removed is never a candidate again. A candidate holds one stream per name
+and key, and that stream ends when its token expires, an hour after it authenticated, unless the
+domain admitted it first. Canton has no candidate: it onboards a member before it connects and
+sends it the topology it missed. At most 256 candidate nonces, tokens and streams live at once.
 
 Two more departures: a token's expiry does not end a stream that is already open, since a
 participant stops when its stream ends and would stop every hour; and the lifetime is a flat hour,
@@ -152,10 +154,12 @@ shows three refusals and fails unless each answers its code:
 - **A removed member may see a few more sequences.** Its stream ends once the synchronizer's
   mediator folds the removal, which runs beside delivery rather than inside it. Canton's
   revocation is asynchronous in the same way.
-- **Anyone may hold a candidate's place** until the domain admits the name, and up to 256 of them
-  at once can keep a real participant from connecting before its admission. A candidate receives
-  only broadcasts, which carry the topology, and what is addressed to its name, which nothing is
-  before the name is a member.
+- **Anyone may hold candidate places** until the domain admits the names, and one caller with
+  256 keys can fill all of them for an hour, which keeps a new participant from connecting before
+  its admission. Issue #462 replaces candidates with onboarding from a topology snapshot, as
+  Canton does. A candidate receives only broadcasts, which carry topology transactions, mediator
+  verdicts and settlement notices, and what is addressed to its name, which nothing is before
+  the name is a member.
 - **The admin address is plaintext.** Under `--auth`, party and package management on
   `--admin-listen`, and the pruning service on `--listen`, need a `ParticipantAdmin` user's token
   (issue #415), but no `--tls-*` flag reaches `--admin-listen`, so keep it on loopback.

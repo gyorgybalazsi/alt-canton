@@ -40,7 +40,7 @@ pub struct TopologyState {
 /// The shared state. A `std` lock, never held across an `.await`: every reader
 /// takes it, reads, and drops it within one statement.
 ///
-/// **`folds` counts the transactions folded so far** (issue #387), so a reader that must act on
+/// **`folds` counts the messages that folded at least one transaction** (issue #387), so a reader that must act on
 /// a change, such as the member authentication's revocation, waits on it rather than polling.
 #[derive(Clone, Debug)]
 pub struct SharedTopology {

@@ -458,7 +458,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   connects through `altcanton_participant::client::MemberClient`. A participant subscribes as a
   candidate before its member transaction is ordered, so a test's topology has to be folded where
   the authentication reads it (the `SharedTopology` the mediator folds), or the participant can
-  never submit.
+  never submit. A name the topology ever held is never a candidate again, so a test that removes
+  a participant and brings it back re-admits the name before the participant reconnects.
 - **A node never waits on its stderr reader or its disk** (issues #62 and #363). `logging` writes
   each sink through its own lossy background queue of 16,384 lines: a reader that stops draining
   a pipe, or a disk that stalls, loses events, never ordering, applies or requests, and a WARN

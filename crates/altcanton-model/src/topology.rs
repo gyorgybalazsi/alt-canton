@@ -1249,9 +1249,15 @@ impl Topology {
         Ok(c)
     }
 
+    /// Whether any `Member` transaction for `member` was ever folded, a removed one included.
+    /// The sequencer's member authentication refuses such a name as a candidate (issue #387).
+    pub fn ever_member(&self, member: &str) -> bool {
+        self.history.contains_key(&MappingKey::Member(member.to_string()))
+    }
+
     /// The key of `member` once every fold so far takes effect: `None` when it
     /// is not an active member, `Some(None)` when it is one without a key.
-    fn member_key_latest(&self, member: &str) -> Option<Option<PublicKey>> {
+    pub fn member_key_latest(&self, member: &str) -> Option<Option<PublicKey>> {
         match self.active_latest(&MappingKey::Member(member.to_string()))?.mapping {
             Mapping::Member { ref key, .. } => Some(key.clone()),
             _ => None,

@@ -7,13 +7,16 @@
 //! refuses a `sender` other than its member; `Subscribe` requires it when the stream opens.
 //!
 //! **What follows Canton.**
-//! - One nonce per member, handed to every caller until it is consumed or [`NONCE_TTL`] passes,
-//!   and consumed only by a valid signature, so junk signatures cannot knock a member's nonce out
-//!   (Canton's `fetchOrGenerateNonce` and its deferred `removeNonceIfMatches`).
-//! - A challenge only for a name whose member the topology holds with a key, which bounds what
-//!   the synchronizer stores for members (`generateChallenge`'s `isActive`).
+//! - One nonce per member and key, handed to every caller until it is consumed or [`NONCE_TTL`]
+//!   passes, and consumed only by a valid signature, so junk signatures cannot knock a member's
+//!   nonce out (Canton's `fetchOrGenerateNonce` and its deferred `removeNonceIfMatches`). The
+//!   signature is checked outside the state's lock, and the nonce taken only if it is still the
+//!   one stored, as Canton's `removeNonceIfMatches` is.
+//! - A member authenticates only while the topology holds it with a key (`isActive`); the
+//!   standing is read again after the signature check, as Canton re-checks mid-flight.
 //! - A token is dropped, and the member's streams closed, when the topology removes the member or
 //!   replaces its key (`observed`, cases 8 and 9, and `invalidateMemberCallback`).
+//! - Expired nonces and tokens are swept on a timer as well as on use (`expireNoncesAndTokens`).
 //! - The token is random, kept in memory only, and lost with the process (Canton keeps it in
 //!   memory too, `InMemoryMemberAuthenticationStore`).
 //!
@@ -22,17 +25,24 @@
 //!   the member resubscribes from its last counter; our delivery is live-only and a participant
 //!   stops when its stream ends, so every participant would stop after an hour. A submit after
 //!   expiry is refused, and the client authenticates again.
-//! - **A candidate** (a name the topology does not hold yet) may authenticate with the key its
+//! - **A candidate** (a name the topology has never held) may authenticate with the key its
 //!   member transaction will name, and subscribe. Canton onboards a member before it connects and
 //!   serves it the topology it missed (`DownloadTopologyStateForInit`); our delivery is live-only,
 //!   so a participant must subscribe before the transaction that admits it is ordered, or it never
 //!   folds it. The candidate's stream and tokens stay while the name is absent, become a member's
 //!   once the topology admits the name under that key, and are dropped, stream closed, the moment
-//!   it admits the name under any other key. A candidate may not submit. At most
-//!   [`Limits::max_candidates`] candidate tokens, nonces and streams live at once.
-//! - **One key per member**, so Canton's key usage `SequencerAuthentication` has no counterpart.
+//!   it admits the name under any other key. A candidate may not submit. **A name the topology
+//!   ever held is never a candidate again**, so removal cannot be undone by reconnecting. A
+//!   candidate keeps one stream per name and key, and that stream ends when its token expires,
+//!   because before admission the client can resubscribe. At most [`Limits::max_candidates`]
+//!   live candidate nonces, tokens and streams each.
+//! - **`Challenge` names the key and answers no fingerprints**: one key per member, so Canton's
+//!   fingerprint hint and its key usage `SequencerAuthentication` have no counterpart.
+//! - **A member holds at most [`MAX_TOKENS_PER_MEMBER`] tokens per key**, and a further
+//!   authentication evicts its oldest. Canton keeps every token until it expires.
 //! - **The token's lifetime is fixed at one hour**, not drawn from Canton's truncated exponential
 //!   (`useExponentialRandomTokenExpiration`), which spreads reconnections out over a fleet.
+//! - **No `Logout`**, and no member id beside the token: the token names its member.
 //!
 //! **What the tests cannot catch.** Revocation follows the mediator's fold, which runs beside the
 //! sequencer's fan-out rather than inside it, so a member removed at sequence `s` may still be
@@ -62,16 +72,22 @@ use tonic::{Request, Response, Status};
 pub const NONCE_TTL: Duration = Duration::from_secs(60);
 /// How long a token is valid: Canton's default `maximum-token-expiration-interval`, 1 hour.
 pub const TOKEN_TTL: Duration = Duration::from_secs(3600);
-/// Candidate tokens, nonces and streams at most, each counted alone. A candidate costs the
+/// Live candidate tokens, nonces and streams at most, each counted alone. A candidate costs the
 /// synchronizer memory before anyone admitted it, so its number is bounded; a member's is
 /// bounded by the topology.
 pub const MAX_CANDIDATES: usize = 256;
-/// Tokens one member holds at most. A member that authenticates again past it loses its
-/// oldest token, so a loop of authentications cannot grow the map.
+/// Tokens one member holds at most under one key. A member that authenticates again past it
+/// loses its oldest token under that key, so a loop of authentications cannot grow the map, and
+/// an impostor candidate under another key cannot evict the real one's.
 pub const MAX_TOKENS_PER_MEMBER: usize = 16;
 /// How long a candidate's submit waits for the mediator to fold the transaction that admits
 /// it. The participant folds the same transaction from its own stream, and may get there first.
 pub const ADMISSION_WAIT: Duration = Duration::from_secs(5);
+/// How often expired nonces, tokens and candidate streams are swept when nothing else happens.
+pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+/// The longest member name the authentication stores. Names are keys of every map here and are
+/// logged, so an unbounded one is a memory attack; a participant id is far shorter.
+pub const MAX_NAME_BYTES: usize = 255;
 
 /// `--member-auth`: on by default. `Off` trusts every `sender` and `subscriber`, as before
 /// issue #387, for tests that drive the sequencer with a bare client.
@@ -96,12 +112,14 @@ pub struct Limits {
     pub max_candidates: usize,
     pub max_tokens_per_member: usize,
     pub admission_wait: Duration,
+    pub sweep_interval: Duration,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
         Limits { nonce_ttl: NONCE_TTL, token_ttl: TOKEN_TTL, max_candidates: MAX_CANDIDATES,
-            max_tokens_per_member: MAX_TOKENS_PER_MEMBER, admission_wait: ADMISSION_WAIT }
+            max_tokens_per_member: MAX_TOKENS_PER_MEMBER, admission_wait: ADMISSION_WAIT,
+            sweep_interval: SWEEP_INTERVAL }
     }
 }
 
@@ -125,7 +143,9 @@ struct Inner {
 
 #[derive(Default)]
 struct State {
-    nonces: HashMap<String, Nonce>,
+    /// Keyed by member and the key that will sign, so an impostor candidate's challenge never
+    /// hands out, or consumes, the real one's nonce.
+    nonces: HashMap<(String, PublicKey), Nonce>,
     tokens: HashMap<[u8; 32], Token>,
     streams: Vec<Subscription>,
 }
@@ -149,6 +169,8 @@ struct Subscription {
     member: String,
     key: PublicKey,
     candidate: bool,
+    /// A candidate's stream ends here; a member's never does (see the module's departures).
+    expires: Instant,
     /// Dropping it closes the stream.
     close: oneshot::Sender<()>,
 }
@@ -159,7 +181,10 @@ enum Standing {
     Member(PublicKey),
     /// A member admitted without a key, which cannot authenticate.
     Keyless,
+    /// Never held by the topology: a candidate may claim it.
     Absent,
+    /// Held once, and removed since.
+    Removed,
 }
 
 /// What a token or a stream keeps, given where its member stands now.
@@ -179,6 +204,16 @@ fn judge(standing: &Standing, key: &PublicKey, candidate: bool) -> Verdict {
         // Removed, made keyless, or holding another key: Canton's cases 8 and 9.
         _ => Verdict::Drop,
     }
+}
+
+/// A name the authentication will store: not empty, at most [`MAX_NAME_BYTES`], no control
+/// characters.
+fn check_name(member: &str) -> Result<(), Status> {
+    if member.is_empty() || member.len() > MAX_NAME_BYTES || member.chars().any(char::is_control) {
+        return Err(Status::invalid_argument(format!(
+            "a member name is 1 to {MAX_NAME_BYTES} bytes without control characters")));
+    }
+    Ok(())
 }
 
 fn random32() -> Result<[u8; 32], Status> {
@@ -214,13 +249,14 @@ fn wall_micros_in(d: Duration) -> i64 {
 impl MemberAuth {
     /// The state for `domain`'s sequencer, whose mediator is `mediator`. **It reads `topology`**,
     /// which the mediator folds, and drops tokens and closes streams after every fold that
-    /// removes a member or replaces its key. Spawns that watcher, so it needs a runtime.
+    /// removes a member or replaces its key, and on every sweep. Spawns that watcher, so it needs
+    /// a runtime.
     pub fn new(mode: MemberAuthMode, domain: DomainId, mediator: &str, topology: SharedTopology, limits: Limits)
         -> MemberAuth
     {
         let reserved = [mediator.to_string(), SYNCHRONIZER.to_string()].into_iter().collect();
         let inner = Arc::new(Inner { mode, domain, topology, reserved, limits, state: Mutex::new(State::default()) });
-        tokio::spawn(watch(Arc::downgrade(&inner), inner.topology.folds()));
+        tokio::spawn(watch(Arc::downgrade(&inner), inner.topology.folds(), limits.sweep_interval));
         MemberAuth { inner }
     }
 
@@ -234,93 +270,97 @@ impl MemberAuth {
         standing_in(&self.inner.topology, member)
     }
 
-    fn refuse_reserved(&self, member: &str) -> Result<(), Status> {
+    /// The name's checks that need no topology: its shape, and not a reserved name.
+    fn check_claim(&self, member: &str) -> Result<(), Status> {
+        check_name(member)?;
         if self.inner.reserved.contains(member) {
             return Err(Status::permission_denied(format!("{member} cannot be claimed over gRPC")));
         }
         Ok(())
     }
 
-    /// `Challenge`. **The key is the one the caller will sign with**: a member must name its
-    /// topology key, and a candidate names the key it will be admitted under.
-    pub fn challenge(&self, member: &str, key: Option<&PublicKey>) -> Result<ChallengeResponse, Status> {
-        self.refuse_reserved(member)?;
-        let now = Instant::now();
-        let mut state = self.state();
-        let candidate = match self.standing(member) {
+    /// The key a signature for `member` must verify under, and whether it would be a candidate's.
+    /// A member names its topology key or none; a candidate must name one.
+    fn resolve(&self, member: &str, key: Option<&PublicKey>) -> Result<(PublicKey, bool), Status> {
+        match self.standing(member) {
             Standing::Member(k) => {
                 if key.is_some_and(|key| key != &k) {
                     return Err(Status::permission_denied(format!("{member}'s topology key is not the key given")));
                 }
-                false
+                Ok((k, false))
             }
-            Standing::Keyless => return Err(Status::failed_precondition(format!(
+            Standing::Keyless => Err(Status::failed_precondition(format!(
                 "{member} is a member without a key, and cannot authenticate"))),
-            Standing::Absent => {
-                if key.is_none() {
-                    return Err(Status::invalid_argument(format!(
-                        "{member} is not a member: name the key its member transaction will carry")));
-                }
-                true
-            }
-        };
+            Standing::Removed => Err(Status::failed_precondition(format!(
+                "{member} was removed from this domain, and a removed name cannot return as a candidate"))),
+            Standing::Absent => match key {
+                Some(k) => Ok((k.clone(), true)),
+                None => Err(Status::invalid_argument(format!(
+                    "{member} is not a member: name the key its member transaction will carry"))),
+            },
+        }
+    }
+
+    /// `Challenge`. `key` is the one the caller will sign with: a member may name its topology
+    /// key or none, and a candidate must name the key it will be admitted under.
+    pub fn challenge(&self, member: &str, key: Option<&PublicKey>) -> Result<ChallengeResponse, Status> {
+        self.check_claim(member)?;
+        let now = Instant::now();
+        let mut state = self.state();
+        let (verifying, candidate) = self.resolve(member, key)?;
         state.nonces.retain(|_, n| n.expires > now);
-        if let Some(n) = state.nonces.get_mut(member) {
-            // Canton's nonce is per member, whatever the caller: a name's standing can change
-            // under it, and the flag only counts candidates.
-            n.candidate = candidate;
+        let slot = (member.to_string(), verifying);
+        if let Some(n) = state.nonces.get(&slot) {
             return Ok(ChallengeResponse { nonce: n.value.to_vec(), candidate });
         }
         if candidate && state.nonces.values().filter(|n| n.candidate).count() >= self.inner.limits.max_candidates {
             return Err(Status::resource_exhausted("too many candidates are authenticating"));
         }
         let value = random32()?;
-        state.nonces.insert(member.to_string(), Nonce { value, expires: now + self.inner.limits.nonce_ttl, candidate });
+        state.nonces.insert(slot, Nonce { value, expires: now + self.inner.limits.nonce_ttl, candidate });
         Ok(ChallengeResponse { nonce: value.to_vec(), candidate })
     }
 
     /// `Authenticate`. **The nonce is consumed only by a valid signature**, so a caller who
-    /// sends junk cannot take a member's nonce away from it.
+    /// sends junk cannot take a member's nonce away from it, and the signature is checked
+    /// outside the lock every call takes.
     pub fn authenticate(&self, member: &str, nonce: &[u8], key: Option<&PublicKey>,
         signature: &altcanton_model::Signature) -> Result<AuthenticateResponse, Status>
     {
-        self.refuse_reserved(member)?;
-        let now = Instant::now();
-        let mut state = self.state();
-        state.nonces.retain(|_, n| n.expires > now);
-        let Some(stored) = state.nonces.get(member) else {
-            return Err(Status::unauthenticated(format!("no live challenge for {member}")));
-        };
-        if stored.value.as_slice() != nonce {
-            return Err(Status::unauthenticated(format!("not {member}'s challenge")));
-        }
-        let value = stored.value;
-        let (verifying, candidate) = match self.standing(member) {
-            Standing::Member(k) => {
-                if key.is_some_and(|key| key != &k) {
-                    return Err(Status::permission_denied(format!("{member}'s topology key is not the key given")));
-                }
-                (k, false)
+        self.check_claim(member)?;
+        let (verifying, candidate) = self.resolve(member, key)?;
+        let slot = (member.to_string(), verifying.clone());
+        let value = {
+            let now = Instant::now();
+            let mut state = self.state();
+            state.nonces.retain(|_, n| n.expires > now);
+            match state.nonces.get(&slot) {
+                Some(n) if n.value.as_slice() == nonce => n.value,
+                Some(_) => return Err(Status::unauthenticated(format!("not {member}'s challenge"))),
+                None => return Err(Status::unauthenticated(format!("no live challenge for {member} and this key"))),
             }
-            Standing::Keyless => return Err(Status::failed_precondition(format!(
-                "{member} is a member without a key, and cannot authenticate"))),
-            Standing::Absent => match key {
-                Some(k) => (k.clone(), true),
-                None => return Err(Status::invalid_argument(format!(
-                    "{member} is not a member: name the key its member transaction will carry"))),
-            },
         };
         if !verify(&verifying, &member_auth_hash(&self.inner.domain, &value), signature) {
             tracing::info!(node = SYNCHRONIZER, member, candidate, "refused an authentication: bad signature");
             return Err(Status::unauthenticated(format!("the signature is not {member}'s over this challenge")));
         }
+        let now = Instant::now();
+        let mut state = self.state();
+        // Mid-flight, as Canton re-checks: the topology may have moved while the signature was
+        // checked, and the token must be issued against the standing as it is now.
+        if self.resolve(member, key)? != (verifying.clone(), candidate) {
+            return Err(Status::unauthenticated(format!("{member}'s standing changed: authenticate again")));
+        }
+        if !state.nonces.get(&slot).is_some_and(|n| n.value == value && n.expires > now) {
+            return Err(Status::unauthenticated(format!("{member}'s challenge was consumed or expired")));
+        }
+        state.tokens.retain(|_, t| t.expires > now);
         if candidate && state.tokens.values().filter(|t| t.candidate).count() >= self.inner.limits.max_candidates {
             return Err(Status::resource_exhausted("too many candidates hold tokens"));
         }
-        state.nonces.remove(member);
-        state.tokens.retain(|_, t| t.expires > now);
+        state.nonces.remove(&slot);
         let held: Vec<([u8; 32], Instant)> = state.tokens.iter()
-            .filter(|(_, t)| t.member == member).map(|(k, t)| (*k, t.issued)).collect();
+            .filter(|(_, t)| t.member == member && t.key == verifying).map(|(k, t)| (*k, t.issued)).collect();
         if held.len() >= self.inner.limits.max_tokens_per_member
             && let Some((oldest, _)) = held.iter().min_by_key(|(_, issued)| *issued)
         {
@@ -334,15 +374,15 @@ impl MemberAuth {
         Ok(AuthenticateResponse { token: token.to_vec(), expires_at: wall_micros_in(ttl), candidate })
     }
 
-    /// The live token `metadata` carries, with its member and key.
-    fn token_of(&self, metadata: &MetadataMap) -> Result<([u8; 32], String, PublicKey, bool), Status> {
+    /// The live token `metadata` carries: its member, key, candidacy and expiry.
+    fn token_of(&self, metadata: &MetadataMap) -> Result<(String, PublicKey, bool, Instant), Status> {
         let raw = metadata.get(MEMBER_TOKEN_METADATA)
             .ok_or_else(|| Status::unauthenticated(format!("no {MEMBER_TOKEN_METADATA}: authenticate first")))?;
         let token = raw.to_str().ok().and_then(unhex32)
             .ok_or_else(|| Status::unauthenticated(format!("{MEMBER_TOKEN_METADATA} is not 64 hex digits")))?;
         let state = self.state();
         match state.tokens.get(&token) {
-            Some(t) if t.expires > Instant::now() => Ok((token, t.member.clone(), t.key.clone(), t.candidate)),
+            Some(t) if t.expires > Instant::now() => Ok((t.member.clone(), t.key.clone(), t.candidate, t.expires)),
             _ => Err(Status::unauthenticated("the token is unknown, expired or revoked: authenticate again")),
         }
     }
@@ -353,7 +393,7 @@ impl MemberAuth {
         if self.inner.mode == MemberAuthMode::Off {
             return Ok(());
         }
-        let (_, member, key, candidate) = self.token_of(metadata)?;
+        let (member, key, candidate, _) = self.token_of(metadata)?;
         if member != sender {
             return Err(Status::permission_denied(format!("a token of {member} cannot submit as {sender}")));
         }
@@ -385,7 +425,7 @@ impl MemberAuth {
         if self.inner.mode == MemberAuthMode::Off {
             return Ok(None);
         }
-        let (_, member, key, candidate) = self.token_of(metadata)?;
+        let (member, key, candidate, expires) = self.token_of(metadata)?;
         if member != subscriber {
             return Err(Status::permission_denied(format!("a token of {member} cannot subscribe as {subscriber}")));
         }
@@ -398,34 +438,37 @@ impl MemberAuth {
             Verdict::Drop => return Err(Status::unauthenticated("the token is revoked: authenticate again")),
         };
         state.streams.retain(|s| !s.close.is_closed());
-        if candidate && state.streams.iter().filter(|s| s.candidate).count() >= self.inner.limits.max_candidates {
-            return Err(Status::resource_exhausted("too many candidates are subscribed"));
+        if candidate {
+            // One stream per candidate name and key: a new one replaces the old, whose sender
+            // drops here and ends it.
+            state.streams.retain(|s| !(s.candidate && s.member == member && s.key == key));
+            if state.streams.iter().filter(|s| s.candidate).count() >= self.inner.limits.max_candidates {
+                return Err(Status::resource_exhausted("too many candidates are subscribed"));
+            }
         }
         let (close, closed) = oneshot::channel();
-        state.streams.push(Subscription { member, key, candidate, close });
+        state.streams.push(Subscription { member, key, candidate, expires, close });
         Ok(Some(closed))
     }
-
 }
 
 fn standing_in(topology: &SharedTopology, member: &str) -> Standing {
     let state = topology.read();
-    match state.topology.members(u64::MAX).get(member) {
-        Some(Some(k)) => Standing::Member(k.clone()),
+    match state.topology.member_key_latest(member) {
+        Some(Some(k)) => Standing::Member(k),
         Some(None) => Standing::Keyless,
+        None if state.topology.ever_member(member) => Standing::Removed,
         None => Standing::Absent,
     }
 }
 
+/// Apply the topology as it stands, and the clock, to every nonce, token and stream (Canton's
+/// `observed` and `expireNoncesAndTokens`).
 fn revalidate(inner: &Inner) {
+    let now = Instant::now();
     let mut state = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-    let members = inner.topology.read().topology.members(u64::MAX);
-    let standing = |member: &str| match members.get(member) {
-        Some(Some(k)) => Standing::Member(k.clone()),
-        Some(None) => Standing::Keyless,
-        None => Standing::Absent,
-    };
-    state.tokens.retain(|_, t| match judge(&standing(&t.member), &t.key, t.candidate) {
+    state.nonces.retain(|_, n| n.expires > now);
+    state.tokens.retain(|_, t| t.expires > now && match judge(&standing_in(&inner.topology, &t.member), &t.key, t.candidate) {
         Verdict::Keep => true,
         Verdict::Admit => { t.candidate = false; true }
         Verdict::Drop => {
@@ -433,20 +476,36 @@ fn revalidate(inner: &Inner) {
             false
         }
     });
-    state.streams.retain_mut(|s| match judge(&standing(&s.member), &s.key, s.candidate) {
-        Verdict::Keep => !s.close.is_closed(),
-        Verdict::Admit => { s.candidate = false; !s.close.is_closed() }
-        Verdict::Drop => {
-            tracing::info!(node = SYNCHRONIZER, member = %s.member,
-                "closed a subscription: the member was removed or its key replaced");
-            false
+    state.streams.retain_mut(|s| {
+        if s.close.is_closed() {
+            return false;
+        }
+        match judge(&standing_in(&inner.topology, &s.member), &s.key, s.candidate) {
+            Verdict::Keep if s.candidate && s.expires <= now => {
+                tracing::info!(node = SYNCHRONIZER, member = %s.member,
+                    "closed a candidate's subscription: its token expired before its admission");
+                false
+            }
+            Verdict::Keep => true,
+            Verdict::Admit => { s.candidate = false; true }
+            Verdict::Drop => {
+                tracing::info!(node = SYNCHRONIZER, member = %s.member,
+                    "closed a subscription: the member was removed or its key replaced");
+                false
+            }
         }
     });
 }
 
-/// Revalidate after every fold, until the state is dropped.
-async fn watch(inner: Weak<Inner>, mut folds: tokio::sync::watch::Receiver<u64>) {
-    while folds.changed().await.is_ok() {
+/// Revalidate after every fold and every sweep interval, until the state is dropped.
+async fn watch(inner: Weak<Inner>, mut folds: tokio::sync::watch::Receiver<u64>, sweep: Duration) {
+    let mut ticks = tokio::time::interval(sweep);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            changed = folds.changed() => if changed.is_err() { return },
+            _ = ticks.tick() => {}
+        }
         let Some(inner) = inner.upgrade() else { return };
         revalidate(&inner);
     }
@@ -534,6 +593,9 @@ mod tests {
         assert_eq!(judge(&Standing::Absent, &a, false), Verdict::Drop);
         assert_eq!(judge(&Standing::Keyless, &a, false), Verdict::Drop);
         assert_eq!(judge(&Standing::Keyless, &a, true), Verdict::Drop);
+        // A removed name is never a candidate's again, even under the key it was removed with.
+        assert_eq!(judge(&Standing::Removed, &a, true), Verdict::Drop);
+        assert_eq!(judge(&Standing::Removed, &a, false), Verdict::Drop);
     }
 
     #[test]
@@ -543,5 +605,17 @@ mod tests {
         assert_eq!(unhex32(&"ab".repeat(31)), None);
         assert_eq!(unhex32(&"zz".repeat(32)), None);
         assert_eq!(unhex32(&"é".repeat(32)), None);
+    }
+
+    /// The bound sits exactly at [`MAX_NAME_BYTES`], counted in bytes, not characters.
+    #[test]
+    fn a_name_is_one_to_255_bytes_without_control_characters() {
+        assert!(check_name("p").is_ok());
+        assert!(check_name(&"a".repeat(MAX_NAME_BYTES)).is_ok());
+        assert!(check_name(&"a".repeat(MAX_NAME_BYTES + 1)).is_err());
+        assert!(check_name(&"é".repeat(128)).is_err(), "256 bytes in 128 characters");
+        assert!(check_name("").is_err());
+        assert!(check_name("p1\n").is_err());
+        assert!(check_name("p1\u{7f}").is_err());
     }
 }
