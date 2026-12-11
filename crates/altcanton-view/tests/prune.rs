@@ -299,10 +299,10 @@ async fn every_read_below_the_mark_is_refused() {
 /// `started` mark has committed, before its delete, and once its delete has committed. At
 /// both, the reader asks for the page from the mark it read before the batch, which the
 /// batch has overtaken: that page fails rather than come back whole before the delete or
-/// short after it, because the mark is read in the page's own transaction. The page from
-/// the new mark is served whole. Reading the mark in a script of its own before the page
-/// would break that, but this test does not catch it: the prune's steps can fall between a
-/// read's statements only inside one read call.
+/// short after it, because the batch's mark committed first. The page from the new mark is
+/// served whole. A read must also take the mark in the page's own transaction, or a batch
+/// could fall between the two; this test does not catch that, because the prune stops only
+/// between whole read calls.
 #[tokio::test]
 async fn a_page_a_prune_overtakes_fails_rather_than_skip() {
     let server = TestServer::start().await;
@@ -315,8 +315,12 @@ async fn a_page_a_prune_overtakes_fails_rather_than_skip() {
     let mut from = prune::marks(&reader).await.unwrap().started;
     let mut met = Vec::new();
     let pruned = prune::prune_observed(&store, N, 1, async |step, lo, hi| {
-        // The batch's mark committed before this step, whichever it is.
-        assert_eq!((from, prune::marks(&reader).await.unwrap().started), (lo, hi), "{step:?}");
+        // The batch's `started` mark committed before either step, and its `done` mark moves
+        // after both; its one transaction, at offset `hi`, is gone only after the delete.
+        let m = prune::marks(&reader).await.unwrap();
+        assert_eq!((from, m.started, m.done), (lo, hi, lo), "{step:?}");
+        let held = count(&reader.inner, &format!("SELECT id FROM transaction WHERE ledger_offset = {hi}")).await;
+        assert_eq!(held, usize::from(step == BatchStep::BeforeDelete), "{step:?}");
         match reads::updates(&reader, from, N, N as usize, &all).await {
             Err(ReadError::Pruned { earliest }) if earliest == hi => {}
             other => panic!("at {step:?}, a page after {from}, which the prune overtook, was {:?}",
