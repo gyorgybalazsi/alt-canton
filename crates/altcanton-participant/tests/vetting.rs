@@ -226,3 +226,20 @@ async fn a_version_misstated_on_one_domain_leaves_the_other_usable() {
     let prepared = client.prepare(on_b).await.expect("domain-b vets counter at its own version").into_inner();
     assert_eq!(prepared.domain, "domain-b");
 }
+
+/// **Issue #405.** domain-a, first in order, states a version the counter is not (9.0.0), and
+/// domain-b states it right. An unnamed request used to be refused: domain-a's pass failed the
+/// version check, and domain-b's pass routed to domain-a (priorities tied, lower id). The router
+/// now drops domain-a, so the request prepares on domain-b.
+#[tokio::test]
+async fn an_unnamed_request_skips_a_domain_whose_vetting_misstates_the_version() {
+    let server = TestServer::start().await;
+    let package = fixture_package("counter");
+    let at = |version: &str| keyed(Topology::parse("alice=p1,bob=p2").unwrap())
+        .with_vetting("p1", "counter", package, altcanton_model::schema::Version::parse(version).unwrap(),
+            fixture_source("counter"));
+    let (a, b) = (DomainId::new("domain-a").unwrap(), DomainId::new("domain-b").unwrap());
+    let mut client = serve_each(&server, &[(a, at("9.0.0")), (b, at("1.0.0"))], &[("counter", "counter")]).await;
+    let prepared = client.prepare(counter()).await.expect("domain-b states the version right").into_inner();
+    assert_eq!(prepared.domain, "domain-b");
+}
