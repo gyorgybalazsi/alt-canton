@@ -522,3 +522,213 @@ async fn known_parties_merge_every_domain() {
     }
     assert_eq!(admin.list_known_parties("", 10_000, "").unwrap().0.len(), 3);
 }
+
+// ---- Stage P4 (R14): external parties ----
+
+use altcanton_model::topology::PartyKeys;
+use altcanton_participant::admin::Onboarding;
+use altcanton_validation::topology::SigningKey;
+
+/// An external party's own key, held by its wallet alone.
+fn wallet_key(name: &str) -> SigningKey { member_key(&format!("{name}'s wallet")) }
+
+/// `name` named by its own key (K12).
+fn external(name: &str) -> PartyId { PartyId::with_fingerprint(name, &public_key(&wallet_key(name))) }
+
+/// What a wallet sends for `txs`: each signed by every one of `keys`.
+fn signed_by(txs: &[TopologyTransaction], keys: &[&SigningKey]) -> Vec<Onboarding> {
+    txs.iter().map(|tx| Onboarding { tx: tx.clone(),
+        signatures: keys.iter().map(|k| co_sign(k, &dom(), tx)).collect() }).collect()
+}
+
+/// `name`'s onboarding as p1's admin generates it, signed by its wallet.
+fn onboarding(admin: &PartyAdmin, name: &str) -> Vec<Onboarding> {
+    let t = admin.generate_external_party_topology("", name, &public_key(&wallet_key(name))).unwrap();
+    signed_by(&t.transactions, &[&wallet_key(name)])
+}
+
+/// **R14 and R3: an external party is onboarded through p1 and usable when the call answers.**
+/// The wallet checks and signs what p1 generated over gRPC; p1 reads every delivery 300 ms late,
+/// so an answer on the order's return would come before the fold. The key set and the hosting
+/// are ordered in one message, the key first, and p1 hosts the party with `Confirmation`, which
+/// lets it submit for a party that signs for itself. p2 sees both, and the stored hosting carries
+/// the party's signature and p1's, and no topology key's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wallet_onboards_an_external_party_that_is_usable_when_the_call_answers() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let (p1, p1_store) = node(&server, &handle, "p1", genesis(), Duration::from_millis(300)).await;
+    let (p2, _) = node(&server, &handle, "p2", genesis(), Duration::ZERO).await;
+    let mut client = serve(admin("p1", &handle, &p1)).await;
+
+    let (reviewed, answer) = altcanton_participant::wallet::allocate(&mut client, "", "carol", &wallet_key("carol"), None)
+        .await.unwrap();
+    let carol = external("carol");
+    assert_eq!(answer.party_id, carol.0);
+    assert_eq!((reviewed.host.as_str(), &reviewed.domain), ("p1", &dom()));
+    let t = &p1.read()[&dom()];
+    assert_eq!(t.hosts_of(&carol, LATEST), Some(&BTreeMap::from([("p1".to_string(), Permission::Confirmation)])));
+    assert_eq!(t.party_keys(&carol, LATEST), Some(PartyKeys::single(public_key(&wallet_key("carol")))));
+    for key in [MappingKey::PartyKey(carol.clone()), MappingKey::Hosting(carol.clone())] {
+        assert_eq!(t.last_entry(&key).map(|(from, _)| from), Some(answer.sequence + 1),
+            "{key:?}: both were ordered in the answered message");
+    }
+    assert!(p1.may_submit(&dom(), &carol, "p1", answer.sequence + 1), "usable from the next sequence");
+    assert!(!p1.may_submit(&dom(), &carol, "p1", answer.sequence));
+    wait_until("p2 folds carol's hosting", || p2.hosts_of(&dom(), &carol, LATEST).is_some_and(|h| h.contains_key("p1"))).await;
+
+    let reader = ParticipantStore::connect("p1", &p1_store).await.unwrap();
+    let stored = stored_topology(&reader, &dom()).await.unwrap();
+    let hosting = stored.iter().map(|(_, s)| s).find(|s| matches!(s.tx.mapping, Mapping::Hosting { .. })).unwrap();
+    assert_eq!(hosting.signature, None);
+    let signers: BTreeSet<_> = hosting.co_signatures.iter().map(|s| s.signed_by()).collect();
+    assert_eq!(signers, BTreeSet::from([public_key(&wallet_key("carol")).fingerprint(),
+        public_key(&member_key("p1")).fingerprint()]));
+}
+
+/// **R14: an onboarding this participant would not build is refused before anything is
+/// ordered**, with `INVALID_ARGUMENT`: Canton's `ExternalPartyOnboardingDetails` rules (no
+/// `Submission`, this participant the one host, a `Confirmation` host), one key set and one
+/// hosting for one party, and the party's signatures, every key on the key set and the threshold
+/// on the hosting, each verifying over the transaction's hash on this domain.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_onboarding_this_participant_would_not_build_is_refused_before_anything_is_ordered() {
+    let topologies = Topologies::from_genesis([(dom(), genesis())]);
+    let counting = Counting { inner: SequencerHandle::spawn(4), envelopes: Arc::default() };
+    let admin = admin_on("p1", counting.clone(), &topologies);
+    let (carol, key) = (external("carol"), wallet_key("carol"));
+    let keys = TopologyTransaction { op: Op::Replace, serial: 1,
+        mapping: Mapping::PartyKey { party: carol.clone(), keys: PartyKeys::single(public_key(&key)) } };
+    let hosting = |hosts: &[(&str, Permission)], threshold| TopologyTransaction { op: Op::Replace, serial: 1,
+        mapping: Mapping::Hosting { party: carol.clone(), threshold,
+            hosts: hosts.iter().map(|(h, p)| (h.to_string(), *p)).collect() } };
+    let good = hosting(&[("p1", Permission::Confirmation)], 1);
+    let other = wallet_key("someone else");
+    let two_keys = TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::PartyKey { party: carol.clone(),
+        keys: PartyKeys { threshold: 1, keys: BTreeSet::from([public_key(&key), public_key(&other)]) } } };
+    let mut wrong_domain = signed_by(&[keys.clone(), good.clone()], &[&key]);
+    wrong_domain[1].signatures = vec![co_sign(&key, &DomainId::new("elsewhere").unwrap(), &good)];
+    let mut hosting_unsigned = signed_by(&[keys.clone(), good.clone()], &[&key]);
+    hosting_unsigned[1].signatures.clear();
+    let member = TopologyTransaction { op: Op::Replace, serial: 1,
+        mapping: Mapping::Member { id: "p9".into(), key: Some(public_key(&other)) } };
+    let cases: Vec<(&str, Vec<Onboarding>, &str)> = vec![
+        ("submission", signed_by(&[keys.clone(), hosting(&[("p1", Permission::Submission)], 1)], &[&key]), "Submission"),
+        ("another host", signed_by(&[keys.clone(), hosting(&[("p2", Permission::Confirmation)], 1)], &[&key]), "submit the allocation on p2"),
+        ("two hosts", signed_by(&[keys.clone(), hosting(&[("p1", Permission::Confirmation), ("p2", Permission::Confirmation)], 1)], &[&key]), "just topology"),
+        ("observation", signed_by(&[keys.clone(), hosting(&[("p1", Permission::Observation)], 1)], &[&key]), "Confirmation"),
+        ("threshold", signed_by(&[keys.clone(), hosting(&[("p1", Permission::Confirmation)], 2)], &[&key]), "threshold 1"),
+        ("no hosting", signed_by(&[keys.clone()], &[&key]), "lacks one"),
+        ("two key sets", signed_by(&[keys.clone(), keys.clone(), good.clone()], &[&key]), "repeats"),
+        ("a member", signed_by(&[keys.clone(), good.clone(), member], &[&key]), "unsupported"),
+        ("a remove", signed_by(&[keys.clone(), TopologyTransaction { op: Op::Remove, ..good.clone() }], &[&key]), "Remove"),
+        ("another party's hosting", signed_by(&[keys.clone(), TopologyTransaction { op: Op::Replace, serial: 1,
+            mapping: Mapping::single_host(external("dave"), "p1") }], &[&key]), "the hosting for"),
+        ("a stranger's signature", signed_by(&[keys.clone(), good.clone()], &[&key, &other]), "not a key of the party"),
+        ("another domain's signature", wrong_domain, "does not verify"),
+        ("a key that proves nothing", signed_by(&[two_keys, good.clone()], &[&key]), "needs every one"),
+        ("an unsigned hosting", hosting_unsigned, "needs 1"),
+    ];
+    for (what, onboarding, says) in cases {
+        let e = admin.allocate_external_party("", onboarding).await.unwrap_err();
+        assert!(matches!(&e, AdminError::Invalid(m) if m.contains(says)), "{what}: {e:?}");
+    }
+    assert_eq!(counting.envelopes.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing was ordered");
+    assert!(matches!(admin.generate_external_party_topology("", "", &public_key(&key)), Err(AdminError::Invalid(_))),
+        "a hint is required, as Canton's is");
+}
+
+/// **A transaction that carries its own signature is refused at the wire**: the party's
+/// signatures travel beside it, so it is not one `GenerateExternalPartyTopology` built.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_onboarding_transaction_carrying_its_own_signature_is_refused() {
+    use altcanton_proto::admin::{allocate_external_party_request::SignedTransaction, AllocateExternalPartyRequest};
+    let topologies = Topologies::from_genesis([(dom(), genesis())]);
+    let admin = admin_on("p1", SequencerHandle::spawn(4), &topologies);
+    let t = admin.generate_external_party_topology("", "carol", &public_key(&wallet_key("carol"))).unwrap();
+    let mut client = serve(admin).await;
+    let transactions = t.transactions.iter().map(|tx| {
+        let mut s = unsigned(tx.clone());
+        s.co_signatures.push(co_sign(&wallet_key("carol"), &dom(), tx));
+        SignedTransaction { transaction: encode_topology_transaction_bytes(&s), signatures: vec![] }
+    }).collect();
+    let e = client.allocate_external_party(AllocateExternalPartyRequest { domain: String::new(),
+        onboarding_transactions: transactions }).await.unwrap_err();
+    assert_eq!(e.code(), Code::InvalidArgument, "{e:?}");
+    assert!(e.message().contains("carries no signature itself"), "{}", e.message());
+}
+
+/// R5 for external parties: a hosted party is refused at generation and at allocation, and an
+/// onboarding generated before another key set took its serial is refused as stale, all without
+/// ordering anything; a party whose hosting was removed is onboarded again at the next serials.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_existing_party_and_a_stale_onboarding_are_refused_and_a_removed_one_returns() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let (p1, _) = node(&server, &handle, "p1", genesis(), Duration::ZERO).await;
+    let counting = Counting { inner: handle.clone(), envelopes: Arc::default() };
+    let admin = admin_on("p1", counting.clone(), &p1);
+    let envelopes = || counting.envelopes.load(std::sync::atomic::Ordering::SeqCst);
+
+    let carol = external("carol");
+    let first = onboarding(&admin, "carol");
+    admin.allocate_external_party("", first.clone()).await.unwrap();
+    assert_eq!(envelopes(), 2);
+    let exists = AdminError::AlreadyExists { party: carol.clone(), permission: Permission::Confirmation };
+    assert_eq!(admin.generate_external_party_topology("", "carol", &public_key(&wallet_key("carol"))), Err(exists.clone()));
+    assert_eq!(admin.allocate_external_party("", first).await.unwrap_err(), exists);
+
+    // dave's onboarding is generated; then a key set for dave is ordered by other means.
+    let dave = external("dave");
+    let stale = onboarding(&admin, "dave");
+    let keys = stale[0].tx.clone();
+    let mut signed = unsigned(keys.clone());
+    signed.co_signatures.push(co_sign(&wallet_key("dave"), &dom(), &keys));
+    Orderer::submit(&handle, "p1".into(), vec![Envelope::broadcast(encode_topology_transaction_bytes(&signed))])
+        .await.unwrap();
+    wait_until("p1 folds dave's key set", || p1.read()[&dom()].party_keys(&dave, LATEST).is_some()).await;
+    let e = admin.allocate_external_party("", stale).await.unwrap_err();
+    assert!(matches!(&e, AdminError::Refused(m) if m.contains("generate the topology again")), "{e:?}");
+    assert_eq!(envelopes(), 2, "a refused onboarding orders nothing");
+    // Generated again, it rotates the key set to itself and hosts dave.
+    admin.allocate_external_party("", onboarding(&admin, "dave")).await.unwrap();
+    assert_eq!(p1.read()[&dom()].last_serial(&MappingKey::PartyKey(dave.clone())), Some(2));
+
+    // carol's hosting removed by p1, her sole host; her wallet onboards her again.
+    let remove = TopologyTransaction { op: Op::Remove, serial: 2, mapping: Mapping::Hosting { party: carol.clone(),
+        threshold: 1, hosts: BTreeMap::from([("p1".to_string(), Permission::Confirmation)]) } };
+    let mut signed = unsigned(remove.clone());
+    signed.co_signatures.push(co_sign(&member_key("p1"), &dom(), &remove));
+    Orderer::submit(&handle, "p1".into(), vec![Envelope::broadcast(encode_topology_transaction_bytes(&signed))])
+        .await.unwrap();
+    wait_until("p1 folds the removal", || p1.hosts_of(&dom(), &carol, LATEST).is_none()).await;
+    admin.allocate_external_party("", onboarding(&admin, "carol")).await.expect("onboarded again");
+    let t = &p1.read()[&dom()];
+    assert_eq!(t.last_serial(&MappingKey::Hosting(carol.clone())), Some(3));
+    assert_eq!(t.last_serial(&MappingKey::PartyKey(carol.clone())), Some(2));
+    assert!(p1.may_submit(&dom(), &carol, "p1", LATEST));
+}
+
+/// **R6 and R14: a key set and its hosting always share one message, whatever the batch.** At a
+/// batch of 2, a local allocation already waiting leaves no room for both, so the onboarding
+/// opens the next batch rather than splitting across two; at a batch of 1 it still travels whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_onboarding_is_never_split_across_messages() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let (p1, _) = node(&server, &handle, "p1", genesis(), Duration::ZERO).await;
+    for (batch, name) in [(2, "erin"), (1, "frank")] {
+        let admin = Arc::new(PartyAdmin::with_batching("p1".into(),
+            BTreeMap::from([(dom(), (handle.clone(), signer("p1")))]), p1.clone(), batch, Duration::from_millis(300)));
+        let local_call = { let admin = admin.clone(); tokio::spawn(async move { admin.allocate_party(&format!("l{batch}"), "").await }) };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let o = onboarding(&admin, name);
+        let allocated = admin.allocate_external_party("", o).await.expect("onboarded");
+        local_call.await.unwrap().expect("the local party is allocated too");
+        let party = external(name);
+        let t = &p1.read()[&dom()];
+        for key in [MappingKey::PartyKey(party.clone()), MappingKey::Hosting(party.clone())] {
+            assert_eq!(t.last_entry(&key).map(|(from, _)| from), Some(allocated.sequence + 1), "batch {batch}: {key:?}");
+        }
+    }
+}

@@ -4,6 +4,7 @@
 //! altcanton-wallet keygen [--scheme ed25519|ml-dsa-65] <keypair-file>
 //! altcanton-wallet pubkey <keypair-file>
 //! altcanton-wallet id <name> <keypair-file>
+//! altcanton-wallet allocate <admin-url> <keypair-file> <name> [--domain <id>]
 //! altcanton-wallet submit <participant-url> <keypair-file>[,<keypair-file>]... <name> --create <module>:<template> [field[:kind]=value]...
 //! altcanton-wallet submit <participant-url> <keypair-file>[,<keypair-file>]... <name> --exercise <contract-id> <choice> [field[:kind]=value]...
 //! altcanton-wallet reassign <participant-url> <keypair-file>[,<keypair-file>]... <name> <contract-id> <target-domain>
@@ -15,7 +16,12 @@
 //! `authorization: Bearer <token>` on every call, for a participant run with `--auth`; the
 //! request then runs under the token's user. They may stand anywhere on the line.
 //!
-//! `just party` runs it, and adds `register`. A keypair file is a Solana CLI keypair file for an
+//! **`allocate` onboards the party through a participant's admin address** (#315 P4, R14): the
+//! participant generates the party's key set and its hosting on itself, the wallet checks them
+//! against its own key and name, signs both, and the participant co-signs the hosting and orders
+//! them. No synchronizer admin call and no participant key file take part.
+//!
+//! `just party` runs it, and adds `register`, the older path through the synchronizer. A keypair file is a Solana CLI keypair file for an
 //! Ed25519 key, or `ml-dsa-65:<seed hex>` for an ML-DSA-65 one (#285, stage B), which
 //! `keygen --scheme ml-dsa-65` writes. `pubkey` prints an Ed25519 key as a Solana address and
 //! any other as `<scheme>:<hex>`, the forms `altcanton-topology` reads.
@@ -35,6 +41,7 @@ use altcanton_auth::tls::{ClientTls, TOOL_FLAGS};
 use altcanton_model::value::{Numeric, Value};
 use altcanton_model::PartyId;
 use altcanton_participant::wallet;
+use altcanton_proto::admin::party_management_service_client::PartyManagementServiceClient;
 use altcanton_proto::participant::submission_client::SubmissionClient;
 use altcanton_proto::participant::{command, Arguments, Command, CreateCommand, ExerciseCommand,
     ReassignRequest, SubmitCommandsRequest};
@@ -49,6 +56,7 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 const USAGE: &str = "usage: altcanton-wallet keygen [--scheme ed25519|ml-dsa-65] <keypair-file>\n       \
     altcanton-wallet pubkey <keypair-file>\n       \
     altcanton-wallet id <name> <keypair-file>\n       \
+    altcanton-wallet allocate <admin-url> <keypair-file> <name> [--domain <id>]\n       \
     altcanton-wallet submit <participant-url> <keypair-file>[,<keypair-file>]... <name> --create <module>:<template> [field[:kind]=value]...\n       \
     altcanton-wallet submit <participant-url> <keypair-file>[,<keypair-file>]... <name> --exercise <contract-id> <choice> [field[:kind]=value]...\n       \
     altcanton-wallet reassign <participant-url> <keypair-file>[,<keypair-file>]... <name> <contract-id> <target-domain>\n\n\
@@ -181,6 +189,19 @@ async fn run(args: &[String], tls: Option<&ClientTls>, token: Option<&Bearer>) -
         [cmd, flag, scheme, path] if cmd == "keygen" && flag == "--scheme" => keygen(scheme, path)?,
         [cmd, path] if cmd == "pubkey" => println!("{}", printable(read(path)?.public_key())),
         [cmd, name, path] if cmd == "id" => println!("{}", party_of(name, &read(path)?).0),
+        [cmd, url, path, name, rest @ ..] if cmd == "allocate" => {
+            let domain = match rest {
+                [] => "",
+                [flag, d] if flag == "--domain" => d.as_str(),
+                _ => return Err(USAGE.into()),
+            };
+            let key = read(path)?;
+            let mut client = PartyManagementServiceClient::new(
+                altcanton_auth::tls::endpoint(url, tls)?.connect().await?);
+            let (reviewed, response) = wallet::allocate(&mut client, domain, name, &key, token).await?;
+            println!("{} is hosted on {} with Confirmation on domain {}, from sequence {}; only its own key \
+                can submit for it", response.party_id, reviewed.host, reviewed.domain, response.sequence + 1);
+        }
         [cmd, url, path, name, rest @ ..] if cmd == "submit" => {
             let (party, keys) = keys_of(name, path)?;
             let keys: Vec<&SigningKey> = keys.iter().collect();
@@ -246,10 +267,11 @@ async fn main() -> ExitCode {
     let outcome = match altcanton_auth::tls::take_client_flags(std::env::args().skip(1), TOOL_FLAGS)
         .and_then(|(args, tls)| take_token(args).map(|(args, token)| (args, tls, token)))
     {
-        // Only `submit` and `reassign` dial; a TLS flag or a token on any other command would go unused.
+        // Only `allocate`, `submit` and `reassign` dial; a TLS flag or a token on any other
+        // command would go unused.
         Ok((args, tls, token)) if (tls.is_some() || token.is_some())
-            && !matches!(args.first().map(String::as_str), Some("submit" | "reassign")) =>
-            Err("--ca, --client-cert, --client-key and --token-file apply only to submit and reassign".into()),
+            && !matches!(args.first().map(String::as_str), Some("allocate" | "submit" | "reassign")) =>
+            Err("--ca, --client-cert, --client-key and --token-file apply only to allocate, submit and reassign".into()),
         Ok((args, tls, token)) => run(&args, tls.as_ref(), token.as_ref()).await,
         Err(e) => Err(e.into()),
     };

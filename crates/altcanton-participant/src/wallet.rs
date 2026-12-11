@@ -6,6 +6,13 @@
 //! own keys, as many as its key set's threshold (#306 A4b), and sends `Execute`. A participant that answered with a root hash its views do not
 //! produce gets no signature.
 //!
+//! **Stage P4 of #315 (R14): the wallet onboards its party too.** The participant's
+//! `GenerateExternalPartyTopology` builds the party's key set and its hosting; the wallet decodes
+//! them, **checks they are exactly what it asked for** (its own key, the name it chose, one host
+//! with `Confirmation`) and recomputes each signing hash for the domain named, then signs both with
+//! the party's key and sends `AllocateExternalParty`. A participant that answered with anything
+//! else gets no signature.
+//!
 //! **The wallet trusts the views to the extent that it recomputes the root hash from them** (the
 //! piece 5 design, section 11). It does not re-interpret the commands, so it cannot tell whether
 //! those views are what the commands produce.
@@ -13,6 +20,11 @@
 use altcanton_auth::layer::Bearer;
 use altcanton_model::{DomainId, PartyId};
 use altcanton_proto::confirmation::{decode_full_view, encode_party_signature};
+use altcanton_model::topology::{Mapping, Op, PartyKeys, Permission, TopologyTransaction};
+use altcanton_proto::admin::allocate_external_party_request::SignedTransaction;
+use altcanton_proto::admin::party_management_service_client::PartyManagementServiceClient;
+use altcanton_proto::admin::{AllocateExternalPartyRequest, AllocateExternalPartyResponse,
+    GenerateExternalPartyTopologyRequest, GenerateExternalPartyTopologyResponse};
 use altcanton_proto::participant::submission_client::SubmissionClient;
 use altcanton_proto::participant::{ExecuteRequest, PrepareReassignResponse, PrepareResponse,
     ReassignRequest, ReassignResponse, SubmitCommandsRequest, SubmitCommandsResponse};
@@ -48,6 +60,8 @@ pub enum WalletError {
     NotSubmitter(PartyId),
     /// The participant refused `Prepare` or `Execute`.
     Refused(tonic::Status),
+    /// The onboarding the participant generated is not the one the wallet asked for (R14).
+    BadOnboarding(String),
 }
 
 impl std::fmt::Display for WalletError {
@@ -58,6 +72,7 @@ impl std::fmt::Display for WalletError {
                 "the participant claims root hash {claimed}, and its views produce {recomputed}"),
             WalletError::NotSubmitter(p) => write!(f, "{} is not a submitter of this request", p.0),
             WalletError::Refused(s) => write!(f, "the participant refused: {:?}: {}", s.code(), s.message()),
+            WalletError::BadOnboarding(why) => write!(f, "the generated onboarding is not the one asked for: {why}"),
         }
     }
 }
@@ -229,6 +244,93 @@ pub async fn reassign_with(client: &mut SubmissionClient<Channel>, request: Reas
     Ok((reviewed, response))
 }
 
+/// An external party's onboarding the wallet has checked (#315 R14): its key set, then its hosting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewedOnboarding {
+    pub party: PartyId,
+    pub domain: DomainId,
+    /// The participant that will host the party, with `Confirmation`.
+    pub host: String,
+    pub transactions: [TopologyTransaction; 2],
+}
+
+/// Decode a `GenerateExternalPartyTopology` answer and check it is exactly the onboarding of
+/// `name` with `key`: the key set holds that key alone, the hosting names one participant with
+/// `Confirmation` at threshold 1, the party id is `name::fingerprint(key)`, the domain is the one
+/// asked for when one was, and every hash is the signing hash the wallet recomputes.
+pub fn review_onboarding(response: &GenerateExternalPartyTopologyResponse, asked_domain: &str, name: &str,
+    key: &altcanton_model::PublicKey) -> Result<ReviewedOnboarding, WalletError>
+{
+    let bad = |m: String| Err(WalletError::BadOnboarding(m));
+    let domain = DomainId::new(&response.domain).map_err(|e| WalletError::Malformed(format!("domain: {e}")))?;
+    if !asked_domain.is_empty() && asked_domain != domain.as_str() {
+        return bad(format!("asked for domain {asked_domain}, and the topology is for {domain}"));
+    }
+    let party = PartyId::with_fingerprint(name, key);
+    if response.party_id != party.0 {
+        return bad(format!("the party is {}, and {name} with this key is {}", response.party_id, party.0));
+    }
+    let txs = response.topology_transactions.iter().map(|b| {
+        let s = altcanton_proto::topology::decode_topology_transaction_bytes(b)
+            .map_err(|e| WalletError::Malformed(format!("{e:?}")))?;
+        if s.signature.is_some() || !s.co_signatures.is_empty() {
+            return Err(WalletError::BadOnboarding("a generated transaction carries a signature".into()));
+        }
+        Ok(s.tx)
+    }).collect::<Result<Vec<_>, _>>()?;
+    let [keys, hosting]: [TopologyTransaction; 2] = txs.try_into()
+        .map_err(|t: Vec<_>| WalletError::BadOnboarding(format!("{} transactions, and an onboarding is two", t.len())))?;
+    let want_keys = Mapping::PartyKey { party: party.clone(), keys: PartyKeys::single(key.clone()) };
+    if keys.op != Op::Replace || keys.mapping != want_keys {
+        return bad(format!("the first transaction is not this key alone for {}: {keys:?}", party.0));
+    }
+    let host = match &hosting.mapping {
+        Mapping::Hosting { party: p, threshold: 1, hosts } if *p == party && hosting.op == Op::Replace
+            && hosts.len() == 1 && hosts.values().all(|p| *p == Permission::Confirmation) =>
+            hosts.keys().next().cloned().unwrap_or_default(),
+        _ => return bad(format!("the second transaction is not one Confirmation host for {}: {hosting:?}", party.0)),
+    };
+    let transactions = [keys, hosting];
+    if response.hashes.len() != 2 {
+        return bad(format!("{} hashes for two transactions", response.hashes.len()));
+    }
+    for (tx, claimed) in transactions.iter().zip(&response.hashes) {
+        let recomputed = altcanton_validation::topology::signing_hash(&domain, tx);
+        if claimed.as_slice() != recomputed.0.as_slice() {
+            return bad(format!("the hash given for {:?} is not its signing hash on {domain}", tx.mapping.key()));
+        }
+    }
+    Ok(ReviewedOnboarding { party, domain, host, transactions })
+}
+
+/// The `AllocateExternalParty` call for a reviewed onboarding, both transactions signed by `key`.
+pub fn allocate_request(reviewed: &ReviewedOnboarding, key: &SigningKey) -> AllocateExternalPartyRequest {
+    AllocateExternalPartyRequest {
+        domain: reviewed.domain.as_str().to_string(),
+        onboarding_transactions: reviewed.transactions.iter().map(|tx| SignedTransaction {
+            transaction: altcanton_proto::topology::encode_topology_transaction_bytes(
+                &altcanton_validation::topology::unsigned(tx.clone())),
+            signatures: vec![altcanton_proto::crypto::encode_signature(
+                &altcanton_validation::topology::co_sign(key, &reviewed.domain, tx))],
+        }).collect(),
+    }
+}
+
+/// `GenerateExternalPartyTopology`, review, sign and `AllocateExternalParty`: onboard `name` with
+/// `key` on the participant behind `client`, on `domain` (empty: its one domain).
+pub async fn allocate(client: &mut PartyManagementServiceClient<Channel>, domain: &str, name: &str,
+    key: &SigningKey, token: Option<&Bearer>) -> Result<(ReviewedOnboarding, AllocateExternalPartyResponse), WalletError>
+{
+    let generated = client.generate_external_party_topology(Bearer::request(token, GenerateExternalPartyTopologyRequest {
+        domain: domain.to_string(), party_hint: name.to_string(),
+        public_key: Some(altcanton_proto::crypto::encode_key(key.public_key())) }))
+        .await.map_err(WalletError::Refused)?.into_inner();
+    let reviewed = review_onboarding(&generated, domain, name, key.public_key())?;
+    let response = client.allocate_external_party(Bearer::request(token, allocate_request(&reviewed, key)))
+        .await.map_err(WalletError::Refused)?.into_inner();
+    Ok((reviewed, response))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,5 +358,56 @@ mod tests {
             "exercise Give on t".to_string(),
             format!("fetch t through asset:Holding (build {})", "bb".repeat(32)),
         ]);
+    }
+
+    /// #315 R14: the wallet signs only the onboarding it asked for. A participant that swaps the
+    /// key, the name, the domain, the permission or a hash gets no signature.
+    #[test]
+    fn a_wallet_refuses_an_onboarding_it_did_not_ask_for() {
+        use altcanton_model::topology::{Mapping, Op, PartyKeys, Permission, TopologyTransaction};
+        use altcanton_validation::topology::{signing_hash, unsigned};
+        let key = altcanton_validation::testing::member_key("carol's wallet");
+        let other = altcanton_validation::testing::member_key("mallory");
+        let dom = DomainId::default_domain();
+        let carol = PartyId::with_fingerprint("carol", key.public_key());
+        let txs = |party: &PartyId, k: &SigningKey, permission| [
+            TopologyTransaction { op: Op::Replace, serial: 1,
+                mapping: Mapping::PartyKey { party: party.clone(), keys: PartyKeys::single(k.public_key().clone()) } },
+            TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::Hosting { party: party.clone(),
+                threshold: 1, hosts: [("p1".to_string(), permission)].into() } },
+        ];
+        let response = |party: &PartyId, txs: &[TopologyTransaction; 2], domain: &DomainId| GenerateExternalPartyTopologyResponse {
+            party_id: party.0.clone(), public_key_fingerprint: String::new(),
+            topology_transactions: txs.iter().map(|t| altcanton_proto::topology::encode_topology_transaction_bytes(&unsigned(t.clone()))).collect(),
+            hashes: txs.iter().map(|t| signing_hash(domain, t).0.to_vec()).collect(),
+            domain: domain.as_str().to_string(),
+        };
+        let good = txs(&carol, &key, Permission::Confirmation);
+        let reviewed = review_onboarding(&response(&carol, &good, &dom), "", "carol", key.public_key()).unwrap();
+        assert_eq!((reviewed.party.clone(), reviewed.host.as_str()), (carol.clone(), "p1"));
+        let request = allocate_request(&reviewed, &key);
+        assert_eq!(request.onboarding_transactions.len(), 2);
+
+        let bad = |r: GenerateExternalPartyTopologyResponse, asked: &str, what: &str| {
+            let e = review_onboarding(&r, asked, "carol", key.public_key()).unwrap_err();
+            assert!(matches!(e, WalletError::BadOnboarding(_) | WalletError::Malformed(_)), "{what}: {e}");
+        };
+        let mallory = PartyId::with_fingerprint("carol", other.public_key());
+        bad(response(&mallory, &txs(&mallory, &other, Permission::Confirmation), &dom), "", "another key");
+        bad(response(&carol, &txs(&carol, &key, Permission::Submission), &dom), "", "submission");
+        bad(response(&carol, &good, &dom), "elsewhere", "another domain than asked");
+        let mut swapped_key = response(&carol, &good, &dom);
+        swapped_key.topology_transactions[0] = response(&carol, &txs(&carol, &other, Permission::Confirmation), &dom)
+            .topology_transactions[0].clone();
+        bad(swapped_key, "", "the key set holds another key");
+        let mut wrong_hash = response(&carol, &good, &dom);
+        wrong_hash.hashes[1] = vec![0; 32];
+        bad(wrong_hash, "", "a hash that is not the signing hash");
+        let mut one = response(&carol, &good, &dom);
+        one.topology_transactions.pop();
+        bad(one, "", "one transaction");
+        let mut renamed = response(&carol, &good, &dom);
+        renamed.party_id = "dave".into();
+        bad(renamed, "", "another party id");
     }
 }

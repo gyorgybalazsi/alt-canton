@@ -25,12 +25,12 @@
 
 use crate::topology::{Awaited, Topologies, TopologyOutcome, LATEST};
 use altcanton_chain::Orderer;
-use altcanton_model::topology::{Mapping, MappingKey, Op, Permission, TopologyTransaction};
-use altcanton_model::{DomainId, PartyId};
+use altcanton_model::topology::{Mapping, MappingKey, Op, PartyKeys, Permission, TopologyTransaction};
+use altcanton_model::{DomainId, Fingerprint, PartyId, PublicKey, Signature};
 use altcanton_proto::admin::{self as wire, party_management_service_server::PartyManagementService};
 use altcanton_proto::topology::encode_topology_transaction_bytes;
 use altcanton_proto::Envelope;
-use altcanton_validation::topology::{co_sign, unsigned, SigningKey};
+use altcanton_validation::topology::{co_sign, signing_hash, unsigned, SignedTopologyTransaction, SigningKey};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -117,9 +117,11 @@ enum Ordered {
     NoOutcome(u64),
 }
 
-/// One envelope waiting for its batch, and where its sequence goes.
+/// Envelopes waiting for their batch, and where their sequence goes. **A pending's envelopes
+/// always travel in one message, in order**: an external party's key and hosting (R14) must
+/// fold together, the key first.
 struct Pending {
-    envelope: Envelope,
+    envelopes: Vec<Envelope>,
     reply: oneshot::Sender<Result<u64, String>>,
 }
 
@@ -352,13 +354,26 @@ impl Inner {
     async fn order_and_await(&self, domain: &DomainId, key: &MappingKey, tx: &TopologyTransaction,
         signer: &SigningKey, what: &str) -> Result<Ordered, AdminError>
     {
+        debug_assert_eq!(&tx.mapping.key(), key, "the caller locked the key its mapping names");
         let mut signed = unsigned(tx.clone());
         signed.co_signatures.push(co_sign(signer, domain, tx));
+        let (sequence, mut outcomes) = self.order_all_and_await(domain, vec![signed], what).await?;
+        Ok(outcomes.pop().unwrap_or(Ordered::NoOutcome(sequence)))
+    }
+
+    /// Hand `all`, already signed, to `domain`'s dispatcher as one message, in order, and wait
+    /// for this node's apply loop to fold each, all within twice the wait (R3). Answers the
+    /// sequence they were ordered at and what became of each, in order. The caller holds the
+    /// lock of every key they name.
+    async fn order_all_and_await(&self, domain: &DomainId, all: Vec<SignedTopologyTransaction>, what: &str)
+        -> Result<(u64, Vec<Ordered>), AdminError>
+    {
         // The task's own bound, twice the caller's wait (see `PartyAdmin::allocate_party`). Every
         // step below runs under it, the hand-off to the dispatcher included.
         let deadline = tokio::time::Instant::now() + self.wait.saturating_mul(2);
         let (reply, ordered) = oneshot::channel();
-        let pending = Pending { envelope: Envelope::broadcast(encode_topology_transaction_bytes(&signed)), reply };
+        let envelopes = all.iter().map(|s| Envelope::broadcast(encode_topology_transaction_bytes(s))).collect();
+        let pending = Pending { envelopes, reply };
         match tokio::time::timeout_at(deadline, self.routes[domain].pending.send(pending)).await {
             Err(_) => return Err(AdminError::Deadline(format!(
                 "{what} was not handed to domain {domain}'s dispatcher in time"))),
@@ -372,21 +387,25 @@ impl Inner {
             Ok(Ok(Err(e))) => return Err(AdminError::Unavailable(format!("ordering {what}: {e}"))),
             Ok(Ok(Ok(seq))) => seq,
         };
-        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match self.topologies.await_outcome(domain, sequence, tx, left).await {
-            Awaited::Outcome(TopologyOutcome::Folded) => Ok(Ordered::Folded(sequence)),
-            Awaited::Outcome(TopologyOutcome::Refused(reason)) => Ok(Ordered::Refused(sequence, reason)),
-            // No outcome to read. The state still says whether this transaction is the one
-            // that folded: the key's last entry is it, from the sequence after its order.
-            Awaited::NotDelivered | Awaited::Gone => Ok(if self.folded_here(domain, key, tx, sequence) {
-                Ordered::Folded(sequence)
-            } else {
-                Ordered::NoOutcome(sequence)
-            }),
-            Awaited::TimedOut => Err(AdminError::Deadline(format!(
-                "{what} was ordered at sequence {sequence} and not folded within {} s",
-                self.wait.saturating_mul(2).as_secs()))),
+        let mut outcomes = Vec::with_capacity(all.len());
+        for SignedTopologyTransaction { tx, .. } in &all {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            outcomes.push(match self.topologies.await_outcome(domain, sequence, tx, left).await {
+                Awaited::Outcome(TopologyOutcome::Folded) => Ordered::Folded(sequence),
+                Awaited::Outcome(TopologyOutcome::Refused(reason)) => Ordered::Refused(sequence, reason),
+                // No outcome to read. The state still says whether this transaction is the one
+                // that folded: the key's last entry is it, from the sequence after its order.
+                Awaited::NotDelivered | Awaited::Gone => if self.folded_here(domain, &tx.mapping.key(), tx, sequence) {
+                    Ordered::Folded(sequence)
+                } else {
+                    Ordered::NoOutcome(sequence)
+                },
+                Awaited::TimedOut => return Err(AdminError::Deadline(format!(
+                    "{what} was ordered at sequence {sequence} and not folded within {} s",
+                    self.wait.saturating_mul(2).as_secs()))),
+            });
         }
+        Ok((sequence, outcomes))
     }
 
     /// Whether `tx`, ordered at `sequence`, is the last transaction folded for `key`.
@@ -410,6 +429,206 @@ impl Inner {
         }
     }
 
+}
+
+/// The transactions that onboard an external party (R14), for its wallet to sign: its key set,
+/// then its hosting on this participant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalTopology {
+    pub party: PartyId,
+    pub domain: DomainId,
+    /// The party's key, then its hosting, each at the serial after its key's last one.
+    pub transactions: [TopologyTransaction; 2],
+}
+
+/// One onboarding transaction and the party's signatures over its signing hash (R14).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Onboarding {
+    pub tx: TopologyTransaction,
+    pub signatures: Vec<Signature>,
+}
+
+impl PartyAdmin {
+    /// The topology that onboards an external party named `hint` with `key`, hosted here alone
+    /// with `Confirmation` (R14, Canton's `GenerateExternalPartyTopology`). Reads the latest
+    /// state for the serials and orders nothing. A party that is already hosted is refused here,
+    /// as `AllocateExternalParty` would refuse it.
+    ///
+    /// **`Confirmation`, not `Submission`**, as Canton's `ExternalPartyOnboardingDetails`
+    /// requires: an external party submits through its own signature, so its host needs only to
+    /// confirm for it (`Topology::may_submit` lets any host of an external party submit).
+    pub fn generate_external_party_topology(&self, domain: &str, hint: &str, key: &PublicKey)
+        -> Result<ExternalTopology, AdminError>
+    {
+        if hint.is_empty() {
+            return Err(AdminError::Invalid("party_hint: required, as Canton's is".into()));
+        }
+        let name = party_name(hint)?;
+        let domain = self.inner.domain(domain)?;
+        let party = PartyId::with_fingerprint(&name, key);
+        self.inner.existing(&domain, &party)?;
+        let all = self.inner.topologies.read();
+        let t = all.get(&domain).ok_or_else(|| AdminError::Invalid(format!("no topology for domain {domain}")))?;
+        let next = |key: &MappingKey| t.last_serial(key).map_or(1, |s| s.saturating_add(1));
+        let keys = Mapping::PartyKey { party: party.clone(), keys: PartyKeys::single(key.clone()) };
+        let hosting = Mapping::Hosting { party: party.clone(), threshold: 1,
+            hosts: BTreeMap::from([(self.inner.id.clone(), Permission::Confirmation)]) };
+        let transactions = [
+            TopologyTransaction { op: Op::Replace, serial: next(&keys.key()), mapping: keys },
+            TopologyTransaction { op: Op::Replace, serial: next(&hosting.key()), mapping: hosting },
+        ];
+        Ok(ExternalTopology { party, domain: domain.clone(), transactions })
+    }
+
+    /// Onboard an external party from its key set and its hosting, signed by its own keys (R14,
+    /// Canton's `AllocateExternalParty` and `PartyOps.allocateExternalParty`). This participant
+    /// checks the transactions and the party's signatures, co-signs the hosting with its member
+    /// key, orders both **in one message, the key first**, and answers once its own apply loop
+    /// has folded both, as [`PartyAdmin::allocate_party`] does (R3), under the hosting's key
+    /// lock (R5).
+    ///
+    /// A request a check here refuses orders nothing: the shape and the signatures are checked
+    /// before the lock, an existing hosting and a stale serial under it. The fold stays the
+    /// authority on consent; the signature check here only keeps an onboarding whose key set
+    /// would fold and whose hosting would not from leaving a key set with no host.
+    pub async fn allocate_external_party(&self, domain: &str, onboarding: Vec<Onboarding>)
+        -> Result<Allocated, AdminError>
+    {
+        let domain = self.inner.domain(domain)?;
+        let (keys, hosting) = check_onboarding(&self.inner.id, &domain, onboarding)?;
+        let Mapping::Hosting { party, .. } = &hosting.tx.mapping else { unreachable!("checked a hosting") };
+        let party = party.clone();
+        let signer = self.inner.routes[&domain].signer.clone();
+        let key = MappingKey::Hosting(party.clone());
+        let deadline = format!(
+            "the onboarding of {} was not folded within {} s; it may still fold, so ask GetParties before retrying",
+            party.0, self.inner.wait.as_secs());
+        self.keyed(domain.clone(), key, deadline, move |inner| async move {
+            inner.allocate_external_locked(&domain, &party, keys, hosting, &signer).await
+        }).await
+    }
+}
+
+/// The onboarding's key set and hosting, once their shape and the party's signatures pass
+/// (R14). The rules are Canton's `ExternalPartyOnboardingDetails`, where its shape exists here.
+fn check_onboarding(participant: &str, domain: &DomainId, onboarding: Vec<Onboarding>)
+    -> Result<(SignedTopologyTransaction, SignedTopologyTransaction), AdminError>
+{
+    let invalid = |m: String| Err(AdminError::Invalid(m));
+    let (mut keys, mut hosting) = (None, None);
+    for o in onboarding {
+        if o.tx.op != Op::Replace {
+            return invalid(format!("a {:?} cannot onboard a party: only a Replace can", o.tx.op));
+        }
+        let slot = match &o.tx.mapping {
+            Mapping::PartyKey { .. } => &mut keys,
+            Mapping::Hosting { .. } => &mut hosting,
+            other => return invalid(format!(
+                "unsupported transaction {:?}: an onboarding holds the party's key and its hosting", other.key())),
+        };
+        if slot.replace(o).is_some() {
+            return invalid("an onboarding holds one party key and one hosting, and this one repeats one".into());
+        }
+    }
+    let (Some(keys), Some(hosting)) = (keys, hosting) else {
+        return invalid("an onboarding holds the party's key and its hosting, and this one lacks one".into());
+    };
+    let (Mapping::PartyKey { party, keys: set }, Mapping::Hosting { party: hosted, threshold, hosts }) =
+        (&keys.tx.mapping, &hosting.tx.mapping) else { unreachable!("sorted above") };
+    if party != hosted {
+        return invalid(format!("the key is for {} and the hosting for {}", party.0, hosted.0));
+    }
+    if let Some((host, _)) = hosts.iter().find(|(_, p)| **p == Permission::Submission) {
+        return invalid(format!("an external party must not be hosted with Submission permission, and {host} is"));
+    }
+    match hosts.iter().next() {
+        // Departs from Canton, whose call takes other hosts and leaves them to authorize on
+        // their own nodes: H6 fixes a party's hosts in its first hosting, whose every host
+        // signs it, so a multi-host external party is ordered with `just topology` instead.
+        _ if hosts.len() > 1 => return invalid(format!(
+            "this call hosts an external party on this participant alone; {} hosts were named, so              onboard a multi-host party with `just topology`", hosts.len())),
+        Some((host, _)) if host != participant => return invalid(format!(
+            "the party is to be hosted on {host}, not on this participant ({participant}):              submit the allocation on {host} instead")),
+        Some((_, Permission::Confirmation)) => {}
+        _ => return invalid("an external party needs a host with Confirmation permission".into()),
+    }
+    if *threshold != 1 {
+        return invalid(format!("a party with one host has threshold 1, not {threshold}"));
+    }
+    // Every key of the set proves possession on the key set, and the set's threshold signs
+    // the hosting: what the fold's consent asks of a fresh party, checked before anything is
+    // ordered.
+    let signers = |o: &Onboarding| -> Result<BTreeSet<Fingerprint>, AdminError> {
+        let hash = signing_hash(domain, &o.tx);
+        let mut by = BTreeSet::new();
+        for sig in &o.signatures {
+            let Some(k) = set.keys.iter().find(|k| k.fingerprint() == sig.signed_by()) else {
+                return Err(AdminError::Invalid(format!(
+                    "a signature by {} on the {:?}, which is not a key of the party", sig.signed_by().to_hex(), o.tx.mapping.key())));
+            };
+            if !altcanton_validation::signature::verify(k, &hash, sig) {
+                return Err(AdminError::Invalid(format!(
+                    "the signature by {} on the {:?} does not verify over its signing hash on domain {domain}",
+                    sig.signed_by().to_hex(), o.tx.mapping.key())));
+            }
+            by.insert(sig.signed_by());
+        }
+        Ok(by)
+    };
+    let on_keys = signers(&keys)?;
+    if on_keys.len() != set.keys.len() {
+        return invalid(format!("the party key is signed by {} of the party's {} keys, and needs every one",
+            on_keys.len(), set.keys.len()));
+    }
+    let on_hosting = signers(&hosting)?;
+    if (on_hosting.len() as u64) < u64::from(set.threshold) {
+        return invalid(format!("the hosting is signed by {} of the party's keys, and needs {}",
+            on_hosting.len(), set.threshold));
+    }
+    let sign = |o: Onboarding| SignedTopologyTransaction { tx: o.tx, signature: None, co_signatures: o.signatures };
+    Ok((sign(keys), sign(hosting)))
+}
+
+impl Inner {
+    /// [`PartyAdmin::allocate_external_party`] once this call holds the party's hosting key.
+    async fn allocate_external_locked(&self, domain: &DomainId, party: &PartyId, keys: SignedTopologyTransaction,
+        mut hosting: SignedTopologyTransaction, signer: &SigningKey) -> Result<Allocated, AdminError>
+    {
+        let party_id = party.0.as_str();
+        // Canton's `ExternalPartyAlreadyExists`: only a fresh party is onboarded here.
+        self.existing(domain, party)?;
+        {
+            let all = self.topologies.read();
+            let t = all.get(domain).ok_or_else(|| AdminError::Invalid(format!("no topology for domain {domain}")))?;
+            for s in [&keys, &hosting] {
+                let key = s.tx.mapping.key();
+                let next = t.last_serial(&key).map_or(1, |s| s.saturating_add(1));
+                if s.tx.serial != next {
+                    return Err(AdminError::Refused(format!(
+                        "the {key:?} is at serial {}, and the next one is {next}: generate the topology again",
+                        s.tx.serial)));
+                }
+            }
+        }
+        hosting.co_signatures.push(co_sign(signer, domain, &hosting.tx));
+        let what = format!("the onboarding of {party_id}");
+        let (sequence, outcomes) = self.order_all_and_await(domain, vec![keys, hosting], &what).await?;
+        let refused = outcomes.iter().find_map(|o| match o {
+            Ordered::Folded(_) => None,
+            Ordered::Refused(_, reason) => Some(reason.clone()),
+            Ordered::NoOutcome(_) => Some("this participant read no outcome for it".to_string()),
+        });
+        match refused {
+            None => {
+                tracing::info!(node = %self.id, %domain, party = %party.0, seq = sequence, "allocated an external party");
+                Ok(Allocated { party: party.clone(), domain: domain.clone(), sequence })
+            }
+            Some(reason) => {
+                self.existing(domain, party)?;
+                Err(AdminError::Refused(format!("the onboarding of {party_id} was refused at sequence {sequence}: {reason}")))
+            }
+        }
+    }
 }
 
 impl PartyAdmin {
@@ -502,19 +721,29 @@ async fn dispatch<O>(id: String, domain: DomainId, orderer: O, mut rx: mpsc::Rec
 where O: Orderer + Clone + Send + Sync + 'static
 {
     let slots = Arc::new(Semaphore::new(BATCHES_IN_FLIGHT));
-    while let Some(first) = rx.recv().await {
+    // A pending that would have taken its batch past `batch` envelopes opens the next one.
+    let mut carried: Option<Pending> = None;
+    loop {
+        let first = match carried.take() {
+            Some(p) => p,
+            None => match rx.recv().await { Some(p) => p, None => return },
+        };
+        let mut count = first.envelopes.len();
         let mut pending = vec![first];
         let until = tokio::time::Instant::now() + linger;
-        while pending.len() < batch {
+        while count < batch {
             match tokio::time::timeout_at(until, rx.recv()).await {
-                Ok(Some(p)) => pending.push(p),
+                Ok(Some(p)) if count + p.envelopes.len() > batch => { carried = Some(p); break; }
+                Ok(Some(p)) => { count += p.envelopes.len(); pending.push(p); }
                 Ok(None) | Err(_) => break,
             }
         }
         let Ok(slot) = slots.clone().acquire_owned().await else { return };
         let (orderer, id, domain) = (orderer.clone(), id.clone(), domain.clone());
         tokio::spawn(async move {
-            let (envelopes, replies): (Vec<_>, Vec<_>) = pending.into_iter().map(|p| (p.envelope, p.reply)).unzip();
+            let mut envelopes = Vec::new();
+            let mut replies = Vec::new();
+            for p in pending { envelopes.extend(p.envelopes); replies.push(p.reply); }
             let count = envelopes.len();
             let ordered = orderer.submit(id.clone(), envelopes).await.map_err(|e| e.to_string());
             match &ordered {
@@ -615,6 +844,47 @@ impl PartyManagementService for PartyAdmin {
         let (page, next_page_token) = PartyAdmin::list_known_parties(self, &r.page_token, r.page_size, &r.filter_party)?;
         Ok(Response::new(wire::ListKnownPartiesResponse {
             party_details: page.into_iter().map(details).collect(), next_page_token }))
+    }
+
+    async fn generate_external_party_topology(&self, request: Request<wire::GenerateExternalPartyTopologyRequest>)
+        -> Result<Response<wire::GenerateExternalPartyTopologyResponse>, Status>
+    {
+        let r = request.into_inner();
+        let key = altcanton_proto::crypto::decode_key(r.public_key.as_ref(), "public_key")
+            .map_err(|e| Status::invalid_argument(format!("{e:?}")))?;
+        let t = PartyAdmin::generate_external_party_topology(self, &r.domain, &r.party_hint, &key)?;
+        Ok(Response::new(wire::GenerateExternalPartyTopologyResponse {
+            party_id: t.party.0,
+            public_key_fingerprint: key.fingerprint().to_hex(),
+            topology_transactions: t.transactions.iter()
+                .map(|tx| encode_topology_transaction_bytes(&unsigned(tx.clone()))).collect(),
+            hashes: t.transactions.iter().map(|tx| signing_hash(&t.domain, tx).0.to_vec()).collect(),
+            domain: t.domain.as_str().to_string(),
+        }))
+    }
+
+    async fn allocate_external_party(&self, request: Request<wire::AllocateExternalPartyRequest>)
+        -> Result<Response<wire::AllocateExternalPartyResponse>, Status>
+    {
+        let r = request.into_inner();
+        let onboarding = r.onboarding_transactions.into_iter().map(|o| {
+            let signed = altcanton_proto::topology::decode_topology_transaction_bytes(&o.transaction)
+                .map_err(|e| Status::invalid_argument(format!("onboarding transaction: {e:?}")))?;
+            // The party's signatures travel beside the transaction, as Canton's do, so a
+            // transaction that carries its own is not one GenerateExternalPartyTopology built.
+            if signed.signature.is_some() || !signed.co_signatures.is_empty() {
+                return Err(Status::invalid_argument(
+                    "an onboarding transaction carries no signature itself: put the party's in `signatures`"));
+            }
+            let signatures = o.signatures.iter()
+                .map(|s| altcanton_proto::crypto::decode_present_signature(s, "signatures"))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| Status::invalid_argument(format!("{e:?}")))?;
+            Ok(Onboarding { tx: signed.tx, signatures })
+        }).collect::<Result<Vec<_>, Status>>()?;
+        let allocated = PartyAdmin::allocate_external_party(self, &r.domain, onboarding).await?;
+        Ok(Response::new(wire::AllocateExternalPartyResponse { party_id: allocated.party.0,
+            sequence: allocated.sequence }))
     }
 }
 
