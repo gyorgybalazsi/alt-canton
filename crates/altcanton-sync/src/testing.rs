@@ -101,7 +101,7 @@ impl ChainDomain {
             limits: crate::config::MediatorLimits::default(),
             receipt_ttl: retention.receipt_ttl, pruning_interval: retention.pruning_interval,
             retention: crate::relay::Retention { period: retention.period, min_sequences: retention.min_sequences },
-            tls: None };
+            tls: None, admin_auth: altcanton_auth::admin::AdminAuth::open() };
         let Running { serving, reading, mediator: mediating } = on_chain::start(&chain, cfg, listener).await?;
         this.tasks = vec![serving.abort_handle(), reading.abort_handle(), mediating.abort_handle()];
         // The binary stops when any of the three ends. Here nothing else would say the domain

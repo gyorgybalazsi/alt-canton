@@ -4,7 +4,8 @@ A participant allocates its own parties while it runs, through an admin service 
 Canton participant does through its Ledger API's `PartyManagementService`. No synchronizer admin
 call and no restart is on the path. This is stage P2 of the
 [runtime party allocation design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/315-runtime-party-allocation.md)
-(issue #315). Uploading packages at runtime is stage P3, and still to come.
+(issue #315). Uploading packages at runtime is stage P3, in
+[Uploading packages at runtime](package-upload.md).
 
 ## The problem
 
@@ -72,9 +73,12 @@ asked with another filter reads the same snapshot under the new prefix. `GetPart
 parties, a party named twice answered once, and `GetParticipantId` the participant's id.
 
 **Where it is served.** On `--admin-listen`, an address of its own, never `--listen`. Allocation
-changes the domain's shared state, and nothing authenticates a caller until issue #317's users
-and rights exist. The address is plaintext, with no TLS, and the participant warns at start when
-it is not a loopback address; the demos bind it to loopback.
+changes the domain's shared state. Without `--auth` anyone who reaches the address may call it.
+**With `--auth`, every call needs a token whose user holds `ParticipantAdmin`** (issue #415): the
+address verifies tokens as `--listen` does, so a call without a valid one is `UNAUTHENTICATED`, and
+any other user is `PERMISSION_DENIED`. The address is plaintext, with no TLS, and the participant
+warns at start when it is not a loopback address, since a token would cross the network in clear;
+the demos bind it to loopback.
 
 ## Using it
 
@@ -86,7 +90,10 @@ just parties allocate http://127.0.0.1:50071 alice --domain domain-a
 just parties list http://127.0.0.1:50071 --filter al
 just parties get http://127.0.0.1:50071 alice::<fingerprint>
 just parties id http://127.0.0.1:50071
+just parties list http://127.0.0.1:50071 --token-file admin.jwt
 ```
+
+Under `--auth`, `--token-file <path>`, anywhere after the verb, sends the token in that file.
 
 `allocate` prints the new party's id. The participant must be a member of the domain first;
 `just topology ... add member` still admits it, since the domain decides who joins. The network,
@@ -104,8 +111,12 @@ The service, its calls and its field names are Canton's (`party_management_servi
   call answers `FAILED_PRECONDITION`.
 - **No users, identity providers or party metadata.** Canton's `user_id`, `identity_provider_id`
   and `local_metadata` fields are reserved; the first waits for issue #317.
-- **A separate address.** Canton serves the admin services beside the Ledger API, behind its
-  `ParticipantAdmin` right. Without authentication here they get `--admin-listen`.
+- **A separate address.** Canton serves party management on the Ledger API itself. Here it gets
+  `--admin-listen`, which verifies tokens under `--auth` as `--listen` does.
+- **Every call is the administrator's.** Canton (`PartyManagementServiceAuthorization.scala`,
+  read 2026-12-10 at `3694e3f`) lets any user read the participant's id, read the parties it may
+  read as, and allocate a party for itself. Here all four calls need `ParticipantAdmin`, because
+  the requests carry no `user_id` and rights have no API areas (issue #399).
 - **The 5 ms linger is ours.** Canton's outbox sends what it holds; the linger lets allocations
   that arrive together share a message.
 - **The 60 s wait is a constant of ours.** Canton bounds the same wait with its configurable

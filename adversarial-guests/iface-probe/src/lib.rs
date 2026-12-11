@@ -3,11 +3,11 @@
 
 #![cfg_attr(not(test), no_std)]
 
-use iface_probe_lib::{Forge, Grab, Leak, Number, Probe, Shrug, Sneak, Tick};
+use iface_probe_lib::{Badge, Forge, Grab, Leak, Narrow, Number, Probe, Shrug, Sneak, Tick, Widen};
 
 altcanton_contract::guest! {
     module:     "iface_probe",
     version:    "1.0.0",
-    interfaces: [Probe],
-    choices:    [Sneak, Leak, Forge, Tick, Shrug, Grab, Number],
+    interfaces: [Probe, Badge],
+    choices:    [Sneak, Leak, Forge, Tick, Shrug, Grab, Number, Narrow, Widen],
 }

@@ -61,6 +61,28 @@ pub fn implements(attr: proc_macro::TokenStream, item: proc_macro::TokenStream) 
 /// pub struct Counter { pub owner: Party, pub count: Int }
 /// ```
 ///
+/// Each comma-separated item of `signatory(..)` and `observer(..)` is a field, a path into one
+/// (`terms.issuer`), or any expression whose value implements `Parties`: a `Party`, a `Vec`,
+/// `Option` or `BTreeSet` of parties, a reference to one, or an array of them (the #372 design,
+/// stage S1). An expression names the template's fields bare, as `ensure` does, or through
+/// `this`, Daml's name for the contract's data; `this.owner` and `owner` are the same field.
+/// `self` is refused in these two clauses, because in a party clause `self` is a choice's
+/// argument, and a template has none.
+///
+/// ```ignore
+/// #[altcanton_contract::template(
+///     signatory(if co_signed { vec![issuer.clone(), owner.clone()] } else { vec![issuer.clone()] }),
+///     observer(regulator, [&this.auditor, &owner]),
+/// )]
+/// pub struct Bond { pub issuer: Party, pub owner: Party, pub auditor: Party, pub regulator: Party, pub co_signed: bool }
+/// ```
+///
+/// A bare name alone is always read as a field: `signatory(ADMIN)` means the field `ADMIN`,
+/// while `signatory((ADMIN))` is an expression and names the constant. The rewrite works by
+/// name, not by scope, as `ensure`'s does: a closure parameter or a pattern binding that shares a
+/// field's name, or is named `this`, is rewritten too, and fails to compile. A module path,
+/// `self::helpers::f(..)`, is accepted.
+///
 /// Invoke `altcanton_contract::module!` at your crate root first. Without it the derived `MODULE`
 /// does not resolve, and rustc reports a missing `__ALTCANTON_MODULE`.
 ///
@@ -819,6 +841,19 @@ mod tests {
         let out = author::rewrite_fields(quote! { (lo..hi).contains(&n) && x.hi > 0 },
             &fields, &quote!(self)).to_string();
         assert_eq!(out, quote! { (self.lo..self.hi).contains(&self.n) && x.hi > 0 }.to_string());
+    }
+
+    /// `this` becomes the contract only where it stands for a value (#372, S1). Each guard that
+    /// keeps a `this` as written has one case here: after a field access's `.`, in a path
+    /// (`x::this`, `this::f`), as a macro (`this!(..)`), and inside a group. After a range's `..`
+    /// it is a value, so it is rewritten.
+    #[test]
+    fn this_is_rewritten_only_where_it_is_a_value() {
+        let out = author::replace_this(
+            quote! { f(this.owner, x.this, m::this, this::g(), this!(1), (lo..this), [this]) },
+            &quote!(self)).to_string();
+        assert_eq!(out,
+            quote! { f(self.owner, x.this, m::this, this::g(), this!(1), (lo..self), [self]) }.to_string());
     }
 
     #[test]

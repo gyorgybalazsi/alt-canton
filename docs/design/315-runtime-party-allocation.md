@@ -275,7 +275,7 @@ Each assumes Q1 is (A). Under (B), R1 and R3's ordering path change and the rest
   client, not the participant** (Q4): `just packages upload <url> <bundle-dir>` runs
   `altcanton_bundle::vetting`, as `just topology vet` does today, and sends the rebuilt bytes with
   the bundle's `SourceId`. A component is about 200 KB (the fixtures run 183 to 245 KB), so the
-  call is unary under tonic's default 4 MiB decode limit, which stays: the address is
+  call is unary under tonic's default 4 MiB decode limit, which stays: without `--auth` the address is
   unauthenticated, and a larger limit only widens what one call can make the node hold. Uploading a package already
   known answers OK and changes nothing, as re-uploading a DAR does. `ValidatePackage` runs the
   same checks and stores nothing.
@@ -311,11 +311,15 @@ Each assumes Q1 is (A). Under (B), R1 and R3's ordering path change and the rest
   `crates/altcanton-proto/proto/admin.proto` holds `PartyManagementService` and
   `PackageManagementService`, with Canton's service, call and field names where the field exists
   here. **Authorization follows #317** (the API auth design, PR #352): with `--auth` on, every
-  call here requires Canton's `ParticipantAdmin` right, checked by #317's auth layer, and the
-  services are served on `--listen` beside the Ledger API, as Canton serves them. **With `--auth`
-  off they are served only on a separate `--admin-listen` address**, and not at all without it,
-  so a node without authentication never offers them on its client port (Q3). **With `--auth`
-  on, `--admin-listen` is refused at start**, so no unauthenticated admin door is left open. Canton's
+  call here requires Canton's `ParticipantAdmin` right, checked by #317's auth layer. **They are
+  served only on a separate `--admin-listen` address**, and not at all without it, so a node
+  never offers them on its client port (Q3). **Amended by #415 (PR 437):** this section first
+  moved them to `--listen` under `--auth` and refused `--admin-listen` there, as Canton serves
+  them beside the Ledger API. #415 instead keeps `--admin-listen` under `--auth`, behind the same
+  auth layer as `--listen`, so a client keeps one admin URL whether `--auth` is on or off and the
+  admin calls never share the client port; no unauthenticated admin door is left open, because
+  the layer refuses a call without a valid token and each handler requires `ParticipantAdmin`.
+  This is a named departure from Canton. Canton's
   `user_id` field, which grants the new party's act-as right to a user, waits for #317's users
   and is reserved until then.
 - **R14. External parties are allocated through the participant too** (Q2). `GenerateExternalPartyTopology(domain, public_key, hint)`

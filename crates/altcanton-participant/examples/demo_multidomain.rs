@@ -368,7 +368,7 @@ where
             version: altcanton_execution::testing::fixture_version("counter"),
             source: altcanton_execution::testing::fixture_source("counter") };
         for mapping in [member, vetting] {
-            let (seq, serial) = order_remote(&d.admin, None, Op::Replace, &mapping, &[&node_key]).await?;
+            let (seq, serial) = order_remote(&d.admin, None, None, Op::Replace, &mapping, &[&node_key]).await?;
             println!("   {}: {} at sequence {seq}, serial {serial}", d.name, describe(&mapping));
         }
         // The admin call returns once the mediator has folded it; the node folds on its own, and

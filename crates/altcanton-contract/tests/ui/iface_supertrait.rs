@@ -1,5 +1,6 @@
-//! #264: an interface names no supertrait. Daml's `requires` (design I10) is not built yet, so
-//! `#[interface]` refuses one rather than silently dropping the requirement.
+//! #264: an interface names no supertrait. Daml's `requires` (design I10) is written
+//! `#[interface(view = .., requires(Base))]`, so `#[interface]` refuses a supertrait rather than
+//! silently dropping the requirement.
 
 use altcanton_contract::prelude::*;
 

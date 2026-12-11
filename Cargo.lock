@@ -328,6 +328,7 @@ dependencies = [
 name = "altcanton-contract"
 version = "0.0.0"
 dependencies = [
+ "altcanton-contract",
  "altcanton-contract-macros",
  "dlmalloc",
  "trybuild",
@@ -399,6 +400,7 @@ name = "altcanton-participant"
 version = "0.1.0"
 dependencies = [
  "altcanton-auth",
+ "altcanton-bundle",
  "altcanton-chain",
  "altcanton-contract",
  "altcanton-execution",
@@ -9112,6 +9114,7 @@ name = "token-1-1-guest"
 version = "0.1.0"
 dependencies = [
  "altcanton-contract",
+ "asset-lib",
 ]
 
 [[package]]

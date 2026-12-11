@@ -441,10 +441,15 @@ def "main explorer-stop" [] {
 # transactions. DEMO_EXPLORER=0 leaves them closed.
 @category demo
 @example "the network demo on the chain" { nu scripts/tasks.nu demo-up demo_network solana }
-def "main demo-up" [example: string, ordering: string] {
+def "main demo-up" [example: string, ordering: string, mode?: string] {
     cd $root
     if $ordering not-in [grpc solana] {
         die $"the demo takes grpc or solana, not ($ordering)"
+    }
+    # Issue #317, Q6: the ticket demo alone runs with TLS and tokens, as `auth`.
+    let mode = ($mode | default "")
+    if $mode not-in ["" auth] or ($mode == "auth" and $example != "demo_tickets") {
+        die $"only the ticket demo takes a mode, and only auth; not ($mode) for ($example)"
     }
     if $ordering == "solana" and $example in [demo_multihost demo_tickets] {
         die $"the ($example) demo runs on gRPC only"
@@ -470,7 +475,20 @@ def "main demo-up" [example: string, ordering: string] {
         }
     }
     main build-contracts
-    ^cargo run -p altcanton-participant --example $example -- --ordering $ordering
+    let auth = (if $mode == "auth" { [--auth] } else { [] })
+    ^cargo run -p altcanton-participant --example $example -- --ordering $ordering ...$auth
+}
+
+# Issue #317: prints a bearer token for a node started with `--auth unsafe-hmac256=<secret file>`,
+# valid for an hour. The audience is the node's: `https://daml.com/jwt/aud/participant/<id>`, or
+# `https://daml.com/jwt/aud/synchronizer/<domain>` for a synchronizer's admin service; left out,
+# participant `participant1`'s. `just demo-tickets-up auth` writes its secret to `.demo/auth/secret`.
+@category admin
+@example "an admin token for the default domain" { nu scripts/tasks.nu token secret.txt operator https://daml.com/jwt/aud/synchronizer/default }
+def "main token" [secret: path, user: string, audience?: string] {
+    cd $root
+    let audience = (if $audience == null { [] } else { [$audience] })
+    ^cargo run -q -p altcanton-auth --example token -- $secret $user ...$audience
 }
 
 # Stops a demo and everything it started: the demo's processes, the explorer windows, SurrealDB
@@ -531,6 +549,14 @@ def --wrapped "main party" [...args] {
 def --wrapped "main parties" [...args] {
     cd $root
     ^cargo run -q -p altcanton-participant --bin altcanton-parties -- ...$args
+}
+
+# Issue #315, stage P3: a participant's package management service, on its `--admin-listen`
+# address. Every argument goes to the client as is; `upload` rebuilds a bundle before it sends it.
+@category admin
+def --wrapped "main packages" [...args] {
+    cd $root
+    ^cargo run -q -p altcanton-participant --bin altcanton-packages -- ...$args
 }
 
 # Issue #254: prune a participant's history, on its `--listen` address.

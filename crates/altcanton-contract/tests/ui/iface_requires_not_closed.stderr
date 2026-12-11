@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: #[interface]: Top requires Middle, and not every interface that one requires; list them all, as Daml does
+  --> tests/ui/iface_requires_not_closed.rs:17:1
+   |
+17 | #[interface(view = V, requires(Middle))]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here

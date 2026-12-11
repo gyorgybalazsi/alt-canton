@@ -22,6 +22,7 @@ zeroize = "1.8"
 # From 3c the binary links the interpreter and names SurrealStore: the submission
 # service interprets a client's commands against this participant's own store.
 altcanton-execution = { path = "../altcanton-execution" }
+altcanton-bundle = { path = "../altcanton-bundle" }
 altcanton-store = { path = "../altcanton-store" }
 # #260 (R11): `ledger_client` decodes what the read API returns into a contract's own types,
 # through the `FromValue` that `#[derive(Payload)]` writes.
@@ -99,6 +100,10 @@ path = "src/bin/wallet.rs"
 [[bin]]
 name = "altcanton-parties"
 path = "src/bin/parties.rs"
+
+[[bin]]
+name = "altcanton-packages"
+path = "src/bin/packages.rs"
 
 [[bin]]
 name = "altcanton-prune"

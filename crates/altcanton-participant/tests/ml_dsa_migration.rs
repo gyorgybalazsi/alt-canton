@@ -112,7 +112,7 @@ async fn start_node(url: &str, store: &StoreConfig, topology_key: &PublicKey, si
 /// folded it. Returns the sequence it took.
 async fn order(url: &str, node: &Node, mapping: Mapping, consent: &[&SigningKey]) -> u64 {
     let consent: Vec<&dyn altcanton_sync::topology::CoSigner> = consent.iter().map(|k| *k as _).collect();
-    let (seq, _) = order_remote(url, None, Op::Replace, &mapping, &consent).await
+    let (seq, _) = order_remote(url, None, None, Op::Replace, &mapping, &consent).await
         .unwrap_or_else(|e| panic!("{mapping:?} was refused: {e}"));
     wait_until("p1 folds it", || node.topologies.seen(&dom()) >= Some(seq)).await;
     seq
@@ -232,7 +232,7 @@ async fn a_domain_moves_from_ed25519_to_ml_dsa_65_and_keeps_committing() {
 
     // p1 still owns alice under its new key: a replace that changes nothing needs her owner,
     // which is p1's current key, so the old one is refused and the new one accepted.
-    let refused = order_remote(&url, None, Op::Replace, &Mapping::single_host(alice.clone(), NODE), &[&p1_old]).await
+    let refused = order_remote(&url, None, None, Op::Replace, &Mapping::single_host(alice.clone(), NODE), &[&p1_old]).await
         .expect_err("p1's old key no longer consents for alice's owner");
     assert!(refused.to_string().contains(&format!("key {} co-signed, and this transaction does not ask it to",
         p1_old.public_key().fingerprint().to_hex())), "{refused}");

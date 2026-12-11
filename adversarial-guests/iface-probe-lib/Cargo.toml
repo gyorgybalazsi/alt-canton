@@ -9,3 +9,8 @@ altcanton-contract = { path = "../../crates/altcanton-contract" }
 
 [package.metadata.altcanton]
 guest = true
+
+[dev-dependencies]
+# The mock ledger, for this crate's tests of `requires`. A dev-dependency only, so no component
+# carries it.
+altcanton-contract = { path = "../../crates/altcanton-contract", features = ["testing"] }

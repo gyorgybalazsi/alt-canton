@@ -69,6 +69,34 @@ pub const fn count_quad(listed: &[(&str, &str, &str, &str)], a: &str, b: &str, c
     count
 }
 
+/// Whether every entry of `sub` is in `list`: `#[interface]`'s check that a `requires` list is
+/// transitively closed (#264, I10).
+pub const fn all_listed(sub: &[(&str, &str)], list: &[(&str, &str)]) -> bool {
+    let mut i = 0;
+    while i < sub.len() {
+        if count_pair(list, sub[i].0, sub[i].1) == 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether `instances` lists template `module:name`'s instance of every interface in `requires`:
+/// `guest!`'s check of Daml's `requires` (#264, I10).
+pub const fn instance_requires_listed(instances: &[(&str, &str, &str, &str)], module: &str, name: &str,
+    requires: &[(&str, &str)]) -> bool
+{
+    let mut i = 0;
+    while i < requires.len() {
+        if count_quad(instances, module, name, requires[i].0, requires[i].1) == 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// Marks a template as listed by one particular `guest!` invocation.
 ///
 /// The macro implements it for every listed template, then asserts the bound for every listed
@@ -629,6 +657,15 @@ macro_rules! guest {
                     <$itpl as $crate::Template>::MODULE, <$itpl as $crate::Template>::NAME,
                     <dyn $iface as $crate::Interface>::MODULE, <dyn $iface as $crate::Interface>::NAME) == 1,
                 concat!("guest!: ", stringify!($itpl), ": ", stringify!($iface), " is listed twice")
+            );
+            // 7. #264, I10: Daml's `requires`. A template that implements an interface lists its
+            //    instance of every interface that one requires.
+            assert!(
+                $crate::instance_requires_listed(INSTANCE_KEYS,
+                    <$itpl as $crate::Template>::MODULE, <$itpl as $crate::Template>::NAME,
+                    <dyn $iface as $crate::Interface>::REQUIRES),
+                concat!("guest!: ", stringify!($itpl), ": ", stringify!($iface),
+                        " requires an interface whose instance for ", stringify!($itpl), " is not listed in instances:")
             );)*)?
             let _ = INSTANCE_KEYS;
         };

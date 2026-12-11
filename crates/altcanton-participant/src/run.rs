@@ -14,6 +14,7 @@
 //! sequences: delivery is live-only, and a stalled worker would miss what the
 //! sequencer ordered meanwhile.
 
+use altcanton_execution::host::Packages;
 use crate::apply::{refusal, ApplyState, Hosted, VoteRule};
 use altcanton_chain::{Delivery, Orderer};
 use altcanton_execution::interp::Interpreter;
@@ -196,9 +197,10 @@ where
 /// **`routes` names a mediator and an orderer for every domain a stream
 /// carries**, and a stream whose domain it does not name is refused before
 /// anything is read. **`components` are the wasm components §9's check 3
-/// re-interprets against**; `--store-uri` requires at least one, per decision
-/// 4, because a recipient that cannot re-interpret rejects every view it
-/// receives. **`orderer` is where this node's own submits go**, because a
+/// re-interprets against**: the participant's shared registry (issue #315,
+/// R10), read afresh for each delivered request, so a package uploaded while
+/// the loop runs serves the next request. A node with none rejects every view
+/// that needs one. **`orderer` is where this node's own submits go**, because a
 /// confirmation response is a submit like any other.
 ///
 /// **Each stream is any stream of deliveries.** The synchronizer's subscription
@@ -232,7 +234,7 @@ pub async fn apply_stream<S, M, E, O>(
     store: ParticipantStore,
     id: String,
     routes: BTreeMap<DomainId, Route<O>>,
-    components: Vec<(String, std::path::PathBuf)>,
+    components: impl Into<Packages>,
     outcomes: tokio::sync::broadcast::Sender<ReportedOutcome>,
     queue_wait: std::time::Duration,
     topologies: Topologies,
@@ -243,7 +245,7 @@ where
     E: Into<BoxError>,
     O: Orderer + Clone + Send + Sync + 'static,
 {
-    apply_stream_feeding(streams, store, id, routes, components, outcomes, queue_wait, topologies, None).await
+    apply_stream_feeding(streams, store, id, routes, components.into(), outcomes, queue_wait, topologies, None).await
 }
 
 /// A prune's commitment step (#254, design section 6.3), for the apply worker: drop each
@@ -267,7 +269,7 @@ pub async fn apply_stream_feeding<S, M, E, O>(
     store: ParticipantStore,
     id: String,
     routes: BTreeMap<DomainId, Route<O>>,
-    components: Vec<(String, std::path::PathBuf)>,
+    components: impl Into<Packages>,
     outcomes: tokio::sync::broadcast::Sender<ReportedOutcome>,
     queue_wait: std::time::Duration,
     topologies: Topologies,
@@ -279,7 +281,8 @@ where
     E: Into<BoxError>,
     O: Orderer + Clone + Send + Sync + 'static,
 {
-    apply_stream_controlled(streams, store, id, routes, components, outcomes, queue_wait, topologies, assigner, None)
+    apply_stream_controlled(streams, store, id, routes, components.into(), outcomes, queue_wait, topologies, assigner,
+        None)
         .await
 }
 
@@ -291,7 +294,7 @@ pub async fn apply_stream_controlled<S, M, E, O>(
     store: ParticipantStore,
     id: String,
     routes: BTreeMap<DomainId, Route<O>>,
-    components: Vec<(String, std::path::PathBuf)>,
+    components: impl Into<Packages>,
     outcomes: tokio::sync::broadcast::Sender<ReportedOutcome>,
     queue_wait: std::time::Duration,
     topologies: Topologies,
@@ -304,6 +307,7 @@ where
     E: Into<BoxError>,
     O: Orderer + Clone + Send + Sync + 'static,
 {
+    let components: Packages = components.into();
     if streams.is_empty() {
         return Err("the apply loop was given no stream to read".into());
     }
@@ -418,10 +422,40 @@ where
                     .await?;
                 // Piece 3. A delivery carrying topology transactions is folded and
                 // stored in one step, and carries nothing else this node reads.
-                let topology: Vec<_> = msg.envelopes.iter()
+                //
+                // **Only a broadcast envelope carries topology here** (#430). An addressed
+                // one reaches its recipients alone (§7.1), so the rest of its message must
+                // read the same with or without it, or one node drops what the others read.
+                // It is discarded with a warning, and the rest of the delivery is read as
+                // though it were absent, as Canton's `TopologyTransactionProcessor`
+                // (`validateEnvelopes`, `extractTopologyUpdatesWithValidRecipients`, read at
+                // `3694e3f` on 2026-12-11) discards a topology broadcast whose recipients lack
+                // `AllMembersOfSynchronizer`. Canton accepts that group beside other recipients
+                // and explains why (a bcc'd node must not discard what the rest fold); here an
+                // envelope is either broadcast (no recipients) or addressed, so the case cannot
+                // arise. **Departs:** Canton raises a `TopologyManagerAlarm`; this is a WARN,
+                // plus a `Refused` outcome for a caller waiting on it (#315 R3).
+                let (topology, addressed): (Vec<_>, Vec<_>) = msg.envelopes.iter()
                     .filter_map(|e| decode_topology_transaction_bytes(&e.payload).ok()
                         .map(|t| (t, e.recipients.is_empty())))
-                    .collect();
+                    .partition(|(_, broadcast)| *broadcast);
+                // #315 R3: a caller that ordered one of them learns why it never folded.
+                let mut discarded = Vec::with_capacity(addressed.len());
+                if !addressed.is_empty() {
+                    tracing::warn!(node = %id, %domain, seq = msg.sequence, sender = %msg.sender,
+                        addressed = addressed.len(),
+                        "discarded the topology transactions of addressed envelopes; \
+                         a topology transaction must be broadcast");
+                    // Only what the logs say rests on this: no decoder below takes a topology
+                    // transaction, and the watermark moves either way. It keeps a message that
+                    // carried only addressed topology on the "nothing addressed here" path,
+                    // and the `others` count below honest.
+                    msg.envelopes.retain(|e| e.recipients.is_empty()
+                        || decode_topology_transaction_bytes(&e.payload).is_err());
+                    discarded.extend(addressed.into_iter().map(|(signed, _)| (signed.tx,
+                        crate::topology::TopologyOutcome::Refused(
+                            altcanton_validation::topology::TopologyCheckError::NotBroadcast.to_string()))));
+                }
                 // **A topology transaction must travel alone** (#315 R1). Any member may
                 // order an owner's mapping now, so a message whose broadcast envelopes carry
                 // topology beside anything else is refused here as the mediator refuses it
@@ -430,6 +464,7 @@ where
                 // **Broadcast envelopes only**, because they are the ones every node
                 // receives: an addressed envelope reaches its recipients alone (§7.1), so
                 // a rule that counted it would fold on one node and refuse on another.
+                // The addressed topology envelopes are already gone, above.
                 if altcanton_proto::topology::mixes_topology(&msg.envelopes) {
                     tracing::warn!(node = %id, %domain, seq = msg.sequence, sender = %msg.sender,
                         topology = topology.len(),
@@ -437,13 +472,16 @@ where
                          a topology transaction must travel alone");
                     msg.envelopes.retain(|e| decode_topology_transaction_bytes(&e.payload).is_err());
                     // #315 R3: a caller that ordered one of them learns why it never folded.
-                    topologies.record_outcomes(domain, msg.sequence, topology.into_iter()
+                    discarded.extend(topology.into_iter()
                         .map(|(signed, _)| (signed.tx, crate::topology::TopologyOutcome::Refused(
-                            "a topology transaction must travel alone".into())))
-                        .collect());
+                            "a topology transaction must travel alone".into()))));
+                    topologies.record_outcomes(domain, msg.sequence, std::mem::take(&mut discarded));
                 } else if !topology.is_empty() {
-                    // Only envelopes addressed to this node can sit beside the topology here,
-                    // and they are the sender's own to lose: nothing else of the delivery is read.
+                    // Every broadcast envelope of this message is topology, since it mixes
+                    // nothing, so every participant reads only the topology. What else this
+                    // node holds is addressed and non-topology, and the sender's own to lose:
+                    // no participant reads anything else of the delivery. (The mediator still
+                    // reads an envelope addressed to it, `mediator::run` after `fold_message`.)
                     let others = msg.envelopes.len() - topology.len();
                     if others > 0 {
                         tracing::warn!(node = %id, %domain, seq = msg.sequence, others,
@@ -452,7 +490,7 @@ where
                     let mut accepted = Vec::new();
                     // #315 R3: every transaction's outcome, recorded once the accepted ones are
                     // stored, for a caller that ordered one.
-                    let mut outcomes = Vec::with_capacity(topology.len());
+                    let mut outcomes = std::mem::take(&mut discarded);
                     let mut hosting_changed = BTreeSet::new();
                     {
                         let mut all = topologies.write();
@@ -498,6 +536,9 @@ where
                     // restart rebuilds.
                     topologies.record_outcomes(domain, msg.sequence, outcomes);
                     continue;
+                }
+                if !discarded.is_empty() {
+                    topologies.record_outcomes(domain, msg.sequence, discarded);
                 }
                 topologies.mark_seen(domain, msg.sequence);
                 // T7: the parties this node hosts here, as of this sequence.
@@ -900,9 +941,8 @@ where
                     // sender vetted last for the module, as of the request's sequence, so
                     // this node re-derives the same package the sender recorded.
                     let topology = topologies.snapshot(domain);
-                    let interp = confirmer_interpreter(components.clone(), &topology, &id, &msg.sender,
-                            msg.sequence, decoded.ledger_time)
-                        .map_err(|e| format!("[{id}] no interpreter: {e}"))?;
+                    let interp = confirmer_interpreter(&components, &topology, &id, &msg.sender,
+                            msg.sequence, decoded.ledger_time);
                     // This node's own copies, for the input check (issue #71). Not
                     // the interpreter's reader, which reads the view's inputs alone.
                     let own = altcanton_execution::store_reader::StoreReader::new(
@@ -1116,12 +1156,14 @@ where
 /// comes after `with_vetted`, so this node's version wins wherever the two differ. The ledger time
 /// design, L2: every view re-runs at the time the submitter chose, which the root hash binds and
 /// check 1 verifies. The apply loop calls this and nothing else, so `tests/topology_apply.rs`
-/// drives the interpreter the loop builds.
-pub fn confirmer_interpreter(components: Vec<(String, std::path::PathBuf)>, topology: &altcanton_model::Topology,
-    node: &str, sender: &str, seq: u64, ledger_time: i64) -> Result<Interpreter, String>
+/// drives the interpreter the loop builds. **It runs on the registry in place when the request is
+/// interpreted** (issue #315, R10), so a package uploaded since is there, and one uploaded while it
+/// runs is not.
+pub fn confirmer_interpreter(packages: &Packages, topology: &altcanton_model::Topology,
+    node: &str, sender: &str, seq: u64, ledger_time: i64) -> Interpreter
 {
-    Ok(Interpreter::new(components).map_err(|e| format!("{e:#}"))?
+    Interpreter::with_registry(packages.current())
         .with_vetted(topology.vetted_builds(sender, seq))
         .with_package_versions(topology.package_versions(node, seq))
-        .with_ledger_time(ledger_time))
+        .with_ledger_time(ledger_time)
 }

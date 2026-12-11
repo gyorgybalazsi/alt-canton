@@ -117,6 +117,116 @@ fn party_list(body: &TokenStream, base: &TokenStream, allow_self: bool, what: &s
     })
 }
 
+/// A template's party list (the #372 design, E1 and E2). Each item is a field path or an
+/// expression, mixed freely, and the list is read as a set by the host.
+///
+/// - **A field path** is a bare field or a `.`-chain rooted at one (`owner`, `terms.issuer`). It
+///   generates exactly the tokens it did before expressions were accepted, so a guest that names
+///   only paths compiles to the same bytes. A chain rooted at `this` (`this.owner`) is a path too,
+///   rooted at the contract.
+/// - **Anything else is an expression** over the template's fields, named bare or through `this`,
+///   as in `ensure`: `this` becomes `self`, then `rewrite_fields` rewrites every bare field. The
+///   value of each item is anything that implements `Parties`.
+///
+/// **A bare name alone is always a path**, so it is read as a field: `signatory(ADMIN)` is
+/// `self.ADMIN`, while `signatory((ADMIN))` is an expression and names the constant. That holds
+/// for a bare `this` too: alone it reads a field named `this`, while inside an expression it is
+/// the contract, so a field named `this` is `this.this` there (a name after a `.` is never
+/// rewritten). Like `rewrite_fields`, the `this` rewrite works by name, not scope, so a closure
+/// parameter or a binding named `this` becomes `self` and fails to compile.
+///
+/// `self` is refused anywhere in an item (Q6), before the `this` rewrite runs, so `this.owner`
+/// is never caught by it: in a party clause `self` is a choice's argument, and a template has none.
+/// A module path, `self::helpers::f(..)`, is not refused, since there `self` names the module.
+fn template_party_list(body: &TokenStream, fields: &[String], what: &str) -> syn::Result<TokenStream> {
+    let base = quote!(self);
+    let mut pushes = Vec::new();
+    for e in items(body)? {
+        let tokens = quote!(#e);
+        if let Some(span) = find_self(tokens.clone()) {
+            return Err(Error::new(span, format!(
+                "a template's {what} names its fields as `owner` or `this.owner`; `self` is a \
+                 choice's argument, and a template has none")));
+        }
+        let mut root = &e;
+        while let Expr::Field(f) = root { root = &f.base; }
+        let root_ident = match root {
+            Expr::Path(p) if p.qself.is_none() && p.attrs.is_empty() => p.path.get_ident(),
+            _ => None,
+        };
+        let is_chain = !std::ptr::eq(root, &e);
+        let access = match root_ident {
+            // `this.owner`: the contract's own field, through `this`.
+            Some(id) if id == "this" && is_chain => replace_this(tokens, &base),
+            // `owner`, `terms.issuer`: today's form, today's tokens.
+            Some(_) => quote!(#base.#e),
+            None => {
+                let rewritten = rewrite_fields(replace_this(tokens, &base), fields, &base);
+                quote!((#rewritten))
+            }
+        };
+        pushes.push(quote_spanned!(e.span()=>
+            ::altcanton_contract::Parties::extend_into(&#access, &mut __parties);));
+    }
+    Ok(quote! {
+        let mut __parties = ::altcanton_contract::__private::Vec::new();
+        #(#pushes)*
+        __parties
+    })
+}
+
+/// The span of the first `self` token in `tokens` that is not a module path's root (`self::`),
+/// groups included.
+fn find_self(tokens: TokenStream) -> Option<proc_macro2::Span> {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    trees.iter().enumerate().find_map(|(i, tt)| match tt {
+        TokenTree::Ident(id) if id == "self" => {
+            let module = matches!(trees.get(i + 1),
+                Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == Spacing::Joint);
+            (!module).then(|| id.span())
+        }
+        TokenTree::Group(g) => find_self(g.stream()),
+        _ => None,
+    })
+}
+
+/// Rewrites every bare `this` in `tokens` to `base`. A `this` after a `.` or a `::`, or before a
+/// `::` or a macro's `!`, names something else and stays as written.
+pub fn replace_this(tokens: TokenStream, base: &TokenStream) -> TokenStream {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut out = TokenStream::new();
+    for (i, tt) in trees.iter().enumerate() {
+        match tt {
+            TokenTree::Ident(id) if id == "this" => {
+                let punct = |j: Option<usize>, c: char| j.and_then(|j| trees.get(j))
+                    .is_some_and(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == c));
+                let after_dot = punct(i.checked_sub(1), '.')
+                    && !(i > 1 && matches!(&trees[i - 2],
+                        TokenTree::Punct(p) if p.as_char() == '.' && p.spacing() == Spacing::Joint));
+                let after_path = punct(i.checked_sub(1), ':') && i > 1 && matches!(&trees[i - 2],
+                    TokenTree::Punct(p) if p.as_char() == ':' && p.spacing() == Spacing::Joint);
+                let before_path = matches!(trees.get(i + 1),
+                    Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == Spacing::Joint);
+                let before_macro = punct(Some(i + 1), '!')
+                    && matches!(trees.get(i + 2), Some(TokenTree::Group(_)));
+                if after_dot || after_path || before_path || before_macro {
+                    out.extend([tt.clone()]);
+                } else {
+                    // The author's span, so an error in the rewritten expression points at `this`.
+                    out.extend(base.clone().into_iter().map(|mut t| { t.set_span(id.span()); t }));
+                }
+            }
+            TokenTree::Group(g) => {
+                let mut ng = Group::new(g.delimiter(), replace_this(g.stream(), base));
+                ng.set_span(g.span());
+                out.extend([TokenTree::Group(ng)]);
+            }
+            other => out.extend([other.clone()]),
+        }
+    }
+    out
+}
+
 fn has_fn(item: &ItemImpl, name: &str) -> bool {
     item.items.iter().any(|it| matches!(it, ImplItem::Fn(f) if f.sig.ident == name))
 }
@@ -311,10 +421,10 @@ pub fn template_struct(attr: TokenStream, s: ItemStruct) -> syn::Result<TokenStr
     if items(&sig)?.is_empty() {
         return Err(Error::new(sig_span, "`signatory(..)` names at least one field"));
     }
-    let sig_list = party_list(&sig, &this, false, "signatory")?;
+    let sig_list = template_party_list(&sig, &fields, "signatory")?;
     let obs_fn = match observer {
         Some(b) => {
-            let list = party_list(&b, &this, false, "observer")?;
+            let list = template_party_list(&b, &fields, "observer")?;
             quote!(fn observers(&self) -> ::altcanton_contract::__private::Vec<::altcanton_contract::Party> { #list })
         }
         None => quote!(),

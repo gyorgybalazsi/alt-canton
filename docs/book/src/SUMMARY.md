@@ -27,6 +27,7 @@
 - [Reassignment between domains](pieces/reassignment.md)
 - [The topology ledger](pieces/topology.md)
 - [Allocating parties at runtime](pieces/party-allocation.md)
+- [Uploading packages at runtime](pieces/package-upload.md)
 - [Order-time conflicts](pieces/order-time-conflicts.md)
 - [Party keys and signing](pieces/party-keys.md)
 - [Multi-host parties](pieces/multi-host-parties.md)
@@ -34,6 +35,7 @@
 - [Reading the ledger](pieces/read-api.md)
 - [Pruning a participant's history](pieces/pruning.md)
 - [Using a contract you do not see](pieces/explicit-disclosure.md)
+- [Authentication and authorization](pieces/authentication.md)
 
 # Theory
 
