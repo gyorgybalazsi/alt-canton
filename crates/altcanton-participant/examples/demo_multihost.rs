@@ -37,11 +37,12 @@ use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateComm
     SubmitCommandsRequest};
 use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
 use altcanton_proto::transaction as tx;
-use altcanton_proto::{codec, SequencerServer};
+use altcanton_proto::{codec, SequencerAuthenticationServer, SequencerServer};
 use altcanton_store::StoreConfig;
 use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::topology::{describe as topology_line, order_remote};
-use altcanton_sync::{SequencerHandle, SequencerService, SharedTopology, TopologyAdminService, TopologyKey};
+use altcanton_sync::{MemberAuth, MemberAuthMode, MemberAuthService, SequencerHandle, SequencerService, SharedTopology,
+    TopologyAdminService, TopologyKey};
 use altcanton_validation::topology::SigningKey;
 use altcanton_view::ParticipantStore;
 use disclosure_lib::Private;
@@ -89,12 +90,17 @@ async fn start_sequencer() -> Result<(String, altcanton_model::PublicKey), BoxEr
     // Subscribe, then spawn: delivery is live-only.
     let inbox = handle.subscribe(MEDIATOR.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
-    let svc = SequencerService::new(handle.clone());
+    // Issue #387: the sequencer authenticates each participant with its member key, a candidate
+    // until its member transaction folds.
+    let member_auth = MemberAuth::new(MemberAuthMode::On, DomainId::default_domain(), MEDIATOR, state.clone(),
+        altcanton_sync::member_auth::Limits::default());
+    let svc = SequencerService::with_member_auth(handle.clone(), member_auth.clone());
     let admin = TopologyAdminService { orderer: handle, sender: "synchronizer".to_string(),
         signers: signer.into(), domain: DomainId::default_domain(), state };
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
+            .add_service(SequencerAuthenticationServer::new(MemberAuthService::new(member_auth)))
             .add_service(TopologyAdminServer::new(admin))
             .serve_with_incoming(TcpListenerStream::new(listener))
             .await
@@ -190,8 +196,10 @@ async fn main() -> Result<(), BoxError> {
         let store = ParticipantStore::connect(host, &store_cfg(host)).await?;
         store.bootstrap().await?;
         println!("{host}'s store: {url}, database {namespace}/{host}");
-        let mut sequencer = client::connect(addr.clone()).await?;
-        let stream = run::subscribe(&mut sequencer, host).await?;
+        // Issue #387: as this host, with its member key.
+        let mut sequencer = client::MemberClient::connect(&addr, None, host.to_string(), DomainId::default_domain(),
+            signer(host)).await?;
+        let stream = sequencer.subscribe().await?;
         let t = Topologies::from_genesis([(DomainId::default_domain(), Topology::genesis())]);
         let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
         if host == "p1" {

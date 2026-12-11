@@ -23,6 +23,9 @@
 //! design, D10). The audience defaults to `https://daml.com/jwt/aud/synchronizer/<domain>`;
 //! `--auth-target-audience`, `--auth-max-token-lifetime` and `--auth-leeway` work as on the
 //! participant. The ordering service on the same port takes no token.
+//! `--member-auth on|off`, gRPC only, `on` by default (issue #387): the sequencer requires a
+//! member's token on every `Submit` and `Subscribe` (`crate::member_auth`). `off` believes every
+//! `sender` and `subscriber`, as before, for a test that drives the sequencer with a bare client.
 
 use crate::sequencer::SYNCHRONIZER;
 use altcanton_chain::config::{ChainConfig, ChainOptions, Ordering};
@@ -87,6 +90,8 @@ pub struct SyncConfig {
     /// `--retention-min-sequences`, `--ordering solana` only: the last this many sequences are
     /// never force-compacted (Q8).
     pub retention_min_sequences: u64,
+    /// `--member-auth` (issue #387), read under `--ordering grpc` only, where a sequencer runs.
+    pub member_auth: crate::member_auth::MemberAuthMode,
     /// The one domain this process orders (D1). Stamped on every message the gRPC sequencer
     /// delivers, and on every message the mediator's chain reader builds.
     pub domain: DomainId,
@@ -223,6 +228,7 @@ impl SyncConfig {
         let mut chain = ChainOptions::default();
         let mut domain = DomainId::default_domain();
         let mut limits = MediatorLimits::default();
+        let mut member_auth: Option<crate::member_auth::MemberAuthMode> = None;
         // The three limits share one rule: a number of at least 1, since a zero
         // refuses every tree.
         fn limit(flag: &str, v: Option<String>) -> Result<usize, String> {
@@ -238,6 +244,8 @@ impl SyncConfig {
             }
             match a.as_str() {
                 "--listen" => listen = Some(it.next().ok_or("--listen needs a value")?),
+                "--member-auth" => member_auth = Some(crate::member_auth::MemberAuthMode::parse(
+                    &it.next().ok_or("--member-auth needs a value: on or off")?)?),
                 "--admin-user" => {
                     let raw = it.next().ok_or("--admin-user needs a value")?;
                     altcanton_auth::rights::check_user_id(&raw).map_err(|e| format!("--admin-user: {e}"))?;
@@ -392,6 +400,11 @@ impl SyncConfig {
                 return Err("--retention-min-sequences needs --ordering solana; under grpc no relay runs".into());
             }
         }
+        // Issue #387: the relay has no member tokens; its members sign every request already.
+        if ordering == Ordering::Solana && member_auth.is_some() {
+            return Err("--member-auth needs --ordering grpc; under solana no sequencer runs".into());
+        }
+        let member_auth = member_auth.unwrap_or(crate::member_auth::MemberAuthMode::On);
         let receipt_ttl_ms = receipt_ttl_ms
             .unwrap_or(crate::relay::DEFAULT_RECEIPT_TTL.as_millis() as u64);
         let pruning_interval_ms = pruning_interval_ms
@@ -415,7 +428,7 @@ impl SyncConfig {
         let tls = tls.resolve(altcanton_auth::tls::ClientCertificates::AdminOnly)?;
         Ok(SyncConfig { listen, tls, auth, admin_users, topology_keypair, next_topology_keypairs, confirmation_timeout_ms, deadline_backstop_ms,
             lock_ttl_ms, mediator, ordering, chain, relay_keypair, batch_dir, receipt_ttl_ms, pruning_interval_ms, retention_ms,
-            retention_min_sequences, domain, limits })
+            retention_min_sequences, member_auth, domain, limits })
     }
 
     /// `TopologyAdmin`'s check (D10): open under `--auth none`, otherwise the verifier, loaded

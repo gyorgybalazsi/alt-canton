@@ -7,7 +7,7 @@ use altcanton_participant::run::{self, Route};
 use altcanton_participant::submission::{SubmissionService, SubmitRoute};
 use altcanton_participant::topology::Topologies;
 use altcanton_proto::participant::submission_server::SubmissionServer;
-use altcanton_proto::{Envelope, SequencerClient, SubscribeRequest};
+use altcanton_proto::{Envelope, SubscribeRequest};
 use altcanton_store::SurrealStore;
 use altcanton_view::ParticipantStore;
 use std::collections::BTreeMap;
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use altcanton_validation::topology::SigningKey;
 use std::time::Duration;
 use tokio_stream::{Stream, StreamExt};
-use tonic::transport::{Channel, Server};
+use tonic::transport::Server;
 
 type BoxError = Box<dyn std::error::Error>;
 
@@ -69,6 +69,15 @@ async fn main() -> Result<(), BoxError> {
         Some(_) => unreachable!("ParticipantConfig::parse refuses --ordering solana without --store-uri"),
         None => {
             let synchronizer = domain.synchronizer.as_deref().expect("--ordering grpc requires --synchronizer");
+            // Issue #387: with a member key, as a member; without one, only a sequencer under
+            // `--member-auth off` will have it.
+            if let Some(path) = &cfg.signing_keypair {
+                let signer = Arc::new(SigningKey::read_key_file(path).map_err(|e| format!("--signing-keypair {e}"))?);
+                let mut c = client::MemberClient::connect(synchronizer, domain.synchronizer_tls.as_ref(),
+                    cfg.id.clone(), domain.id.clone(), signer).await.map_err(|e| -> BoxError { e })?;
+                let stream = c.subscribe().await?;
+                return report(cfg, &domain.id, stream, c).await;
+            }
             let mut c = client::connect_with(synchronizer, domain.synchronizer_tls.as_ref()).await
                 .map_err(|e| -> BoxError { e })?;
             // Subscribe first (live-only), so the node observes its own submission in the
@@ -92,7 +101,8 @@ type Deliveries = std::pin::Pin<Box<dyn Stream<Item = Result<Delivery, SendError
 /// `Orderer::submit` returns `impl Future` and so is not dyn-compatible.
 #[derive(Clone)]
 enum AnyOrderer {
-    Grpc(SequencerClient<Channel>),
+    /// Issue #387: a member's client, whose submits carry its token.
+    Grpc(client::MemberClient),
     Chain(SolanaOrderer),
 }
 
@@ -126,7 +136,7 @@ impl Orderer for AnyOrderer {
 /// One domain, prepared but not yet subscribed on the gRPC path.
 enum Opened {
     Chain { stream: Deliveries, orderer: AnyOrderer, wait: Duration },
-    Grpc { client: SequencerClient<Channel> },
+    Grpc { client: client::MemberClient },
 }
 
 /// Prepare one domain: a chain domain's reader starts, a gRPC domain's client connects.
@@ -138,8 +148,8 @@ enum Opened {
 /// **A gRPC domain is not subscribed here.** Its sequencer drops a subscriber whose channel
 /// fills (§7), and nothing drains it until the apply loop starts, so `serve` subscribes every
 /// gRPC domain only after every domain is prepared. A chain reader waits for its reader instead.
-async fn open(id: &str, store: &ParticipantStore, domain: &DomainConfig, topologies: &Topologies)
-    -> Result<Opened, BoxError>
+async fn open(id: &str, store: &ParticipantStore, domain: &DomainConfig, topologies: &Topologies,
+    grpc_signer: Option<&Arc<SigningKey>>) -> Result<Opened, BoxError>
 {
     let name = &domain.id;
     Ok(match &domain.chain {
@@ -158,8 +168,10 @@ async fn open(id: &str, store: &ParticipantStore, domain: &DomainConfig, topolog
         }
         None => {
             let synchronizer = domain.synchronizer.as_deref().expect("--ordering grpc requires --synchronizer");
-            Opened::Grpc { client: client::connect_with(synchronizer, domain.synchronizer_tls.as_ref()).await
-                .map_err(|e| -> BoxError { e })? }
+            // Issue #387: this node authenticates to the sequencer with its member key.
+            let signer = grpc_signer.expect("the config requires --signing-keypair on a gRPC domain").clone();
+            Opened::Grpc { client: client::MemberClient::connect(synchronizer, domain.synchronizer_tls.as_ref(),
+                id.to_string(), name.clone(), signer).await.map_err(|e| -> BoxError { e })? }
         }
     })
 }
@@ -250,7 +262,7 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     };
     let mut opened = Vec::with_capacity(domains.len());
     for domain in &domains {
-        opened.push(open(&cfg.id, &store, domain, &topologies).await?);
+        opened.push(open(&cfg.id, &store, domain, &topologies, grpc_signer.as_ref()).await?);
     }
     for (domain, opened) in domains.into_iter().zip(opened) {
         let name = domain.id.clone();
@@ -283,9 +295,8 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
                 // Delivery is live-only. A submission sequenced before this participant
                 // subscribes never reaches it, and the request then waits for an outcome
                 // that cannot arrive. So register first, and bind the listener only after.
-                let stream = run::subscribe(&mut client, &cfg.id)
-                    .await
-                    .map_err(|e| -> BoxError { e })?;
+                // Issue #387: authenticated, as a candidate until the domain admits this node.
+                let stream = client.subscribe().await?;
                 // The gRPC stream carries no cursor, so no delivery ever reads this bound.
                 (Box::pin(stream.map(|item| item.map(Delivery::from).map_err(SendError::from))),
                     AnyOrderer::Grpc(client), reader::DEFAULT_FETCH_TIMEOUT)

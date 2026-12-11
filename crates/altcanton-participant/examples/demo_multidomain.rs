@@ -38,11 +38,12 @@ use altcanton_proto::participant::{command::Kind, Arguments, Command, CreateComm
     HalfOutcome, Outcome, ReassignRequest, SubmitCommandsRequest, SubmitCommandsResponse};
 use altcanton_proto::transaction as tx;
 use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
-use altcanton_proto::SequencerServer;
+use altcanton_proto::{SequencerAuthenticationServer, SequencerServer};
 use altcanton_sync::config::MediatorConfig;
 use altcanton_sync::testing::ChainDomain;
 use altcanton_sync::topology::{describe, order_remote};
-use altcanton_sync::{SequencerHandle, SequencerService, SharedTopology, TopologyAdminService, TopologyKey};
+use altcanton_sync::{MemberAuth, MemberAuthMode, MemberAuthService, SequencerHandle, SequencerService, SharedTopology,
+    TopologyAdminService, TopologyKey};
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 use std::sync::Arc;
@@ -125,12 +126,17 @@ async fn start_domain(domain: &str, mediator: &str) -> Result<(String, altcanton
     };
     let inbox = handle.subscribe(mediator.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
-    let svc = SequencerService::new(handle.clone());
+    // Issue #387: the sequencer authenticates each participant with its member key, a candidate
+    // until its member transaction folds.
+    let member_auth = MemberAuth::new(MemberAuthMode::On, domain.clone(), mediator, state.clone(),
+        altcanton_sync::member_auth::Limits::default());
+    let svc = SequencerService::with_member_auth(handle.clone(), member_auth.clone());
     let admin = TopologyAdminService { orderer: handle, sender: "synchronizer".to_string(),
         signers: signer.into(), domain, state };
     tokio::spawn(async move {
         Server::builder()
             .add_service(SequencerServer::new(svc))
+            .add_service(SequencerAuthenticationServer::new(MemberAuthService::new(member_auth)))
             .add_service(TopologyAdminServer::new(admin))
             .serve_with_incoming(TcpListenerStream::new(listener))
             .await
@@ -252,9 +258,11 @@ async fn main() -> Result<(), BoxError> {
             }
             let mut opened = Vec::new();
             for d in &domains {
-                let mut c = client::connect(d.admin.clone()).await?;
+                // Issue #387: as alice-node, with its member key on this domain.
+                let mut c = client::MemberClient::connect(&d.admin, None, NODE.to_string(), d.name.clone(),
+                    Arc::new(SigningKey::from_bytes(node_key.secret_bytes()))).await?;
                 // Subscribe before anything submits: delivery is live-only.
-                let stream: Deliveries = Box::pin(run::subscribe(&mut c, NODE).await?
+                let stream: Deliveries = Box::pin(c.subscribe().await?
                     .map(|i| i.map(Delivery::from).map_err(BoxError::from)));
                 opened.push((stream, c));
             }

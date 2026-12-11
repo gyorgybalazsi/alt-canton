@@ -63,12 +63,13 @@ use altcanton_proto::ledger::{self as pb, state_service_client::StateServiceClie
     update_service_server::UpdateServiceServer};
 use altcanton_proto::participant::{Command, Outcome, SubmitAndWaitForTransactionRequest, SubmitCommandsRequest,
     SubmitCommandsResponse};
-use altcanton_proto::SequencerServer;
+use altcanton_proto::{SequencerAuthenticationServer, SequencerServer};
 use altcanton_store::StoreConfig;
 use altcanton_sync::config::MediatorConfig;
 use altcanton_participant::admin::PartyAdmin;
 use altcanton_sync::topology::{describe as topology_line, order_remote};
-use altcanton_sync::{SequencerHandle, SequencerService, SharedTopology, TopologyAdminService, TopologyKey};
+use altcanton_sync::{MemberAuth, MemberAuthMode, MemberAuthService, SequencerHandle, SequencerService, SharedTopology,
+    TopologyAdminService, TopologyKey};
 use altcanton_proto::topology_proto::topology_admin_server::TopologyAdminServer;
 use altcanton_validation::topology::SigningKey;
 use altcanton_view::ParticipantStore;
@@ -207,7 +208,12 @@ async fn start_sequencer(security: Option<&Security>) -> Result<(String, altcant
     // Subscribe, then spawn: delivery is live-only.
     let inbox = handle.subscribe(MEDIATOR.to_string()).await;
     tokio::spawn(altcanton_sync::mediator::run(handle.clone(), cfg, inbox));
-    let svc = SequencerService::new(handle.clone());
+    // Issue #387: the sequencer authenticates every participant with its member key. Each one
+    // subscribes before its member transaction is ordered, as a candidate, and is a member from
+    // the fold that admits it.
+    let member_auth = MemberAuth::new(MemberAuthMode::On, DomainId::default_domain(), MEDIATOR, state.clone(),
+        altcanton_sync::member_auth::Limits::default());
+    let svc = SequencerService::with_member_auth(handle.clone(), member_auth.clone());
     let admin = TopologyAdminService { orderer: handle, sender: "synchronizer".to_string(),
         signers: signer.into(), domain: DomainId::default_domain(), state };
     let admin_auth = match security {
@@ -216,6 +222,7 @@ async fn start_sequencer(security: Option<&Security>) -> Result<(String, altcant
     };
     let router = Server::builder()
         .add_service(SequencerServer::new(svc))
+        .add_service(SequencerAuthenticationServer::new(MemberAuthService::new(member_auth)))
         .add_service(admin_auth.wrap(TopologyAdminServer::new(admin)));
     tokio::spawn(altcanton_auth::tls::serve(router, listener, security.map(|s| s.server.clone()), "synchronizer".into()));
     let scheme = if security.is_some() { "https" } else { "http" };
@@ -252,7 +259,8 @@ async fn order_topology(url: &str, security: Option<&Security>, members: &BTreeM
     // member key and orders it, and the call answers once that participant has folded it.
     for ((node, name), topologies) in NODES.iter().zip(nodes) {
         let admin = PartyAdmin::new(node.to_string(), BTreeMap::from([(DomainId::default_domain(),
-            (altcanton_participant::client::connect_with(url, tls).await?,
+            (client::MemberClient::connect(url, tls, node.to_string(), DomainId::default_domain(),
+                Arc::new(SigningKey::from_bytes(members[node].secret_bytes()))).await?,
              Arc::new(SigningKey::from_bytes(members[node].secret_bytes()))))]), (*topologies).clone());
         let allocated = admin.allocate_party(name, "").await.map_err(|e| format!("{node} allocating {name}: {e:?}"))?;
         println!("  {node} allocates {} at sequence {}", allocated.party.0, allocated.sequence);
@@ -304,9 +312,12 @@ async fn start_node(node: &str, addr: &str, security: Option<&Security>, store_c
     store.bootstrap().await?;
     println!("{node}'s store: {}, database {}/{}", store_cfg.url, store_cfg.namespace, store_cfg.database);
     let tls = security.map(|s| &s.client);
-    let mut sequencer = client::connect_with(addr, tls).await?;
-    // Subscribe before anything is ordered, since delivery is live-only.
-    let stream = run::subscribe(&mut sequencer, node).await?;
+    // Issue #387: as this node, with its member key.
+    let mut sequencer = client::MemberClient::connect(addr, tls, node.to_string(), DomainId::default_domain(),
+        signer.clone()).await?;
+    // Subscribe before anything is ordered, since delivery is live-only: as a candidate, until
+    // the domain orders this node's member transaction.
+    let stream = sequencer.subscribe().await?;
     let t = Topologies::from_genesis([(DomainId::default_domain(), Topology::genesis())]);
     let (outcomes, _) = tokio::sync::broadcast::channel(run::QUEUE);
     let reported = outcomes.subscribe();

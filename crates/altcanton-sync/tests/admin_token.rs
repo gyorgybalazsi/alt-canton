@@ -181,9 +181,12 @@ async fn the_synchronizer_binary_requires_an_admin_token_under_auth() {
     assert!(err(&no_exp).contains("no exp"), "{}", err(&no_exp));
     let ordered = admin(&["--token-file", s(&dir.join("ops"))]);
     assert!(ordered.status.success(), "{}", err(&ordered));
-    // The binary wraps the admin service alone: its sequencer takes a subscription with no token.
+    // The admin token gates the admin service alone. The sequencer asks for a member's token
+    // instead (issue #387), on by default, so a bare subscription is refused for that reason.
     let mut client = altcanton_participant::client::connect_with(&url, None).await.unwrap();
-    client.subscribe(SubscribeRequest { subscriber: "p1".into() }).await.unwrap();
+    let refused = client.subscribe(SubscribeRequest { subscriber: "p1".into() }).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::Unauthenticated, "{refused}");
+    assert!(refused.message().contains("altcanton-member-token"), "{refused}");
     drop(sync);
     let _ = std::fs::remove_dir_all(&dir);
 }

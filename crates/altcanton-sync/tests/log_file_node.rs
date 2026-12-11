@@ -46,7 +46,9 @@ async fn run_with(name: &str, stderr_level: Option<&str>, flag: bool) -> (Vec<se
     let log = dir.join("log/synchronizer.log");
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_altcanton-sync"));
-    cmd.args(["--listen", &format!("127.0.0.1:{port}"), "--topology-keypair", keypair.to_str().unwrap()])
+    cmd.args(["--listen", &format!("127.0.0.1:{port}"), "--topology-keypair", keypair.to_str().unwrap(),
+            // Issue #387: a bare client drives this sequencer, and no member key signs for it.
+            "--member-auth", "off"])
         .current_dir(&dir)
         .env_remove("RUST_LOG")
         .env_remove("LOG_LEVEL_STDERR")

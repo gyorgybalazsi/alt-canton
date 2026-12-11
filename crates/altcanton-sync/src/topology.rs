@@ -39,18 +39,35 @@ pub struct TopologyState {
 
 /// The shared state. A `std` lock, never held across an `.await`: every reader
 /// takes it, reads, and drops it within one statement.
-#[derive(Clone, Debug, Default)]
-pub struct SharedTopology(Arc<RwLock<TopologyState>>);
+///
+/// **`folds` counts the messages that folded at least one transaction** (issue #387), so a reader that must act on
+/// a change, such as the member authentication's revocation, waits on it rather than polling.
+#[derive(Clone, Debug)]
+pub struct SharedTopology {
+    state: Arc<RwLock<TopologyState>>,
+    folds: Arc<tokio::sync::watch::Sender<u64>>,
+}
+
+impl Default for SharedTopology {
+    fn default() -> SharedTopology { SharedTopology::new(Topology::default()) }
+}
 
 impl SharedTopology {
     pub fn new(genesis: Topology) -> SharedTopology {
-        SharedTopology(Arc::new(RwLock::new(TopologyState { topology: genesis, seen: None })))
+        SharedTopology { state: Arc::new(RwLock::new(TopologyState { topology: genesis, seen: None })),
+            folds: Arc::new(tokio::sync::watch::Sender::new(0)) }
     }
 
     /// A read of the state. A poisoned lock means a reader panicked holding it,
     /// and no reader mutates, so the state behind it is whole.
     pub fn read(&self) -> RwLockReadGuard<'_, TopologyState> {
-        self.0.read().unwrap_or_else(|e| e.into_inner())
+        self.state.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A receiver that changes after every message that folded at least one transaction
+    /// (issue #387). It changes once the fold is visible to [`SharedTopology::read`].
+    pub fn folds(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.folds.subscribe()
     }
 
     /// Fold every topology transaction `msg` carries, then record that the
@@ -66,13 +83,22 @@ impl SharedTopology {
     /// envelopes carry anything else, every topology transaction is refused, as a participant
     /// refuses it (`altcanton_proto::topology::mixes_topology`), so both sides fold the same.
     pub fn fold_message(&self, node: &str, key: Option<&TopologyKey>, msg: &SequencedMessage) {
-        let mut state = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let folded = self.fold_locked(node, key, msg);
+        // After the lock drops, so a woken reader sees the fold.
+        if folded {
+            self.folds.send_modify(|n| *n += 1);
+        }
+    }
+
+    fn fold_locked(&self, node: &str, key: Option<&TopologyKey>, msg: &SequencedMessage) -> bool {
+        let mut folded = false;
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         if altcanton_proto::topology::mixes_topology(&msg.envelopes) {
             tracing::warn!(node, seq = msg.sequence, sender = %msg.sender,
                 "refused the topology transactions of a message that broadcasts anything else; \
                  a topology transaction must travel alone");
             state.seen = Some(msg.sequence);
-            return;
+            return false;
         }
         for env in &msg.envelopes {
             let Ok(signed) = decode_topology_transaction_bytes(&env.payload) else { continue };
@@ -84,9 +110,12 @@ impl SharedTopology {
             match check_and_fold(&mut state.topology, &key.domain, &key.key, msg.sequence, &signed,
                 env.recipients.is_empty())
             {
-                Ok(()) => tracing::info!(node, seq = msg.sequence, op = signed.tx.op.as_str(),
-                    serial = signed.tx.serial, mapping = %describe(&signed.tx.mapping),
-                    "folded a topology transaction"),
+                Ok(()) => {
+                    folded = true;
+                    tracing::info!(node, seq = msg.sequence, op = signed.tx.op.as_str(),
+                        serial = signed.tx.serial, mapping = %describe(&signed.tx.mapping),
+                        "folded a topology transaction")
+                }
                 Err(e) => tracing::warn!(node, seq = msg.sequence, sender = %msg.sender,
                     op = signed.tx.op.as_str(), serial = signed.tx.serial,
                     mapping = %describe(&signed.tx.mapping), reason = %e,
@@ -94,6 +123,7 @@ impl SharedTopology {
             }
         }
         state.seen = Some(msg.sequence);
+        folded
     }
 }
 

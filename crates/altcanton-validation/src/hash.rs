@@ -50,6 +50,8 @@ pub(crate) const REQUEST_SIG_DS: &[u8] = b"altcanton-request-sig-v1";
 pub(crate) const RESPONSE_SIG_DS: &[u8] = b"altcanton-response-sig-v1";
 pub(crate) const VERDICT_SIG_DS: &[u8] = b"altcanton-verdict-sig-v1";
 pub(crate) const PARTY_SIG_DS: &[u8] = b"altcanton-party-sig-v1";
+// Issue #387: what a member signs to authenticate to a sequencer.
+pub(crate) const MEMBER_AUTH_DS: &[u8] = b"altcanton-member-auth-v1";
 // The ACS commitments design: H1's element, under which BLAKE3's XOF expands
 // one element to its lattice-hash lanes; H5's wire digest of a lattice hash;
 // and the signature over a commitment.
@@ -391,7 +393,7 @@ mod tests {
             ("reassignment-id", REASSIGNMENT_ID_DS), ("topology-tx", TOPOLOGY_DS),
             ("nullifier", NULLIFIER_DS), ("request-sig", REQUEST_SIG_DS),
             ("response-sig", RESPONSE_SIG_DS), ("verdict-sig", VERDICT_SIG_DS),
-            ("party-sig", PARTY_SIG_DS), ("acs-element", ACS_ELEMENT_DS),
+            ("party-sig", PARTY_SIG_DS), ("member-auth", MEMBER_AUTH_DS), ("acs-element", ACS_ELEMENT_DS),
             ("acs-digest", ACS_DIGEST_DS), ("acs-commitment-sig", ACS_COMMITMENT_SIG_DS),
             ("fingerprint", altcanton_model::ids::FINGERPRINT_DS),
             ("tx-seed", altcanton_model::ids::TX_SEED_DS), ("cid", altcanton_model::ids::CID_DS),

@@ -73,7 +73,12 @@ async fn on_grpc(cfg: SyncConfig, admin_auth: altcanton_auth::admin::AdminAuth) 
     tracing::info!(node = SYNCHRONIZER, mediator = %cfg.mediator, "mediator subscribed");
     let mut mediator =
         tokio::spawn(altcanton_sync::mediator::run(handle.clone(), mediator_cfg, inbox));
-    let svc = SequencerService::new(handle.clone());
+    // Issue #387: the sequencer checks a member's token on every call, against the topology the
+    // mediator folds, and drops tokens and streams that a fold revokes.
+    let member_auth = altcanton_sync::MemberAuth::new(cfg.member_auth, cfg.domain.clone(), &cfg.mediator,
+        topology.clone(), altcanton_sync::member_auth::Limits::default());
+    tracing::info!(node = SYNCHRONIZER, member_auth = ?cfg.member_auth, "sequencer member authentication");
+    let svc = SequencerService::with_member_auth(handle.clone(), member_auth.clone());
     let admin = TopologyAdminService { orderer: handle, sender: SYNCHRONIZER.to_string(),
         signers, domain: cfg.domain.clone(), state: topology };
     // `node` here too. This event is outside the actor, so it has no span, and it
@@ -83,8 +88,11 @@ async fn on_grpc(cfg: SyncConfig, admin_auth: altcanton_auth::admin::AdminAuth) 
     tracing::info!(node = SYNCHRONIZER, listen = %cfg.listen, domain = %cfg.domain,
         tls = cfg.tls.is_some(), "sequencer listening");
     // Issue #317: under `--tls-client-ca` the admin service alone requires a client certificate,
-    // and under `--auth` an admin user's token (D10). The sequencer takes neither.
+    // and under `--auth` an admin user's token (D10). The sequencer takes neither: its members
+    // authenticate with their topology keys instead (issue #387).
     let router = Server::builder().add_service(SequencerServer::new(svc))
+        .add_service(altcanton_proto::SequencerAuthenticationServer::new(
+            altcanton_sync::MemberAuthService::new(member_auth)))
         .add_service(altcanton_sync::topology::admin_service(admin, cfg.tls.as_ref(), &admin_auth));
     let serving = altcanton_auth::tls::serve(router, listener, cfg.tls.clone(), SYNCHRONIZER.to_string());
     // **A stopped mediator stops the binary.** It returns when a verdict fails to

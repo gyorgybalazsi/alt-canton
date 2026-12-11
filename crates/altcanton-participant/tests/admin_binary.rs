@@ -6,9 +6,10 @@
 use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
 use altcanton_model::{DomainId, PartyId};
 use altcanton_proto::topology::encode_topology_transaction_bytes;
-use altcanton_proto::{Envelope, SequencerServer};
+use altcanton_proto::{Envelope, SequencerAuthenticationServer, SequencerServer};
 use altcanton_store::testing::TestServer;
-use altcanton_sync::{SequencerHandle, SequencerService};
+use altcanton_sync::topology::TopologyKey;
+use altcanton_sync::{MemberAuth, MemberAuthMode, MemberAuthService, SequencerHandle, SequencerService, SharedTopology};
 use altcanton_validation::signature::public_key;
 use altcanton_validation::testing::{topology_key, topology_public};
 use altcanton_validation::topology::{co_sign, sign};
@@ -46,8 +47,23 @@ async fn start(tag: &str, extra: &[String], ready_args: &[String]) -> Node {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let sync_addr = listener.local_addr().unwrap();
     let handle = SequencerHandle::spawn_on(DomainId::default_domain(), "mediator", 64);
+    // Issue #387: the sequencer authenticates its members, against a topology folded from its own
+    // stream as the synchronizer's mediator folds it. The binary subscribes before `admit`
+    // orders its member transaction, so it connects as a candidate, the onboarding path.
+    let topology = SharedTopology::new(altcanton_model::Topology::genesis());
+    let mut inbox = handle.subscribe("mediator".into()).await;
+    let folding = topology.clone();
+    tokio::spawn(async move {
+        let key = TopologyKey { domain: DomainId::default_domain(), key: topology_public() };
+        while let Some(m) = inbox.recv().await {
+            folding.fold_message("synchronizer", Some(&key), &m);
+        }
+    });
+    let auth = MemberAuth::new(MemberAuthMode::On, DomainId::default_domain(), "mediator", topology,
+        altcanton_sync::member_auth::Limits::default());
     tokio::spawn(tonic::transport::Server::builder()
-        .add_service(SequencerServer::new(SequencerService::new(handle.clone())))
+        .add_service(SequencerServer::new(SequencerService::with_member_auth(handle.clone(), auth.clone())))
+        .add_service(SequencerAuthenticationServer::new(MemberAuthService::new(auth)))
         .serve_with_incoming(TcpListenerStream::new(listener)));
 
     let dir = std::env::temp_dir().join(format!("altcanton-admin-binary-{tag}-{}", std::process::id()));

@@ -88,16 +88,23 @@ async fn a_tls_synchronizer_gates_its_admin_call_and_serves_its_sequencer() {
         "{}", String::from_utf8_lossy(&no_ca.stderr));
 
     // The sequencer takes no client certificate: a participant's client subscribes over TLS with
-    // the CA alone, through the helper the participant binary dials with.
+    // the CA alone, through the client the participant binary dials with. **It authenticates as
+    // p1 with p1's member key** (issue #387): the binary requires a member token by default.
     let tls = altcanton_auth::tls::ClientTls::load(&dir.join("ca.pem"), None).unwrap();
-    let mut client = altcanton_participant::client::connect_with(&https, Some(&tls)).await.unwrap();
-    client.subscribe(altcanton_proto::SubscribeRequest { subscriber: "p1".into() }).await.unwrap();
+    let signer = std::sync::Arc::new(altcanton_validation::signature::SigningKey::from_bytes(p1.secret_bytes()));
+    let mut member = altcanton_participant::client::MemberClient::connect(&https, Some(&tls), "p1".into(),
+        altcanton_model::DomainId::default_domain(), signer.clone()).await.unwrap();
+    member.subscribe().await.unwrap();
+    // Without a token, the same subscription is refused.
+    let mut bare = altcanton_participant::client::connect_with(&https, Some(&tls)).await.unwrap();
+    let refused = bare.subscribe(altcanton_proto::SubscribeRequest { subscriber: "p1".into() }).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::Unauthenticated, "{refused}");
     // The same client without TLS cannot.
-    let plain = altcanton_participant::client::connect_with(&format!("http://127.0.0.1:{port}"), None).await;
+    let plain = altcanton_participant::client::MemberClient::connect(&format!("http://127.0.0.1:{port}"), None,
+        "p1".into(), altcanton_model::DomainId::default_domain(), signer).await;
     match plain {
         Err(_) => {}
-        Ok(mut c) => assert!(c.subscribe(altcanton_proto::SubscribeRequest { subscriber: "p1".into() })
-            .await.is_err()),
+        Ok(mut c) => assert!(c.subscribe().await.is_err()),
     }
     // Stop the node before its log folder goes.
     drop(sync);
