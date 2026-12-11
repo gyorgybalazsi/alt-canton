@@ -35,9 +35,10 @@
 //!
 //! `--admin-listen <host:port>` binds the participant's admin services, its party management
 //! today (issue #315's design, R13). Requires `--store-uri`. **Never the `--listen` address**: the
-//! admin calls change the domain's shared state, and nothing authenticates a caller until #317's
-//! `ParticipantAdmin` right exists, so they get an address of their own, which the demos bind to
-//! loopback. Without it nothing serves them.
+//! admin calls change the domain's shared state, so they get an address of their own, which the
+//! demos bind to loopback. Under `--auth` it verifies tokens as `--listen` does, and every call
+//! needs `ParticipantAdmin` (issue #415); it takes no TLS. Without `--admin-listen` nothing serves
+//! them.
 //!
 //! **`--domain <id>` opens a block** (piece 2a). The flags after it, until the next `--domain`,
 //! belong to that domain: `--synchronizer` or the chain flags, `--mediator`, `--topology-key` and
@@ -397,7 +398,7 @@ impl ParticipantConfig {
             return Err("--tls-cert, --tls-key and --tls-client-ca need --listen: they configure its TLS".into());
         }
         if auth.kind != AuthKind::None && listen.is_none() {
-            return Err("--auth needs --listen: it guards the services served there".into());
+            return Err("--auth needs --listen: it guards the services served there, and users are managed there".into());
         }
         if auth.tuning_without_verifier() {
             return Err("--auth-target-audience, --auth-max-token-lifetime and --auth-leeway need --auth".into());

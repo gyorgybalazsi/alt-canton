@@ -195,11 +195,13 @@ from the repository root.
   for a node under `--auth unsafe-hmac256=<secret file>`.
 - Party management (issue #315): `just parties allocate <admin-url> [<hint>] [--domain <id>]`,
   `list`, `get` or `id`, against a participant's `--admin-listen` address, which serves
-  `PartyManagementService` and nothing else.
+  `PartyManagementService` and #315 P3's `PackageManagementService` and nothing else. Under
+  `--auth` every call there needs a `ParticipantAdmin` user's token (issue #415);
+  `--token-file <path>` sends one, to `just parties` and `just packages` alike.
 - Pruning (issue #254): `just prune <url> <offset>`, `just prune-safe <url>
   [<before-or-at-micros>]` and `just prune-no-wait get|set|reset ...`, against a participant's
-  `--listen` address, which serves `PruningService` behind #317's token check;
-  `--token-file <path>` sends the token.
+  `--listen` address, which serves `PruningService`; under `--auth` every call needs a
+  `ParticipantAdmin` user's token (issue #415), and `--token-file <path>` sends it.
 - Explorer: `just explorer <database>` opens SurrealDB Explorer's Canton view on one demo
   database. It installs the release `explorer_tag` in `scripts/tasks.nu` pins into `.demo/`
   (gitignored), and writes each window's `config.toml` under `.demo/explorer/<database>/`.

@@ -14,11 +14,16 @@
 //! as `just topology vet` does, and sends the rebuilt bytes with the bundle's source id. A
 //! component file and a source id is the bypass `just topology vet` accepts too. An upload vets
 //! the package on the domain unless `--no-vet` says not to.
+//!
+//! **`--token-file <path>`**, anywhere after the verb, sends the token in that file on every
+//! call, for a participant started with `--auth` (issue #415), where every call needs a user
+//! holding `ParticipantAdmin`. The admin address is plaintext, so there is no TLS flag.
 
 use altcanton_proto::admin::package_management_service_client::PackageManagementServiceClient;
 use altcanton_proto::admin::{upload_package_request::VettingChange, vetted_packages_change, ListKnownPackagesRequest,
     PackageDetails, UpdateVettedPackagesRequest, UploadPackageRequest, ValidatePackageRequest, VettedPackagesChange,
     VettedPackagesRef};
+use altcanton_auth::layer::Bearer;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -113,14 +118,28 @@ fn line(d: &PackageDetails) -> String {
         if d.vetted_on.is_empty() { "-".to_string() } else { d.vetted_on.join(",") })
 }
 
-async fn run(command: Command) -> Result<(), BoxError> {
+/// Takes `--token-file <path>` out of the arguments after the verb, wherever it stands.
+fn token_file(args: &[String]) -> Result<(Vec<String>, Option<String>), String> {
+    let mut rest = args.to_vec();
+    let Some(i) = rest.iter().skip(1).position(|a| a == "--token-file").map(|i| i + 1) else {
+        return Ok((rest, None));
+    };
+    if i + 1 >= rest.len() { return Err("--token-file needs a value".into()); }
+    let path = rest.remove(i + 1);
+    rest.remove(i);
+    if rest.iter().skip(1).any(|a| a == "--token-file") { return Err("--token-file given twice".into()); }
+    Ok((rest, Some(path)))
+}
+
+async fn run(command: Command, token: Option<Bearer>) -> Result<(), BoxError> {
+    let token = token.as_ref();
     let connect = |url: String| PackageManagementServiceClient::connect(url);
     match command {
         Command::Upload { url, source, domain, vet } => {
             let (component, source) = component(&source)?;
             let vetting_change = if vet { VettingChange::VetAllPackages } else { VettingChange::DontVetAnyPackages };
-            let r = connect(url).await?.upload_package(UploadPackageRequest { component, source, domain,
-                vetting_change: vetting_change as i32 }).await?.into_inner();
+            let r = connect(url).await?.upload_package(Bearer::request(token, UploadPackageRequest { component, source, domain,
+                vetting_change: vetting_change as i32 })).await?.into_inner();
             let details = r.package_details.ok_or("the answer names no package")?;
             println!("{}", line(&details));
             eprintln!("{}{}", if r.stored { "stored and loaded" } else { "already known" },
@@ -133,20 +152,20 @@ async fn run(command: Command) -> Result<(), BoxError> {
             } else {
                 read(&path)?
             };
-            let r = connect(url).await?.validate_package(ValidatePackageRequest { component, domain: String::new() })
+            let r = connect(url).await?.validate_package(Bearer::request(token, ValidatePackageRequest { component, domain: String::new() }))
                 .await?.into_inner();
             println!("{}\t{}\t{}", r.package_id, r.name, r.version);
         }
         Command::List { url } => {
-            let r = connect(url).await?.list_known_packages(ListKnownPackagesRequest {}).await?.into_inner();
+            let r = connect(url).await?.list_known_packages(Bearer::request(token, ListKnownPackagesRequest {})).await?.into_inner();
             for d in &r.package_details { println!("{}", line(d)); }
         }
         Command::Vet { url, packages, domain, vet } => {
             let packages = packages.into_iter().map(|package_id| VettedPackagesRef { package_id }).collect();
             let operation = if vet { vetted_packages_change::Operation::Vet(vetted_packages_change::Vet { packages }) }
                 else { vetted_packages_change::Operation::Unvet(vetted_packages_change::Unvet { packages }) };
-            let r = connect(url).await?.update_vetted_packages(UpdateVettedPackagesRequest { domain,
-                changes: vec![VettedPackagesChange { operation: Some(operation) }] }).await?.into_inner();
+            let r = connect(url).await?.update_vetted_packages(Bearer::request(token, UpdateVettedPackagesRequest { domain,
+                changes: vec![VettedPackagesChange { operation: Some(operation) }] })).await?.into_inner();
             for v in &r.results {
                 println!("{}\t{}\t{}", v.package_id, if v.vetted { "vetted" } else { "unvetted" },
                     v.sequence.map_or("unchanged".to_string(), |s| format!("at sequence {s}")));
@@ -159,11 +178,16 @@ async fn run(command: Command) -> Result<(), BoxError> {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let command = match parse(&args) {
+    let parsed = token_file(&args).and_then(|(args, path)| Ok((parse(&args)?, path)));
+    let (command, path) = match parsed {
         Ok(c) => c,
         Err(e) => { eprintln!("{e}"); return ExitCode::from(2); }
     };
-    match run(command).await {
+    let token = match path.map(|p| Bearer::from_file(Path::new(&p))).transpose() {
+        Ok(t) => t,
+        Err(e) => { eprintln!("{e}"); return ExitCode::from(2); }
+    };
+    match run(command, token).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             match e.downcast_ref::<tonic::Status>() {
@@ -192,6 +216,15 @@ mod tests {
         assert_eq!(parse(&args("list http://x")), Ok(Command::List { url: "http://x".into() }));
         assert_eq!(parse(&args("unvet http://x p q --domain d")), Ok(Command::Vet { url: "http://x".into(),
             packages: vec!["p".into(), "q".into()], domain: "d".into(), vet: false }));
+    }
+
+    #[test]
+    fn the_token_file_is_taken_from_anywhere_after_the_verb() {
+        assert_eq!(token_file(&args("list http://x --token-file t")), Ok((args("list http://x"), Some("t".into()))));
+        assert_eq!(token_file(&args("vet --token-file t http://x p")), Ok((args("vet http://x p"), Some("t".into()))));
+        assert_eq!(token_file(&args("list http://x")), Ok((args("list http://x"), None)));
+        assert_eq!(token_file(&args("list http://x --token-file")), Err("--token-file needs a value".into()));
+        assert!(token_file(&args("list http://x --token-file a --token-file b")).is_err());
     }
 
     #[test]

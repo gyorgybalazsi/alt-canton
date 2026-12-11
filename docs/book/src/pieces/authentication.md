@@ -112,9 +112,9 @@ shows three refusals and fails unless each answers its code:
 
 - **Members are not authenticated yet.** Anyone who reaches a synchronizer can still subscribe as
   any member and read its views in clear. Issue #387 adds Canton's member challenge.
-- **Party management and pruning are not behind `ParticipantAdmin` yet.** The participant's
-  `--admin-listen` takes no token, and the pruning service needs a token but checks no right.
-  Issue #415 closes both.
+- **The admin address is plaintext.** Under `--auth`, party and package management on
+  `--admin-listen`, and the pruning service on `--listen`, need a `ParticipantAdmin` user's token
+  (issue #415), but no `--tls-*` flag reaches `--admin-listen`, so keep it on loopback.
 - **Key rotation for a fixed verifier takes a restart.** A new certificate or secret is read at
   startup; a JWKS verifier rotates on its own.
 - **No identity providers.** One issuer per node, as Canton's single-issuer setup.

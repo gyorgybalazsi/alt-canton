@@ -204,6 +204,7 @@ here, as in Canton, and the existing hosting check still runs at submission.
 | `GetLedgerEnd` | an authenticated, active user |
 | `UserManagementService.*` | `ParticipantAdmin`; `GetUser` and `ListUserRights` also for the caller's own id |
 | #315's calls | `ParticipantAdmin` |
+| `PruningService.*` (#254) | `ParticipantAdmin` (#415) |
 
 A deactivated user is refused every call. Errors are Canton's: `UNAUTHENTICATED` for a missing,
 malformed, unverifiable or expired token, `PERMISSION_DENIED` for a missing right.
