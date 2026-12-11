@@ -91,6 +91,9 @@ pub fn rewrite_fields(tokens: TokenStream, fields: &[String], base: &TokenStream
 fn party_list(body: &TokenStream, base: &TokenStream, allow_self: bool, what: &str)
     -> syn::Result<TokenStream>
 {
+    // #426 prototype: the template's generated functions are reached through `Self` in a
+    // template and through `<Self::Tpl>` in a choice.
+    let owner_ty = if allow_self { quote!(<Self::Tpl>) } else { quote!(Self) };
     let mut pushes = Vec::new();
     for e in items(body)? {
         // A field, or a path into a nested record (`terms.issuer`). The root names the template's
@@ -98,9 +101,23 @@ fn party_list(body: &TokenStream, base: &TokenStream, allow_self: bool, what: &s
         let mut root = &e;
         while let Expr::Field(f) = root { root = &f.base; }
         let access = match root {
-            Expr::Path(p) if p.qself.is_none() && p.path.is_ident("self") && allow_self && !std::ptr::eq(root, &e) => quote!(#e),
+            Expr::Path(p) if p.qself.is_none() && p.path.is_ident("self") && allow_self && !std::ptr::eq(root, &e) => quote!(&#e),
+            // #426 prototype: a bare name calls the template's generated function of that name,
+            // `owner` -> `Self::owner(self)` / `<Self::Tpl>::owner(__tpl)`; a path into a nested
+            // record keeps its field accesses after the call.
             Expr::Path(p) if p.qself.is_none() && p.path.get_ident().is_some() && !p.path.is_ident("self") => {
-                quote!(#base.#e)
+                let id = p.path.get_ident().expect("ident");
+                let mut rest = Vec::new();
+                let mut cur = &e;
+                while let Expr::Field(f) = cur { rest.push(f.member.clone()); cur = &f.base; }
+                rest.reverse();
+                if rest.is_empty() { quote_spanned!(e.span()=> #owner_ty::#id(#base)) }
+                else { quote_spanned!(e.span()=> &#owner_ty::#id(#base) #(.#rest)*) }
+            }
+            // #426 prototype: a function path, such as `Cash::owner` or a free `fn`, is applied to
+            // the contract, as Daml's `signatory owner` reads.
+            Expr::Path(p) if p.path.segments.len() >= 2 && std::ptr::eq(root, &e) => {
+                quote_spanned!(e.span()=> (#e)(#base))
             }
             _ => return Err(Error::new(e.span(), format!(
                 "each {what} is a field name or a path into one, such as `terms.issuer`{}",
@@ -108,7 +125,7 @@ fn party_list(body: &TokenStream, base: &TokenStream, allow_self: bool, what: &s
             ))),
         };
         pushes.push(quote_spanned!(e.span()=>
-            ::altcanton_contract::Parties::extend_into(&#access, &mut __parties);));
+            ::altcanton_contract::Parties::extend_into(#access, &mut __parties);));
     }
     Ok(quote! {
         let mut __parties = ::altcanton_contract::__private::Vec::new();
@@ -370,9 +387,19 @@ pub fn template_struct(attr: TokenStream, s: ItemStruct) -> syn::Result<TokenStr
 
     let name = &s.ident;
     let name_str = name.to_string();
+    // #426 prototype: one function per field, `fn owner(this: &Cash) -> &Party`, as an associated
+    // function with no receiver, so `c.owner()` method syntax does not appear.
+    let accessors = named.named.iter().map(|f| {
+        let (id, ty, vis) = (f.ident.as_ref().expect("named"), &f.ty, &f.vis);
+        quote_spanned!(id.span()=>
+            #[allow(dead_code)]
+            #vis fn #id(this: &Self) -> &#ty { &this.#id }
+        )
+    });
     Ok(quote! {
         #[derive(::altcanton_contract::Payload)]
         #s
+        impl #name { #(#accessors)* }
         impl ::altcanton_contract::Template for #name {
             const MODULE: &'static str = crate::__ALTCANTON_MODULE;
             const NAME: &'static str = #name_str;

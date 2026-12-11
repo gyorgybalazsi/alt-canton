@@ -1,0 +1,12 @@
+[package]
+name = "proto426-guest"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+altcanton-contract = { path = "/home/user/alt-canton/crates/altcanton-contract" }
+
+[workspace]
