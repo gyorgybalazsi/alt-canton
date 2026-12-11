@@ -44,6 +44,7 @@ fn an_exercise_command_carries_its_template_claim_or_no_claim() {
         choice: "Increment".into(),
         argument: Some(Arguments { fields: vec![] }),
         code_ref: Some(tx::CodeRef { module: "counter".into(), name: "Counter".into() }),
+        interface: None,
     };
     let bare = ExerciseCommand { code_ref: None, ..claimed.clone() };
 

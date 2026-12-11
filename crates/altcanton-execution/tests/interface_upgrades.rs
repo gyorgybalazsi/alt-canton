@@ -48,7 +48,7 @@ fn iface(module: &str, name: &str, package: PackageId) -> InterfaceRef {
 }
 
 fn through(i: InterfaceRef, target: &str, choice: &str, arg: FieldMap) -> Command {
-    Command::Exercise { target: target.into(), code_ref: None, choice: choice.into(), arg, interface: Some(i) }
+    Command::Exercise { target: target.into(), code_ref: None, choice: choice.into(), arg, interface: Some(i.into()) }
 }
 
 async fn holds(tx: &Transaction) {

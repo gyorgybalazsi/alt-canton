@@ -7,7 +7,7 @@
 //! non-consuming exercise leaves no event and a result never comes back, so what sits at
 //! a position depends on the shape.
 
-use altcanton_contract::{ContractId, FromValue, Template};
+use altcanton_contract::{ContractId, FromValue, Interface, InterfaceChoice, Template};
 use altcanton_proto::ledger::{self as pb, event::Event};
 
 /// A proto value as the contract crate's, through the model's strict arena check.
@@ -88,6 +88,7 @@ pub fn with_blobs(mut format: pb::EventFormat) -> pb::EventFormat {
             match &mut c.identifier_filter {
                 Some(F::WildcardFilter(w)) => w.include_created_event_blob = true,
                 Some(F::TemplateFilter(t)) => t.include_created_event_blob = true,
+                Some(F::InterfaceFilter(i)) => i.include_created_event_blob = true,
                 None => c.identifier_filter = Some(F::WildcardFilter(pb::WildcardFilter {
                     include_created_event_blob: true })),
             }
@@ -182,7 +183,61 @@ pub fn exercise_command<C: altcanton_contract::Choice>(target: &ContractId<C::Tp
         choice: choice.into(),
         argument: Some(Arguments { fields: fields_to_proto(fields) }),
         code_ref: Some(altcanton_proto::transaction::CodeRef { module: module.into(), name: name.into() }),
+        interface: None,
     })) })
+}
+
+/// An exercise command of interface choice `arg` on `target` (#264, I11). It names the
+/// interface, never the template, so it serves a contract of any template that implements it.
+pub fn interface_exercise_command<C: InterfaceChoice>(target: &ContractId<C::Iface>, arg: &C)
+    -> altcanton_proto::participant::Command
+{
+    use altcanton_proto::participant::{command::Kind, Arguments, Command, ExerciseCommand};
+    altcanton_contract::interface_exercise_args(arg, |module, name, choice, fields| Command {
+        kind: Some(Kind::Exercise(ExerciseCommand {
+            target: target.as_str().to_string(),
+            choice: choice.into(),
+            argument: Some(Arguments { fields: fields_to_proto(fields) }),
+            code_ref: None,
+            interface: Some(altcanton_proto::transaction::CodeRef { module: module.into(), name: name.into() }),
+        })) })
+}
+
+/// A fetch of `target` through interface `I` (#264, I11).
+pub fn interface_fetch_command<I: Interface + ?Sized>(target: &ContractId<I>) -> altcanton_proto::participant::Command {
+    use altcanton_proto::participant::{command::Kind, Command, FetchCommand};
+    Command { kind: Some(Kind::Fetch(FetchCommand { target: target.as_str().to_string(),
+        interface: Some(interface_ref::<I>()) })) }
+}
+
+fn interface_ref<I: Interface + ?Sized>() -> altcanton_proto::transaction::CodeRef {
+    altcanton_proto::transaction::CodeRef { module: I::MODULE.to_string(), name: I::NAME.to_string() }
+}
+
+/// `parties`, each filtered to the contracts that implement interface `I`, asking for each
+/// one's view (#264, I11).
+pub fn interface_for<'a, I: Interface + ?Sized>(parties: impl IntoIterator<Item = &'a str>) -> pb::EventFormat {
+    let f = pb::Filters { cumulative: vec![pb::CumulativeFilter { identifier_filter: Some(
+        pb::cumulative_filter::IdentifierFilter::InterfaceFilter(pb::InterfaceFilter {
+            interface_id: Some(interface_ref::<I>()), include_interface_view: true,
+            include_created_event_blob: false })) }] };
+    pb::EventFormat { filters_by_party: parties.into_iter().map(|p| (p.to_string(), f.clone())).collect(),
+        filters_for_any_party: None, verbose: false }
+}
+
+/// `c`'s view as interface `I`, decoded: its id, typed as an `I`, and the view. Refuses an event
+/// that carries no successful view of `I`, naming the view's status when it failed.
+pub fn interface_view<I: Interface + ?Sized>(c: &pb::CreatedEvent) -> Result<(ContractId<I>, I::View), String> {
+    let want = interface_ref::<I>();
+    let v = c.interface_views.iter().find(|v| v.interface_id.as_ref() == Some(&want))
+        .ok_or_else(|| format!("contract {} carries no view of {}:{}", c.contract_id, I::MODULE, I::NAME))?;
+    let status = v.view_status.as_ref().ok_or("view_status is not set")?;
+    if status.code != 0 {
+        return Err(format!("the view of {} as {}:{} failed ({}): {}", c.contract_id, I::MODULE, I::NAME,
+            status.code, status.message));
+    }
+    let value = v.view_value.as_ref().ok_or("view_value is not set")?;
+    Ok((ContractId::new(c.contract_id.clone()), I::View::from_value(guest_value(value)?)?))
 }
 
 fn fields_to_proto(fields: std::collections::BTreeMap<String, altcanton_contract::Value>)

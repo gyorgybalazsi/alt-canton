@@ -432,6 +432,20 @@ pub fn exercise_args<C: Choice, R>(
     )
 }
 
+/// The same, for an interface choice (#264, I11): it passes the **interface's** module and name
+/// beside the choice's name, so a client exercises the choice on a contract of any template that
+/// implements the interface, without naming the template.
+pub fn interface_exercise_args<C: InterfaceChoice, R>(
+    arg: &C, make: impl FnOnce(&'static str, &'static str, &'static str, BTreeMap<String, Value>) -> R,
+) -> R {
+    make(
+        <C::Iface as Interface>::MODULE,
+        <C::Iface as Interface>::NAME,
+        <C as InterfaceChoice>::NAME,
+        arg.to_fields(),
+    )
+}
+
 /// The name of the choice every template a `guest!` lists has without declaring it: consuming,
 /// with no argument, controlled by the template's signatories, and doing nothing but archive.
 /// Daml's compiler gives every template the same choice (`DA/Internal/Template.daml`, `Archive`,

@@ -182,7 +182,7 @@ async fn a_contract_created_on_one_domain_is_exercised_on_the_other() {
 
     let r = submit(&mut client, None, 3, Command { kind: Some(Kind::Exercise(ExerciseCommand {
         target: cid.0.clone(), choice: "Increment".into(),
-        argument: Some(Arguments { fields: vec![] }), code_ref: None })) }).await;
+        argument: Some(Arguments { fields: vec![] }), code_ref: None, interface: None })) }).await;
     assert_eq!((Outcome::try_from(r.outcome).unwrap(), r.domain.as_str()), (Outcome::Applied, "b"),
         "{}", r.reason);
     // The exercise consumed the reassigned contract on `b`.
@@ -370,7 +370,7 @@ async fn counter_on(store: &ParticipantStore, client: &mut SubmissionClient<Chan
 fn increment_other(on: &altcanton_model::ContractId, other: &altcanton_model::ContractId) -> Command {
     Command { kind: Some(Kind::Exercise(ExerciseCommand { target: on.0.clone(), choice: "IncrementOther".into(),
         argument: Some(Arguments { fields: vec![entry("other", altcanton_model::Value::ContractId(other.0.clone()))] }),
-        code_ref: None })) }
+        code_ref: None, interface: None })) }
 }
 
 /// **The router: one command whose inputs sit on two domains** orders on one
@@ -439,7 +439,7 @@ async fn a_failed_move_leaves_the_transaction_unordered() {
         act_as: vec!["alice".into()],
         seed: vec![2; 32],
         commands: vec![Command { kind: Some(Kind::Fetch(altcanton_proto::participant::FetchCommand {
-            target: cid.0.clone() })) }],
+            target: cid.0.clone(), interface: None })) }],
         user_id: String::new(),
     }).await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::Aborted, "{err:?}");
@@ -481,7 +481,7 @@ async fn an_input_that_cannot_move_keeps_every_other_input_in_place() {
     let y = altcanton_model::ContractId(ids.into_iter().find(|c| *c != x.0).expect("y"));
 
     let fetch = |c: &altcanton_model::ContractId| Command { kind: Some(Kind::Fetch(
-        altcanton_proto::participant::FetchCommand { target: c.0.clone() })) };
+        altcanton_proto::participant::FetchCommand { target: c.0.clone(), interface: None })) };
     let res = client.submit_commands(SubmitCommandsRequest { disclosed_contracts: vec![],
         command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("b".into()), act_as: vec!["alice".into()], seed: vec![3; 32],
@@ -522,7 +522,7 @@ async fn an_external_submitters_input_is_not_moved_by_the_router() {
     let err = client.prepare(SubmitCommandsRequest { disclosed_contracts: vec![], command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some("b".into()), act_as: vec![carol().0], seed: vec![2; 32],
         commands: vec![Command { kind: Some(Kind::Exercise(ExerciseCommand { target: cid.0.clone(),
-            choice: "Increment".into(), argument: Some(Arguments { fields: vec![] }), code_ref: None })) }], user_id: String::new() })
+            choice: "Increment".into(), argument: Some(Arguments { fields: vec![] }), code_ref: None, interface: None })) }], user_id: String::new() })
         .await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err:?}");
     assert!(err.message().contains("wallet"), "{}", err.message());
@@ -538,7 +538,7 @@ fn alice_and_carol_fetch(cid: &altcanton_model::ContractId, domain: &str, seed: 
     SubmitCommandsRequest { disclosed_contracts: vec![], command_id: altcanton_participant::dedup::fresh_command_id(),
         domain: Some(domain.into()), act_as: vec!["alice".into(), carol().0], seed: vec![seed; 32],
         commands: vec![Command { kind: Some(Kind::Fetch(altcanton_proto::participant::FetchCommand {
-            target: cid.0.clone() })) }], user_id: String::new() }
+            target: cid.0.clone(), interface: None })) }], user_id: String::new() }
 }
 
 /// **G7: Prepare routes, Execute moves.** The input sits on `a` and the request

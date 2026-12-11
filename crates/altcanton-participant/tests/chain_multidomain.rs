@@ -245,6 +245,7 @@ fn increment(target: &str) -> Command {
             choice: "Increment".into(),
             argument: Some(Arguments { fields: vec![] }),
             code_ref: None,
+            interface: None,
         })),
     }
 }

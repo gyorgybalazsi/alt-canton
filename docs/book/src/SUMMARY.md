@@ -35,6 +35,7 @@
 - [Pruning a participant's history](pieces/pruning.md)
 - [Using a contract you do not see](pieces/explicit-disclosure.md)
 - [Authentication and authorization](pieces/authentication.md)
+- [Interfaces](pieces/interfaces.md)
 
 # Theory
 

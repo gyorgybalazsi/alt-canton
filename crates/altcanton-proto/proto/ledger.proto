@@ -50,6 +50,7 @@ message CumulativeFilter {
   oneof identifier_filter {
     WildcardFilter wildcard_filter = 1;
     TemplateFilter template_filter = 2;
+    InterfaceFilter interface_filter = 3;
   }
 }
 // include_created_event_blob asks for CreatedEvent.created_event_blob on every created
@@ -61,6 +62,15 @@ message WildcardFilter { bool include_created_event_blob = 1; }
 message TemplateFilter {
   altcanton.transaction.CodeRef template_id = 1;
   bool include_created_event_blob = 2;
+}
+// #264 (I11): matches a contract whose creation build declares an instance of the
+// interface, among the builds this participant loaded, as Canton's matches the templates
+// its package metadata says implement it. An interface no loaded build declares is refused
+// NOT_FOUND. include_interface_view asks for CreatedEvent.interface_views.
+message InterfaceFilter {
+  altcanton.transaction.CodeRef interface_id = 1;
+  bool include_interface_view = 2;
+  bool include_created_event_blob = 3;
 }
 
 enum TransactionShape {
@@ -157,6 +167,25 @@ message CreatedEvent {
   // filter that matches this event asks for it. Opaque to a client, as Canton's is: a
   // stakeholder hands it to a party that does not see the contract, to attach to a command.
   bytes created_event_blob = 11;
+  // #264 (I11): one per interface whose matching filter set include_interface_view.
+  repeated InterfaceView interface_views = 12;
+}
+// #264 (I11), as Canton's InterfaceView. The participant computes it as it serves the
+// event, under the newest build of the template's module it loaded and vets that still
+// implements the interface, translating the stored argument to it, and else under the
+// creation build. A failure is this view's own, not the read's.
+message InterfaceView {
+  altcanton.transaction.CodeRef interface_id = 1;
+  ViewStatus view_status = 2;
+  // Set when view_status.code is 0.
+  altcanton.transaction.Value view_value = 3;
+  // The template build that computed it: 32 bytes when it was chosen, else empty.
+  bytes implementation_package = 4;
+}
+// Canton's google.rpc.Status, without details: a gRPC status code, 0 for OK, and a message.
+message ViewStatus {
+  int32 code = 1;
+  string message = 2;
 }
 // #316 (D1): what created_event_blob encodes. The contract carries every field its id
 // commits to, so a recipient authenticates it by recomputing the id, and the blob needs no
@@ -173,6 +202,8 @@ message ArchivedEvent {
   bytes package = 4;
   altcanton.transaction.CodeRef template_id = 5;
   repeated string witness_parties = 6;
+  // #264 (I11): the interfaces of matching filters that set include_interface_view.
+  repeated altcanton.transaction.CodeRef implemented_interfaces = 7;
 }
 message ExercisedEvent {
   int64 offset = 1;
@@ -187,6 +218,10 @@ message ExercisedEvent {
   repeated string witness_parties = 10;
   int32 last_descendant_node_id = 11;
   altcanton.transaction.Value exercise_result = 12;
+  // #264 (I11): the interface the choice was exercised through, when it was.
+  altcanton.transaction.CodeRef interface_id = 13;
+  // As ArchivedEvent's, set for a consuming exercise only.
+  repeated altcanton.transaction.CodeRef implemented_interfaces = 14;
 }
 
 message Reassignment {

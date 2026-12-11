@@ -10,7 +10,7 @@
 //! interface build, Layer 1's verdict, and that re-interpretation rebuilds the same tree, so a host
 //! that ran the choice somewhere else, or recorded the wrong build, fails here.
 
-use altcanton_execution::interp::{Command, ExErr, Interpreter};
+use altcanton_execution::interp::{Command, ExErr, Interpreter, Through};
 use altcanton_execution::reader::InMemoryContracts;
 use altcanton_execution::testing::fixture_package;
 use altcanton_model::fm;
@@ -64,7 +64,7 @@ fn on_listing(choice: &str, arg: FieldMap) -> Command {
 }
 
 fn through(i: InterfaceRef, target: &str, choice: &str, arg: FieldMap) -> Command {
-    Command::Exercise { target: target.into(), code_ref: None, choice: choice.into(), arg, interface: Some(i) }
+    Command::Exercise { target: target.into(), code_ref: None, choice: choice.into(), arg, interface: Some(i.into()) }
 }
 
 /// The tree is one Layer 1 accepts, and a re-run of its roots builds it again exactly.
@@ -231,7 +231,7 @@ async fn a_forged_handle_traps() {
 /// 0 in every call, so 1 names nothing `Forge`'s controllers were given.
 #[tokio::test]
 async fn a_handle_issued_to_another_call_traps() {
-    let fetch = Command::Fetch { target: "4#0".into(), interface: Some(probe()) };
+    let fetch = Command::Fetch { target: "4#0".into(), interface: Some(probe().into()) };
     let err = interp().run_commands(vec![p("alice")], Seed::ZERO, &[fetch, through(probe(), "4#0", "Forge", fm!{})])
         .await.unwrap_err();
     assert!(matches!(&err, ExErr::Trap(_)), "{err:?}");
@@ -250,7 +250,7 @@ async fn handle_numbers_do_not_depend_on_the_transaction_around_them() {
     };
     let alone = run(&["alice"], through(probe(), "4#0", "Number", fm!{})).await.unwrap();
     assert_eq!(marked(&alone), Value::Int64(1));
-    let fetch = Command::Fetch { target: "4#0".into(), interface: Some(probe()) };
+    let fetch = Command::Fetch { target: "4#0".into(), interface: Some(probe().into()) };
     let after = interp().run_commands(vec![p("alice")], Seed::ZERO, &[fetch, through(probe(), "4#0", "Number", fm!{})])
         .await.unwrap();
     assert_eq!(marked(&after), Value::Int64(1));
@@ -328,12 +328,12 @@ async fn appraise_fetches_through_the_interface() {
 /// without the instance.
 #[tokio::test]
 async fn a_fetch_command_through_the_interface() {
-    let tx = run(&["alice"], Command::Fetch { target: "3#0".into(), interface: Some(asset()) }).await.unwrap();
+    let tx = run(&["alice"], Command::Fetch { target: "3#0".into(), interface: Some(asset().into()) }).await.unwrap();
     let Action::Fetch(f) = &tx.roots[0] else { panic!("expected a fetch root") };
     assert_eq!(f.interface, Some(asset()));
     holds(&tx).await;
 
-    let err = run(&["alice"], Command::Fetch { target: "4#0".into(), interface: Some(asset()) }).await.unwrap_err();
+    let err = run(&["alice"], Command::Fetch { target: "4#0".into(), interface: Some(asset().into()) }).await.unwrap_err();
     assert!(format!("{err:?}").contains("does not implement interface asset:Asset"), "{err:?}");
 }
 
@@ -387,7 +387,49 @@ async fn every_view_of_a_settlement_conforms() {
 /// nothing of the listing's template.
 #[tokio::test]
 async fn a_non_stakeholder_fetch_through_an_interface_learns_nothing() {
-    let err = run(&["bob"], Command::Fetch { target: "1#0".into(), interface: Some(asset()) }).await.unwrap_err();
+    let err = run(&["bob"], Command::Fetch { target: "1#0".into(), interface: Some(asset().into()) }).await.unwrap_err();
     let msg = format!("{err:?}");
     assert!(msg.contains("is not authorized") && !msg.contains("Listing"), "{msg}");
+}
+
+// #264, stage I-4: a client's command names the interface only.
+
+fn by_client(target: &str, choice: &str, arg: FieldMap) -> Command {
+    Command::Exercise { target: target.into(), code_ref: None, choice: choice.into(), arg,
+        interface: Some(Through::interface(CodeRef::new("asset", "Asset"))) }
+}
+
+/// A client exercises `Give` on a token and on an IOU without naming either template, and
+/// without naming the interface's build: the submitter resolves the build as a create's, records
+/// it, and the re-run, which copies the recorded build, rebuilds the same tree.
+#[tokio::test]
+async fn a_client_command_names_the_interface_and_not_its_build() {
+    for target in ["2#0", "3#0"] {
+        let tx = run(&["alice", "bob"], by_client(target, "Give", fm!{"to" => party("bob")})).await.unwrap();
+        let [Action::Exercise(give)] = tx.roots.as_slice() else { panic!("expected one exercise root") };
+        assert_eq!((give.choice.as_str(), give.interface.as_ref()), ("Give", Some(&asset())));
+        holds(&tx).await;
+    }
+}
+
+/// The same for a fetch: the resolved build is recorded on the `Fetch`.
+#[tokio::test]
+async fn a_client_fetch_names_the_interface_and_not_its_build() {
+    let fetch = Command::Fetch { target: "2#0".into(), interface: Some(Through::interface(CodeRef::new("asset", "Asset"))) };
+    let tx = run(&["alice"], fetch).await.unwrap();
+    let [Action::Fetch(f)] = tx.roots.as_slice() else { panic!("expected one fetch root") };
+    assert_eq!(f.interface, Some(asset()));
+    holds(&tx).await;
+}
+
+/// A client's interface command is refused, as a recorded one is, on a contract whose template
+/// does not implement the interface, and for an interface the module does not declare.
+#[tokio::test]
+async fn a_client_command_through_a_wrong_interface_is_refused() {
+    let err = run(&["alice", "bob"], by_client("1#0", "Give", fm!{"to" => party("bob")})).await.unwrap_err();
+    assert!(format!("{err:?}").contains("does not implement interface asset:Asset"), "{err:?}");
+    let nowhere = Command::Exercise { target: "2#0".into(), code_ref: None, choice: "Give".into(),
+        arg: fm!{"to" => party("bob")}, interface: Some(Through::interface(CodeRef::new("asset", "Nothing"))) };
+    let err = run(&["alice", "bob"], nowhere).await.unwrap_err();
+    assert!(format!("{err:?}").contains("does not implement interface asset:Nothing"), "{err:?}");
 }

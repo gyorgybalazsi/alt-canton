@@ -510,7 +510,7 @@ async fn a_stale_disclosure_of_a_held_contract_is_refused() {
     let mut d = lc::disclose(entry(&held, cash.as_str())).unwrap();
     d.domain = Some("b".into());
     let fetch = Command { kind: Some(altcanton_proto::participant::command::Kind::Fetch(
-        altcanton_proto::participant::FetchCommand { target: cash.as_str().into() })) };
+        altcanton_proto::participant::FetchCommand { target: cash.as_str().into(), interface: None })) };
     let err = submit_with(bob, "bob", None, 2, vec![fetch], vec![d]).await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err}");
     assert!(err.message().contains("read it again"), "{err}");
