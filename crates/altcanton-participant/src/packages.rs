@@ -52,6 +52,14 @@ pub struct Uploaded {
     pub vetting_sequence: Option<u64>,
 }
 
+/// What a removal left behind (issue #443): the vettings and the active contracts a `force`d
+/// removal ignored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    pub vetted_on: Vec<DomainId>,
+    pub in_use: bool,
+}
+
 /// One package's vetting after an [`PackageAdmin::update_vetted`] change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VettingResult {
@@ -172,7 +180,12 @@ impl PackageAdmin {
             }
         };
         let vetting_sequence = match domain {
-            Some(domain) => self.vet(&domain, &meta).await?,
+            Some(domain) => {
+                // A removal waits for the vetting, and a package removed since is not vetted.
+                let _held = self.loading.lock().await;
+                self.require_loaded(&meta.package)?;
+                self.vet(&domain, &meta).await?
+            }
             None => None,
         };
         Ok(Uploaded { package: meta, stored: stored_now, vetting_sequence })
@@ -194,11 +207,51 @@ impl PackageAdmin {
             metas.push((meta, vet));
         }
         let mut results = Vec::with_capacity(metas.len());
+        // Held across the orders, so a removal cannot slip between the check and the vetting.
+        let _held = self.loading.lock().await;
         for (meta, vet) in metas {
+            if vet { self.require_loaded(&meta.package)?; }
             let sequence = if vet { self.vet(&domain, &meta).await? } else { self.unvet(&domain, &meta.package).await? };
             results.push(VettingResult { package: meta.package, vetted: vet, sequence });
         }
         Ok(results)
+    }
+
+    /// Remove a package (issue #443). Without `force` it is refused while this node vets it on
+    /// any domain, or while a contract created under it is active here (Canton's `checkPackageUnused`); with `force` it goes
+    /// regardless, and the answer says what was left behind. **Order**: the registry without the
+    /// package is built first (its checks can refuse, and nothing has changed yet), then the row
+    /// is deleted, then the registry is swapped, so a failing store leaves both as they were and
+    /// the running registry never holds a package a restart would not load. The vetting is not
+    /// unvetted here: Canton's `RemovePackage` leaves it, and `UpdateVettedPackages` ends it.
+    pub async fn remove(&self, package: PackageId, force: bool) -> Result<Removed, AdminError> {
+        let _held = self.loading.lock().await;
+        let meta = stored::get(&self.store, &package).await.map_err(store_error)?;
+        let loaded = self.packages.current().component(&package).is_some();
+        if meta.is_none() && !loaded {
+            return Err(AdminError::Invalid(format!("package {package} is not known to this participant")));
+        }
+        let vetted_on = self.vetted_on(&package);
+        let in_use = stored::in_use(&self.store, &package).await.map_err(store_error)?;
+        if !force {
+            if !vetted_on.is_empty() {
+                return Err(AdminError::Refused(format!("package {package} is vetted on {}; unvet it first, or force",
+                    vetted_on.iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", "))));
+            }
+            if in_use {
+                return Err(AdminError::Refused(format!(
+                    "package {package} is used by a contract that is active here; archive it first, or force")));
+            }
+        }
+        let current = self.packages.current();
+        let next = tokio::task::spawn_blocking(move || current.without_package(&package)).await
+            .map_err(|e| AdminError::Unavailable(format!("checking the registry stopped: {e}")))?
+            .map_err(|e| AdminError::Refused(format!("package {package} cannot be removed: {e:#}")))?;
+        stored::remove(&self.store, &package).await.map_err(store_error)?;
+        if let Some(next) = next { self.packages.replace(next); }
+        tracing::info!(node = %self.parties.participant_id(), %package, force, in_use,
+            vetted = vetted_on.len(), "removed a package");
+        Ok(Removed { vetted_on, in_use })
     }
 
     /// Every stored package, in the order it became known, with the domains it is vetted on now.
@@ -215,6 +268,12 @@ impl PackageAdmin {
         let key = MappingKey::VettedPackage(self.parties.participant_id().to_string(), *package);
         self.parties.topologies().read().iter().filter(|(_, t)| active(t, &key).is_some())
             .map(|(d, _)| d.clone()).collect()
+    }
+
+    /// A package to vet must still be loaded: a removal may have run since the caller read it.
+    fn require_loaded(&self, package: &PackageId) -> Result<(), AdminError> {
+        if self.packages.current().component(package).is_some() { return Ok(()); }
+        Err(AdminError::Invalid(format!("package {package} is not known to this participant")))
     }
 
     /// Order this node's vetting of `meta`'s package on `domain`, unless it vets it there already
@@ -348,6 +407,16 @@ impl PackageManagementService for PackageAdmin {
         let v = self.validate(r.component, &r.domain).await?;
         Ok(Response::new(wire::ValidatePackageResponse { package_id: v.package.to_hex(), name: v.module,
             version: v.version }))
+    }
+
+    async fn remove_package(&self, request: Request<wire::RemovePackageRequest>)
+        -> Result<Response<wire::RemovePackageResponse>, Status>
+    {
+        self.parties.admin_only(&request).await?;
+        let r = request.into_inner();
+        let removed = self.remove(package_id(&r.package_id)?, r.force).await?;
+        Ok(Response::new(wire::RemovePackageResponse {
+            vetted_on: removed.vetted_on.into_iter().map(|d| d.as_str().to_string()).collect(), in_use: removed.in_use }))
     }
 
     async fn update_vetted_packages(&self, request: Request<wire::UpdateVettedPackagesRequest>)

@@ -396,6 +396,26 @@ impl ComponentRegistry {
         Ok((next, package, identity))
     }
 
+    /// The registry this one would be without `package` (issue #443), or `None` when `package`
+    /// is not loaded here. Every check a whole registry passes runs again over what is left
+    /// (the module's lineage, each instance against its interface), as a start runs them. The
+    /// upgrade rules compose, so removing a build is not expected to fail them: the rerun is a
+    /// backstop, and no test reaches its refusal. `self` is unchanged; the engine and every other
+    /// compiled component are shared.
+    pub fn without_package(&self, package: &PackageId) -> anyhow::Result<Option<Self>> {
+        if !self.components.contains_key(package) {
+            return Ok(None);
+        }
+        let mut components = self.components.clone();
+        components.remove(package);
+        let mut modules = self.modules.clone();
+        for builds in modules.values_mut() { builds.retain(|p| p != package); }
+        modules.retain(|_, builds| !builds.is_empty());
+        let mut linker = Linker::new(&self.engine);
+        Contract::add_to_linker::<_, HasSelf<_>>(&mut linker, |s| s)?;
+        Self::assemble(self.engine.clone(), linker, components, modules, Vec::new()).map(Some)
+    }
+
     /// The engine every component of one registry is compiled for, and its linker.
     fn new_engine(cache: Option<Cache>) -> anyhow::Result<(Engine, Linker<HostState>)> {
         let mut config = Config::new();

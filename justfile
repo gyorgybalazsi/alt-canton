@@ -97,7 +97,7 @@ parties *args:
     #!/bin/sh
     exec nu --no-config-file "{{justfile_directory()}}/scripts/tasks.nu" parties "$@"
 
-# A participant's package management (issue #315), on its `--admin-listen` address: `packages upload <admin-url> <bundle-dir> [--domain <id>] [--no-vet]` (or `<component.wasm> <source-hex>` in place of the bundle), `packages validate <admin-url> <bundle-dir|component.wasm>`, `packages list <admin-url>`, or `packages vet|unvet <admin-url> <package-hex>... [--domain <id>]`; under `--auth`, `--token-file <path>` sends an admin's token
+# A participant's package management (issue #315), on its `--admin-listen` address: `packages upload <admin-url> <bundle-dir> [--domain <id>] [--no-vet]` (or `<component.wasm> <source-hex>` in place of the bundle), `packages validate <admin-url> <bundle-dir|component.wasm>`, `packages list <admin-url>`, `packages vet|unvet <admin-url> <package-hex>... [--domain <id>]`, or `packages remove <admin-url> <package-hex> [--force]`; under `--auth`, `--token-file <path>` sends an admin's token
 [positional-arguments]
 packages *args:
     #!/bin/sh

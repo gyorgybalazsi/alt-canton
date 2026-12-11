@@ -51,15 +51,30 @@ on its own set, and the next request sees the new package. Uploads run one at a 
 table holds, then imports each `--component` file the table lacks, with the same checks. A file
 already stored is skipped, and one stored under another module name stops the node. So a restart
 keeps every uploaded package with no flag for it, and a store-backed participant may start with
-no `--component` at all. A package is never removed.
+no `--component` at all. A package leaves only through `RemovePackage` (below).
 
 **What a kept build means.** A module that gains a second build, by an upload or by a changed
 `--component` file on a store that ran before, has no single default build any more, so a create
 on a domain with no vetting of the module fails as a missing module; with a vetting, the vetted
 build runs, as before. And a start refuses a store that holds a package this build of the node
 cannot load: one whose new build is no lineage of the old, or one built against an earlier
-`contract.wit`. Nothing removes a package yet, so the way out is to delete its row,
-`DELETE package:⟨package id⟩`, in the participant's database, or to start on a fresh one.
+`contract.wit`. The way out is to remove its row, with `DELETE package:⟨package id⟩` in the
+participant's database (the node does not run at that point, so `RemovePackage` is not reachable),
+or to start on a fresh one.
+
+**Removing a package** (issue #443). `RemovePackage` takes a package id and a `force` flag. Without
+`force` it is refused, as `FAILED_PRECONDITION`, while this participant vets the package on any
+domain (unvet it first), and while a contract created under it is active here (in the ACS, as
+Canton's `checkPackageUnused` reads it), because a contract whose build is not loaded fails every
+later use as a missing module. With `force` it goes regardless, and the answer lists the vettings
+and whether an active contract was left behind. A package that was never taken, or was removed already, is `INVALID_ARGUMENT`. The
+removal builds the registry without the package first, and every check a registry passes runs
+again over what is left; it then deletes the row, and then swaps the registry in. So a refusal or
+a store that fails changes nothing, the running registry never holds a package a restart would not
+load, a request in flight finishes on the registry it started with, and a restart does not load
+the package. A removal and a vetting take one lock, so a package removed since is not vetted
+afterwards. The vetting is not unvetted by the removal, as in Canton: `UpdateVettedPackages` does
+that. The package can be uploaded again, and is then stored and loaded as new.
 
 **A file has no source.** A package imported from a `--component` file has no source bundle on
 record, so it cannot be vetted through this service until an upload of the same bytes names its
@@ -96,6 +111,7 @@ just packages validate http://127.0.0.1:50071 bundles/counter
 just packages list http://127.0.0.1:50071
 just packages vet http://127.0.0.1:50071 <package-hex> --domain domain-a
 just packages unvet http://127.0.0.1:50071 <package-hex>
+just packages remove http://127.0.0.1:50071 <package-hex> [--force]
 ```
 
 A bundle comes from `cargo run -p altcanton-bundle -- pack <guest-crate> <out-dir>`.
@@ -121,4 +137,17 @@ The service and its field names follow Canton's (`package_management_service.pro
 - **`UpdateVettedPackages` is not atomic**, and its answer lists each package's outcome rather
   than Canton's past and new vetted sets.
 - **`known_since` is microseconds since the epoch**, not a `Timestamp`.
+- **`RemovePackage` is on `PackageManagementService`**, not on Canton's participant admin
+  `PackageService` (`package_service.proto`, with the checks in `PackageService.scala` and
+  `PackageOps.scala`, read at `3694e3f`), beside the upload it undoes. Like Canton's, without
+  `force` it refuses a package that is vetted and one an active contract uses, and `force` skips
+  both. Canton's `TODO(#17635)` says removal is unsafe against the Ledger API in flight; so is
+  this: a node that creates under a package it does not vet (a domain with no vettings runs a
+  module's one configured build) can create a contract between the check and the swap.
+- **An unknown package is `INVALID_ARGUMENT`.** Canton's removal of one passes its checks and is
+  idempotent.
+- **The answer lists what `force` left behind**, where Canton's is empty.
+- **The use check reads templates' packages.** A package that only an interface's module holds
+  is not counted as used.
+- **The use check walks the ACS**, so it is not free on a large ledger.
 - **An upload can fill in a source** that a `--component` import left unknown.

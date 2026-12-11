@@ -98,6 +98,24 @@ service PackageManagementService {
   // Vet or unvet packages this participant has taken, one topology transaction each, in the order
   // named. Not atomic: a change that fails ends the call, and the ones before it stand.
   rpc UpdateVettedPackages(UpdateVettedPackagesRequest) returns (UpdateVettedPackagesResponse);
+  // Remove a package this participant has taken (issue #443): its row, and its place in the
+  // registry later requests run. Canton's PackageService RemovePackage, at 3694e3f: refused while
+  // the package is vetted here on any domain or a contract created under it is active here,
+  // unless `force`.
+  rpc RemovePackage(RemovePackageRequest) returns (RemovePackageResponse);
+}
+
+message RemovePackageRequest {
+  string package_id = 1;
+  // Remove it though it is still vetted or in use. A vetting stays in the topology, and a
+  // contract of the package then fails as a missing module until the package is uploaded again.
+  bool force = 2;
+}
+message RemovePackageResponse {
+  // The domains the package was vetted on when it was removed, which only `force` leaves behind.
+  repeated string vetted_on = 1;
+  // Whether a contract of the package was active here, which only `force` leaves behind.
+  bool in_use = 2;
 }
 
 message ListKnownPackagesRequest {}

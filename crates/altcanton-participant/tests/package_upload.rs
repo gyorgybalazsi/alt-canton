@@ -18,7 +18,7 @@ use altcanton_participant::topology::{Topologies, LATEST};
 use altcanton_proto::admin::package_management_service_client::PackageManagementServiceClient;
 use altcanton_proto::admin::package_management_service_server::PackageManagementServiceServer;
 use altcanton_proto::admin::{upload_package_request::VettingChange, vetted_packages_change, ListKnownPackagesRequest,
-    UpdateVettedPackagesRequest, UploadPackageRequest, ValidatePackageRequest, VettedPackagesChange, VettedPackagesRef};
+    RemovePackageRequest, UpdateVettedPackagesRequest, UploadPackageRequest, ValidatePackageRequest, VettedPackagesChange, VettedPackagesRef};
 use altcanton_store::testing::TestServer;
 use altcanton_store::SurrealStore;
 use altcanton_sync::SequencerHandle;
@@ -428,4 +428,200 @@ async fn a_stored_row_whose_bytes_are_not_its_package_stops_the_start() {
     store.run(s).await.unwrap();
     let e = load_at_start("p1", &store, &[]).await.err().expect("a row holding another package's bytes");
     assert!(e.contains("hash to another id"), "{e}");
+}
+
+fn remove_request(package: PackageId, force: bool) -> RemovePackageRequest {
+    RemovePackageRequest { package_id: package.to_hex(), force }
+}
+
+/// Issue #443: without `force`, a package this node vets is refused and stays stored and loaded;
+/// once unvetted it goes: its row, its place in the registry, and a restart does not load it.
+/// A package that was never taken is refused as unknown, and a removed one is unknown too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vetted_package_is_refused_and_an_unvetted_one_is_removed() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let package_admin = admin("p1", &handle, &p1, &store, &packages);
+    let mut client = serve(package_admin.clone()).await;
+    let counter = fixture_package("counter");
+    client.upload_package(upload("counter", VettingChange::Unspecified)).await.unwrap();
+    client.upload_package(upload("token", VettingChange::DontVetAnyPackages)).await.unwrap();
+
+    let e = client.remove_package(remove_request(counter, false)).await.unwrap_err();
+    assert_eq!(e.code(), Code::FailedPrecondition, "{e:?}");
+    assert!(e.message().contains("vetted on default"), "{}", e.message());
+    assert!(packages.current().component(&counter).is_some(), "a refusal leaves it loaded");
+    assert_eq!(altcanton_view::packages::list(&store).await.unwrap().len(), 2, "and stored");
+
+    let unvet = UpdateVettedPackagesRequest { domain: String::new(), changes: vec![VettedPackagesChange {
+        operation: Some(vetted_packages_change::Operation::Unvet(vetted_packages_change::Unvet {
+            packages: vec![VettedPackagesRef { package_id: counter.to_hex() }] })) }] };
+    client.update_vetted_packages(unvet).await.unwrap();
+    let before = packages.current();
+    let removed = client.remove_package(remove_request(counter, false)).await.unwrap().into_inner();
+    assert!(removed.vetted_on.is_empty() && !removed.in_use);
+    assert!(packages.current().component(&counter).is_none(), "later requests no longer see it");
+    assert!(before.component(&counter).is_some(), "a request that started earlier keeps its own registry");
+    assert!(packages.current().component(&fixture_package("token")).is_some(), "the other package stays");
+    let listed = client.list_known_packages(ListKnownPackagesRequest {}).await.unwrap().into_inner().package_details;
+    assert_eq!(listed.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), vec!["token"]);
+
+    let restarted = load_at_start("p1", &store, &[]).await.unwrap().current();
+    assert!(restarted.component(&counter).is_none(), "a restart does not load a removed package");
+    assert!(restarted.component(&fixture_package("token")).is_some());
+
+    for package in [counter, fixture_package("disclosure")] {
+        let e = client.remove_package(remove_request(package, true)).await.unwrap_err();
+        assert_eq!(e.code(), Code::InvalidArgument, "{e:?}");
+    }
+    let e = client.remove_package(RemovePackageRequest { package_id: "zz".into(), force: false }).await.unwrap_err();
+    assert_eq!(e.code(), Code::InvalidArgument, "{e:?}");
+    // Uploaded again, it is a new package as before: stored and loaded.
+    assert!(package_admin.upload(bytes("counter"), &fixture_source("counter").0, false, "").await.unwrap().stored);
+}
+
+/// Issue #443: `force` removes a vetted package, answers what it left behind, and leaves the
+/// vetting in the topology, as Canton's `RemovePackage` does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forced_removal_takes_a_vetted_package_and_reports_it() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let mut client = serve(admin("p1", &handle, &p1, &store, &packages)).await;
+    let counter = fixture_package("counter");
+    client.upload_package(upload("counter", VettingChange::Unspecified)).await.unwrap();
+
+    let removed = client.remove_package(remove_request(counter, true)).await.unwrap().into_inner();
+    assert_eq!(removed.vetted_on, vec!["default".to_string()]);
+    assert!(packages.current().component(&counter).is_none());
+    assert!(altcanton_view::packages::list(&store).await.unwrap().is_empty());
+    assert!(vets(&p1, "p1", counter), "the vetting stays in the topology");
+    let restarted = load_at_start("p1", &store, &[]).await.unwrap().current();
+    assert!(restarted.component(&counter).is_none());
+}
+
+/// Issue #443: a package with a contract active here is refused without `force`, though it is no
+/// longer vetted, and once the contract leaves the ACS it goes. A `created` record that is in no
+/// `active` record (a contract seen only as a witness, or archived) does not hold a package.
+/// Written as the store holds them: a `created` record, and the `active` record of an activation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_with_an_active_contract_is_refused() {
+    use altcanton_store::script::{string, Script};
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let mut client = serve(admin("p1", &handle, &p1, &store, &packages)).await;
+    let counter = fixture_package("counter");
+    client.upload_package(upload("counter", VettingChange::DontVetAnyPackages)).await.unwrap();
+    let mut s = Script::new();
+    let (c, pk) = (s.bind(string("1#0".to_string())), s.bind(string(counter.to_hex())));
+    s.stmt(format!("CREATE type::record('created', {c}) SET package = {pk}, template_module = 'counter' RETURN NONE"));
+    s.stmt(format!("CREATE type::record('active', [{c}, 'default', 1]) SET contract_id = {c} RETURN NONE"));
+    let w = s.bind(string("2#0".to_string()));
+    s.stmt(format!("CREATE type::record('created', {w}) SET package = {pk}, template_module = 'counter' RETURN NONE"));
+    // An active contract of another package does not hold this one.
+    let (o, other) = (s.bind(string("3#0".to_string())), s.bind(string(fixture_package("token").to_hex())));
+    s.stmt(format!("CREATE type::record('created', {o}) SET package = {other}, template_module = 'token' RETURN NONE"));
+    s.stmt(format!("CREATE type::record('active', [{o}, 'default', 1]) SET contract_id = {o} RETURN NONE"));
+    store.run(s).await.unwrap();
+
+    let e = client.remove_package(remove_request(counter, false)).await.unwrap_err();
+    assert_eq!(e.code(), Code::FailedPrecondition, "{e:?}");
+    assert!(e.message().contains("active here"), "{}", e.message());
+    assert!(packages.current().component(&counter).is_some());
+
+    let mut s = Script::new();
+    s.stmt("DELETE active WHERE contract_id = '1#0' RETURN NONE");
+    store.run(s).await.unwrap();
+    let removed = client.remove_package(remove_request(counter, false)).await.unwrap().into_inner();
+    assert!(!removed.in_use, "a contract that left the ACS does not hold a package");
+    assert!(packages.current().component(&counter).is_none());
+}
+
+/// Issue #443: a store that fails during a removal leaves the registry as it was, so the running
+/// node never holds fewer packages than a restart would load.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_failure_during_a_removal_removes_nothing() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let counter = fixture_package("counter");
+    admin("p1", &handle, &p1, &store, &packages).upload(bytes("counter"), &fixture_source("counter").0, false, "")
+        .await.unwrap();
+    let bounded = store.clone().with_timeout(Duration::from_millis(500));
+    let package_admin = admin("p1", &handle, &p1, &bounded, &packages);
+    {
+        let _paused = server.pause();
+        let e = package_admin.remove(counter, false).await.unwrap_err();
+        assert!(matches!(&e, AdminError::Unavailable(m) if m.contains("package store")), "{e:?}");
+    }
+    assert!(packages.current().component(&counter).is_some(), "the registry still holds it");
+}
+
+/// Issue #443: removing one module's package leaves the other modules' packages loaded, and
+/// forgets the removed one's module.
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_package_leaves_other_modules_loaded() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let package_admin = admin("p1", &handle, &p1, &store, &packages);
+    for m in ["counter", "token", "iou"] {
+        package_admin.upload(bytes(m), &fixture_source(m).0, false, "").await.unwrap();
+    }
+    package_admin.remove(fixture_package("token"), false).await.unwrap();
+    let r = packages.current();
+    assert!(r.component(&fixture_package("token")).is_none());
+    assert!(r.package_of("token").is_none());
+    assert!(r.component(&fixture_package("counter")).is_some() && r.component(&fixture_package("iou")).is_some());
+    assert!(r.package_of("counter").is_some() && r.package_of("iou").is_some());
+}
+
+/// Issue #443, the order: when the row cannot be deleted, the registry is not swapped. An event
+/// that throws on delete makes the write fail while every read before it succeeds, which a paused
+/// server cannot do.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_that_cannot_be_deleted_keeps_the_package_loaded() {
+    use altcanton_store::script::Script;
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let package_admin = admin("p1", &handle, &p1, &store, &packages);
+    let counter = fixture_package("counter");
+    package_admin.upload(bytes("counter"), &fixture_source("counter").0, false, "").await.unwrap();
+    let mut s = Script::new();
+    s.stmt("DEFINE EVENT refuse_delete ON package WHEN $event = 'DELETE' THEN { THROW 'no deletes' }");
+    store.run(s).await.unwrap();
+    let e = package_admin.remove(counter, false).await.unwrap_err();
+    assert!(matches!(&e, AdminError::Unavailable(m) if m.contains("package store")), "{e:?}");
+    assert!(packages.current().component(&counter).is_some(), "a failed delete leaves the registry as it was");
+    assert_eq!(altcanton_view::packages::list(&store).await.unwrap().len(), 1);
+}
+
+/// Issue #443: a package removed since is not vetted: a vetting asked for after the removal is
+/// refused, as one for a package never taken is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_package_cannot_be_vetted() {
+    let server = TestServer::start().await;
+    let handle = SequencerHandle::spawn(64);
+    let packages = Packages::from(vec![]);
+    let (p1, store) = node(&server, &handle, "p1", packages.clone()).await;
+    let package_admin = admin("p1", &handle, &p1, &store, &packages);
+    let counter = fixture_package("counter");
+    package_admin.upload(bytes("counter"), &fixture_source("counter").0, false, "").await.unwrap();
+    // The state a racing call sees: its read of the row came first, the removal ran, then it vets.
+    let stale = altcanton_view::packages::get(&store, &counter).await.unwrap().unwrap();
+    package_admin.remove(counter, false).await.unwrap();
+    assert_eq!(altcanton_view::packages::get(&store, &counter).await.unwrap(), None);
+    assert!(stale.source.is_some());
+    let e = package_admin.update_vetted(vec![(counter, true)], "").await.unwrap_err();
+    assert!(matches!(e, AdminError::Invalid(_)), "{e:?}");
+    assert!(!vets(&p1, "p1", counter));
 }
