@@ -15,7 +15,7 @@ string_id!(ContractId);
 /// Names one template: the package that defines it, and its name in that
 /// package. Two fields rather than one `#`-joined string, so `derive_contract_id`
 /// commits to where the parts divide and no layer has to parse.
-#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 pub struct CodeRef { pub module: String, pub name: String }
 
 impl CodeRef {

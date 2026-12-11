@@ -11,6 +11,7 @@
 //! hosted parties (R5).
 
 use crate::auth::{event_format_needs, update_format_needs, Guard};
+use crate::interface_views::ServedViews;
 use crate::run::ReportedOutcome;
 use altcanton_auth::rights::Need;
 use altcanton_model::{CodeRef, DomainId, PartyId};
@@ -51,10 +52,15 @@ pub fn read_status(e: reads::ReadError) -> Status {
 /// metadata is `context`, which also goes out as headers. Canton's message also carries a
 /// category and a correlation id, `ID(9,abc):`; this one carries the id alone.
 pub fn coded_status(id: &str, message: String, context: &[(&'static str, String)]) -> Status {
+    coded_status_as(tonic::Code::FailedPrecondition, id, message, context)
+}
+
+/// [`coded_status`], under another gRPC code.
+pub fn coded_status_as(code: tonic::Code, id: &str, message: String, context: &[(&'static str, String)]) -> Status {
     use tonic_types::{ErrorDetails, StatusExt};
     let info: std::collections::HashMap<String, String> =
         context.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-    let mut s = Status::with_error_details(tonic::Code::FailedPrecondition, format!("{id}: {message}"),
+    let mut s = Status::with_error_details(code, format!("{id}: {message}"),
         ErrorDetails::with_error_info(id, "altcanton", info));
     for (k, v) in context {
         if let Ok(v) = v.parse() { s.metadata_mut().insert(*k, v); }
@@ -82,12 +88,44 @@ fn filters_of(f: &pb::Filters) -> Result<Filters, Status> {
                 if t.include_created_event_blob && !out.template_blobs.contains(&id) { out.template_blobs.push(id.clone()); }
                 out.templates.push(id);
             }
+            // #264 (I11): the builds that implement the interface are found by `resolve_*`,
+            // once the caller is authorized, so a caller without rights learns nothing of
+            // which interfaces this participant loaded.
+            Some(IdentifierFilter::InterfaceFilter(i)) => {
+                let id = i.interface_id.as_ref()
+                    .ok_or_else(|| Status::invalid_argument("an interface filter names no interface"))?;
+                out.interfaces.push(reads::InterfaceFilter { implementers: Default::default(),
+                    interface: CodeRef::new(&id.module, &id.name),
+                    include_view: i.include_interface_view, include_blob: i.include_created_event_blob });
+            }
         }
     }
     Ok(out)
 }
 
-/// A wire event format. It must name a party or use `filters_for_any_party` (R14).
+/// Finds the builds every interface filter in `f` matches (#264, I11), among those `views`
+/// loaded. Called after the caller is authorized. An interface no loaded build declares is
+/// refused `NOT_FOUND`; without `views`, any interface filter is refused.
+pub fn resolve_event_format(f: &mut EventFormat, views: Option<&ServedViews>) -> Result<(), Status> {
+    for filters in f.by_party.values_mut().chain(f.any_party.as_mut()) {
+        for i in &mut filters.interfaces {
+            let views = views.ok_or_else(|| Status::failed_precondition(
+                "this service was built without interface views, so it serves no interface filter"))?;
+            i.implementers = views.implementers(&i.interface)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`resolve_event_format`] for both halves of an update format.
+pub fn resolve_update_format(f: &mut UpdateFormat, views: Option<&ServedViews>) -> Result<(), Status> {
+    if let Some(t) = &mut f.transactions { resolve_event_format(&mut t.event_format, views)?; }
+    if let Some(e) = &mut f.reassignments { resolve_event_format(e, views)?; }
+    Ok(())
+}
+
+/// A wire event format. It must name a party or use `filters_for_any_party` (R14). Its
+/// interface filters match nothing until [`resolve_event_format`] runs.
 pub fn event_format_of(f: Option<&pb::EventFormat>) -> Result<EventFormat, Status> {
     let f = f.ok_or_else(|| Status::invalid_argument("event_format is not set"))?;
     let mut out = EventFormat::default();
@@ -138,7 +176,13 @@ fn record(fm: &altcanton_model::fieldmap::FieldMap) -> tx::Value {
     altcanton_proto::codec::value_to_proto(&altcanton_model::Value::Record(fm.0.clone()))
 }
 
-pub fn created_event(e: &reads::CreatedEvent) -> pb::CreatedEvent {
+/// `e` on the wire, with the interface views its filters asked for, computed for a contract
+/// on `domain` (#264, I11). A view never fails the event.
+pub async fn created_event(e: &reads::CreatedEvent, domain: &DomainId, views: Option<&ServedViews>) -> pb::CreatedEvent {
+    let mut interface_views = Vec::with_capacity(e.interface_views.len());
+    if let Some(v) = views {
+        for i in &e.interface_views { interface_views.push(v.view(e, domain, i).await); }
+    }
     pb::CreatedEvent {
         offset: e.offset,
         node_id: e.node_id,
@@ -154,17 +198,19 @@ pub fn created_event(e: &reads::CreatedEvent) -> pb::CreatedEvent {
         created_event_blob: if e.include_blob {
             altcanton_proto::confirmation::encode_contract_blob(&e.disclosable())
         } else { Vec::new() },
+        interface_views,
     }
 }
 
-fn event(e: &reads::Event) -> pb::Event {
+async fn event(e: &reads::Event, domain: &DomainId, views: Option<&ServedViews>) -> pb::Event {
     use pb::event::Event as E;
     pb::Event { event: Some(match e {
-        reads::Event::Created(c) => E::Created(created_event(c)),
+        reads::Event::Created(c) => E::Created(created_event(c, domain, views).await),
         reads::Event::Archived(a) => E::Archived(pb::ArchivedEvent {
             offset: a.offset, node_id: a.node_id, contract_id: a.contract_id.0.clone(),
             package: a.package.map(|p| p.0.to_vec()).unwrap_or_default(),
-            template_id: a.template.as_ref().map(code_ref), witness_parties: names(&a.witness_parties) }),
+            template_id: a.template.as_ref().map(code_ref), witness_parties: names(&a.witness_parties),
+            implemented_interfaces: a.implemented_interfaces.iter().map(code_ref).collect() }),
         reads::Event::Exercised(x) => E::Exercised(pb::ExercisedEvent {
             offset: x.offset, node_id: x.node_id, contract_id: x.contract_id.0.clone(),
             package: x.package.map(|p| p.0.to_vec()).unwrap_or_default(),
@@ -172,16 +218,20 @@ fn event(e: &reads::Event) -> pb::Event {
             choice_argument: Some(record(&x.choice_argument)), acting_parties: names(&x.acting_parties),
             consuming: x.consuming, witness_parties: names(&x.witness_parties),
             last_descendant_node_id: x.last_descendant_node_id,
-            exercise_result: x.exercise_result.as_ref().map(altcanton_proto::codec::value_to_proto) }),
+            exercise_result: x.exercise_result.as_ref().map(altcanton_proto::codec::value_to_proto),
+            interface_id: x.interface.as_ref().map(code_ref),
+            implemented_interfaces: x.implemented_interfaces.iter().map(code_ref).collect() }),
     }) }
 }
 
-pub fn transaction(t: &reads::Transaction) -> pb::Transaction {
+pub async fn transaction(t: &reads::Transaction, views: Option<&ServedViews>) -> pb::Transaction {
+    let mut events = Vec::with_capacity(t.events.len());
+    for e in &t.events { events.push(event(e, &t.domain, views).await); }
     pb::Transaction {
         update_id: t.update_id.clone(),
         command_id: t.command_id.clone().unwrap_or_default(),
         effective_at: t.effective_at.unwrap_or_default(),
-        events: t.events.iter().map(event).collect(),
+        events,
         offset: t.offset,
         domain: t.domain.as_str().to_string(),
         record_time: t.record_time.unwrap_or_default(),
@@ -189,7 +239,7 @@ pub fn transaction(t: &reads::Transaction) -> pb::Transaction {
     }
 }
 
-fn reassignment(r: &reads::Reassignment) -> pb::Reassignment {
+async fn reassignment(r: &reads::Reassignment, views: Option<&ServedViews>) -> pb::Reassignment {
     use pb::reassignment::Event as E;
     let event = match &r.event {
         reads::ReassignmentEvent::Unassigned { contract_id, source, target, counter, reassignment_id,
@@ -202,17 +252,17 @@ fn reassignment(r: &reads::Reassignment) -> pb::Reassignment {
         reads::ReassignmentEvent::Assigned { source, target, counter, reassignment_id, created_event: c } =>
             E::Assigned(pb::AssignedEvent { reassignment_id: reassignment_id.to_vec(),
                 source: source.as_str().to_string(), target: target.as_str().to_string(),
-                reassignment_counter: *counter, created_event: Some(created_event(c)) }),
+                reassignment_counter: *counter, created_event: Some(created_event(c, target, views).await) }),
     };
     pb::Reassignment { update_id: r.update_id.clone(), offset: r.offset, domain: r.domain.as_str().to_string(),
         record_time: r.record_time.unwrap_or_default(),
         submitter: r.submitter.as_ref().map(|p| p.0.clone()).unwrap_or_default(), event: Some(event) }
 }
 
-fn update(u: &reads::Update) -> pb::get_updates_response::Update {
+async fn update(u: &reads::Update, views: Option<&ServedViews>) -> pb::get_updates_response::Update {
     match u {
-        reads::Update::Transaction(t) => pb::get_updates_response::Update::Transaction(transaction(t)),
-        reads::Update::Reassignment(r) => pb::get_updates_response::Update::Reassignment(reassignment(r)),
+        reads::Update::Transaction(t) => pb::get_updates_response::Update::Transaction(transaction(t, views).await),
+        reads::Update::Reassignment(r) => pb::get_updates_response::Update::Reassignment(reassignment(r, views).await),
     }
 }
 
@@ -230,6 +280,8 @@ pub struct LedgerApi {
     after_read: Option<AfterRead>,
     /// Who may read what (#317). Wildcard unless [`LedgerApi::with_guard`] says otherwise.
     guard: Arc<Guard>,
+    /// Interface filters and views (#264, I11). Without it, an interface filter is refused.
+    views: Option<Arc<ServedViews>>,
 }
 
 /// What a test runs between a live stream's read and its wait.
@@ -237,7 +289,13 @@ pub type AfterRead = Arc<dyn Fn() -> Pin<Box<dyn std::future::Future<Output = ()
 
 impl LedgerApi {
     pub fn new(store: ParticipantStore, outcomes: Receiver<ReportedOutcome>) -> LedgerApi {
-        LedgerApi { store, outcomes, after_read: None, guard: Arc::new(Guard::wildcard()) }
+        LedgerApi { store, outcomes, after_read: None, guard: Arc::new(Guard::wildcard()), views: None }
+    }
+
+    /// The same service, serving interface filters and views through `views` (#264, I11).
+    pub fn with_views(mut self, views: Arc<ServedViews>) -> LedgerApi {
+        self.views = Some(views);
+        self
     }
 
     /// The same service, checking every caller through `guard` (#317, D6).
@@ -286,9 +344,10 @@ impl pb::state_service_server::StateService for LedgerApi {
     async fn get_active_contracts(&self, request: Request<pb::GetActiveContractsRequest>)
         -> Result<Response<Self::GetActiveContractsStream>, Status>
     {
-        let format = event_format_of(request.get_ref().event_format.as_ref())?;
+        let mut format = event_format_of(request.get_ref().event_format.as_ref())?;
         let needs = event_format_needs(&format);
         let caller = self.guard.authorize(request.extensions(), &needs).await?;
+        resolve_event_format(&mut format, self.views.as_deref())?;
         let r = request.into_inner();
         if r.include_incomplete_reassignments {
             return Err(Status::unimplemented("contracts in transit are not returned yet (#260, Q4)"));
@@ -296,6 +355,7 @@ impl pb::state_service_server::StateService for LedgerApi {
         self.check_offset(r.active_at_offset, "active_at_offset").await?;
         self.check_pruned(r.active_at_offset).await?;
         let store = self.store();
+        let views = self.views.clone();
         let at = r.active_at_offset;
         let (tx, rx) = tokio::sync::mpsc::channel(PAGE);
         let watch_tx = tx.clone();
@@ -310,7 +370,7 @@ impl pb::state_service_server::StateService for LedgerApi {
                 for c in entries {
                     let entry = pb::GetActiveContractsResponse { contract_entry: Some(
                         pb::get_active_contracts_response::ContractEntry::ActiveContract(pb::ActiveContract {
-                            created_event: Some(created_event(&c.created_event)),
+                            created_event: Some(created_event(&c.created_event, &c.domain, views.as_deref()).await),
                             domain: c.domain.as_str().to_string(),
                             reassignment_counter: c.reassignment_counter })) };
                     if tx.send(Ok(entry)).await.is_err() { return; }
@@ -347,9 +407,10 @@ impl pb::update_service_server::UpdateService for LedgerApi {
     async fn get_updates(&self, request: Request<pb::GetUpdatesRequest>)
         -> Result<Response<Self::GetUpdatesStream>, Status>
     {
-        let format = update_format_of(request.get_ref().update_format.as_ref())?;
+        let mut format = update_format_of(request.get_ref().update_format.as_ref())?;
         let needs = update_format_needs(&format);
         let caller = self.guard.authorize(request.extensions(), &needs).await?;
+        resolve_update_format(&mut format, self.views.as_deref())?;
         let r = request.into_inner();
         // The race rule (R7): the receiver is taken before the first read, so a write
         // that lands between a read and the wait is seen as a message.
@@ -363,6 +424,7 @@ impl pb::update_service_server::UpdateService for LedgerApi {
             }
         }
         let store = self.store();
+        let views = self.views.clone();
         let (tx, rx) = tokio::sync::mpsc::channel(PAGE);
         let end_inclusive = r.end_inclusive;
         let after_read = self.after_read.clone();
@@ -383,7 +445,7 @@ impl pb::update_service_server::UpdateService for LedgerApi {
                     match reads::updates(&store, cursor, end, PAGE, &format).await {
                         Ok((found, next)) => {
                             for u in &found {
-                                let m = pb::GetUpdatesResponse { update: Some(update(u)) };
+                                let m = pb::GetUpdatesResponse { update: Some(update(u, views.as_deref()).await) };
                                 if tx.send(Ok(m)).await.is_err() { return; }
                             }
                             cursor = next;
@@ -413,31 +475,33 @@ impl pb::update_service_server::UpdateService for LedgerApi {
     async fn get_update_by_offset(&self, request: Request<pb::GetUpdateByOffsetRequest>)
         -> Result<Response<pb::GetUpdateResponse>, Status>
     {
-        let format = update_format_of(request.get_ref().update_format.as_ref())?;
+        let mut format = update_format_of(request.get_ref().update_format.as_ref())?;
         self.guard.authorize(request.extensions(), &update_format_needs(&format)).await?;
+        resolve_update_format(&mut format, self.views.as_deref())?;
         let r = request.into_inner();
         let found = reads::update_at(&self.store, r.offset, &format).await.map_err(read_status)?;
         let u = found.ok_or_else(|| Status::not_found(format!("no visible update at offset {}", r.offset)))?;
-        Ok(Response::new(one(&u)))
+        Ok(Response::new(one(&u, self.views.as_deref()).await))
     }
 
     async fn get_update_by_id(&self, request: Request<pb::GetUpdateByIdRequest>)
         -> Result<Response<pb::GetUpdateResponse>, Status>
     {
-        let format = update_format_of(request.get_ref().update_format.as_ref())?;
+        let mut format = update_format_of(request.get_ref().update_format.as_ref())?;
         self.guard.authorize(request.extensions(), &update_format_needs(&format)).await?;
+        resolve_update_format(&mut format, self.views.as_deref())?;
         let r = request.into_inner();
         let found = reads::update_by_id(&self.store, &r.update_id, &format).await.map_err(read_status)?;
         let u = found.ok_or_else(|| Status::not_found(format!("no visible update {}", r.update_id)))?;
-        Ok(Response::new(one(&u)))
+        Ok(Response::new(one(&u, self.views.as_deref()).await))
     }
 }
 
-fn one(u: &reads::Update) -> pb::GetUpdateResponse {
+async fn one(u: &reads::Update, views: Option<&ServedViews>) -> pb::GetUpdateResponse {
     use pb::get_update_response::Update as U;
     pb::GetUpdateResponse { update: Some(match u {
-        reads::Update::Transaction(t) => U::Transaction(transaction(t)),
-        reads::Update::Reassignment(r) => U::Reassignment(reassignment(r)),
+        reads::Update::Transaction(t) => U::Transaction(transaction(t, views).await),
+        reads::Update::Reassignment(r) => U::Reassignment(reassignment(r, views).await),
     }) }
 }
 
@@ -456,12 +520,12 @@ pub fn submission_format(format: Option<&pb::TransactionFormat>, act_as: &[Strin
 
 /// The transaction a submission applied here, read back by its offset under `format`
 /// (R10). Without a format, Canton's default: `ACS_DELTA`, wildcard for every `act_as`.
-pub async fn applied_transaction(store: &ParticipantStore, offset: i64, format: &TransactionFormat)
-    -> Result<Option<pb::Transaction>, Status>
+pub async fn applied_transaction(store: &ParticipantStore, offset: i64, format: &TransactionFormat,
+    views: Option<&ServedViews>) -> Result<Option<pb::Transaction>, Status>
 {
     let t = reads::transaction_by(store, reads::TransactionKey::Offset(offset), format).await
         .map_err(read_status)?;
-    Ok(t.as_ref().map(transaction))
+    Ok(match t { Some(t) => Some(transaction(&t, views).await), None => None })
 }
 
 /// `<domain>:<sequence>`'s parts, for a caller that has an update id.

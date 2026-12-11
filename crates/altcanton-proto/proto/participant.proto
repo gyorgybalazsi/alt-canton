@@ -198,6 +198,11 @@ message ExerciseCommand {
   // The choice's template. Optional, because the target's own code ref stands when
   // the client does not claim one. The host compares a claim it does receive.
   optional altcanton.transaction.CodeRef code_ref = 4;
+  // #264 (I11): the interface the choice is exercised through, when it is an interface
+  // choice. The participant resolves the interface's build as it resolves a create's. Canton
+  // names the interface in `template_id`; this keeps the two apart, so a command cannot be
+  // read two ways, and `code_ref` is ignored beside it.
+  optional altcanton.transaction.CodeRef interface = 5;
 }
 
 message FetchCommand {
@@ -207,6 +212,8 @@ message FetchCommand {
   // that still sends field 2 has it dropped as an unknown field, without an error.
   reserved 2;
   reserved "actors";
+  // #264 (I11): fetch through this interface, which the target's build must implement.
+  optional altcanton.transaction.CodeRef interface = 3;
 }
 
 // No message field may need Rust code to construct. That rule keeps a client in

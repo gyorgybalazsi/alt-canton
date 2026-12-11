@@ -396,6 +396,7 @@ fn exercise_increment(target: &str) -> altcanton_proto::participant::Command {
             choice: "Increment".into(),
             argument: Some(Arguments { fields: vec![] }),
             code_ref: None,
+            interface: None,
         })),
     }
 }
@@ -2123,7 +2124,7 @@ async fn stamp_through(offsets: Vec<i64>) -> (i32, i64, i64, i64) {
     // `Timestamp::MAX`: a deadline nothing reaches.
     let stamp = Command { kind: Some(Kind::Exercise(ExerciseCommand { target, choice: "Stamp".into(),
         argument: Some(Arguments { fields: vec![field("deadline", altcanton_model::Value::Int64(8_210_266_876_799_999_999))] }),
-        code_ref: None })) };
+        code_ref: None, interface: None })) };
     let resp = client.submit_commands(submit(2, stamp)).await.unwrap().into_inner();
     let after = altcanton_chain::wall_clock_micros();
     let seqs = strings(&reader.inner, "SELECT VALUE <string> create_arguments.seq FROM created \

@@ -138,6 +138,7 @@ fn command_of(rest: &[String]) -> Result<Command, String> {
             choice: choice.clone(),
             argument: Some(arguments(fields)?),
             code_ref: None,
+            interface: None,
         }),
         _ => return Err(USAGE.into()),
     };

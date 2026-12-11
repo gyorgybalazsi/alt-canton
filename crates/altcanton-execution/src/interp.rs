@@ -134,7 +134,7 @@ pub fn identity_of(registry: &Arc<ComponentRegistry>, package: PackageId) -> any
         return Ok(i.clone());
     }
     let builder = Arc::new(Mutex::new(PartialTx::new(Vec::new(), altcanton_model::Seed::ZERO)));
-    let ctx = InterpCtx::new(registry.clone(), Arc::new(EmptyReader), builder);
+    let ctx = InterpCtx::new(registry.clone(), Arc::new(NoContracts), builder);
     let comp = registry.component(&package).expect("the caller loaded this package");
     // No ledger import runs and nothing awaits I/O, so a plain executor serves, inside a
     // runtime or outside one. One store serves all three calls: none of them writes state.
@@ -924,23 +924,24 @@ async fn run_one(ctx: &InterpCtx, authorizers: &[PartyId], cmd: &Command) -> Res
         // #264, I5: through an interface, the recorded interface build runs. A template claim
         // beside it would name the template, which an interface command does not know.
         Command::Exercise { target, code_ref: _, choice, arg, interface: Some(i) } => {
-            run_interface_exercise(ctx, authorizers, target, &i.code_ref, Some(i.package), choice, arg.clone()).await?;
+            run_interface_exercise(ctx, authorizers, target, &i.interface, i.package, choice, arg.clone()).await?;
         }
         Command::Exercise { target, code_ref, choice, arg, interface: None } => {
             let claim = Claim { code_ref: code_ref.clone(), choice: None };
             run_exercise(ctx, authorizers, target, &claim, choice, arg.clone()).await?;
         }
         Command::Fetch { target, interface: Some(i) } => {
-            do_fetch_interface(ctx, authorizers, target, &i.code_ref, Some(i.package)).await?;
+            do_fetch_interface(ctx, authorizers, target, &i.interface, i.package).await?;
         }
         Command::Fetch { target, interface: None } => { do_fetch(ctx, authorizers, target).await?; }
     }
     Ok(())
 }
 
-struct EmptyReader;
+/// A reader that holds no contract, for a call that reads none.
+pub struct NoContracts;
 #[async_trait::async_trait]
-impl ContractReader for EmptyReader {
+impl ContractReader for NoContracts {
     async fn resolve(&self, _: &ContractId) -> Result<crate::reader::ResolvedContract, ReadError> { Err(ReadError::NotFound) }
 }
 
@@ -951,15 +952,35 @@ pub enum Command {
     /// is optional because `reinterpret` rebuilds commands from a recorded tree, and
     /// an `Exercise` action does not record one. `None` asserts nothing.
     ///
-    /// `interface` names the interface the choice is exercised through, and the build of the
-    /// interface's module that runs it (#264, I6). `reinterpret` and a confirmer's core run copy
-    /// it from the recorded action, so the re-run dispatches as the submitter's did, and runs
-    /// the recorded interface build. `code_ref` is ignored beside it.
+    /// `interface` names the interface the choice is exercised through (#264, I6, I11). A
+    /// client's command names only the interface, and the submitter resolves its build as a
+    /// create's is resolved. `reinterpret` and a confirmer's core run copy the recorded action's
+    /// build too, so the re-run dispatches as the submitter's did, and runs the recorded
+    /// interface build. `code_ref` is ignored beside it.
     Exercise { target: String, code_ref: Option<CodeRef>, choice: String, arg: FieldMap,
-        interface: Option<InterfaceRef> },
+        interface: Option<Through> },
     /// Names no actors: they are the root context's stakeholders of the target. `interface`
     /// is as `Exercise`'s.
-    Fetch { target: String, interface: Option<InterfaceRef> },
+    Fetch { target: String, interface: Option<Through> },
+}
+
+/// The interface a command's exercise or fetch goes through (#264, I11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Through {
+    pub interface: CodeRef,
+    /// The build of the interface's module that runs it: the one a recorded action names, when
+    /// a confirmer or `reinterpret` re-runs it. `None`, as a client's command always is, resolves
+    /// it through the submitting participant's vettings, as a create's build is resolved.
+    pub package: Option<PackageId>,
+}
+
+impl Through {
+    /// A client's command through `interface`, which names no build.
+    pub fn interface(interface: CodeRef) -> Through { Through { interface, package: None } }
+}
+
+impl From<InterfaceRef> for Through {
+    fn from(i: InterfaceRef) -> Through { Through { interface: i.code_ref, package: Some(i.package) } }
 }
 
 /// One per envelope on a validating participant: every `run_core` on it shares
@@ -983,7 +1004,7 @@ impl Interpreter {
     /// An interpreter over a registry already loaded, such as a participant's shared one
     /// (`host::Packages::current`, issue #315 R10), so no component is read or compiled again.
     pub fn with_registry(registry: Arc<ComponentRegistry>) -> Self {
-        Self { registry, reader: Arc::new(EmptyReader), packages: None, versions: None, targets: None,
+        Self { registry, reader: Arc::new(NoContracts), packages: None, versions: None, targets: None,
             core_budget: Arc::new(Budget::new()), core_upgraded: Arc::default(), ledger_time: None }
     }
     pub fn with_reader(mut self, reader: Arc<dyn ContractReader>) -> Self { self.reader = reader; self }
@@ -1104,8 +1125,8 @@ impl Interpreter {
             // so replay has no independent source to claim one from. The original
             // command already passed that check when it ran.
             Action::Exercise(ex) => Command::Exercise { target: ex.target.0.clone(), code_ref: None, choice: ex.choice.clone(), arg: ex.argument.clone(),
-                interface: ex.interface.clone() },
-            Action::Fetch(f) => Command::Fetch { target: f.target.0.clone(), interface: f.interface.clone() },
+                interface: ex.interface.clone().map(Through::from) },
+            Action::Fetch(f) => Command::Fetch { target: f.target.0.clone(), interface: f.interface.clone().map(Through::from) },
         }).collect();
         self.run_commands(tx.submitters.clone(), tx.seed, &cmds).await
     }

@@ -118,7 +118,7 @@ async fn a_core_through_an_interface_dispatches_through_it() {
     let exercise = |interface| Command::Exercise { target: "5#0".into(), code_ref: None,
         choice: "Increment".into(), arg: fm!{}, interface };
     let fetch = |interface| Command::Fetch { target: "5#0".into(), interface };
-    for (cmd, control) in [(exercise(an_interface()), exercise(None)), (fetch(an_interface()), fetch(None))] {
+    for (cmd, control) in [(exercise(an_interface().map(Into::into)), exercise(None)), (fetch(an_interface().map(Into::into)), fetch(None))] {
         match interp().run_core(Seed([4u8; 32]), &cmd, &alice(), &[input("5#0", 7)]).await {
             Err(ExErr::Reject(m)) => assert!(m.contains("does not implement interface asset:Asset"), "{m}"),
             other => panic!("expected a refusal naming the interface, got {other:?}"),

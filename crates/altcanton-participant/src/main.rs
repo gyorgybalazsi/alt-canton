@@ -316,8 +316,12 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
     // without `--listen` builds none. Without either, nothing would ever read its
     // receiver, and a live, never-read receiver would make `send`'s "nothing is
     // subscribed" comment in `run.rs` false for this binary.
-    let svc = (cfg.listen.is_some() || cfg.auto_assign_delay.is_some()).then(|| Arc::new(
-        SubmissionService::new(
+    // #264 (I11): interface filters and views, over the node's shared registry, read by both
+    // the read services and a submission that waits for its transaction.
+    let views = cfg.listen.is_some().then(|| Arc::new(altcanton_participant::interface_views::ServedViews::new(
+        packages.clone(), &cfg.id, Some(topologies.clone()))));
+    let svc = (cfg.listen.is_some() || cfg.auto_assign_delay.is_some()).then(|| {
+        let s = SubmissionService::new(
             cfg.id.clone(),
             submit_routes,
             submission_store,
@@ -326,12 +330,17 @@ async fn serve(mut cfg: ParticipantConfig) -> Result<(), BoxError> {
             topologies.clone(),
         )
         .with_priorities(&priorities)
-        .with_guard(guard.clone())));
+        .with_guard(guard.clone());
+        Arc::new(match &views { Some(v) => s.with_views(v.clone()), None => s })
+    });
     // #260's read services, on the same address. Their receiver only wakes a stream with
     // no end; built only when something serves them.
-    let ledger_api = cfg.listen.is_some().then(|| Arc::new(altcanton_participant::ledger_api::LedgerApi::new(
-        ParticipantStore { inner: store.inner.clone(), node: store.node.clone() }, outcomes.subscribe())
-        .with_guard(guard.clone())));
+    let ledger_api = cfg.listen.is_some().then(|| {
+        let api = altcanton_participant::ledger_api::LedgerApi::new(
+            ParticipantStore { inner: store.inner.clone(), node: store.node.clone() }, outcomes.subscribe())
+            .with_guard(guard.clone());
+        Arc::new(match &views { Some(v) => api.with_views(v.clone()), None => api })
+    });
     // Issue #317: users mean something only with tokens on, and an open door here would let
     // anyone grant themselves rights before authentication is turned on.
     let user_management = verifier.is_some().then(|| altcanton_proto::user_management::user_management_service_server

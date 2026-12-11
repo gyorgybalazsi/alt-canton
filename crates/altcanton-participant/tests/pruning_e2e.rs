@@ -159,7 +159,7 @@ fn drive(mut client: SubmissionClient<Channel>, store: ParticipantStore, rounds:
         for i in 0..rounds {
             tokio::time::sleep(Duration::from_millis(300)).await;
             let r = submit(&mut client, i, Kind::Exercise(ExerciseCommand { target: cid.clone(),
-                choice: "Increment".into(), argument: Some(Arguments { fields: vec![] }), code_ref: None })).await;
+                choice: "Increment".into(), argument: Some(Arguments { fields: vec![] }), code_ref: None, interface: None })).await;
             cid = counter_at(&store, r.ledger_offset).await;
         }
     })

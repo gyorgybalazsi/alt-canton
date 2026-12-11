@@ -81,6 +81,9 @@ pub struct CreatedEvent {
     /// Whether a filter that matched this event asked for its disclosable form (#316,
     /// D2). The wire then carries [`CreatedEvent::disclosable`] as `created_event_blob`.
     pub include_blob: bool,
+    /// The interfaces whose matching filter asked for the contract's view (#264, I11), sorted
+    /// by interface. The participant computes each view as it serves the event.
+    pub interface_views: Vec<CodeRef>,
 }
 
 /// A consuming exercise, under `ACS_DELTA`.
@@ -92,6 +95,9 @@ pub struct ArchivedEvent {
     pub package: Option<PackageId>,
     pub template: Option<CodeRef>,
     pub witness_parties: Vec<PartyId>,
+    /// Canton's `implemented_interfaces`: the interfaces of matching filters that asked for a
+    /// view, which the contract's build implements (#264, I11).
+    pub implemented_interfaces: Vec<CodeRef>,
 }
 
 /// An exercise, under `LEDGER_EFFECTS`, with its result (R3).
@@ -102,6 +108,8 @@ pub struct ExercisedEvent {
     pub contract_id: ContractId,
     pub package: Option<PackageId>,
     pub template: Option<CodeRef>,
+    /// The interface the choice was exercised through, Canton's `interface_id` (#264, I11).
+    pub interface: Option<CodeRef>,
     pub choice: String,
     pub choice_argument: FieldMap,
     pub acting_parties: Vec<PartyId>,
@@ -110,6 +118,8 @@ pub struct ExercisedEvent {
     pub last_descendant_node_id: i32,
     /// `None` only for an exercise written without one, which no participant path does.
     pub exercise_result: Option<Value>,
+    /// As [`ArchivedEvent::implemented_interfaces`], for a consuming exercise only, as Canton's.
+    pub implemented_interfaces: Vec<CodeRef>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -190,8 +200,8 @@ pub enum Shape {
     LedgerEffects,
 }
 
-/// One party's filters: a wildcard, or templates by code ref across packages (R13). No
-/// filter at all is a wildcard, as in Canton.
+/// One party's filters: a wildcard, templates by code ref across packages (R13), or
+/// interfaces (#264, I11). No filter at all is a wildcard, as in Canton.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filters {
     pub wildcard: bool,
@@ -200,6 +210,29 @@ pub struct Filters {
     pub wildcard_blob: bool,
     /// The templates whose filter asked for `created_event_blob`, each also in `templates`.
     pub template_blobs: Vec<CodeRef>,
+    pub interfaces: Vec<InterfaceFilter>,
+}
+
+/// Canton's `InterfaceFilter`, with the template builds that implement the interface already
+/// found: a read store knows no schema, so the participant resolves them from the builds it
+/// loaded, as Canton resolves an interface filter through its package metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InterfaceFilter {
+    pub interface: CodeRef,
+    /// Every `(package, template)` whose build declares an instance of `interface`. A contract
+    /// matches when its creation build and template are here.
+    pub implementers: BTreeSet<(PackageId, CodeRef)>,
+    pub include_view: bool,
+    pub include_blob: bool,
+}
+
+impl InterfaceFilter {
+    fn matches(&self, template: Option<&CodeRef>, package: Option<&PackageId>) -> bool {
+        match (package, template) {
+            (Some(p), Some(t)) => self.implementers.contains(&(*p, t.clone())),
+            _ => false,
+        }
+    }
 }
 
 impl Filters {
@@ -208,16 +241,25 @@ impl Filters {
     /// A wildcard that also asks for every created event's blob.
     pub fn wildcard_with_blobs() -> Filters { Filters { wildcard: true, wildcard_blob: true, ..Filters::default() } }
 
-    fn matches(&self, template: Option<&CodeRef>) -> bool {
-        if self.wildcard || self.templates.is_empty() { return true; }
+    fn matches(&self, template: Option<&CodeRef>, package: Option<&PackageId>) -> bool {
+        if self.wildcard || (self.templates.is_empty() && self.interfaces.is_empty()) { return true; }
         template.is_some_and(|t| self.templates.contains(t))
+            || self.interfaces.iter().any(|i| i.matches(template, package))
     }
 
     /// Whether a filter here that matches `template` asks for the blob. The flags of every
     /// matching filter are ORed, as Canton's are. "No filter at all" is a wildcard without
     /// one.
-    fn blob(&self, template: &CodeRef) -> bool {
+    fn blob(&self, template: &CodeRef, package: &PackageId) -> bool {
         (self.wildcard && self.wildcard_blob) || self.template_blobs.contains(template)
+            || self.interfaces.iter().any(|i| i.include_blob && i.matches(Some(template), Some(package)))
+    }
+
+    /// The interfaces of the filters here that match and ask for a view.
+    fn views<'a>(&'a self, template: Option<&'a CodeRef>, package: Option<&'a PackageId>)
+        -> impl Iterator<Item = &'a CodeRef> + 'a
+    {
+        self.interfaces.iter().filter(move |i| i.include_view && i.matches(template, package)).map(|i| &i.interface)
     }
 }
 
@@ -236,12 +278,13 @@ impl EventFormat {
 
     pub fn is_empty(&self) -> bool { self.by_party.is_empty() && self.any_party.is_none() }
 
-    /// The parties among `seers` this format shows an event of `template` to.
-    fn visible(&self, seers: &[PartyId], template: Option<&CodeRef>) -> Vec<PartyId> {
+    /// The parties among `seers` this format shows an event of `template`, created under
+    /// `package`, to.
+    fn visible(&self, seers: &[PartyId], template: Option<&CodeRef>, package: Option<&PackageId>) -> Vec<PartyId> {
         let mut out: BTreeSet<PartyId> = BTreeSet::new();
         for p in seers {
-            let by = self.by_party.get(p).is_some_and(|f| f.matches(template));
-            let any = self.any_party.as_ref().is_some_and(|f| f.matches(template));
+            let by = self.by_party.get(p).is_some_and(|f| f.matches(template, package));
+            let any = self.any_party.as_ref().is_some_and(|f| f.matches(template, package));
             if by || any { out.insert(p.clone()); }
         }
         out.into_iter().collect()
@@ -251,15 +294,28 @@ impl EventFormat {
     /// see, carries its blob: some filter of a party in `seen`, or of `any_party`, that
     /// matches it asks for one (#316, D2). An event no requested party sees is left out
     /// before this is asked.
-    fn blob(&self, seen: &[PartyId], template: &CodeRef) -> bool {
-        self.any_party.as_ref().is_some_and(|f| f.blob(template))
-            || seen.iter().any(|p| self.by_party.get(p).is_some_and(|f| f.blob(template)))
+    fn blob(&self, seen: &[PartyId], template: &CodeRef, package: &PackageId) -> bool {
+        self.any_party.as_ref().is_some_and(|f| f.blob(template, package))
+            || seen.iter().any(|p| self.by_party.get(p).is_some_and(|f| f.blob(template, package)))
+    }
+
+    /// The interfaces whose view a filter of a party in `seen`, or of `any_party`, that matches
+    /// the event asks for, each once, in order (#264, I11). Canton ORs the flags as it ORs the
+    /// blob's.
+    fn views(&self, seen: &[PartyId], template: Option<&CodeRef>, package: Option<&PackageId>) -> Vec<CodeRef> {
+        let mut out: BTreeSet<CodeRef> = BTreeSet::new();
+        if let Some(f) = &self.any_party { out.extend(f.views(template, package).cloned()); }
+        for p in seen {
+            if let Some(f) = self.by_party.get(p) { out.extend(f.views(template, package).cloned()); }
+        }
+        out.into_iter().collect()
     }
 
     /// The created event `c` as the parties in `seen` read it, under this format.
     fn created(&self, c: &CreatedEvent, seen: Vec<PartyId>) -> CreatedEvent {
-        let include_blob = self.blob(&seen, &c.template);
-        CreatedEvent { witness_parties: seen, include_blob, ..c.clone() }
+        let include_blob = self.blob(&seen, &c.template, &c.package);
+        let interface_views = self.views(&seen, Some(&c.template), Some(&c.package));
+        CreatedEvent { witness_parties: seen, include_blob, interface_views, ..c.clone() }
     }
 
     /// Whether any party named here is among `parties`, for `command_id` (R9).
@@ -336,7 +392,8 @@ const CREATED_FIELDS: &str = "contract_id, package, template_module, template_na
     array::distinct(->signatory->party.party_id) AS signatories, \
     array::distinct(->observer->party.party_id) AS observers";
 
-const EXERCISED_FIELDS: &str = "domain, offset, contract_id, package, template_module, template_name, choice_name, \
+const EXERCISED_FIELDS: &str = "domain, offset, contract_id, package, template_module, template_name, \
+    interface_module, interface_name, choice_name, \
     choice_argument_canon, acting_parties, consuming, witnesses, node_id, last_descendant_node_id, \
     exercise_result_canon, target_stakeholders, ledger_offset";
 
@@ -361,6 +418,7 @@ fn created_row(r: &Row<'_>) -> Result<CreatedRow, StoreError> {
         salt: r.bytes("salt")?.try_into().map(altcanton_model::Salt)
             .map_err(|b: Vec<u8>| backend(format!("salt: {} bytes, not 32", b.len())))?,
         include_blob: false,
+        interface_views: Vec::new(),
     };
     Ok(CreatedRow { event, witnesses: parties(r, "witnesses")? })
 }
@@ -375,6 +433,10 @@ fn exercised_row(r: &Row<'_>) -> Result<ExercisedRow, StoreError> {
             contract_id: ContractId(r.str("contract_id")?),
             package: package_of(r)?,
             template: template_of(r)?,
+            interface: match (r.opt_str("interface_module")?, r.opt_str("interface_name")?) {
+                (Some(m), Some(n)) => Some(CodeRef::new(&m, &n)),
+                _ => None,
+            },
             choice: r.str("choice_name")?,
             choice_argument: fieldmap_from_canon("choice_argument_canon", r.get("choice_argument_canon"))?,
             acting_parties: parties(r, "acting_parties")?,
@@ -382,6 +444,7 @@ fn exercised_row(r: &Row<'_>) -> Result<ExercisedRow, StoreError> {
             witness_parties: Vec::new(),
             last_descendant_node_id: r.i64("last_descendant_node_id")? as i32,
             exercise_result: value_from_canon("exercise_result_canon", r.get("exercise_result_canon"))?,
+            implemented_interfaces: Vec::new(),
         },
         witnesses: parties(r, "witnesses")?,
         stakeholders: parties(r, "target_stakeholders")?,
@@ -409,14 +472,18 @@ fn build_transaction(t: &Row<'_>, created: &[&CreatedRow], exercised: &[&Exercis
     match format.shape {
         Shape::LedgerEffects => {
             for c in created {
-                let seen = ef.visible(&c.witnesses, Some(&c.event.template));
+                let seen = ef.visible(&c.witnesses, Some(&c.event.template), Some(&c.event.package));
                 if seen.is_empty() { continue; }
                 nodes.push((c.event.node_id, Event::Created(ef.created(&c.event, seen))));
             }
             for x in exercised {
-                let seen = ef.visible(&x.witnesses, x.event.template.as_ref());
+                let seen = ef.visible(&x.witnesses, x.event.template.as_ref(), x.event.package.as_ref());
                 if seen.is_empty() { continue; }
-                nodes.push((x.event.node_id, Event::Exercised(ExercisedEvent { witness_parties: seen, ..x.event.clone() })));
+                let implemented_interfaces = if x.event.consuming {
+                    ef.views(&seen, x.event.template.as_ref(), x.event.package.as_ref())
+                } else { Vec::new() };
+                nodes.push((x.event.node_id, Event::Exercised(ExercisedEvent { witness_parties: seen,
+                    implemented_interfaces, ..x.event.clone() })));
             }
         }
         Shape::AcsDelta => {
@@ -428,19 +495,20 @@ fn build_transaction(t: &Row<'_>, created: &[&CreatedRow], exercised: &[&Exercis
             for c in created {
                 if archived_here.contains(&c.event.contract_id) { continue; }
                 let seers = intersect(&c.witnesses, &stakeholders_of(&c.event));
-                let seen = ef.visible(&seers, Some(&c.event.template));
+                let seen = ef.visible(&seers, Some(&c.event.template), Some(&c.event.package));
                 if seen.is_empty() { continue; }
                 nodes.push((c.event.node_id, Event::Created(ef.created(&c.event, seen))));
             }
             for x in exercised.iter().filter(|x| x.event.consuming) {
                 if created_here.contains(&x.event.contract_id) { continue; }
                 let seers = intersect(&x.witnesses, &x.stakeholders.iter().cloned().collect());
-                let seen = ef.visible(&seers, x.event.template.as_ref());
+                let seen = ef.visible(&seers, x.event.template.as_ref(), x.event.package.as_ref());
                 if seen.is_empty() { continue; }
+                let implemented_interfaces = ef.views(&seen, x.event.template.as_ref(), x.event.package.as_ref());
                 nodes.push((x.event.node_id, Event::Archived(ArchivedEvent {
                     offset: x.event.offset, node_id: x.event.node_id,
                     contract_id: x.event.contract_id.clone(), package: x.event.package,
-                    template: x.event.template.clone(), witness_parties: seen })));
+                    template: x.event.template.clone(), witness_parties: seen, implemented_interfaces })));
             }
         }
     }
@@ -470,7 +538,7 @@ fn build_reassignment(r: &Row<'_>, contract: Option<&CreatedRow>, format: &Event
     let seq = r.i64("offset")?;
     let witnesses = parties(r, "witnesses")?;
     let template = contract.map(|c| c.event.template.clone());
-    let seen = format.visible(&witnesses, template.as_ref());
+    let seen = format.visible(&witnesses, template.as_ref(), contract.map(|c| &c.event.package));
     if seen.is_empty() { return Ok(None); }
     let counter = r.i64("counter")? as u64;
     let rid: [u8; 32] = r.bytes("reassignment_id")?.as_slice().try_into()
@@ -714,7 +782,7 @@ pub async fn active_contracts(store: &ParticipantStore, at: i64, format: &EventF
     let mut out = Vec::new();
     for (r, c) in &page {
         let seers = intersect(&c.witnesses, &stakeholders_of(&c.event));
-        let seen = format.visible(&seers, Some(&c.event.template));
+        let seen = format.visible(&seers, Some(&c.event.template), Some(&c.event.package));
         if seen.is_empty() { continue; }
         out.push(ActiveContract {
             created_event: CreatedEvent { offset: r.activated,

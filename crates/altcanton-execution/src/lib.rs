@@ -14,4 +14,5 @@ pub mod reader;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod upgrade;
+pub mod views;
 pub mod wire;

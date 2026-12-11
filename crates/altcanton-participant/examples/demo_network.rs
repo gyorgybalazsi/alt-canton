@@ -255,6 +255,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
                 choice: choice.into(),
                 argument: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
+                interface: None,
             })),
         },
     );
@@ -279,6 +280,7 @@ async fn scenario(client: &mut SubmissionClient<Channel>, store: &ParticipantSto
                 choice: choice.into(),
                 argument: Some(Arguments { fields: codec::args_to_proto(&altcanton_model::FieldMap::from_guest(fields).expect("a guest type writes valid values")) }),
                 code_ref: Some(tx::CodeRef { module: module.into(), name: name.into() }),
+                interface: None,
             })),
         })
     };

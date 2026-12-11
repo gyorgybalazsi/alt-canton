@@ -68,6 +68,9 @@ disclosure-lib = { path = "../../example-contracts/disclosure-lib" }
 # The `ticket` package's templates, for `examples/demo_tickets.rs`, as `disclosure-lib` is for the
 # network demo.
 ticket-lib = { path = "../../example-contracts/ticket-lib" }
+# The `asset` interface and `token`'s `Token`, for `tests/interface_reads.rs` (#264, I-4).
+asset-lib = { path = "../../example-contracts/asset-lib" }
+token-lib = { path = "../../example-contracts/token-lib" }
 altcanton-sync = { path = "../altcanton-sync", features = ["testing"] }
 altcanton-execution = { path = "../altcanton-execution", features = ["testing"] }
 async-trait = "0.1"
