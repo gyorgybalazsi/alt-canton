@@ -575,21 +575,27 @@ pub struct Vetting {
 /// wrong module fails here rather than at the first create. The version is the rebuilt
 /// component's own `version()` (the smart contract upgrading design, U1).
 pub fn vetting(bundle: &Path, module: &str, scratch_root: &Path) -> Result<Vetting> {
+    rebuild(bundle, Some(module), scratch_root).map(|(v, _)| v)
+}
+
+/// [`vetting`], and the rebuilt component's bytes, for a client that uploads them to a
+/// participant (issue #315, R9 and Q4). With `module` `None` the component names its own module,
+/// as an upload takes it; every other check runs as [`vetting`] runs it.
+pub fn rebuild(bundle: &Path, module: Option<&str>, scratch_root: &Path) -> Result<(Vetting, Vec<u8>)> {
     let files = read_bundle(bundle)?;
     let source = SourceId::of_files(&files.iter().map(|(r, b)| (r.clone(), b.clone())).collect::<Vec<_>>());
     let scratch = scratch_dir(scratch_root);
     let checked = build_files(&files, &scratch).and_then(|bytes| {
-        let wasm = scratch.join("component.wasm");
-        std::fs::write(&wasm, &bytes)?;
-        let registry = altcanton_execution::host::ComponentRegistry::new(vec![(module.to_string(), wasm)])
-            .with_context(|| format!("the bundle {} rebuilt, but not as module {module}", source.to_hex()))?;
-        let package = PackageId::of_bytes(&bytes);
-        let identity = altcanton_execution::interp::identity_of(&std::sync::Arc::new(registry), package)?;
-        Ok((package, identity.version, (*identity.schema).clone()))
+        let empty = altcanton_execution::host::ComponentRegistry::from_bytes(Vec::new())?;
+        let (_, package, identity) = empty.with_component(module, bytes.clone()).with_context(|| match module {
+            Some(m) => format!("the bundle {} rebuilt, but not as module {m}", source.to_hex()),
+            None => format!("the bundle {} rebuilt, but not as a contract component", source.to_hex()),
+        })?;
+        Ok((package, identity.version, (*identity.schema).clone(), bytes))
     });
     let _ = std::fs::remove_dir_all(&scratch);
-    let (package, version, schema) = checked?;
-    Ok(Vetting { package, version, source, schema })
+    let (package, version, schema, bytes) = checked?;
+    Ok((Vetting { package, version, source, schema }, bytes))
 }
 
 /// A directory under `root` that does not exist yet.

@@ -22,6 +22,7 @@
 //! | `active` | `[contract id, domain, activation offset]`: an activation still open at the ledger end, the ACS's head (#338, `altcanton_view::acs_facts`) |
 //! | `ledger_user` | the user id: one of the participant's users (#317's D4, `altcanton_view::users`) |
 //! | `user_right` | `[user id, kind, party]`: one right a user holds, `party` empty for a right that names none |
+//! | `package` | the package id, in hex: a package the participant has taken, its bytes beside it (#315's R10, `altcanton_view::packages`) |
 //! | `deactivation` | `[deactivation offset, contract id, domain, activation offset]`: a closed activation, keyed so that the ones closed after an offset are one key range |
 //!
 //! **An edge's id is `[in, out]`**, with a unique index on `in, out`, so writing an edge
@@ -55,6 +56,7 @@ DEFINE TABLE IF NOT EXISTS active TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS deactivation TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS ledger_user TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS user_right TYPE NORMAL SCHEMALESS;
+DEFINE TABLE IF NOT EXISTS package TYPE NORMAL SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS action TYPE RELATION IN transaction OUT created | exercised | fetched SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS consequence TYPE RELATION IN exercised OUT created | exercised | fetched SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS target TYPE RELATION IN exercised | fetched OUT created SCHEMALESS;
