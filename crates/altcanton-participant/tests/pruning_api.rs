@@ -2,7 +2,7 @@
 //! in-process. A refused `Prune` names the domain, the bound and the largest safe offset;
 //! one the gate allows prunes and moves the store's mark; the no-wait
 //! calls change what the gate waits for; and a domain no `--domain` names still counts,
-//! with its tolerance folded from the store. Needs the `surreal` program.
+//! with its tolerance read from the store. Needs the `surreal` program.
 
 use altcanton_model::transaction::{Action, Create};
 use altcanton_model::{fm, CodeRef, ContractId, DomainId, NonEmpty, PartyId, Topology};
@@ -77,18 +77,12 @@ async fn the_pruning_service_gates_every_domain_and_honours_the_no_wait_list() {
     save_commitments(&store.inner, &gone, &CommitmentWrite { e_prev: Some(10_000 * S), ..Default::default() })
         .await.unwrap();
 
-    // Only domain-a is configured. Its tolerance and gone's are both the default 60 s, so
-    // each domain's updates within 120 s of its latest record time are unsafe.
+    // Only domain-a is configured. Its tolerance and gone's are both the default 60 s. The
+    // earliest `record time - tolerance` is domain-a's, 340 s, so each domain's updates stamped
+    // at or after 340 s - 60 s = 280 s are unsafe (issue #407).
     let topologies = Topologies::from_genesis([(a.clone(), Topology::genesis())]);
     let store_api = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
     let mut client = serve(PruningApi::new(store_api, topologies.clone())).await;
-
-    // Until the apply worker has rebuilt domain-a's topology from the store, its live state is
-    // only its genesis, whose tolerance may be stale: nothing on domain-a is safe.
-    let early = client.prune(prune(1)).await.unwrap_err();
-    assert_eq!((meta(&early, "domain"), meta(&early, "bound"), meta(&early, "largest_safe_offset")),
-        ("domain-a".into(), "ledger_time".into(), "0".into()));
-    topologies.mark_seen_for_test(&a, 3);
 
     // domain-a's first unsafe update is offset 2, stamped 200 s, past p2's clean time 150 s.
     let refused = client.prune(prune(2)).await.unwrap_err();
@@ -109,7 +103,7 @@ async fn the_pruning_service_gates_every_domain_and_honours_the_no_wait_list() {
     let got = client.get_safe_pruning_offset(safe(None)).await.unwrap().into_inner().response;
     assert_eq!(got, Some(Safe::SafePruningOffset(1)));
     // ALL accepts p2's outstanding period: the ledger time bounds remain, domain-a's at its
-    // offset 4 (300 s is within 120 s of 400 s) and gone's at offset 6.
+    // offset 4 (300 s is past the 280 s threshold) and gone's at offset 6.
     let got = client.get_safe_pruning_offset(safe(Some(SafeToPruneCommitmentState::All))).await.unwrap().into_inner();
     assert_eq!(got.response, Some(Safe::SafePruningOffset(3)));
     let none = pb::GetSafePruningOffsetRequest { before_or_at: 49 * S, ..safe(None) };
@@ -117,8 +111,8 @@ async fn the_pruning_service_gates_every_domain_and_honours_the_no_wait_list() {
         Some(Safe::NoSafePruningOffset(_))));
 
     // Not waiting for p2 on domain-a lifts its commitment bound. Offset 3, on "gone", is
-    // then safe only because gone's tolerance was folded from the store: without one,
-    // nothing on it would be.
+    // then safe only because gone's tolerance was read from the store: without one,
+    // nothing on any domain would be.
     client.set_no_wait_commitments_from(pb::SetNoWaitCommitmentsFromRequest {
         counter_participant_ids: vec!["p2".into()], synchronizer_ids: vec!["domain-a".into()] }).await.unwrap();
     client.prune(prune(3)).await.unwrap();
@@ -262,4 +256,54 @@ async fn a_failed_commitment_step_is_retried_with_the_same_times() {
     let info = s.get_error_details().error_info().cloned().expect("an ErrorInfo");
     assert_eq!((info.reason.as_str(), info.metadata.get("earliest_offset").map(String::as_str)),
         ("PARTICIPANT_PRUNED_DATA_ACCESSED", Some("3")));
+}
+
+fn stored_params(tolerance_micros: i64) -> altcanton_validation::topology::SignedTopologyTransaction {
+    use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
+    let tx = TopologyTransaction { op: Op::Replace, serial: 1, mapping: Mapping::DomainParameters {
+        ledger_time_tolerance_micros: tolerance_micros, reconciliation_interval_secs: 60,
+        signing_schemes: [altcanton_model::SigningScheme::Ed25519].into() } };
+    altcanton_validation::topology::SignedTopologyTransaction { tx, signature: None, co_signatures: vec![] }
+}
+
+/// Issue #407, decision 2 and the dropped-domain criterion. A tolerance raised and then lowered
+/// again still counts at its greatest, because an id pruned while it was high could be created
+/// again under it; and a domain no `--domain` names, whose genesis this node does not hold and
+/// whose stored history need not fold (a chain domain's does not), is read from its stored rows
+/// all the same. The tolerance goes 300 s, then 5 s; the greatest is 300 s.
+#[tokio::test]
+async fn a_tolerance_that_was_raised_still_counts_after_it_is_lowered() {
+    let server = TestServer::start().await;
+    let store = ParticipantStore::connect("alice-node", &server.database("tol").await).await.unwrap();
+    store.bootstrap().await.unwrap();
+    let (cfg, dropped) = (dom("configured"), dom("dropped"));
+    // The dropped domain alone carries the raise, so only reading its stored rows refuses.
+    // Its offsets come first (1 to 4), the configured domain's after (5 to 8).
+    for d in [&dropped, &cfg] {
+        if d == &dropped {
+            altcanton_view::apply_topology(&store, d, 0, &[stored_params(300 * S)], None, Some(10 * S)).await.unwrap();
+            altcanton_view::apply_topology(&store, d, 1, &[stored_params(5 * S)], None, Some(20 * S)).await.unwrap();
+        }
+        for (i, t) in [100, 200, 300, 400].into_iter().enumerate() {
+            apply(&store, d, 2 + i as u64, t * S).await;
+        }
+        save_commitments(&store.inner, d, &CommitmentWrite { e_prev: Some(10_000 * S), ..Default::default() })
+            .await.unwrap();
+    }
+    // The dropped domain's history does not fold from any genesis: a hosting no participant admits.
+    let unfoldable = altcanton_validation::topology::SignedTopologyTransaction {
+        tx: altcanton_model::topology::TopologyTransaction { op: altcanton_model::topology::Op::Replace, serial: 1,
+            mapping: altcanton_model::topology::Mapping::Member { id: "mediator".into(), key: None } },
+        signature: None, co_signatures: vec![] };
+    altcanton_view::apply_topology(&store, &dropped, 6, &[unfoldable], None, Some(410 * S)).await.unwrap();
+    let topologies = Topologies::from_genesis([(cfg.clone(), Topology::genesis())]);
+    let store_api = ParticipantStore { inner: store.inner.clone(), node: store.node.clone() };
+    let mut client = serve(PruningApi::new(store_api, topologies)).await;
+    // Heads: dropped 410 s (greatest tolerance 300 s), configured 400 s (the default 60 s). The
+    // earliest `record time - tolerance` is 110 s, so the threshold is below every stamp and
+    // nothing is safe. With the dropped domain read as the default it would be 340 s - 60 s =
+    // 280 s, and offsets 1 and 2 would be safe.
+    let refused = client.prune(prune(1)).await.unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused:?}");
+    assert_eq!((meta(&refused, "bound"), meta(&refused, "largest_safe_offset")), ("ledger_time".into(), "0".into()));
 }

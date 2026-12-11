@@ -132,8 +132,10 @@ pub struct GateParams {
     /// The deduplication window's start, microseconds since the Unix epoch on this node's
     /// clock: an accepted record written after it still answers a resubmission.
     pub dedup_cutoff: i64,
-    /// Each domain's ledger time tolerance, in microseconds. A domain missing here has no
-    /// safe update at all, because its bound cannot be placed.
+    /// Each domain's ledger time tolerance, in microseconds: the greatest the domain has ever
+    /// held (issue #407), so a lowered tolerance never loosens the gate. A domain with a record
+    /// time missing here leaves no update on any domain safe, because its clock cannot be
+    /// placed (`ledger_time_thresholds`).
     pub tolerances: BTreeMap<DomainId, i64>,
 }
 
@@ -169,16 +171,14 @@ pub async fn gate(store: &ParticipantStore, params: &GateParams) -> Result<Gate,
     // Each domain's thresholds: the record time at or after which an update is unsafe, and
     // why. `i64::MIN` makes every update unsafe.
     let mut thresholds = Vec::new();
+    let clocks: Vec<_> = inputs.iter().map(|(d, i)| (d.clone(), i.record_time)).collect();
+    let ledger_time = ledger_time_thresholds(&clocks, &params.tolerances);
     for (domain, i) in &inputs {
         let acs = match i.e_prev {
             Some(e) => commitment_bound(e, &i.periods, &i.no_wait, params.accepted),
             None => i64::MIN,
         };
-        let lt = match (i.record_time, params.tolerances.get(domain)) {
-            (Some(r), Some(tol)) => r.saturating_sub(tol.saturating_mul(2)),
-            _ => i64::MIN,
-        };
-        thresholds.push((domain.clone(), acs, lt));
+        thresholds.push((domain.clone(), acs, ledger_time[domain]));
     }
     let firsts = first_updates(store, &thresholds, None).await?;
     for ((domain, i), (acs, lt, _)) in inputs.iter().zip(firsts) {
@@ -187,6 +187,46 @@ pub async fn gate(store: &ParticipantStore, params: &GateParams) -> Result<Gate,
         domains.push(DomainGate { domain: domain.clone(), first_unsafe: bounds.into_iter().flatten().min() });
     }
     Ok(Gate { ledger_end, domains })
+}
+
+/// Section 4.2 (3), the ledger time bound, for every domain at once (issue #407): the record
+/// time at or after which an update on the domain is unsafe.
+///
+/// **The bound compares every domain's clock, not only the update's own.** A pruned update's
+/// contract was created at some ledger time `c` within `tolerance_d` of the update's record time
+/// `t`, so `c <= t + tolerance_d`. Its id can be created again on any domain `e` this store has
+/// used whose latest record time is `R_e`, as long as `c >= R_e - tolerance_e`: a new create's
+/// ledger time must lie within `tolerance_e` of its record time, and record times only grow. The
+/// recreation that is easiest is on the domain with the least `R_e - tolerance_e`, the one whose
+/// clock lags most, so an update on `d` is unsafe at `t >= min_e (R_e - tolerance_e) -
+/// tolerance_d`. With one domain this is `R - 2 * tolerance`, the bound of §4.2.
+///
+/// `i64::MIN` (every update unsafe) for every domain when a domain that has a record time has no
+/// tolerance, because its clock cannot be placed and any domain could be the one that lags. A
+/// domain with no record time never stamped an update, so it is no recreation target (accepted:
+/// an unplaced record time is not treated as an unplaced tolerance, because such a domain has
+/// applied nothing a create could be compared with), and its own updates are unsafe whatever the
+/// threshold (`first_updates`). **The premise `c <= t + tolerance_d` holds for a contract this
+/// node saw created on `d`; one that arrived by assignment carries its origin domain's creation
+/// time, which this bound does not cover (named in design §11, issue #457).**
+pub fn ledger_time_thresholds(clocks: &[(DomainId, Option<i64>)], tolerances: &BTreeMap<DomainId, i64>)
+    -> BTreeMap<DomainId, i64>
+{
+    let mut earliest = i64::MAX;
+    for (d, r) in clocks {
+        let Some(r) = r else { continue };
+        match tolerances.get(d) {
+            Some(tol) => earliest = earliest.min(r.saturating_sub(*tol)),
+            None => return clocks.iter().map(|(d, _)| (d.clone(), i64::MIN)).collect(),
+        }
+    }
+    clocks.iter().map(|(d, r)| {
+        let bound = match (r, tolerances.get(d)) {
+            (Some(_), Some(tol)) => earliest.saturating_sub(*tol),
+            _ => i64::MIN,
+        };
+        (d.clone(), bound)
+    }).collect()
 }
 
 /// Canton's `GetSafePruningOffset`: the largest offset at most `ledger_end` (and at most the
