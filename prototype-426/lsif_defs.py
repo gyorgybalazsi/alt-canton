@@ -1,7 +1,7 @@
 # Prints, for every range on an attribute line (`#[template` / `#[choice`) of src/lib.rs, the
 # definition rust-analyzer's LSIF dump resolves it to. Usage: lsif_defs.py <dump> <lib.rs>
-import json, sys
-dump, src = sys.argv[1], sys.argv[2]
+import json, os, sys
+dump, src = sys.argv[1], os.path.realpath(sys.argv[2])
 lines = open(src).read().split("\n")
 V, out_edges = {}, {}
 docs = {}
@@ -23,9 +23,9 @@ def follow(v, label):
         if lab == label: return ins
     return []
 for rid, r in V.items():
-    if r["label"] != "range" or not range_doc.get(rid, "").endswith(src.split("/")[-1]): continue
+    if r["label"] != "range" or range_doc.get(rid, "") != "file://" + src: continue
     ln = r["start"]["line"]
-    if not lines[ln].lstrip().startswith("#["): continue
+    if ln >= len(lines) or not lines[ln].lstrip().startswith("#["): continue
     word = lines[ln][r["start"]["character"]:r["end"]["character"]]
     rs = follow(rid, "next")
     tgt = "none"
