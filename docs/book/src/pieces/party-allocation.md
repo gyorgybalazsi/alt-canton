@@ -80,6 +80,68 @@ any other user is `PERMISSION_DENIED`. The address is plaintext, with no TLS, an
 warns at start when it is not a loopback address, since a token would cross the network in clear;
 the demos bind it to loopback.
 
+## External parties
+
+Stage P4 onboards an external party, one whose own key signs its submissions, through the same
+service, as Canton's `GenerateExternalPartyTopology` and `AllocateExternalParty` do. The party's
+key never reaches the participant:
+
+```text
+ wallet                                     participant (host)
+ GenerateExternalPartyTopology(name, key) ->
+                                          <- the party's key set and its hosting here, unsigned,
+                                             with their signing hashes and the domain
+ check both are exactly what was asked; recompute each hash; sign both with the party's key
+ AllocateExternalParty(signed) ----------->  check the shape and the signatures, co-sign the
+                                             hosting, order both in one message, the key first
+                                          <- the party id and the sequence, once both are folded
+```
+
+**What is generated.** The party is `<name>::<fingerprint of its key>`. Its key set holds that key
+alone, and its hosting names this participant alone with `Confirmation` at threshold 1: an
+external party signs its own submissions, so its host needs only to confirm for it, and Canton
+refuses an external party hosted with `Submission`. Each transaction takes the serial after its
+key's last one, so a party whose hosting was removed is onboarded again the same way.
+
+**What the wallet checks.** `altcanton-wallet allocate` refuses to sign unless the key set is its
+own key alone, the party id is the name it chose with that key, the hosting names the participant
+it dialled (as that participant's `GetParticipantId` answers) alone with `Confirmation` at
+threshold 1, the domain is the one it asked for when it named one, and each hash is the signing
+hash it recomputes for that domain. A participant that answered with anything else gets no signature.
+
+**What the participant checks, before anything is ordered.** Exactly one key set and one hosting,
+both replacements, for one party; no `Submission`, this participant the one host, with
+`Confirmation`; a key set whose threshold is 1 to its size and one of whose keys names the party;
+every key of the set signing the key set, which is how a new key proves possession, and the set's
+threshold signing the hosting, each signature verifying over that transaction's hash on this
+domain, a signer named twice kept once. Any other request is `INVALID_ARGUMENT`. Under the party's
+lock it then refuses a party that is already hosted, as `ALREADY_EXISTS` here or
+`FAILED_PRECONDITION` elsewhere, and an onboarding whose serials another transaction has since
+taken, as `FAILED_PRECONDITION`: generate it again. Last it dry-runs the key set's fold on the live
+state, so a key on a scheme the domain does not accept, or a rotation of an existing key set that
+lacks that set's threshold, is refused as `FAILED_PRECONDITION` before ordering too.
+
+**What the fold can still refuse after ordering** is the hosting alone: a participant that is no
+longer a member, or a party whose removed hosting named another host (H6 fixes a party's hosts).
+The answer then says that the key set folded and the hosting was refused, and the key set stays
+without a host until the party's next onboarding rotates it to itself. A folded hosting is always
+answered as this call's party, since it folds only on its party's key set.
+
+**One message, the key first.** A hosting folded before its party's key would make the party
+local, and a key after a hosting is refused, so the dispatcher never splits a request's
+transactions: one that would take a batch past its size opens the next batch, and one larger than
+a batch travels alone. The call answers as `AllocateParty` does, once the participant's apply loop
+has folded both.
+
+```sh
+just party keygen carol.json
+just party allocate http://127.0.0.1:50071 carol.json carol
+just party submit http://127.0.0.1:50061 carol.json carol --create <module>:<template> amount=3
+```
+
+`just party register <synchronizer-url> ...` remains, the older path through the synchronizer's
+admin call with the participant's key file beside it.
+
 ## Using it
 
 ```sh
@@ -123,5 +185,17 @@ The service, its calls and its field names are Canton's (`party_management_servi
   `managementServiceTimeout`. A call answers `DEADLINE_EXCEEDED` after it, and the work goes on
   behind it, as described above.
 - **The answer carries the sequence** the hosting was ordered at, which the demos print.
-- **External parties** are allocated through `just party register`, not this service, until
-  stage P4.
+- **An external party is hosted here alone.** Canton's `GenerateExternalPartyTopology` takes other
+  confirming and observing participants and a threshold; here a party's hosts are fixed at its
+  first hosting, which every host signs, so a multi-host external party is still ordered with
+  `just topology`. The party's key and its hosting are signed one by one: Canton's multi-hash, one
+  signature over every transaction, is not offered.
+- **An onboarding is exactly a key set and a hosting the party signed.** Canton also takes a
+  namespace delegation, a hosting the party did not sign (the host alone authorizing it), or keys
+  inside the hosting; here the party's key set is its own mapping, which must come first.
+- **Signatures are checked before ordering.** Canton deduplicates them and leaves the rest to its
+  topology manager; here a signature by another key, or one that does not verify, is
+  `INVALID_ARGUMENT`, and the key set's fold is dry-run, so most refusals order nothing.
+- **A party hosted elsewhere is `FAILED_PRECONDITION`**, as for a local party; Canton's
+  `ExternalPartyAlreadyExists` is `ALREADY_EXISTS` wherever the party is hosted. Generating the
+  topology of a hosted party is refused too, where Canton's call does not look.

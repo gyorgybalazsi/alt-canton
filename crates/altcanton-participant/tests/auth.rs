@@ -444,8 +444,8 @@ async fn a_revocation_written_elsewhere_takes_effect_within_the_cache_expiry() {
 
 /// Issue #415: every party management call needs `ParticipantAdmin`. A call without a token is
 /// `UNAUTHENTICATED`; a user holding every party right but not `ParticipantAdmin` is
-/// `PERMISSION_DENIED`, naming the right; the administrator allocates, lists, reads and names
-/// the participant.
+/// `PERMISSION_DENIED`, naming the right, the external-party calls of #315 P4 included; the
+/// administrator allocates, lists, reads and names the participant.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_an_admin_manages_parties() {
     let mut n = start(Duration::from_secs(5)).await;
@@ -455,6 +455,10 @@ async fn only_an_admin_manages_parties() {
     let get = || adm::GetPartiesRequest { parties: vec!["alice".into()] };
     let list = || adm::ListKnownPartiesRequest { page_token: String::new(), page_size: 0, filter_party: String::new() };
     let id = || adm::GetParticipantIdRequest {};
+    // The external-party calls (#315 P4) are refused before their request is read, so an empty
+    // one is enough.
+    let generate = || adm::GenerateExternalPartyTopologyRequest { domain: String::new(), party_hint: "dave".into(), public_key: None };
+    let external = || adm::AllocateExternalPartyRequest { domain: String::new(), onboarding_transactions: vec![] };
     for (who, want) in [(None, Code::Unauthenticated), (Some("operator"), Code::PermissionDenied)] {
         let req = |m| Bearer::request(who.map(token).as_ref(), m);
         let p = &mut n.parties;
@@ -463,6 +467,8 @@ async fn only_an_admin_manages_parties() {
             ("get", p.get_parties(Bearer::request(who.map(token).as_ref(), get())).await.map(|_| ())),
             ("list", p.list_known_parties(Bearer::request(who.map(token).as_ref(), list())).await.map(|_| ())),
             ("id", p.get_participant_id(Bearer::request(who.map(token).as_ref(), id())).await.map(|_| ())),
+            ("generate", p.generate_external_party_topology(Bearer::request(who.map(token).as_ref(), generate())).await.map(|_| ())),
+            ("allocate external", p.allocate_external_party(Bearer::request(who.map(token).as_ref(), external())).await.map(|_| ())),
         ];
         for (call, r) in r {
             let e = r.expect_err(call);

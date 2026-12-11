@@ -64,11 +64,11 @@ The wallet recomputes the root hash from the views and the ledger time it was sh
 
 ```sh
 just party keygen carol.json
-just party register <sync-url> carol carol.json alice-node alice-node.json
+just party allocate <participant-admin-url> carol.json carol
 just party submit <participant-url> carol.json carol --create <module>:<template> amount=3
 ```
 
-The network demo's carol is an external party.
+`allocate` onboards carol through her host's admin address, as [Allocating parties at runtime](party-allocation.md) describes; `just party register <sync-url> carol carol.json alice-node alice-node.json` is the older path through the synchronizer. The network demo's carol is an external party.
 
 ## Compared with Canton
 
