@@ -35,6 +35,7 @@
 - [Reading the ledger](pieces/read-api.md)
 - [Pruning a participant's history](pieces/pruning.md)
 - [Using a contract you do not see](pieces/explicit-disclosure.md)
+- [Authentication and authorization](pieces/authentication.md)
 
 # Theory
 

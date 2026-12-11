@@ -169,7 +169,7 @@ impl Net {
                 version: altcanton_execution::testing::fixture_version("counter"),
                 source: altcanton_execution::testing::fixture_source("counter") };
             for mapping in [member, vetting] {
-                order_remote(&d.relay_url, None, Op::Replace, &mapping, &[&self.node_key]).await.unwrap();
+                order_remote(&d.relay_url, None, None, Op::Replace, &mapping, &[&self.node_key]).await.unwrap();
             }
             // The member must be folded before the node orders under it: the chain reader
             // attributes the hosting's order by the members as of its sequence.

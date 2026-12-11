@@ -17,6 +17,12 @@
 //! either ordering path. `--tls-client-ca <pem>` then requires a client certificate that CA
 //! signed for the `TopologyAdmin` service only: the sequencer and the relay on the same port take
 //! none, as Canton's public sequencer API takes none, because members authenticate otherwise.
+//! `--auth <verifier>` (the participant's verifiers: `unsafe-hmac256=<secret file>`,
+//! `rs256-crt=<pem>`, `es256-crt=<pem>`, `jwks=<url>`; `none` by default) makes `TopologyAdmin`
+//! require a bearer token whose user is one of the `--admin-user <id>`s, repeatable (issue #317's
+//! design, D10). The audience defaults to `https://daml.com/jwt/aud/synchronizer/<domain>`;
+//! `--auth-target-audience`, `--auth-max-token-lifetime` and `--auth-leeway` work as on the
+//! participant. The ordering service on the same port takes no token.
 
 use crate::sequencer::SYNCHRONIZER;
 use altcanton_chain::config::{ChainConfig, ChainOptions, Ordering};
@@ -35,6 +41,12 @@ pub struct SyncConfig {
     pub listen: String,
     /// `--listen`'s TLS (issue #317's design, D1). `None` serves plaintext.
     pub tls: Option<altcanton_auth::tls::ServerTls>,
+    /// `--auth*` (issue #317's design, D10): the verifier `TopologyAdmin` checks tokens with,
+    /// loaded at startup by [`SyncConfig::admin_auth`]. `--auth none` by default.
+    pub auth: altcanton_auth::jwt::AuthFlags,
+    /// `--admin-user <id>`, repeatable: the users `TopologyAdmin` admits under `--auth`. Like
+    /// Canton's Admin API `users` list, they exist only here.
+    pub admin_users: Vec<String>,
     /// The topology key's keypair file under `--ordering grpc`. `None` under
     /// `--ordering solana`, where the chain `--keypair` is the topology key.
     pub topology_keypair: Option<PathBuf>,
@@ -194,6 +206,8 @@ impl SyncConfig {
     pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<SyncConfig, String> {
         let mut listen = None;
         let mut tls = altcanton_auth::tls::ServerTlsFlags::default();
+        let mut auth = altcanton_auth::jwt::AuthFlags::default();
+        let mut admin_users: Vec<String> = Vec::new();
         let mut topology_keypair: Option<PathBuf> = None;
         let mut next_topology_keypairs = Vec::new();
         let mut confirmation_timeout_ms = DEFAULT_CONFIRMATION_TIMEOUT_MS;
@@ -219,11 +233,16 @@ impl SyncConfig {
         }
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
-            if tls.parse_arg(&a, &mut it)? {
+            if tls.parse_arg(&a, &mut it)? || auth.parse_arg(&a, &mut it)? {
                 continue;
             }
             match a.as_str() {
                 "--listen" => listen = Some(it.next().ok_or("--listen needs a value")?),
+                "--admin-user" => {
+                    let raw = it.next().ok_or("--admin-user needs a value")?;
+                    altcanton_auth::rights::check_user_id(&raw).map_err(|e| format!("--admin-user: {e}"))?;
+                    if !admin_users.contains(&raw) { admin_users.push(raw); }
+                }
                 "--topology-keypair" => {
                     topology_keypair =
                         Some(PathBuf::from(it.next().ok_or("--topology-keypair needs a value")?));
@@ -381,12 +400,42 @@ impl SyncConfig {
             .unwrap_or(crate::relay::DEFAULT_RETENTION.as_millis() as u64);
         let retention_min_sequences = retention_min_sequences
             .unwrap_or(crate::relay::DEFAULT_RETENTION_MIN_SEQUENCES);
+        // D10: a token without a list admits nobody, and a list without tokens means nothing.
+        if auth.tuning_without_verifier() {
+            return Err("--auth-target-audience, --auth-max-token-lifetime and --auth-leeway need --auth".into());
+        }
+        if !admin_users.is_empty() && auth.kind == altcanton_auth::jwt::AuthKind::None {
+            return Err("--admin-user needs --auth: users mean nothing without tokens".into());
+        }
+        if admin_users.is_empty() && auth.kind != altcanton_auth::jwt::AuthKind::None {
+            return Err("--auth needs at least one --admin-user: without one, nobody could call TopologyAdmin".into());
+        }
         let chain = chain.resolve()?;
         // Read last, so a bad flag elsewhere is reported without reading a file.
         let tls = tls.resolve(altcanton_auth::tls::ClientCertificates::AdminOnly)?;
-        Ok(SyncConfig { listen, tls, topology_keypair, next_topology_keypairs, confirmation_timeout_ms, deadline_backstop_ms,
+        Ok(SyncConfig { listen, tls, auth, admin_users, topology_keypair, next_topology_keypairs, confirmation_timeout_ms, deadline_backstop_ms,
             lock_ttl_ms, mediator, ordering, chain, relay_keypair, batch_dir, receipt_ttl_ms, pruning_interval_ms, retention_ms,
             retention_min_sequences, domain, limits })
+    }
+
+    /// `TopologyAdmin`'s check (D10): open under `--auth none`, otherwise the verifier, loaded
+    /// now, and the `--admin-user` list. A JWKS verifier fetches its keys here, so a wrong URL
+    /// stops the synchronizer at startup.
+    pub async fn admin_auth(&self) -> Result<altcanton_auth::admin::AdminAuth, String> {
+        let audience = altcanton_auth::admin::synchronizer_audience(self.domain.as_str());
+        Ok(match self.auth.load(audience).await? {
+            None => altcanton_auth::admin::AdminAuth::open(),
+            Some(verifier) => altcanton_auth::admin::AdminAuth::users(verifier, self.admin_users.iter().cloned())
+                .for_node(SYNCHRONIZER),
+        })
+    }
+
+    /// Whether admin tokens would cross the network in clear (D1): `--auth` on, `--listen`
+    /// plaintext, and its address not loopback. A `host:port` that is not an IP address counts
+    /// as not loopback, on the safe side.
+    pub fn tokens_in_clear(&self) -> bool {
+        self.auth.kind != altcanton_auth::jwt::AuthKind::None && self.tls.is_none()
+            && !self.listen.parse::<std::net::SocketAddr>().is_ok_and(|a| a.ip().is_loopback())
     }
 
     /// The mediator's own view of this config, with the listen address dropped.
