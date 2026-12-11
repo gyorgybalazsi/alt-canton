@@ -71,7 +71,7 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   files, modules or branch as a running task. Hold back the rest until they are clear. One thread
   per issue is the default, because György asks a thread about its work; small related issues may
   share a thread, which is then titled after its current issue. A thread decides for itself
-  whether to use subagents; independent review (one reviewer, two for a high-risk PR) is the only
+  whether to use subagents; independent review (one reviewer, two for a large high-risk PR) is the only
   required delegation.
 - A session that hits a problem with its environment or its task, such as a missing tool, a
   credential that fails, a quota that runs out, or a tool that fails without an error, appends one
@@ -123,14 +123,23 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
   - **Re-check a blocker only when its fix changes code the finding did not name.** A fix
     confined to the named code is confirmed by its test, where it has one, and CI. Any other fix
     gets a second quick look, reading only the fix.
-  - **A high-risk PR gets a second independent reviewer, on Fable** (a subagent with model
+  - **A large high-risk PR gets a second independent reviewer, on Fable** (a subagent with model
     `fable`), briefed exactly as the first. High risk means consensus or mediator logic, crypto or
-    keys, or a change to an on-disk or wire format. Every other PR keeps one reviewer, on the
-    session's own model. A second model misses different things than a second copy of the
-    first: in the 2026-12-10 comparison each side found real issues the other did not.
+    keys, or a change to an on-disk or wire format. Large means it adds a new protocol rule, check
+    or format, or changes more than about 200 lines outside tests. A second model misses
+    different things than a second copy of the first: in the 2026-12-10 comparison of larger PRs
+    each side found real issues the other did not, while on PR 440, a 60-line lock fix, Fable
+    added one finding for 165k tokens (György, 2026-12-11). **A small high-risk fix keeps one
+    reviewer, on the session's own model**, whose checklist adds: what did this change remove or
+    weaken, and which remaining check now guards it? Name the test that pins that check. Every
+    other PR keeps one reviewer, on the session's own model.
   - **The PR body lists the findings and their status**, and each reviewer with its model and
     token count (the Agent tool's `subagent_tokens`, re-checks included), so review cost can be
     compared across PRs.
+- **The PR body also records the thread's own token use for the build**, beside the reviewer
+  table: the tokens the working session spent on the issue (code, tests, CI fixes), its model,
+  and how the number was obtained. Where the session cannot measure it, the body says so in
+  those words rather than guessing (György, 2026-12-11).
 - Watch each PR's CI until it passes, and fix failures.
 - György merges every PR, because he reviews each one. Claude does not merge.
 - An issue that gets stuck or grows much bigger than expected goes back to the backlog with a
@@ -145,10 +154,12 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
 - what was descoped, and why;
 - anything you were unsure about;
 - the problems the shift logged;
+- token use: each thread's build tokens and review tokens by model, as its PR bodies record
+  them, then the shift's totals, noting any thread that could not measure its build;
 - the next shift's scope proposal.
 
-No token estimate: each thread runs in its own container, so no session's logs cover the shift.
-György reads usage on his plan's usage page.
+No session's logs cover a whole shift, because each thread runs in its own container, so the
+totals are the sum of what the threads record. György reads the plan's limit on its usage page.
 
 ## Commands
 

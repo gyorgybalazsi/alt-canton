@@ -1,4 +1,4 @@
-error: each signatory is a field name or a path into one, such as `terms.issuer`
+error: a template's signatory names its fields as `owner` or `this.owner`; `self` is a choice's argument, and a template has none
  --> tests/ui/author_self_on_template.rs:8:22
   |
 8 | #[template(signatory(self.owner))]

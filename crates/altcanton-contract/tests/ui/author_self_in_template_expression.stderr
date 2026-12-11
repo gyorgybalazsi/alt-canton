@@ -1,0 +1,5 @@
+error: a template's signatory names its fields as `owner` or `this.owner`; `self` is a choice's argument, and a template has none
+ --> tests/ui/author_self_in_template_expression.rs:9:58
+  |
+9 | #[template(signatory(if co_signed { vec![issuer.clone(), self.owner.clone()] } else { vec![issuer.clone()] }))]
+  |                                                          ^^^^
