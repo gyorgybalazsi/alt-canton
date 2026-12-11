@@ -6,7 +6,7 @@ use altcanton_chain::Delivery;
 use altcanton_model::topology::{Mapping, Op, TopologyTransaction};
 use altcanton_model::{DomainId, PartyId, Topology};
 use altcanton_participant::run;
-use altcanton_participant::topology::{Topologies, LATEST};
+use altcanton_participant::topology::{Awaited, Topologies, TopologyOutcome, LATEST};
 use altcanton_proto::topology::encode_topology_transaction_bytes;
 use altcanton_proto::{Envelope, SequencedMessage};
 use altcanton_sync::SequencerHandle;
@@ -210,6 +210,104 @@ async fn an_owners_hosting_folds_unsigned_and_topology_travels_alone() {
     wait_until("the restarted node rebuilds dave's hosting",
         || restarted.hosts(&dom(), &party("dave"), LATEST).is_some()).await;
     assert_eq!(restarted.hosts(&dom(), &party("frank"), LATEST).as_deref(), Some("p1"));
+}
+
+/// **#430: a topology transaction in an addressed envelope is discarded, and the rest of its
+/// message is read.** p2 orders one message: a hosting addressed to p1 alone, beside a broadcast
+/// commitment for p1 (which every node receives, and which carries no topology). Before the fix,
+/// p1 alone read only the hosting and dropped the commitment the other nodes read. Now p1 folds
+/// nothing and stores the commitment, as a node the hosting never reached would. Then a broadcast
+/// hosting beside an addressed one: only the broadcast one folds, and both report an outcome.
+/// Last, a message refused for mixing, with an addressed hosting too: both report their refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_addressed_topology_envelope_never_hides_a_broadcast() {
+    use altcanton_validation::commitment::AcsCommitment;
+    let (_container, uri) = start_store().await;
+    let key = Keypair::new();
+    let p1_key = p1_key();
+    let p2_key = Keypair::new();
+    let member = |id: &str, k: &Keypair| Mapping::Member { id: id.into(),
+        key: Some(altcanton_model::PublicKey::ed25519(k.pubkey().to_bytes())) };
+    let hosting = |name: &str| Mapping::single_host(party(name), "p1");
+    let topologies = Topologies::from_genesis([(dom(), Topology::genesis())]);
+    let feed = start_loop(&uri, altcanton_model::PublicKey::ed25519(key.pubkey().to_bytes()), topologies.clone()).await;
+
+    let mut commitment = AcsCommitment { domain: dom(), sender: "p2".into(), counter_participant: "p1".into(),
+        from_exclusive: 0, to_inclusive: 5_000_000, digest: altcanton_validation::Hash([7; 32]),
+        signature: altcanton_model::Signature::ed25519(altcanton_model::Fingerprint([0; 32]), [0; 64]) };
+    altcanton_validation::signature::sign_commitment(
+        &altcanton_validation::topology::SigningKey::from_bytes(p2_key.secret_bytes()), &mut commitment);
+    let mixed = Ok(Delivery {
+        message: SequencedMessage { sequence: 2, sender: "p2".into(), domain: "default".into(),
+            envelopes: vec![
+                Envelope::to(vec!["p1".into()],
+                    signed(&key, &[&p1_key], Op::Replace, 1, hosting("grace"))),
+                Envelope::broadcast(altcanton_proto::commitment::encode_acs_commitment_bytes(&commitment)),
+            ],
+            nullifiers: vec![], release: None, record_time: 10_000_000 },
+        cursor: None, root: None,
+    });
+    // Sequence 3: a broadcast hosting beside an addressed one. The broadcast one folds; the
+    // addressed one is refused, and a caller waiting on either hears its outcome (#315 R3).
+    let both = Ok(Delivery {
+        message: SequencedMessage { sequence: 3, sender: "p2".into(), domain: "default".into(),
+            envelopes: vec![
+                Envelope::broadcast(signed(&key, &[&p1_key], Op::Replace, 1, hosting("henry"))),
+                Envelope::to(vec!["p1".into()], signed(&key, &[&p1_key], Op::Replace, 1, hosting("ivy"))),
+            ],
+            nullifiers: vec![], release: None, record_time: 10_000_001 },
+        cursor: None, root: None,
+    });
+    // Sequence 4: a broadcast hosting beside a broadcast that is not topology, refused for
+    // mixing, and an addressed hosting, refused as not a broadcast. Both report their outcome.
+    let refused = Ok(Delivery {
+        message: SequencedMessage { sequence: 4, sender: "p2".into(), domain: "default".into(),
+            envelopes: vec![
+                Envelope::broadcast(signed(&key, &[&p1_key], Op::Replace, 1, hosting("jack"))),
+                Envelope::broadcast(b"not topology".to_vec()),
+                Envelope::to(vec!["p1".into()], signed(&key, &[&p1_key], Op::Replace, 1, hosting("kate"))),
+            ],
+            nullifiers: vec![], release: None, record_time: 10_000_002 },
+        cursor: None, root: None,
+    });
+    for d in [
+        delivery(0, Envelope::broadcast(signed(&key, &[&p1_key], Op::Replace, 1, member("p1", &p1_key)))),
+        delivery(1, Envelope::broadcast(signed(&key, &[&p2_key], Op::Replace, 1, member("p2", &p2_key)))),
+        mixed,
+        both,
+        refused,
+    ] {
+        feed.send(d).await.unwrap();
+    }
+    let reader = ParticipantStore::connect("p1", &uri).await.unwrap();
+    wait_until("the node reads sequence 4", || topologies.seen(&dom()) == Some(4)).await;
+    for _ in 0..600 {
+        if reader.applied_seq(&dom()).await.unwrap() >= 4 { break; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(reader.applied_seq(&dom()).await.unwrap(), 4);
+    assert!(topologies.read()[&dom()].members(LATEST).contains_key("p2"), "the control: p2 is a member");
+    assert_eq!(topologies.hosts(&dom(), &party("grace"), LATEST), None, "an addressed topology transaction never folds");
+    assert_eq!(topologies.hosts(&dom(), &party("henry"), LATEST).as_deref(), Some("p1"), "a broadcast one beside it does");
+    assert_eq!(topologies.hosts(&dom(), &party("ivy"), LATEST), None);
+    let stored = stored_topology(&reader, &dom()).await.unwrap();
+    assert_eq!(stored.len(), 3, "p1, p2 and henry only: {stored:?}");
+    let received = altcanton_view::commitment::received(&reader.inner, &dom()).await.unwrap();
+    assert_eq!(received.len(), 1, "p1 reads the broadcast every other node reads: {received:?}");
+
+    let outcome = |seq: u64, name: &str| {
+        let tx = TopologyTransaction { op: Op::Replace, serial: 1, mapping: hosting(name) };
+        let topologies = topologies.clone();
+        async move { topologies.await_outcome(&dom(), seq, &tx, Duration::from_secs(5)).await }
+    };
+    let not_broadcast = Awaited::Outcome(TopologyOutcome::Refused("a topology transaction must be a broadcast".into()));
+    assert_eq!(outcome(2, "grace").await, not_broadcast);
+    assert_eq!(outcome(3, "henry").await, Awaited::Outcome(TopologyOutcome::Folded));
+    assert_eq!(outcome(3, "ivy").await, not_broadcast);
+    assert_eq!(outcome(4, "jack").await,
+        Awaited::Outcome(TopologyOutcome::Refused("a topology transaction must travel alone".into())));
+    assert_eq!(outcome(4, "kate").await, not_broadcast);
+    assert_eq!(topologies.hosts(&dom(), &party("jack"), LATEST), None);
 }
 
 /// **#315 R16 at the confirmer.** p2 vets the counter package at a version it is not, and sends a
