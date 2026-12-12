@@ -50,9 +50,11 @@ Everything below is built and tested, and the demos show most of it.
 | [Multi-host parties](pieces/multi-host-parties.md) | A party hosted by several participants, confirming when a threshold of them agree |
 | [Solana ordering](pieces/solana-ordering.md) | A synchronizer whose message order lives on a Solana chain that every node reads for itself |
 | [Read API](pieces/read-api.md) | Transactions, updates and active contracts, served in the shapes of Canton's Ledger API v2 |
+| [ACS commitments](pieces/acs-commitments.md) | Participants that share contracts exchange signed digests of them each period, and report a mismatch |
 | [Pruning](pieces/pruning.md) | Removing a participant's old history once ACS commitments show its peers agree |
 | [Explicit disclosure](pieces/explicit-disclosure.md) | Using a contract the submitting party does not see, from a copy its stakeholder shared |
 | [Authentication](pieces/authentication.md) | Optional TLS on the participant and synchronizer listeners, and JWT tokens with Canton's users and rights |
+| [Upgrading](pieces/upgrading.md) | Versioned builds of a module, checked for compatibility under Canton's rules (partly built) |
 | [Ledger time](theory/ledger-time.md) | A time contracts can read, chosen by the submitter and checked against the record time |
 
 ## Rules the project follows

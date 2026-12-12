@@ -21,8 +21,8 @@ same thing in both systems.
 | [Multi-host and external parties](../pieces/multi-host-parties.md) | A party can be hosted on several participants and confirm through a threshold of them. An [external party](../pieces/party-keys.md) holds its own key and signs its own transactions through prepare and execute. |
 | [Ledger time](../theory/ledger-time.md) | The submitter picks a ledger time before the code runs, the sequencer stamps a record time, and confirmers check that the two lie within a tolerance and that no input was created after the ledger time. |
 | Ledger API | A participant serves [reads](../pieces/read-api.md), [users and rights](../pieces/authentication.md), [parties](../pieces/party-allocation.md), [packages](../pieces/package-upload.md) and [pruning](../pieces/pruning.md) in the shapes of Canton's Ledger API v2 and, for pruning's safe-offset and no-wait calls, its Admin API, under the same service and call names where one exists. A party can use a contract it does not see through [explicit disclosure](../pieces/explicit-disclosure.md). |
-| Integrity checks | Participants exchange ACS commitments (signed digests of the contracts they share) to detect a fork, and pruning waits for them. |
-| Contract language features | Templates with signatories, observers and choices; [interfaces](../pieces/interfaces.md); the first stages of smart contract upgrading, with Canton's upgrade compatibility rules checked at vetting. |
+| Integrity checks | Participants exchange [ACS commitments](../pieces/acs-commitments.md) (signed digests of the contracts they share) to detect a fork, and pruning waits for them. |
+| Contract language features | Templates with signatories, observers and choices; [interfaces](../pieces/interfaces.md); the first stages of [smart contract upgrading](../pieces/upgrading.md), with Canton's upgrade compatibility rules checked at vetting. |
 
 ## What we changed on purpose
 
