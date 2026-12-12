@@ -85,3 +85,8 @@ cargo test -p altcanton-ledger
 ```
 
 Two more groups need a Solana validator and run by hand. CI also rebuilds every guest fixture from a clean target, and fails if one differs from the committed bytes.
+
+## Next steps
+
+[Write your first contract](first-contract.md) walks you through a multi-party contract and its
+tests, and [Running the demos](demos.md) runs the network.
