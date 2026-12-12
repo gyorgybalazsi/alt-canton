@@ -1085,12 +1085,15 @@ levels, because SurrealDB never answers a write of a bound parameter nested abou
 
 A contract's id is no longer an offset/index pair — it is a **content-addressed, authenticated** SHA-256
 hash (`derive_contract_id` in `crates/altcanton-model/src/ids.rs`), hex-rendered as a 64-char lowercase
-string. It's derived from a fixed domain-separation tag (`altcanton-cid-v2`, hashed first, so contract ids
-can never collide with a hash computed for another purpose), the create's **node seed**, the **package id**
+string. It's derived from a fixed domain-separation tag (`altcanton-cid-v3`, hashed first, so contract ids
+can never collide with a hash computed for another purpose), the create's **salt** (a hash of its
+**node seed**, `derive_salt`), the **creation time** (the creating transaction's ledger time), the **package id**
 (the SHA-256 of the component that ran the create, so the id names the exact build), the code ref's `module`
 and `name` as two length-prefixed fields, the canonical byte encoding of the field map (`canonical_bytes`),
 and the sorted signatory and observer sets — so two creates with identical data still get distinct ids
-(different node seeds), and the id can't be forged without reproducing all of its inputs.
+(different node seeds), and the id can't be forged without reproducing all of its inputs. Every
+recipient of an input contract recomputes its id from the salt and creation time it travels with, and
+refuses a mismatch.
 
 A node seed derives from its parent's seed and the node's position among that parent's consequences
 (`derive_node_seed`), and the transaction's seed stands as the parent of every root action. A create's id
@@ -1110,18 +1113,18 @@ participant holding one subtree re-derive every id inside it.
   listed, checked by type identity rather than by name. A table written by hand gets none of that, which
   is why `adversarial-guests/` writes one on purpose. Nothing compares keys **across** components either.
 - **No contract keys** (no key-based lookup / uniqueness). Excluded from the model at Layer 1.
-- **Nothing declares a template's payload schema.** The WIT types a payload as a generic value, so
-  the host checks a payload's shape, reserved names and limits but not which fields a template has
-  or their types; only the `#[derive(Payload)]` code compiled into the guest, or a typed client,
-  knows that. A component exports no list of its templates either,
-  and `ComponentRegistry::new` takes module-to-path pairs, so the host cannot enumerate what a
-  package defines.
+- **The host does not check a payload against the schema.** A component exports `version` and
+  `schema` (its templates, choices, interfaces and their field types, decoded by
+  `altcanton_model::schema`), and the host uses the schema for upgrade checks between builds of a
+  module and to check each interface instance. When it runs a choice, though, it checks a payload's
+  shape, reserved names and limits, not its fields against the schema; the `#[derive(Payload)]`
+  code compiled into the guest does that (issue #455).
 - Determinism requires bodies to be pure functions of their inputs and ledger reads, and the host
   enforces it when it loads a component (`altcanton_execution::admission`). A component that
   imports anything but `alt:contract/ledger`, or uses a float, SIMD, threads or the component
   model's async builtins, is refused by every participant, whoever compiled it. The host links no
-  WASI, so a contract has no clock, randomness, stdio, filesystem or network. A contract has no
-  time. A guest built with `std` imports WASI, so it is refused.
+  WASI, so a contract has no clock, randomness, stdio, filesystem or network. The only time a
+  contract reads is the transaction's ledger time (`Ledger::time`). A guest built with `std` imports WASI, so it is refused.
 - **Integer overflow traps, whatever the build.** A payload integer is `altcanton_contract::Int`
   (in the prelude), a 64-bit signed integer whose `+ - * / %`, negation and `abs` call `checked_*`
   in the contract crate's own code and panic on overflow or division by zero. The panic traps and

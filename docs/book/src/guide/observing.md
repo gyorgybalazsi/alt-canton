@@ -53,6 +53,7 @@ There is no global ledger database. Each participant stores only what its own pa
 | `alice` | alice's participant | `alice` / `password` |
 | `bob` | bob's participant (network demo) | `bob` / `password` |
 | `p1`, `p2`, `p3` | the three hosts of the multi-host demo | `p1` / `password`, and so on |
+| `bank`, `organizer`, `buyer` | the three participants of the ticket demo | `bank` / `password`, and so on |
 
 Open a SurrealQL shell on one with:
 

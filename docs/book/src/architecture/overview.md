@@ -1,6 +1,6 @@
 # Architecture overview
 
-alt-canton was built in three layers, each keeping the rules of the one below: a core ledger with a graph store, a WASM boundary for contracts, and a network of separate processes over gRPC. Numbered pieces then added several domains, reassignment, a topology ledger, order-time conflicts, signatures, Solana ordering, and parties hosted by several participants. Later work added a router that moves a transaction's inputs between domains, package vetting through the topology, and a ledger time for contracts. No process holds the whole ledger.
+alt-canton was built in three layers, each keeping the rules of the one below: a core ledger with a graph store, a WASM boundary for contracts, and a network of separate processes over gRPC. Numbered pieces then added several domains, reassignment, a topology ledger, order-time conflicts, signatures, Solana ordering, and parties hosted by several participants. Later work added a router that moves a transaction's inputs between domains, package vetting through the topology, a ledger time for contracts, interfaces, explicit disclosure, runtime party and package management, authentication, pruning and the first stages of upgrading and crypto agility. No process holds the whole ledger.
 
 ## The three layers
 
@@ -14,13 +14,14 @@ Layer 3 came in four steps: **3a** the processes and a total-order sequencer; **
 
 ## The processes
 
-Every binary is its own OS process. The transport is gRPC, plaintext by default. With `--tls-cert` and `--tls-key`, a participant's or a synchronizer's listener serves TLS 1.3, and a client dials it with an `https://` URL and the CA that signed its certificate (`--synchronizer-ca`, `--relay-ca`, or the tools' `--ca`). `--tls-client-ca` asks for a client certificate too: on every call to a participant, and only for the `TopologyAdmin` call on a synchronizer, whose sequencer and relay take none. Tokens, users and rights come next (issue [#317](https://github.com/gyorgybalazsi/alt-canton/issues/317)).
+Every binary is its own OS process. The transport is gRPC, plaintext by default. With `--tls-cert` and `--tls-key`, a participant's or a synchronizer's listener serves TLS 1.3, and a client dials it with an `https://` URL and the CA that signed its certificate (`--synchronizer-ca`, `--relay-ca`, or the tools' `--ca`). `--tls-client-ca` asks for a client certificate too: on every call to a participant, and only for the `TopologyAdmin` call on a synchronizer, whose sequencer and relay take none. With `--auth`, every call to a participant carries a JWT naming a user, whose rights decide which parties it may act or read as, and a synchronizer's `TopologyAdmin` admits only its `--admin-user`s ([Authentication and authorization](../pieces/authentication.md)).
 
 | Binary | Role |
 |---|---|
-| `altcanton-participant` | A participant. It owns one SurrealDB database, serves the `Submission` service with `--listen`, routes each transaction to one domain, and applies one stream per domain |
+| `altcanton-participant` | A participant. It owns one SurrealDB database, serves the Ledger API services (submission, reads, users, pruning) on `--listen` and party and package management on `--admin-listen`, routes each transaction to one domain, and applies one stream per domain |
 | `altcanton-sync` | The synchronizer for one domain: sequencer and mediator in one process, plus the `TopologyAdmin` service. Under Solana ordering it runs the relay instead of the sequencer |
 | `altcanton-topology` | An admin client that orders one topology transaction through a synchronizer, rebuilding a source bundle before it orders a vetting |
+| `altcanton-parties`, `altcanton-packages`, `altcanton-prune` | Admin clients for a participant: allocate and list parties, upload and vet packages, prune history (`just parties`, `just packages`, `just prune`) |
 | `altcanton-wallet` | An external party's wallet: it checks what `Prepare` returns, signs the root hash with the party's key, and calls `Execute` |
 | `altcanton-bundle` | An operator's tool, not a node: it packs a guest's source into a bundle and rebuilds it to a package id |
 

@@ -21,8 +21,12 @@ Every record's id is its **natural key**, so a lookup by key reads one record an
 | `party` | the party id | `party_id` |
 | `reassignment` | `[domain, offset]` | `kind` (unassign or assign), `source`, `target`, `counter`, ... |
 | `topology_transaction` | `[domain, offset, position]` | `op`, `serial`, `mapping` (its kind), the mapping's own fields (a hosting's `threshold`, `hosts` and `permissions`, a vetting's `module`, `package` and `source`, ...), and its signatures |
-| `counter` | `[name]` or `[name, domain]` | bookkeeping, not ledger data |
-| `dedup` | `[command id, sorted parties]` | a participant's command deduplication record: `state` (pending, unknown or accepted), and for an accepted one a link to its `transaction`. A plain document, not part of the graph |
+| `counter` | `[name]` or `[name, domain]` | bookkeeping, not ledger data: Layer 1's offset allocator, a participant's ledger offset (`ledger_offset`), its pruning mark (`pruned_up_to`) and its watermark per domain (`['applied_seq', domain]`) |
+| `dedup` | `[user id, command id, sorted act-as parties]` (the user id is empty without `--auth`) | a participant's command deduplication record: `state` (pending, unknown or accepted), and for an accepted one a link to its `transaction`. A plain document, not part of the graph |
+
+A participant's store also holds tables that are not part of the event graph: `active` and `deactivation` (the active contract set the [read API](../pieces/read-api.md) serves), the `acs_*` tables of ACS commitments and [pruning](../pieces/pruning.md), `ledger_user` and `user_right` ([users and rights](../pieces/authentication.md)), and `package` ([uploaded packages](../pieces/package-upload.md)).
+
+Two offsets appear on a participant's records, and they are not the same. `offset` is a position in one domain's order, as Canton's sequencer counter is, and compares only within that domain. `ledger_offset` is the participant's own position across all its domains, the offset its [read API](../pieces/read-api.md) serves, as a Canton participant's Ledger API offset is.
 
 - **`contract_id` is 64 hex characters**, content-addressed. Query by template, not by id: `WHERE template_module = 'counter' AND template_name = 'Counter'`.
 - **The payload object is a projection for queries**, written as [canton-event-graph-syncer](https://github.com/gyorgybalazsi/canton-event-graph-syncer) writes a Daml value, so one query reads both sources. A leaf is a typed field: a bool, an int, a decimal, a string (for text, a party or a contract id), a **datetime** for a timestamp or a date, or an array for a list, and a nested record becomes a nested object. A guest's `Option` that is `None` writes no field; an empty `Vec` writes an empty array. Query `create_arguments.amount`, for example.

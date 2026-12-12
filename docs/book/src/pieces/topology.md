@@ -12,7 +12,7 @@ Topology used to be fixed at startup by flags such as `--party-map`. Nothing cou
 |---|---|---|
 | `Member {id, key}` | the member id | admits a participant, with its key, which names its scheme |
 | `Hosting {party, threshold, hosts}` | the party | places the party on its hosts, each with a permission (observe, confirm or submit), and sets how many confirming hosts must agree: see [Multi-host parties](multi-host-parties.md) |
-| `PartyKey {party, key}` | the party | makes the party **external**: it signs its own requests |
+| `PartyKey {party, keys, threshold}` | the party | makes the party **external**: it signs its own requests |
 | `VettedPackage {participant, module, package, version, source}` | the participant and package | says the participant runs that build of the module, at that version, rebuilt from that source bundle |
 | `DomainParameters {ledger_time_tolerance_micros, reconciliation_interval_secs, signing_schemes}` | the domain | how far a transaction's ledger time may stray from its record time, 60 s by default; the spacing of the record-time grid at which participants will exchange ACS commitments, 60 s by default; and the signing schemes a key here may use, Ed25519 alone by default |
 
@@ -66,12 +66,12 @@ Read against Canton at `c548c9b` on 2026-09-27. **Adopted:** topology per synchr
 ## Limits
 
 - A gRPC participant cannot join a running network: delivery is live-only, so it never learns what was ordered before it subscribed. The chain path has no such gap.
-- The admin call is unauthenticated; consent limits what a caller can do, but the topology key alone can still remove a member that hosts and vets nothing, or change the domain parameters.
+- With `--auth`, only the synchronizer's `--admin-user`s may call the admin service ([Authentication](authentication.md)). Without it, the call is unauthenticated; consent limits what a caller can do, but the topology key alone can still remove a member that hosts and vets nothing, or change the domain parameters.
 - Since the owners sign their own mappings, a member that hosts one party or vets one package can no longer be removed without its cooperation, because removal still refuses a member that hosts or vets. Canton removes it and drops the dangling host at read time; that eviction is a follow-up decision (#315's Q8).
 - Nothing rate-limits a member's topology broadcasts; Canton's answer is sequencer traffic control.
 - A message that mixes broadcast topology with envelopes addressed to some nodes only is not refused, because only broadcast envelopes reach every node alike; a participant then reads only its topology, and the sender's own addressed envelopes are lost. A topology transaction in an addressed envelope is discarded with a warning, and the rest of its message read as if it were absent, as Canton's `TopologyTransactionProcessor` discards a topology broadcast not addressed to all members (`extractTopologyUpdatesWithValidRecipients`, read at `3694e3f` on 2026-12-11; #430).
 - One topology key per domain at a time; losing it freezes the domain's topology, because only it signs its own rotation.
-- No party replication, so no host joins a party after its first hosting; no party migration and no pruning.
+- No party replication, so no host joins a party after its first hosting; no party migration, and topology transactions are never pruned.
 
 ## Further reading
 
