@@ -6,7 +6,7 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **ACS (active contract set).** The contracts active at an offset, as one participant stores them for its parties. The [read API](../pieces/read-api.md) serves it at any offset the participant has not pruned.
 
-**ACS commitment.** A signed digest of the contracts two participants share, exchanged once per period of record time. A mismatch shows that their stores have diverged. [Pruning](../pieces/pruning.md) waits until every counter-participant's commitment matches, except those on the no-wait list. Canton's term and mechanism.
+**ACS commitment.** A signed digest of the contracts two participants share, exchanged once per period of record time. A mismatch shows that their stores have diverged. See [ACS commitments](../pieces/acs-commitments.md). [Pruning](../pieces/pruning.md) waits until every counter-participant's commitment matches, except those on the no-wait list. Canton's term and mechanism.
 
 **Action.** One node of a transaction tree: a create, an exercise (consuming or non-consuming) or a fetch. See [The Canton ledger model](../concepts/ledger-model.md).
 
@@ -88,7 +88,7 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Topology ledger.** A domain's ordered history of `Member`, `Hosting`, `PartyKey`, `VettedPackage`, `DomainParameters` and `DomainKey` transactions, which every node folds into the state it reads: who exists, who hosts whom, which key signs for whom, which builds each participant runs, the domain's parameters, and the topology key that signs the domain's own mappings. See [The topology ledger](../pieces/topology.md).
 
-**Upgrading.** Running an existing contract under a later build of its module. Every build declares a version, and the `vet` tool and the participant refuse a build that is not a compatible upgrade of the builds before it, under Canton's rules. The interpreter can run a contract under another build; requests that name the build are still to come (issue [#332](https://github.com/gyorgybalazsi/alt-canton/issues/332)).
+**Upgrading.** Running an existing contract under a later build of its module. Every build declares a version, and the `vet` tool and the participant refuse a build that is not a compatible upgrade of the builds before it, under Canton's rules. The interpreter can run a contract under another build; requests that name the build are still to come. See [Upgrading contract code](../pieces/upgrading.md).
 
 **User, right.** A user is the identity a token names. Its rights say which parties it may act or read as, and whether it administers the participant (`ParticipantAdmin`). Both are Canton's. See [Authentication and authorization](../pieces/authentication.md).
 
