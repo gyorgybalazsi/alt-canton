@@ -9,8 +9,8 @@ that hold it to that model.
 [GitHub issues](https://github.com/gyorgybalazsi/alt-canton/issues) are the project's only
 backlog. Open one to:
 
-- **report a bug**: what you ran, what you expected, and what happened, with the log lines (each
-  node writes its log to `log/<node>.log`; see [Watching a running network](docs/book/src/guide/observing.md));
+- **report a bug**: what you ran, what you expected, and what happened, with the log lines (a
+  node started by hand writes its log to `log/<node>.log`, and a demo to `.demo/log/<demo>.log`; see [Watching a running network](docs/book/src/guide/observing.md));
 - **report a difference from Canton**: the behaviour, and the Canton documentation page or source
   file that shows Canton does otherwise;
 - **request a feature**: the problem it solves, and how Canton handles it, if it does.
@@ -40,7 +40,8 @@ two Solana groups, and why the suite is split.
   `Part of #N` for one stage of it.
 - **CI must pass.** `main` is protected: a change lands as a squash-merged pull request, and two
   checks are required, the build, clippy and five test groups, and the guest fixture rebuild. A
-  pull request that changes only Markdown skips both and runs the docs build and link check.
+  pull request that changes only Markdown and `docs/` files, except `docs/demo-surrealql.md`, skips
+  both and runs the docs build and link check.
 - **Every commit message reaches `main`**, because a squash merge joins them. Write each one as
   you would the merged change's.
 - **Say how you tested it.** A bug fix comes with a test that fails without the fix.

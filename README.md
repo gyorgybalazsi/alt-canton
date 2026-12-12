@@ -124,7 +124,7 @@ argues for the same direction:
   and package upload, users and rights with JWT tokens, TLS, and pruning gated by ACS commitments.
 - **Pluggable ordering**: the built-in gRPC sequencer or an Anchor program on Solana, with
   double spends refused at order time.
-- **Operations**: each node writes a JSON event log that rolls daily, as Canton's does.
+- **Operations**: each node writes a JSON event log in Canton's layout, a file plus warnings on stderr, rolled daily with Canton's rolling values.
 
 [alt-canton and Canton](docs/book/src/concepts/canton.md) lists what is the same as in Canton,
 what we changed, and what is missing.
