@@ -72,7 +72,7 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Template.** The type of a contract: its fields, its signatories and observers, and its choices. In alt-canton a template is Rust code compiled into a WASM component.
 
-**Topology ledger.** A domain's ordered history of `Member`, `Hosting`, `PartyKey`, `VettedPackage` and `DomainParameters` transactions, which every node folds into the state it reads: who exists, who hosts whom, which key signs for whom, which builds each participant runs, and the domain's ledger time tolerance and reconciliation interval. See [The topology ledger](../pieces/topology.md).
+**Topology ledger.** A domain's ordered history of `Member`, `Hosting`, `PartyKey`, `VettedPackage`, `DomainParameters` and `DomainKey` transactions, which every node folds into the state it reads: who exists, who hosts whom, which key signs for whom, which builds each participant runs, the domain's parameters, and the topology key that signs the domain's own mappings. See [The topology ledger](../pieces/topology.md).
 
 **Verdict.** The mediator's decision on a request: accept or reject. A participant commits a view only on an accepting verdict.
 
@@ -80,6 +80,6 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **View.** The part of a request one set of informees receives: a subtree of actions with its inputs. Views nest, forming a view tree.
 
-**Watermark.** The last sequence a participant applied from one domain. It resumes from there after a restart.
+**Watermark.** The next sequence a participant expects from one domain, one past the last it applied. It resumes from there after a restart.
 
 **Witness.** A party that sees an action because it is an informee of that action or of an action above it in the tree. Seeing a contract this way, without being its stakeholder, is called divulgence.

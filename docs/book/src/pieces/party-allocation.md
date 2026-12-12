@@ -110,7 +110,7 @@ The service, its calls and its field names are Canton's (`party_management_servi
   party another participant hosts. Here a party's hosts are fixed at its first hosting, so the
   call answers `FAILED_PRECONDITION`.
 - **No users, identity providers or party metadata.** Canton's `user_id`, `identity_provider_id`
-  and `local_metadata` fields are reserved; the first waits for issue #317.
+  and `local_metadata` fields are reserved. Users exist ([Authentication](authentication.md)), but allocating a party for a user is not built, since every call is the administrator's (below).
 - **A separate address.** Canton serves party management on the Ledger API itself. Here it gets
   `--admin-listen`, which verifies tokens under `--auth` as `--listen` does.
 - **Every call is the administrator's.** Canton (`PartyManagementServiceAuthorization.scala`,

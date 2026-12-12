@@ -1,13 +1,15 @@
 # Builds the mdBook under docs/book and publishes it to GitHub Pages.
-# A pull request only builds it, so a broken page fails before merge.
+# A pull request only builds it, so a broken page fails before merge. Both also check that
+# every relative link in the repository's Markdown, and every link to this repository's main
+# branch, names a tracked file.
 name: docs
 
 on:
   push:
     branches: [main]
-    paths: ["docs/**", ".github/workflows/docs.yml"]
+    paths: ["docs/**", "**/*.md", "scripts/check_doc_links.py", ".github/workflows/docs.yml"]
   pull_request:
-    paths: ["docs/**", ".github/workflows/docs.yml"]
+    paths: ["docs/**", "**/*.md", "scripts/check_doc_links.py", ".github/workflows/docs.yml"]
   workflow_dispatch:
 
 permissions:
@@ -29,6 +31,8 @@ jobs:
         run: |
           curl -sSL "https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
             | tar -xz -C /usr/local/bin
+      - name: Check the links
+        run: python3 scripts/check_doc_links.py
       - name: Build the book
         run: mdbook build docs/book
       - if: github.event_name != 'pull_request'

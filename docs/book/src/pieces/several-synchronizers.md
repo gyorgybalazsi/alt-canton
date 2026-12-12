@@ -49,7 +49,7 @@ An earlier plan ordered a party's events across domains with vector clocks. Cant
 - A recipient holding none of a request's targets cannot apply the domain check, so a replay reaching only such participants is not refused by it. Request signatures narrow this.
 - The mediator checks no domain; it holds no contracts.
 - A transaction runs on one domain. Nothing is atomic across domains: the router only saves the client the separate moves.
-- A router move whose assignment fails leaves the contract in transit, and no call can finish it yet (issue [#245](https://github.com/gyorgybalazsi/alt-canton/issues/245)).
+- A router move whose assignment fails leaves the contract in transit until a stakeholder's `Assign` call or the automatic assignment finishes it ([Reassignment](reassignment.md), issue [#245](https://github.com/gyorgybalazsi/alt-canton/issues/245)).
 - Pulling many inputs costs two ordered requests per contract, where Canton's batches cost two per group.
 
 ## Further reading
