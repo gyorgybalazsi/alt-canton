@@ -16,7 +16,8 @@ order its messages itself or through alt-canton's own program on a Solana valida
   model's rules up. Start with [alt-canton and Canton](concepts/canton.md), which says what is the
   same, what we changed and what is missing.
 - **Rust developers** who want to write a multi-party contract, or to see how a privacy-preserving
-  ledger works inside. Start with [Getting started](guide/getting-started.md).
+  ledger works inside. Start with [Getting started](guide/getting-started.md), then
+  [Write your first contract](guide/first-contract.md).
 - **Anyone curious about the ideas**: contracts in WebAssembly, and a ledger kept as a graph. Start
   with [Motivation](motivation.md).
 
@@ -24,12 +25,12 @@ order its messages itself or through alt-canton's own program on a Solana valida
 
 | Part | What it gives you | Start with |
 |---|---|---|
-| **Guide** | Build the code, run the demos, and watch the ledger fill in | [Getting started](guide/getting-started.md) |
+| **Guide** | Build the code, write and test a first contract, run the demos, and watch the ledger fill in | [Write your first contract](guide/first-contract.md) |
 | **Concepts** | The ideas: how alt-canton relates to Canton, the ledger model, the graph store, contracts in WebAssembly | [alt-canton and Canton](concepts/canton.md) |
 | **Architecture** | How the processes fit together, one transaction from command to commit, and the hashes that bind it | [Life of a transaction](architecture/transaction-lifecycle.md) |
 | **Features** | One chapter per feature: the problem, how it works, how it compares with Canton, and its limits | the table below |
 | **Theory** | Why the design holds: the event graph, local validation, parties, the Update monad, ledger time | [Why local validation is enough](theory/local-validation.md) |
-| **Reference** | The contract language, the glossary and a map of the code | [Glossary](reference/glossary.md) |
+| **Reference** | The contract language, every command-line flag, the glossary and a map of the code | [Command line](reference/command-line.md) |
 
 ## What it does
 

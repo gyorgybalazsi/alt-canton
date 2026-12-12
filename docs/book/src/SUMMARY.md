@@ -6,6 +6,7 @@
 # Guide
 
 - [Getting started](guide/getting-started.md)
+- [Write your first contract](guide/first-contract.md)
 - [Running the demos](guide/demos.md)
 - [Watching a running network](guide/observing.md)
 
@@ -54,5 +55,6 @@
 # Reference
 
 - [Contract language](reference/contract-language.md)
+- [Command line](reference/command-line.md)
 - [Glossary](reference/glossary.md)
 - [Code map](architecture/crates.md)
