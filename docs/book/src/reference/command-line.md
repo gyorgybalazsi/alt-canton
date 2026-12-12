@@ -13,7 +13,7 @@ A participant is one node. It reads each domain's ordered stream, applies the tr
 | Flag | Default | What it does |
 |---|---|---|
 | `--id <node-id>` | none, **required** | Names the node; it must not be empty and must differ from every domain's `--mediator`. |
-| `--component <package>=<path>` | none | Loads a package and its WASM component; repeatable, and the same module may appear once per build the node vets. |
+| `--component <module>=<path>` | none | Loads a WASM component as a build of a module; repeatable, and the same module may appear once per build the node vets. |
 | `--signing-keypair <path>` | none | Key file of this node's member key on its gRPC domains; **required** with `--store-uri` when any domain orders over gRPC. |
 | `--auto-assign-delay <seconds>` | `60` | Sets `d` for automatic assignment: a contract in transit to a domain where this node hosts a stakeholder is assigned at a random time in `[d, 2d)`; fractions are allowed and `0` fires at once. |
 | `--no-auto-assign` | off (switch) | Turns automatic assignment off; see [Reassignment](../pieces/reassignment.md). |
@@ -52,7 +52,7 @@ The store is the node's own SurrealDB database, which the node signs in to as a 
 | `--rpc-url <url>` | none | Solana RPC endpoint; **required** under `solana`. |
 | `--relay <url>` | none | The relay's gRPC endpoint; **required** under `solana`. |
 | `--relay-key <address>` | none | The relay's public key, from which the counter's address derives; **required** under `solana`. |
-| `--keypair <path>` | none | Solana keypair file, this node's key on the chain domain; **required** under `solana`, and it must be the same key as `--signing-keypair`. |
+| `--keypair <path>` | none | Solana keypair file, this node's key on the chain domain; **required** under `solana`, and when the node also has a gRPC domain it must be the same key as `--signing-keypair`. |
 | `--relay-ca <pem>` | none | CA that checks an `https://` `--relay`. |
 | `--fetch-timeout-ms <ms>` | `30000` | How long the reader waits for a fetch from the relay. |
 | `--finality-timeout-ms <ms>` | `30000` | How long a submitter waits for its order to resolve. |
@@ -102,10 +102,10 @@ The synchronizer orders one domain and runs that domain's mediator (the process 
 
 | Flag | Default | What it does |
 |---|---|---|
-| `--listen <host:port>` | none, **required** | Binds the sequencer, the mediator's admin service and (under solana) the relay; a bare `host:port`, not a URI. |
+| `--listen <host:port>` | none, **required** | Binds the sequencer and the `TopologyAdmin` service under `grpc`, and the relay and `TopologyAdmin` under `solana`; a bare `host:port`, not a URI. |
 | `--domain <id>` | `default` | The one domain this process orders; stamped on every message. |
-| `--mediator <name>` | `mediator` | Name of the mediator; must not be empty or `sequencer`. |
-| `--topology-keypair <path>` | none | The domain's topology key, a Solana keypair file; **required** under `grpc`, refused under `solana`, where `--keypair` is the topology key. |
+| `--mediator <name>` | `mediator` | Name of the mediator; must not be empty or `synchronizer`. |
+| `--topology-keypair <path>` | none | The domain's topology key, a Solana keypair file or an `ml-dsa-65:<seed hex>` file; **required** under `grpc`, refused under `solana`, where `--keypair` is the topology key. |
 | `--next-topology-keypair <path>` | none | A key the topology key may rotate to; repeatable, `grpc` only. |
 | `--confirmation-timeout-ms <ms>` | `30000` | How long, in record time, a request waits for confirmations; at least 1. |
 | `--deadline-backstop-ms <ms>` | `30000` | The wall-clock backstop for a request's deadline: a record-time deadline never fires on a network that orders nothing, so the mediator also settles a request this long after it arrived. |
@@ -139,7 +139,7 @@ See [Authentication](../pieces/authentication.md).
 
 ### Solana ordering
 
-These flags need `--ordering solana`; under `grpc` they are refused. See [Solana ordering](../pieces/solana-ordering.md).
+These flags need `--ordering solana`. Under `grpc` they are refused, except `--fetch-timeout-ms`, `--finality-timeout-ms` and `--poll-interval-ms`, which are accepted and ignored. See [Solana ordering](../pieces/solana-ordering.md).
 
 | Flag | Default | What it does |
 |---|---|---|
@@ -169,7 +169,7 @@ No other flag exists. The old `--lock-ttl`, counted in sequences, is replaced by
 
 ## Admin tools
 
-Each tool is its own binary in the workspace. All parse flags by hand and print a usage line on a bad command line. Run one with `cargo run -p <crate> --bin <name> -- <args>`, or through its `just` recipe, which passes arguments unchanged.
+Each tool is its own binary in the workspace. All parse flags by hand and print a usage line on a bad command line. Run one with `cargo run -p <crate> --bin <name> -- <args>`, or through its `just` recipe, which passes its arguments on (`just prune-safe` and `just prune-no-wait` add the subcommand).
 
 ### altcanton-topology
 
@@ -181,10 +181,11 @@ altcanton-topology <synchronizer-url> add|remove hosting <party> <host>[,<host>]
 altcanton-topology <synchronizer-url> add|remove party-key <party> <key>[,<key>]... [--threshold <n>] [--sign <keypair>]...
 altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <bundle-dir> [<package-hex|component.wasm>] [--lineage <dir>] [--sign <keypair>]...
 altcanton-topology <synchronizer-url> add|remove vet <participant> <module> <package-hex|component.wasm> <source-hex> <version> [--sign <keypair>]...
+altcanton-topology <synchronizer-url> add|remove domain-parameters <tolerance-seconds> <reconciliation-interval-seconds> [<scheme>[,<scheme>]...]
 altcanton-topology <synchronizer-url> add domain-key <key> [--sign <keypair>]
 ```
 
-Each `<host>` is a participant or `<participant>:observe|confirm|submit`. `--threshold` is how many confirming hosts (or keys) must agree; it applies to `hosting` and `party-key` only, and is 1 for a hosting and every key for a key set if absent. `--lineage` applies to `add vet` from a bundle only. Over TLS use `--ca <pem>`, with `--client-cert <pem>` and `--client-key <pem>`; under `--auth` use `--token-file <path>`.
+Each `<host>` is a participant or `<participant>:observe|confirm|submit`. `--threshold` is how many confirming hosts (or keys) must agree; it applies to `hosting` and `party-key` only, and is 1 for a hosting and every key for a key set if absent. `--lineage` applies to `add vet` from a bundle only. `domain-parameters` sets the ledger time tolerance and the reconciliation interval together, and the signing schemes the domain accepts, `ed25519` alone if left out; a scheme taken out of the set is retired for good. Over TLS use `--ca <pem>`, with `--client-cert <pem>` and `--client-key <pem>`; under `--auth` use `--token-file <path>`.
 
 ### altcanton-wallet
 
@@ -260,11 +261,11 @@ altcanton-bundle verify <bundle> <package-hex|component.wasm> [--scratch <dir>]
 
 | Variable | Read by | What it does |
 |---|---|---|
-| `RUST_LOG` | both nodes | Selects the log file's level and targets; `info` if unset, with the `surrealdb` client cut to WARN. |
-| `LOG_LEVEL_STDERR` | both nodes | Sets stderr's level when `--log-level-stderr` is absent; an unparseable value is refused. |
+| `RUST_LOG` | both nodes and the demos | Selects the log file's level and targets; `info` if unset, with the `surrealdb` client cut to WARN. |
+| `LOG_LEVEL_STDERR` | both nodes and the demos | Sets stderr's level when `--log-level-stderr` is absent; an unparseable value is refused. |
 | `SURREAL_BIN` | store tests and benchmarks | Path of the `surreal` program when it is not on `PATH`. |
 | `DEMO_EXPLORER` | `just demo-*-up` | `0` leaves the SurrealDB Explorer windows closed. |
 | `EXPLORER_PATH` | `just explorer` | A local explorer clone to install from, every time, in place of the pinned release. |
-| `SURREAL_URL`, `SURREAL_NAMESPACE`, `SURREAL_DATABASE`, `SURREAL_USERNAME`, `SURREAL_PASSWORD` | the Layer 1 and 2 demos | Address and credentials of the SurrealDB the demo uses; the defaults are `ws://127.0.0.1:8000`, `altcanton`, `ledger`, `ledger` and `password`. |
-| `STORE_PASSWORD` | the multidomain demo | Password of the demo's store user; `password` by default. |
+| `SURREAL_URL`, `SURREAL_NAMESPACE`, `SURREAL_DATABASE`, `SURREAL_USERNAME`, `SURREAL_PASSWORD` | every demo (the participant demos read only `SURREAL_URL` and `SURREAL_NAMESPACE`) | Address and credentials of the SurrealDB the demo uses; the defaults are `ws://127.0.0.1:8000`, `altcanton`, `ledger`, `ledger` and `password`. |
+| `STORE_PASSWORD` | the network, multi-domain, multi-host and ticket demos | Password of the demo's store user; `password` by default. |
 | `ALTCANTON_BENCH_SIZES`, `ALTCANTON_BENCH_STREAM` | the benchmarks | Override the benchmark sizes and the number of streamed transactions. |
