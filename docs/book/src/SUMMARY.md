@@ -1,7 +1,7 @@
 # Summary
 
-[Motivation](motivation.md)
 [Introduction](introduction.md)
+[Motivation](motivation.md)
 
 # Guide
 
@@ -11,6 +11,7 @@
 
 # Concepts
 
+- [alt-canton and Canton](concepts/canton.md)
 - [The Canton ledger model](concepts/ledger-model.md)
 - [The ledger as a graph](concepts/graph-store.md)
 - [Smart contracts in WASM](concepts/contracts.md)

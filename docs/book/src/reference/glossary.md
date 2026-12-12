@@ -4,6 +4,10 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Abstain.** A participant's answer to a reassignment it is not entitled to judge. Only participants that host a stakeholder on both domains vote; the rest abstain. See [Reassignment](../pieces/reassignment.md).
 
+**ACS (active contract set).** The contracts active at an offset, as one participant stores them for its parties. The [read API](../pieces/read-api.md) serves it at any offset the participant has not pruned.
+
+**ACS commitment.** A signed digest of the contracts two participants share, exchanged once per period of record time. A mismatch shows that their stores have diverged. [Pruning](../pieces/pruning.md) waits until every counter-participant's commitment matches. Canton's term and mechanism.
+
 **Action.** One node of a transaction tree: a create, an exercise (consuming or non-consuming) or a fetch. See [The Canton ledger model](../concepts/ledger-model.md).
 
 **Agreement text.** An optional text a template states, after Daml's `agreement` clause, saying in words what the signatories agree to. The host evaluates it on every create, so a failing one rejects the create, but records nothing; any holder of the contract can recompute it. See [Smart contracts in WASM](../concepts/contracts.md).
@@ -20,6 +24,8 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Envelope.** One addressed piece of a request: the payload for a set of recipients. The synchronizer orders envelopes and delivers each only to its recipients.
 
+**Explicit disclosure.** Using a contract the submitting party does not see, from a copy of it that a stakeholder shared. The participant checks the copy's id against its contents and stores nothing of it. See [Using a contract you do not see](../pieces/explicit-disclosure.md).
+
 **External party.** A party that holds its own signing key and signs its own requests through a wallet, rather than letting its hosting participant sign for it. See [Party keys and signing](../pieces/party-keys.md).
 
 **Fingerprint.** A hash of a public key. A party id has the form `name::fingerprint`, naming the key that created the party.
@@ -27,6 +33,12 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 **Hosting.** The topology fact that a participant hosts a party: it validates and stores what that party sees, and confirms on its behalf.
 
 **Informee.** A party entitled to learn about an action. The rules per action kind are in [The Canton ledger model](../concepts/ledger-model.md#informees-witnesses-and-divulgence).
+
+**Input contract.** A contract a transaction exercises or fetches without creating it. Every view carries a copy of each input contract it uses, and every recipient recomputes the copy's id.
+
+**Interface.** A set of choices and a view that several templates implement, so a client or another contract can use any of them alike, as Daml's interfaces do. In alt-canton an interface is a module of its own. See [Interfaces](../pieces/interfaces.md).
+
+**Ledger offset.** A participant's own position across all the domains it reads, raised by one for every transaction or reassignment half it applies. It is the offset the [read API](../pieces/read-api.md) serves, as a Canton participant's Ledger API offset is, and different participants give one transaction different ledger offsets.
 
 **Ledger time.** The time a transaction's contracts read. The submitting participant picks it before it interprets the commands and binds it into the root hash. Every confirmer re-runs the contracts at the same time, and checks that it lies within the domain's tolerance of the record time, 60 s by default. See [How contracts tell the time](../theory/ledger-time.md).
 
@@ -38,7 +50,7 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Nullifier.** A value a request declares for each contract it consumes. The ordering layer refuses a second in-flight request with the same nullifier, which catches a double spend at order time. See [Order-time conflicts](../pieces/order-time-conflicts.md).
 
-**Offset.** A transaction's position in one domain's order, as a participant stored it.
+**Offset.** A transaction's position in one domain's order, as a participant stored it. Compare *ledger offset*.
 
 **Orderer.** The interface that assigns sequence numbers to batches of envelopes. The in-process sequencer and the Solana submitter both implement it.
 
@@ -49,6 +61,8 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 **Party.** A ledger identity that signs, observes and controls contracts. A participant hosts it.
 
 **Projection.** The part of a transaction a party (or a set of parties) is entitled to see. A participant stores the projection for the parties it hosts; no node holds the whole ledger.
+
+**Pruning.** Deleting a participant's history up to an offset: archived contracts, old transactions and old ACS commitments. Active contracts and topology stay. See [Pruning a participant's history](../pieces/pruning.md).
 
 **Reassignment.** Moving a contract from one domain to another, in two steps: an unassignment on the source domain and an assignment on the target. See [Reassignment](../pieces/reassignment.md).
 
@@ -74,6 +88,10 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Topology ledger.** A domain's ordered history of `Member`, `Hosting`, `PartyKey`, `VettedPackage`, `DomainParameters` and `DomainKey` transactions, which every node folds into the state it reads: who exists, who hosts whom, which key signs for whom, which builds each participant runs, the domain's parameters, and the topology key that signs the domain's own mappings. See [The topology ledger](../pieces/topology.md).
 
+**Upgrading.** Running an existing contract under a later build of its module. Every build declares a version, and a build is vetted only if it is a compatible upgrade of the builds before it, under Canton's rules. The interpreter can run a contract under another build; requests that name the build are still to come (issue [#332](https://github.com/gyorgybalazsi/alt-canton/issues/332)).
+
+**User, right.** A user is the identity a token names. Its rights say which parties it may act or read as, and whether it administers the participant (`ParticipantAdmin`). Both are Canton's. See [Authentication and authorization](../pieces/authentication.md).
+
 **Verdict.** The mediator's decision on a request: accept or reject. A participant commits a view only on an accepting verdict.
 
 **Vetting.** A participant's statement on a domain's topology ledger, co-signed by that participant, that it runs one package of a module, at the version the package declares. A participant may vet several builds of one module, at different versions. A view that runs a package some informee's host has not vetted is rejected. Canton calls the same mapping vetted packages.
@@ -83,3 +101,4 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 **Watermark.** The next sequence a participant expects from one domain, one past the last it applied. It resumes from there after a restart.
 
 **Witness.** A party that sees an action because it is an informee of that action or of an action above it in the tree. Seeing a contract this way, without being its stakeholder, is called divulgence.
+
