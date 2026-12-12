@@ -33,7 +33,7 @@ order its messages itself or through alt-canton's own program on a Solana valida
 
 ## What it does
 
-Everything below is built, tested, and runs in the demos.
+Everything below is built and tested, and the demos show most of it.
 
 | Feature | What it does |
 |---|---|
@@ -43,7 +43,7 @@ Everything below is built, tested, and runs in the demos.
 | [Participants and synchronizers](architecture/overview.md) | Canton's confirmation protocol between separate processes: participants submit and validate, a sequencer orders, a mediator turns confirmations into one verdict |
 | [Several synchronizers](pieces/several-synchronizers.md) | One participant connected to several synchronizers at once, with a router that picks one for each transaction |
 | [Reassignment](pieces/reassignment.md) | Moving a contract from one synchronizer to another |
-| [Topology ledger](pieces/topology.md) | Membership, party hosting, party keys and package vetting, changed only by signed transactions that each synchronizer orders |
+| [Topology ledger](pieces/topology.md) | Membership, party hosting, party keys and package vetting (a participant's agreement to run a package), changed only by signed transactions that each synchronizer orders |
 | [Party allocation](pieces/party-allocation.md) and [package upload](pieces/package-upload.md) | Adding parties and contract packages to a running participant |
 | [Order-time conflicts](pieces/order-time-conflicts.md) | A double spend refused by the ordering layer, before anyone validates it |
 | [Party keys](pieces/party-keys.md) | Signed requests, responses and verdicts, and external parties that sign for themselves with their own wallet |
@@ -52,7 +52,7 @@ Everything below is built, tested, and runs in the demos.
 | [Read API](pieces/read-api.md) | Transactions, updates and active contracts, served in the shapes of Canton's Ledger API v2 |
 | [Pruning](pieces/pruning.md) | Removing a participant's old history once ACS commitments show its peers agree |
 | [Explicit disclosure](pieces/explicit-disclosure.md) | Using a contract the submitting party does not see, from a copy its stakeholder shared |
-| [Authentication](pieces/authentication.md) | TLS on every listener, and JWT tokens with Canton's users and rights |
+| [Authentication](pieces/authentication.md) | Optional TLS on the participant and synchronizer listeners, and JWT tokens with Canton's users and rights |
 | [Ledger time](theory/ledger-time.md) | A time contracts can read, chosen by the submitter and checked against the record time |
 
 ## Rules the project follows
