@@ -25,7 +25,7 @@ the confirmation protocol.
 | [#254](254-pruning.md) | Pruning a participant's history, gated by ACS commitments | Built | [Pruning](../book/src/pieces/pruning.md) |
 | [#260](260-read-api.md) | A read API and typed submission results | Built | [Reading the ledger](../book/src/pieces/read-api.md) |
 | [#264](264-interfaces.md) | Interfaces in the contract language | Built | [Interfaces](../book/src/pieces/interfaces.md) |
-| [#270](270-smart-contract-upgrading.md) | Smart contract upgrading | Stages U1 to U5 built; the rest is issue #332 | [Upgrading contract code](../book/src/pieces/upgrading.md) |
+| [#270](270-smart-contract-upgrading.md) | Smart contract upgrading | U1 to U5 built, except cross-package translation (#366); U6, U7 and consent are issue #332 | [Upgrading contract code](../book/src/pieces/upgrading.md) |
 | [#284](284-choice-self.md) | A choice body that knows its own contract id | Built | [Smart contracts in WASM](../book/src/concepts/contracts.md) |
 | [#285](285-crypto-agility.md) | Crypto agility and post-quantum readiness | Partly built; the rest is issue #306 | [Party keys and signing](../book/src/pieces/party-keys.md) |
 | [#300](300-surrealdb-contracts.md) | SurrealDB functions as a contract language | Investigation report; not adopted | none |

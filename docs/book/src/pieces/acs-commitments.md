@@ -16,9 +16,9 @@ domain divides record time into periods of its *reconciliation interval*, a para
 receives every sequence, with the same record times, so all of them close their periods at the
 same points.
 
-**A digest per counter-participant.** For every contract a participant's parties are stakeholders
-of, the participant adds an element for each pair of a local stakeholder and a stakeholder of the
-contract to that stakeholder's party digest. A participant digest is the sum of the party digests
+**A digest per counter-participant.** For every contract with stakeholders `S`, of which this
+participant hosts `L`, the participant adds, for each stakeholder `s` in `S`, one element
+`H(contract, l, s)` per local stakeholder `l` in `L` to `s`'s party digest. A participant digest is the sum of the party digests
 of the parties another participant hosts. The hash is a reimplementation of Canton's
 `LtHash16Blake3`, which is homomorphic (an archive subtracts exactly what the create added), so a
 digest changes in constant time per contract change and never needs a scan. A reassignment counts
@@ -39,7 +39,7 @@ digest with its own for that peer and period:
 |---|---|---|
 | `commitment matched` | INFO | The two stores agree on what they share |
 | `ACS commitment mismatch` | WARN | They differ; the event carries both digests, the periods and the peer |
-| `commitment refused` | WARN | The commitment failed a check: wrong recipient, period not over, or a bad signature |
+| `commitment refused` | WARN | The commitment failed a check, such as a wrong recipient or domain, a period not over, an unknown sender key or a bad signature |
 | `unexpected commitment` | INFO | The commitment overlaps no period this participant has open |
 
 **A mismatch is an alarm, not a stop.** Nothing is rejected or halted, as in Canton: if a mismatch
@@ -48,15 +48,18 @@ received commitment is stored as signed evidence.
 
 **A consistency check at start.** At every start, a participant rebuilds its digests from its
 active contracts and compares them with the stored ones, as Canton's digest consistency check
-does. A difference is reported, which catches a store changed by hand rather than by processing.
+does. A difference is reported (`stored ACS digests inconsistent with the active contracts`) and
+the stored digests are kept, which catches a store changed by hand rather than by processing. The
+one exception is a crash between an apply and the save of its digests: then the rebuilt digests
+replace the stored ones.
 
 ## Seeing it
 
 The [network demo](../guide/demos.md) ends with the check. It sets the interval to 5 s, has alice
 create a contract she shares with bob, and waits until each side has matched the other's
-commitment, then prints the period that matched. A mismatch is just as real elsewhere: in the
-multi-host demo `p3` discards a view its co-hosts commit, so `p3` lacks a contract `p1` and `p2`
-hold, and their commitments with `p3` would mismatch for as long as that contract lives.
+commitment, then prints the period that matched. While it waits, alice's participant orders an
+empty batch each second, because a period closes only when a later message arrives, as a Canton
+participant requests a time proof.
 
 ## Compared with Canton
 
@@ -69,6 +72,9 @@ carry.
 
 ## Limits
 
+- A participant that discarded a view (as `p3` does in the multi-host demo) and therefore shares no
+  contract with a peer sends that peer nothing, so the peer logs `unexpected commitment` at INFO,
+  not a mismatch. A mismatch is reported only where the two still share some contract.
 - No tool opens a mismatched commitment to find the contract that differs, as Canton's
   `OpenCommitment` and `InspectCommitmentContracts` admin calls do.
 - A participant that hosts a party only from a later hosting never received the party's earlier
