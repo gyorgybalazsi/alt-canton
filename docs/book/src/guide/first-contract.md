@@ -58,12 +58,14 @@ Open `src/lib.rs` and replace its contents with:
 ```
 
 A contract is `no_std` Rust: it has no access to the clock, files, the network or randomness,
-because every participant that validates it must get exactly the same result.
+because every participant that validates it must get exactly the same result. The
+`cfg_attr` line makes that so for the contract while letting its tests use the standard library.
 [Smart contracts in WASM](../concepts/contracts.md) explains why. `#![forbid(unsafe_code)]` is
 required too.
 
 `module!` names your package's *module*, `tutorial`, and its version. Every template in the crate
-belongs to that module, so the ledger knows the asset below as `tutorial:Asset`.
+belongs to that module, so the ledger knows the asset below as `tutorial#Asset`. If you later add your crate to the
+same network as `tutorial-offer`, give it a module name of its own.
 
 ## 3. Write the asset
 
@@ -95,7 +97,8 @@ to act on it. A party that is a signatory or an observer of a contract is one of
 
 ## 5. Let Alice accept
 
-A *choice* is the only way a contract changes. Add the one Alice uses to accept:
+A contract never changes once created. A *choice* is the only way to act on one: it can archive
+the contract, create others, or both. Add the choice Alice uses to accept:
 
 ```rust,ignore
 {{#include ../../../../example-contracts/tutorial-offer/src/lib.rs:accept}}
@@ -106,7 +109,9 @@ A *choice* is the only way a contract changes. Add the one Alice uses to accept:
 - `controller(owner)` says who may exercise it: the offer's owner, Alice.
 - A choice is *consuming* by default: exercising it archives the offer, so it can be accepted only
   once.
-- The body receives the ledger, `l`, and the offer's data, and creates the asset.
+- The body receives the ledger, `l`, and the offer's data, and creates the asset. It returns an
+  `Update<ContractId<Asset>>`: either the new asset's id, typed by its template, or a refusal
+  that aborts the whole transaction.
 
 The asset's creation needs the issuer's and the owner's authority. Inside the choice body it has
 both: the bank's, because the bank signed the offer being exercised, and Alice's, because she is
@@ -173,7 +178,8 @@ the rule:
 | `an_offer_is_accepted_once` | `Accept` consumed the offer | `contract … is archived` |
 | `an_asset_needs_a_description` | The asset's `ensure` failed | `an asset needs a description` |
 
-On a real network each of these refusals happens at the submitting participant, and every
+These messages are the mock ledger's; a participant words them differently, but refuses the same
+things. On a real network each of these refusals happens at the submitting participant, and every
 confirming participant checks the same rules again when it re-runs the contract.
 
 ## What you built
@@ -185,6 +191,10 @@ You wrote two templates and two choices, and showed with tests that:
 - a choice's controller, and nobody else, may exercise it;
 - a consuming choice archives its contract;
 - a precondition guards every creation.
+
+When you are done, delete your crate (`rm -r example-contracts/my-offer`), because every folder
+under `example-contracts/` joins the workspace, and restore `Cargo.lock` with
+`git checkout Cargo.lock`.
 
 ## Next steps
 
