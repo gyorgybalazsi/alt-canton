@@ -12,7 +12,7 @@ Topology used to be fixed at startup by flags such as `--party-map`. Nothing cou
 |---|---|---|
 | `Member {id, key}` | the member id | admits a participant, with its key, which names its scheme |
 | `Hosting {party, threshold, hosts}` | the party | places the party on its hosts, each with a permission (observe, confirm or submit), and sets how many confirming hosts must agree: see [Multi-host parties](multi-host-parties.md) |
-| `PartyKey {party, keys, threshold}` | the party | makes the party **external**: it signs its own requests |
+| `PartyKey {party, keys: PartyKeys {threshold, keys}}` | the party | makes the party **external**: it signs its own requests |
 | `VettedPackage {participant, module, package, version, source}` | the participant and package | says the participant runs that build of the module, at that version, rebuilt from that source bundle |
 | `DomainParameters {ledger_time_tolerance_micros, reconciliation_interval_secs, signing_schemes}` | the domain | how far a transaction's ledger time may stray from its record time, 60 s by default; the spacing of the record-time grid at which participants will exchange ACS commitments, 60 s by default; and the signing schemes a key here may use, Ed25519 alone by default |
 

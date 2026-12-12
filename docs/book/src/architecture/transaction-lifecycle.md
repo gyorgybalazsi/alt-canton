@@ -50,9 +50,10 @@ The participant also picks the transaction's **ledger time**, the only time a co
 It is the domain's current time: the wall clock on a gRPC domain, as in Canton, and the latest
 finalized block's time on a Solana domain. If routing (step 3) lands on a domain whose time has
 moved more than half the tolerance away, the participant interprets again at that domain's time, up
-to three more times. The ledger time is never earlier than the creation time of any input
+to three interpretations in all. The ledger time is never earlier than the creation time of any input
 contract (a contract the transaction exercises or fetches): the participant raises it to the latest
-one, and waits if that lies ahead of the domain's time
+one, waits until the domain's time is within half the tolerance of it, and refuses the command as
+`unavailable` if it lies more than a whole tolerance ahead
 ([How contracts tell the time](../theory/ledger-time.md)).
 
 The participant derives the transaction seed, which every contract id derives from, by hashing
@@ -126,7 +127,7 @@ ordering program the cluster's `Clock`.
 
 Before assigning a sequence, the ordering authority checks the declared nullifiers. If any
 contract is already being consumed by a request in flight, the order is refused whole and no
-sequence is assigned. The verdict that settles a request releases its nullifiers ([order-time conflicts][p4]).
+sequence is assigned. The verdict that settles a request releases its nullifiers (the contract ids it declares it will consume; see [order-time conflicts][p4]).
 A request also carries its latest acceptable record time, its ledger time plus the tolerance, and
 the ordering authority refuses to order it past that (`OrderedTooLate`).
 
@@ -167,7 +168,7 @@ More checks sit beside these. Before conformance, the **vetting check** rejects 
 subtree runs a package, a create's or an input's, that some host of one of its informees has not
 vetted (`unvetted_package`), as Canton's `checkTxPackageVetting` does; and the **input check**
 compares every input contract the view declares with this participant's own record of it, package,
-code ref, arguments and parties (`input_contract`). The interpreter can also run an existing contract under
+code ref, arguments and parties (`input_contract`). Interpretation and conformance can also run an existing contract under
 another build of its module, translating its stored arguments and rerunning that build's
 precondition, signatories and observers, and a mismatch is `upgrade_validation`; until a request
 names the build each module runs (issue #332), every node runs a contract under the build that

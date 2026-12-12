@@ -18,7 +18,7 @@ Every binary is its own OS process. The transport is gRPC, plaintext by default.
 
 | Binary | Role |
 |---|---|
-| `altcanton-participant` | A participant. It owns one SurrealDB database, serves the Ledger API services (submission, reads, users, pruning) on `--listen` and party and package management on `--admin-listen`, routes each transaction to one domain, and applies one stream per domain |
+| `altcanton-participant` | A participant. It owns one SurrealDB database, serves the Ledger API services (submission, reads and pruning, and user management under `--auth`) on `--listen` and party and package management on `--admin-listen`, routes each transaction to one domain, and applies one stream per domain |
 | `altcanton-sync` | The synchronizer for one domain: sequencer and mediator in one process, plus the `TopologyAdmin` service. Under Solana ordering it runs the relay instead of the sequencer |
 | `altcanton-topology` | An admin client that orders one topology transaction through a synchronizer, rebuilding a source bundle before it orders a vetting |
 | `altcanton-parties`, `altcanton-packages`, `altcanton-prune` | Admin clients for a participant: allocate and list parties, upload and vet packages, prune history (`just parties`, `just packages`, `just prune`) |

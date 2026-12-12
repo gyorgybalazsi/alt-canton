@@ -66,7 +66,7 @@ In Canton the sequencer orders and delivers encrypted batches, and nodes trust i
 ## Limits
 
 - **The chain publishes a graph of activity.** Who ordered each sequence is public, and requests, responses and verdicts on nearby sequences can be grouped. Accepted for a local validator.
-- The relay is trusted for availability, one relay serves each domain, and its batch directory keeps every ordered batch, compacted, until nodes can start from a topology snapshot (issue #331).
+- The relay is trusted for availability, one relay serves each domain, and its batch directory keeps every ordered batch, compacted to its broadcast leaf, until nodes can start from a topology snapshot (issue #331).
 - A wrong relay key looks like a counter not created yet, so the reader idles.
 
 ## Further reading

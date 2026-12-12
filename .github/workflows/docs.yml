@@ -1,6 +1,7 @@
 # Builds the mdBook under docs/book and publishes it to GitHub Pages.
 # A pull request only builds it, so a broken page fails before merge. Both also check that
-# every relative link in the repository's Markdown names a tracked file.
+# every relative link in the repository's Markdown, and every link to this repository's main
+# branch, names a tracked file.
 name: docs
 
 on:
