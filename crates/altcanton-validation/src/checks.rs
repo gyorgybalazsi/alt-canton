@@ -524,13 +524,20 @@ pub fn check_view_vetting(v: &View, subtree: &Action, topology: &Topology, seq: 
 /// times near `i64`'s ends, and `abs` panics at `i64::MIN`. A request whose time
 /// the codec let through still cannot crash a recipient here.
 pub fn check_ledger_time(ledger_time: i64, record_time: i64, tolerance: i64) -> Result<(), ViewRejection> {
-    let earliest = record_time.saturating_sub(tolerance);
-    let latest = record_time.saturating_add(tolerance);
-    if ledger_time < earliest || ledger_time > latest {
+    if !ledger_time_within(ledger_time, record_time, tolerance) {
         return Err(ViewRejection::new(ReasonCode::LedgerTime, format!(
             "ledger time {ledger_time} µs is outside {tolerance} µs of record time {record_time} µs")));
     }
     Ok(())
+}
+
+/// [`check_ledger_time`]'s rule without its message, apart so that a Kani proof
+/// (issue #474, `proofs.rs`) can cover every input: the message's number formatting makes
+/// the solver's formula too large to finish.
+pub(crate) fn ledger_time_within(ledger_time: i64, record_time: i64, tolerance: i64) -> bool {
+    let earliest = record_time.saturating_sub(tolerance);
+    let latest = record_time.saturating_add(tolerance);
+    ledger_time >= earliest && ledger_time <= latest
 }
 
 /// The ledger time design, L4 and L5, over every input copy the view and its subviews

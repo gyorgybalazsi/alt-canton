@@ -57,6 +57,9 @@ pub use time::Duration;
 
 pub mod numeric;
 
+#[cfg(kani)]
+mod proofs;
+
 pub mod schema;
 pub use schema::PayloadType;
 

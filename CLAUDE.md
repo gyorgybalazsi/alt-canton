@@ -223,6 +223,14 @@ from the repository root.
   Link between chapters with plain relative Markdown links (`[Topology](../pieces/topology.md)`),
   never `[[wikilinks]]`: the same folder opens as an Obsidian vault, and only plain links work in
   mdBook, on GitHub and in Obsidian at once. Link to source with absolute GitHub URLs.
+- Proofs (issue #474): `just verify [<name part>]` runs the Kani proofs in the `proofs.rs` of
+  `altcanton-contract`, `altcanton-model` and `altcanton-validation`, compiled only under
+  `cfg(kani)`. It needs `cargo install --locked kani-verifier@0.68.0` and `cargo kani setup`
+  (which installs Kani's own nightly; the pin does not apply). CI's `kani proofs` job runs it and
+  is not required. A proof's formula grows with everything it reaches: a `format!` or a recursive
+  walk can turn a one-second proof into one that never ends, so prove a rule split from its
+  message, as `checks::ledger_time_within` is. The book's "What the proofs prove" lists each
+  proof, its bound and what is not proven; change it in the PR that adds or changes a proof.
 - Source bundles: `cargo run -p altcanton-bundle -- pack <guest-crate> <out-dir>` writes a guest's
   bundle and prints its source id, and `verify <bundle> <component.wasm>` rebuilds it and fails
   unless the bytes match. `verify` fetches the vendored crates again, from cargo's cache or the
