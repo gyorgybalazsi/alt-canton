@@ -95,6 +95,7 @@ fn timestamp_since_is_exact_or_refused() {
 #[kani::proof]
 fn every_date_has_a_storable_midnight() {
     let d: i32 = kani::any();
+    assert_eq!(Date::checked_from_days(d).is_some(), d >= Date::MIN.days() && d <= Date::MAX.days());
     let Some(date) = Date::checked_from_days(d) else { return };
     let m = date.midnight().micros();
     assert_eq!(m as i128, d as i128 * 86_400_000_000);
@@ -117,13 +118,31 @@ fn duration_units_are_exact_or_refused() {
     assert_eq!(Duration::checked_from_days(n).map(Duration::micros), exact(n as i128 * 86_400_000_000));
 }
 
+/// The rest of `Duration`'s unit constructors, in a proof of their own to keep each formula small.
+#[kani::proof]
+fn duration_minutes_and_hours_are_exact_or_refused() {
+    let n: i64 = kani::any();
+    assert_eq!(Duration::checked_from_minutes(n).map(Duration::micros), exact(n as i128 * 60_000_000));
+    assert_eq!(Duration::checked_from_hours(n).map(Duration::micros), exact(n as i128 * 3_600_000_000));
+}
+
+/// `Duration` addition, subtraction and negation are exact or refused.
+#[kani::proof]
+fn duration_arithmetic_is_exact_or_refused() {
+    let (a, b): (i64, i64) = (kani::any(), kani::any());
+    let (x, y) = (Duration::from_micros(a), Duration::from_micros(b));
+    assert_eq!(x.checked_add(y).map(Duration::micros), exact(a as i128 + b as i128));
+    assert_eq!(x.checked_sub(y).map(Duration::micros), exact(a as i128 - b as i128));
+    assert_eq!(x.checked_neg().map(Duration::micros), exact(-(a as i128)));
+}
+
 /// 10^38, the exclusive bound on a mantissa.
 const BOUND: i128 = 100_000_000_000_000_000_000_000_000_000_000_000_000;
 
 fn in_bound(m: i128) -> bool { m > -BOUND && m < BOUND }
 
-/// A `Numeric` holds `|mantissa| < 10^38` when built and after every operation, and each
-/// operation answers exactly when the true result has at most 38 digits. Shown at scale 10;
+/// A `Numeric` holds `|mantissa| < 10^38` when built and after addition, subtraction and
+/// negation, and each answers exactly when the true result has at most 38 digits. Shown at scale 10;
 /// the scale enters only `checked_from_int`, which the next proof covers at both ends.
 #[kani::proof]
 fn numeric_operations_keep_the_bound() {
@@ -156,4 +175,18 @@ fn numeric_from_int_is_exact_or_refused() {
     assert_eq!(at37.map(Numeric::mantissa), want);
     // Only -9 to 9 fit at scale 37, since 10 × 10^37 is 10^38.
     assert_eq!(at37.is_some(), (-9..=9).contains(&n));
+}
+
+/// `Numeric::checked_mul_int` keeps the bound and is exact or refused. Here the checked multiply
+/// carries the guarantee, unlike in addition: a wrapped product can land back inside ±10^38
+/// (the review of #474 showed a wrapping multiply passing every other proof). The reference
+/// uses `i128::checked_mul`, which is std's own, and adds the bound; a product past i128 is past
+/// the bound too.
+#[kani::proof]
+fn numeric_mul_int_is_exact_or_refused() {
+    let (a, n): (i128, i64) = (kani::any(), kani::any());
+    kani::assume(in_bound(a));
+    let x = Numeric::<10>::checked_from_mantissa(a).unwrap();
+    let want = a.checked_mul(n as i128).filter(|m| in_bound(*m));
+    assert_eq!(x.checked_mul_int(Int::new(n)).map(Numeric::mantissa), want);
 }

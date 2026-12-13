@@ -276,6 +276,10 @@ jobs:
         with:
           version: "0.117.0"
 
+      # The pinned toolchain builds `cargo-kani` itself; Kani's proofs run on its own nightly.
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install && rustc --version
+
       # `cargo kani setup` downloads Kani's bundle (CBMC and its rustc driver) into ~/.kani and
       # installs the nightly that version was built against, so the one version pins all three.
       # Uncached on purpose: the install measured about a minute, and a cache restores ~/.kani

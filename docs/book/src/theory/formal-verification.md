@@ -2,7 +2,7 @@
 
 Tests check the inputs someone thought of, and property tests check a random sample. A few of alt-canton's guarantees are worth more than that: an amount must never wrap around, one value must have one hash, and a peer must not be able to crash a node with a timestamp. For those we use **formal verification**: a tool that checks a property for *every* input, and either proves it or hands back an input that breaks it. This chapter says which tool we use, why, what it proves today, and, as carefully, what it does not.
 
-> **The short answer.** We use [Kani](https://github.com/model-checking/kani), a model checker for Rust. A proof is an ordinary Rust function that asks for arbitrary inputs and asserts a property. Kani shows that no input breaks the assertion, up to a stated bound on loops and lengths, or prints one that does. Fourteen proofs cover contract arithmetic, the ledger time check, the length-prefixed byte convention and a payload numeric's bounds. `just verify` runs them, and CI runs them on every pull request.
+> **The short answer.** We use [Kani](https://github.com/model-checking/kani), a model checker for Rust. A proof is an ordinary Rust function that asks for arbitrary inputs and asserts a property. Kani shows that no input breaks the assertion, up to a stated bound on loops and lengths, or prints one that does. Seventeen proofs cover contract arithmetic, the ledger time check, the length-prefixed byte convention and a payload numeric's bounds. `just verify` runs them, and CI runs them on every pull request.
 
 ## How a model checker differs from a test
 
@@ -43,7 +43,7 @@ The proofs live in a `proofs.rs` module in each of three crates, compiled only u
 
 ### Contract arithmetic never wraps
 
-The overflow guarantee design (O1) promises that a contract's `Int`, `Numeric`, `Timestamp`, `Date` and `Duration` arithmetic fails on overflow, whatever the build profile, as Daml's does. `crates/altcanton-contract/src/proofs.rs` proves, **for every input, with no bound**:
+The overflow guarantee design (O1) promises that a contract's `Int`, `Numeric`, `Timestamp`, `Date` and `Duration` arithmetic fails on overflow, whatever the build profile, as Daml's does. `crates/altcanton-contract/src/proofs.rs` proves, **for every input, with no bound** (a `Numeric` proof runs at one scale, as its row says):
 
 | Proof | Property |
 |---|---|
@@ -52,8 +52,10 @@ The overflow guarantee design (O1) promises that a contract's `Int`, `Numeric`, 
 | `timestamp_is_built_only_in_range` | A `Timestamp` exists only inside the range a store can hold. |
 | `timestamp_add_stays_storable_and_exact`, `timestamp_sub_stays_storable_and_exact`, `timestamp_since_is_exact_or_refused` | Adding or subtracting a `Duration`, or taking the span between two times, is exact or refused, and never leaves the range. |
 | `every_date_has_a_storable_midnight` | `Date::midnight` multiplies unchecked; this proves it may, because every `Date` has a midnight that is a storable `Timestamp`. Adding days stays in range. |
-| `duration_units_are_exact_or_refused` | `Duration::checked_from_millis`, `_seconds` and `_days` refuse exactly the counts whose microseconds overflow. |
-| `numeric_operations_keep_the_bound` | A `Numeric` holds `\|mantissa\| < 10³⁸` when built and after every addition, subtraction and negation, and each answers exactly when the true result does. |
+| `duration_units_are_exact_or_refused`, `duration_minutes_and_hours_are_exact_or_refused` | Every `Duration::checked_from_*` unit constructor refuses exactly the counts whose microseconds overflow. |
+| `duration_arithmetic_is_exact_or_refused` | `Duration` addition, subtraction and negation are exact or refused. |
+| `numeric_operations_keep_the_bound` | At scale 10, a `Numeric` holds `\|mantissa\| < 10³⁸` when built and after every addition, subtraction and negation, and each answers exactly when the true result does. The scale does not enter these operations. |
+| `numeric_mul_int_is_exact_or_refused` | At scale 10, `checked_mul_int` keeps the bound and is exact or refused. Here the checked multiply carries the guarantee: a wrapped product can land back inside the bound. |
 | `numeric_from_int_is_exact_or_refused` | `Numeric::checked_from_int` is exact or refused at scale 0 and at scale 37, where only −9 to 9 fit. |
 
 The first run of `numeric_operations_keep_the_bound` failed, and usefully so. Its draft assumed that two mantissas below 10³⁸ always add without overflowing an `i128`, whose ends are about ±1.7 × 10³⁸. They do not: 9 × 10³⁷ + 9 × 10³⁷ overflows. The library was right and the proof's own reference was wrong, and a test with hand-picked inputs would not have shown it. A later run settled a related question: replacing the library's `i128::checked_add` with a wrapping add leaves the proof green, because a wrapped sum of two in-bound mantissas lands far outside ±10³⁸ and the bound check refuses it. The checked add is defence in depth, and the proof says so rather than our guess.
@@ -78,6 +80,7 @@ A proof is only as wide as its statement. These are outside every proof here:
 - **The strict decoder.** We set out to prove that `value::decode_value` never panics and that anything it accepts re-encodes to the bytes it read, so that one value has one encoding and one hash. Kani could not finish it: the decoder, the encoder and the validator each recurse through every kind, and the validator's date check runs chrono's calendar arithmetic, so even nine bytes after a fixed first byte grew past 4 GB in five minutes. The unit tests in `value.rs` still check it on chosen inputs: a round trip of every kind, and a refusal of each non-canonical form. [Issue #475](https://github.com/gyorgybalazsi/alt-canton/issues/475) proposes giving the recursion a depth parameter the solver can see, or proving the decoder with function contracts.
 - **The protocol.** Nothing here proves that the confirmation protocol is safe, that the mediator decides correctly, that two participants agree, or anything about time, ordering, failures or concurrency. Those are properties of many processes, and they need a model of the protocol (TLA+ or Isabelle): [issue #477](https://github.com/gyorgybalazsi/alt-canton/issues/477).
 - **Cryptography.** The proofs treat no hash or signature. That SHA-256 resists collisions, or that a signature cannot be forged, is assumed, as everywhere.
+- **`Int::pow`.** `checked_pow` is `i64::checked_pow`, and its loop over the exponent has no proof.
 - **The division quotient.** `int_div_rem_*` proves which divisions are refused, not the value of the quotient: a 64-bit division made the formula too large. Outside the refused cases the answer is `i64`'s own division, which cannot overflow there.
 - **The tools themselves.** A proof trusts Kani's translation of Rust, the model of the standard library it ships, and CBMC. It also trusts that the code Kani checked is the code that runs: the guests are compiled for `wasm32` by a different compiler build than the one Kani uses.
 - **Everything else.** The store, the gRPC services, the WASM host and the topology fold have no proofs yet.
@@ -93,7 +96,7 @@ just verify
 just verify timestamp
 ```
 
-The fourteen proofs take about four minutes. `cargo kani setup` downloads Kani's bundle into `~/.kani` and installs the nightly that version was built against; Kani builds into `target/kani` with it, so the repository's toolchain pin does not apply. CI's `kani proofs` job runs the same recipe on every pull request. It is not a required check yet: it is new, and a solver that slows down on a new runner image should not block a merge while that is looked into.
+The seventeen proofs take about six minutes: five take about a minute each, and the rest seconds. `cargo kani setup` downloads Kani's bundle into `~/.kani` and installs the nightly that version was built against; Kani builds into `target/kani` with it, so the repository's toolchain pin does not apply. CI's `kani proofs` job runs the same recipe on every pull request. It is not a required check yet: it is new, and a solver that slows down on a new runner image should not block a merge while that is looked into.
 
 When a proof fails, Kani names the assertion. `cargo kani --harness <name> -Z concrete-playback --concrete-playback=print` prints the counterexample as a unit test you can run under a debugger.
 
