@@ -47,12 +47,12 @@ this gap: [#490](https://github.com/gyorgybalazsi/alt-canton/issues/490).
 ### Local soundness
 
 **An honest participant's store holds only views that passed its own checks.** The participant
-re-runs the contract code of every view it receives. A view records an action, such as an
-exercise of a choice on a contract with given arguments, and what that action led to. The
-participant runs that choice's body itself, the template's WebAssembly code that says what the
+re-runs the action of every view it receives. A view records an action, such as an exercise of
+a choice on a contract with given arguments, and what that action led to. The participant runs
+that choice's body itself, the template's WebAssembly code that says what the
 choice does to the ledger (what Daml calls the choice's `Update`), in a sandbox that writes
 nothing. It checks that the body asks for exactly the creates, exercises and fetches the
-submitter recorded, so a submitter cannot claim a result the code would not give (Canton calls
+submitter recorded, so a submitter cannot claim a result the choice would not give (Canton calls
 this model conformance). It also runs the other
 [checks of step 7](../architecture/transaction-lifecycle.md#step-7-what-each-recipient-checks). On an
 approving verdict it writes the views that passed and discards the rest, with a warning. This
@@ -62,7 +62,7 @@ needs no assumption about any other participant.
 rejected **only** at the authorization checks (checks 5 and 6), trusting the verdict on
 authorization, and logs `outvoted`. This keeps the hosts of one party in agreement where honest
 hosts can disagree: whether a party is hosted here, for example, differs from host to host. A view
-that failed any other check, such as the code check or the contract's activeness, is never
+that failed any other check, such as the re-run or the contract's activeness, is never
 written.
 
 ### Global agreement
@@ -70,8 +70,8 @@ written.
 **When the mediator approves a transaction, every honest participant agrees on what it is, and
 writes every view it checks to be valid.** Approval means every confirming party of every view
 approved, so under the hypothesis above at least one honest participant re-ran each view and
-found it valid in the ways that do not depend on its own store: the code produced exactly this
-view, the contract ids derive correctly, the informees are the right ones, and every action is
+found it valid in the ways that do not depend on its own store: re-running its action produced
+exactly this view, the contract ids derive correctly, the informees are the right ones, and every action is
 authorized. Those results are the same at every honest participant.
 
 Three properties carry the argument:
@@ -90,7 +90,7 @@ read a participant's own state can fail at one honest participant and pass at an
 an input contract is still active here, whether this participant loaded and vetted the package,
 whether this participant already holds a conflicting request. Such a participant discards the
 view, with a warning, and so does one whose verdict, narrowed for privacy, does not mention a
-view it holds. The multi-host demo shows it: `p3` has no contract code loaded, rejects, is
+view it holds. The multi-host demo shows it: `p3` has not loaded the template's WebAssembly component, rejects, is
 outvoted and discards. **A discard is an alarm, not routine:** either the hypothesis failed, or
 this participant's state or configuration differs from its co-hosts'.
 
@@ -103,7 +103,7 @@ read 2026-12-13). Each has an alt-canton counterpart.
 | Property | Canton | alt-canton | Same or different |
 |---|---|---|---|
 | [Privacy](#privacy) | Each party sees only the parts of a transaction relevant to it; sequencers and mediators cannot read payloads. | Each participant receives only the views its parties are informees of. | **Different**: views are not encrypted yet, so the synchronizer can read them ([#491](https://github.com/gyorgybalazsi/alt-canton/issues/491)). |
-| [Integrity](#integrity) | A transaction commits only if all required stakeholders confirm and the contract logic passes for every signatory. | Every confirming party must reach its threshold of approvals, each after re-running the code. | Same rule; **differs** on what an outvoted host writes. |
+| [Integrity](#integrity) | A transaction commits only if all required stakeholders confirm and the contract logic passes for every signatory. | Every confirming party must reach its threshold of approvals, each after re-running the view's action. | Same rule; **differs** on what an outvoted host writes. |
 | [Consistency](#consistency) | One global order per synchronizer prevents double spends. | The same order, plus locks at the ordering layer and at each participant. | Same result; the order-time lock is our addition. |
 | [Finality](#finality) | Once a commit verdict is sequenced, the result is final: no forks. | The same within one history of the synchronizer. | Same on Solana; **different** across a gRPC synchronizer's restart. |
 | [Liveness](#liveness) | Progress while fewer than a third of the ordering nodes are faulty. | Progress while the synchronizer's processes (and, on Solana, the chain) run. | **Different**: no fault tolerance yet ([#490](https://github.com/gyorgybalazsi/alt-canton/issues/490)), and known gaps. |
@@ -135,7 +135,7 @@ We intend to close it by encrypting each view for its recipients, as Canton does
 ### Integrity
 
 **A transaction commits only if every confirming party of every view approves**, and a party
-approves only when its threshold of hosts approve. Each confirming host re-runs the contract code
+approves only when its threshold of hosts approve. Each confirming host re-runs the view's action
 before it votes. This is Canton's rule, including the
 [multi-host thresholds](../pieces/multi-host-parties.md).
 
