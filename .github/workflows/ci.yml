@@ -291,3 +291,51 @@ jobs:
 
       - name: Prove
         run: just verify
+
+  # The Quint model of the confirmation protocol (issue #477): `just model` checks every
+  # configuration and sabotage row of formal/model/README.md and fails if any comes out other than
+  # the table says. Not a required check, as the Kani job is not: it is new. Quint is installed with
+  # Bun from formal/model/bun.lock, never npm, and on first use downloads the checker it drives
+  # (Apalache's distribution, which carries TLC) into ~/.quint, cached here by Quint's version.
+  model:
+    name: model check
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install just
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        with:
+          tool: just@1.59.0
+
+      - name: Install Nushell
+        uses: hustcer/setup-nu@1b8faed9a8ff673c8ce0beae243e0b72d0787241 # v3
+        with:
+          version: "0.117.0"
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+
+      # TLC runs on the JVM. The runner image carries a JDK already; this pins the one used.
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache Quint's checkers
+        uses: actions/cache@v4
+        with:
+          path: ~/.quint
+          key: quint-${{ hashFiles('formal/model/bun.lock') }}
+
+      - name: Check the model
+        run: just model

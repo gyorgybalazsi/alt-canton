@@ -209,10 +209,11 @@ prose and publishes no proof either. What we have:
   ledger time check and the bounds of a payload's numbers
   ([What the proofs prove](formal-verification.md)). They say nothing about several processes at
   once.
-- **A Quint model** of the confirmation protocol
-  ([#477](https://github.com/gyorgybalazsi/alt-canton/issues/477)), designed to check integrity,
-  consistency, finality, liveness, local soundness and global agreement over every order of
-  events on a small network. Privacy is outside it: the model holds no transaction content.
+- **A Quint model** of the confirmation protocol, which checks integrity, consistency,
+  finality, liveness, local soundness and global agreement over every order of events on small
+  networks ([What the model checks](protocol-model.md)). Its first stage assumes one host per
+  party, honest submitters and no crashes. Privacy is outside it: the model holds no transaction
+  content.
 - **Proofs for every network size**, from the same model, are a research item
   ([#489](https://github.com/gyorgybalazsi/alt-canton/issues/489)).
 
@@ -232,9 +233,14 @@ prose and publishes no proof either. What we have:
   transaction the participant submits ([#486](https://github.com/gyorgybalazsi/alt-canton/issues/486)).
 - A recipient that holds none of a view's input contracts checks the informees against the
   submitter's declared copy of those contracts, which nothing authenticates yet.
-- Two suspected gaps, which the Quint model is to confirm or refute: a participant that restarts
-  between a request and its verdict may silently never write a committed transaction, and a
-  replay during one narrow fallback may be told "approved" for a transaction that was rejected.
+- An approved transaction can be written by none of its participants, when a replay's
+  settlement notice is ordered before the transaction's verdict; found by the model
+  ([#496](https://github.com/gyorgybalazsi/alt-canton/issues/496)).
+- Two suspected gaps, found by reading the code, which the model's later stages are to confirm
+  or refute: a participant that restarts between a request and its verdict may silently never
+  write a committed transaction ([#494](https://github.com/gyorgybalazsi/alt-canton/issues/494)),
+  and a replay during one narrow fallback may be told "approved" for a transaction that was
+  rejected ([#495](https://github.com/gyorgybalazsi/alt-canton/issues/495)).
 
 ## Further reading
 
