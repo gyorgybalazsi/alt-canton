@@ -28,7 +28,9 @@ just demo-stop          # stop the demo, its SurrealDB container and its explore
 The demo opens a [SurrealDB Explorer](https://github.com/gyorgybalazsi/surrealdb-explorer) window
 on each participant's database. Side by side they show what a privacy-preserving ledger means in
 practice: the two databases hold different graphs, and neither holds the whole ledger.
-[Running the demos](docs/book/src/guide/demos.md) walks through every demo.
+[Running the demos](docs/book/src/guide/demos.md) walks through every demo, and
+[Write your first contract](docs/book/src/guide/first-contract.md) is a twenty-minute tutorial
+that needs nothing but Rust.
 
 ## Why this architecture
 

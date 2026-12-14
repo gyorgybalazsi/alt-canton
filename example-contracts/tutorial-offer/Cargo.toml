@@ -1,0 +1,18 @@
+[package]
+name = "tutorial-offer"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+# The book's tutorial, "Write your first contract", includes this crate's code, and CI runs its
+# tests, so the tutorial cannot drift from what compiles. A plain library: the tutorial tests it
+# on the mock ledger and builds no component.
+[dependencies]
+altcanton-contract = { path = "../../crates/altcanton-contract" }
+
+[dev-dependencies]
+altcanton-contract = { path = "../../crates/altcanton-contract", features = ["testing"] }
+
+# Read by `scripts/tasks.nu` and CI through `cargo metadata`: this crate is a guest.
+[package.metadata.altcanton]
+guest = true

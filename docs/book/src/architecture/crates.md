@@ -55,8 +55,9 @@ participant, the synchronizer and `altcanton-chain` use it.
 
 ## Outside `crates/`
 
-- **Guest crates**: fifteen workspace members, twelve under `example-contracts/` (counter, iou,
-  disclosure, token, token-1-1, market, ticket, asset and four shared libraries) and three under
+- **Guest crates**: sixteen workspace members, thirteen under `example-contracts/` (counter, iou,
+  disclosure, token, token-1-1, market, ticket, asset, four shared libraries, and tutorial-offer,
+  the [tutorial](../guide/first-contract.md)'s contract) and three under
   `adversarial-guests/` (probes, iface-probe and its library). Ten of them build WASM components
   that the tests load as fixtures.
 - **`justfile`** and **`scripts/tasks.nu`**: the dev tasks, as `just` recipes whose longer bodies are Nushell, for linting, building fixtures and running demos.
