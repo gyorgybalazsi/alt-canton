@@ -2,6 +2,14 @@
 
 Part of #477. Follows the Kani proofs of #474 (PR 478).
 
+**References.** A `§N` is a section of the protocol's own design,
+[the 3d confirmation and mediator spec](../superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md):
+§8 the protocol step by step, §9 what a recipient checks, §10 the mediator, §11 the
+participant's apply path, §18 the guarantees the protocol claims (its theorem), §20 the open
+questions. "Piece 4" and "piece 6" are
+[order-time conflicts](../superpowers/specs/2026-09-27-altcanton-piece-4-order-time-conflicts-design.md)
+and multi-host parties.
+
 **Status:** design, for György's decisions (section 12). Nothing here is built.
 
 ## 1. Problem
@@ -16,8 +24,9 @@ that restarts between its answer and the verdict.
 
 **A test exercises the interleavings someone thought of.** `chain_resume.rs`, the mediator's unit
 tests and the apply loop's tests each pin one or a few orders of events. Nobody has enumerated
-the others, and §18's theorem, which says what the protocol guarantees, is stated and not proved
-(§20, first entry).
+the others. The protocol spec's §18 states what the protocol guarantees (every honest participant
+applies an approved transaction whole, and no contract is spent twice), and its §20 records, as
+its first open entry, that this was never proved.
 
 **A model checker enumerates them.** A Quint model describes the protocol as a state machine: a
 set of variables and the actions that may change them, any of which may happen next. Quint's
