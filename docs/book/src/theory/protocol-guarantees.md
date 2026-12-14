@@ -7,7 +7,13 @@ lists for its own protocol. It is the reference for anything that checks the pro
 [proofs](formal-verification.md), and the Quint model of the protocol
 ([#477](https://github.com/gyorgybalazsi/alt-canton/issues/477)).
 
-A few words recur. A transaction's **root hash** names it on the wire. **Record time** is the
+A few words recur. A **view** is a part of a transaction that some parties must see: one
+action, such as an exercise of a choice on a contract, with everything that action led to. Its
+**informees** are the parties that must see it, chiefly the contract's stakeholders (its
+signatories and observers) and the choice's actors. A participant receives only the views whose
+informees include a party it hosts, so it never sees the rest of the transaction. View is
+Canton's word too; the ledger model calls what a party sees its
+[projection](../concepts/ledger-model.md). A transaction's **root hash** names it on the wire. **Record time** is the
 time the sequencer stamps on each item it orders. The **informee tree** is what the mediator
 receives: each view's hash and the parties that must confirm it. A request **settles** when the
 mediator orders its verdict.
@@ -46,14 +52,9 @@ this gap: [#490](https://github.com/gyorgybalazsi/alt-canton/issues/490).
 
 ### Local soundness
 
-**An honest participant's store holds only views that passed its own checks.** The participant
-re-runs the action of every view it receives. A view records an action, such as an exercise of
-a choice on a contract with given arguments, and what that action led to. The participant runs
-that choice's code itself, the WebAssembly code that says what the choice does to the ledger
-(what Daml calls the choice's `Update`), in a sandbox that writes
-nothing. It checks that the choice code asks for exactly the creates, exercises and fetches the
-submitter recorded, so a submitter cannot claim a result the choice would not give (Canton calls
-this model conformance). It also runs the other
+**An honest participant's store holds only views that passed its own checks.** For every view
+it receives, the participant runs the view's action itself and checks that it gives exactly the
+result the submitter recorded (Canton calls this model conformance). It also runs the other
 [checks of step 7](../architecture/transaction-lifecycle.md#step-7-what-each-recipient-checks). On an
 approving verdict it writes the views that passed and discards the rest, with a warning. This
 needs no assumption about any other participant.
@@ -110,8 +111,8 @@ read 2026-12-13). Each has an alt-canton counterpart.
 
 ### Privacy
 
-**Each participant receives only the views its hosted parties are informees of** (the parties a
-view must be shown to), and their [projection](../concepts/ledger-model.md) is all it stores.
+**Each participant receives only the views its hosted parties are informees of**,
+and their [projection](../concepts/ledger-model.md) is all it stores.
 The mediator's informee tree carries view hashes and who must confirm each view, not the contract
 data. Verdicts are addressed only to the participants that received views, and each copy is
 narrowed to the views that participant holds
