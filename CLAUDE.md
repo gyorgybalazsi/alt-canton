@@ -320,7 +320,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   lands through a pull request, squash-merged, with no approvals required. The ruleset requires two
   checks, `build / clippy / five local test groups` and `guest fixtures reproduce`, and blocks
   force pushes and deleting `main`. A PR of only Markdown and `docs/` files, except
-  `docs/demo-surrealql.md`, skips both jobs, and GitHub counts a skipped job
+  `docs/demo-surrealql.md`, plus the docs workflow and `scripts/check-doc-links.nu`, skips both jobs, and GitHub counts a skipped job
   as passed. Signed commits are not required. The local `pre-push` hook in
   `~/.config/git/hooks-personal/` still refuses a direct push to `main`, and `ALLOW_MAIN_PUSH=1`
   overrides the hook only; the ruleset refuses that push anyway.
