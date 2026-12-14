@@ -72,8 +72,9 @@ events, on a small network, and shows a concrete run wherever it does not.**
 ## 3. The properties
 
 Canton's protocol specification lists five guarantees a synchronizer gives: sub-transaction
-privacy, integrity, consistency, finality and liveness (docs.canton.network,
-*overview/reference/canton-protocol-specification*, "Key Properties", read 2026-12-13).
+privacy, integrity, consistency, finality and liveness ([Canton protocol specification, "Key
+Properties"](https://docs.canton.network/overview/reference/canton-protocol-specification#key-properties),
+read 2026-12-13).
 
 **Privacy is out of the model's scope.** Privacy means each participant sees only the parts of a
 transaction it is entitled to. The model holds no transaction content: a transaction is an id
