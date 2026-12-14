@@ -80,7 +80,7 @@ The documentation is [the alt-canton book](docs/book/src/SUMMARY.md), an mdBook 
   belongs in `CHANGELOG.md` and the design documents.
 - **Plain relative links**, never `[[wikilinks]]`, so links work in mdBook, on GitHub and in
   Obsidian alike. Link to source code with an absolute GitHub URL. CI fails on a link to a file
-  that does not exist (`scripts/check_doc_links.py`).
+  that does not exist (`just check-links`).
 
 ## Licence
 
