@@ -96,7 +96,7 @@ read 2026-12-13). Each has an alt-canton counterpart.
 
 | Property | Canton | alt-canton | Same or different |
 |---|---|---|---|
-| [Privacy](#privacy) | Each party sees only the parts of a transaction relevant to it; sequencers and mediators cannot read payloads. | Each participant receives only the views its parties are informees of. | **Different**: views are not encrypted, so the synchronizer can read them. |
+| [Privacy](#privacy) | Each party sees only the parts of a transaction relevant to it; sequencers and mediators cannot read payloads. | Each participant receives only the views its parties are informees of. | **Different**: views are not encrypted yet, so the synchronizer can read them ([#491](https://github.com/gyorgybalazsi/alt-canton/issues/491)). |
 | [Integrity](#integrity) | A transaction commits only if all required stakeholders confirm and the contract logic passes for every signatory. | Every confirming party must reach its threshold of approvals, each after re-running the code. | Same rule; **differs** on what an outvoted host writes. |
 | [Consistency](#consistency) | One global order per synchronizer prevents double spends. | The same order, plus locks at the ordering layer and at each participant. | Same result; the order-time lock is our addition. |
 | [Finality](#finality) | Once a commit verdict is sequenced, the result is final: no forks. | The same within one history of the synchronizer. | Same on Solana; **different** across a gRPC synchronizer's restart. |
@@ -111,8 +111,8 @@ data. Verdicts are addressed only to the participants that received views, and e
 narrowed to the views that participant holds
 ([verdict privacy](../architecture/transaction-lifecycle.md#verdict-privacy)).
 
-**Where we differ.** Canton encrypts each view for its recipients, so its sequencers and mediators
-cannot read payloads. alt-canton does not encrypt views, so:
+**This is a temporary gap with Canton.** Canton encrypts each view for its recipients, so its
+sequencers and mediators cannot read payloads. alt-canton does not encrypt views yet, so:
 
 - the sequencer reads every envelope it orders, and the mediator runs in the same synchronizer
   process;
@@ -121,6 +121,9 @@ cannot read payloads. alt-canton does not encrypt views, so:
 - members do not yet authenticate to the sequencer, so anyone who reaches it can subscribe as a
   participant and read that participant's views
   ([#387](https://github.com/gyorgybalazsi/alt-canton/issues/387)).
+
+We intend to close it by encrypting each view for its recipients, as Canton does
+([#491](https://github.com/gyorgybalazsi/alt-canton/issues/491)).
 
 ### Integrity
 
@@ -203,8 +206,9 @@ prose and publishes no proof either. What we have:
 
 - One sequencer and one mediator per synchronizer, with no fault tolerance; temporary
   ([#490](https://github.com/gyorgybalazsi/alt-canton/issues/490)).
-- Views are not encrypted, and members do not yet authenticate to the sequencer (see
-  [Privacy](#privacy), [#387](https://github.com/gyorgybalazsi/alt-canton/issues/387)).
+- Views are not encrypted yet; temporary ([#491](https://github.com/gyorgybalazsi/alt-canton/issues/491)).
+- Members do not yet authenticate to the sequencer
+  ([#387](https://github.com/gyorgybalazsi/alt-canton/issues/387)).
 - Locks held by a request whose informee tree never reaches the mediator
   ([#484](https://github.com/gyorgybalazsi/alt-canton/issues/484)).
 - A dropped mediator on a quiet network ([#485](https://github.com/gyorgybalazsi/alt-canton/issues/485)).
