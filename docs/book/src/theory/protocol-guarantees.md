@@ -140,14 +140,16 @@ approves only when its threshold of hosts approve. Each confirming host re-runs 
 before it votes. This is Canton's rule, including the
 [multi-host thresholds](../pieces/multi-host-parties.md).
 
-**Where we differ.** An outvoted host writes a view it rejected only on authorization grounds
-(see [local soundness](#local-soundness)). A host can also reject because its own store disagrees
+**Where we differ, a temporary gap with Canton.** An outvoted host writes a view it rejected
+only on authorization grounds (see [local soundness](#local-soundness)). A host can also reject because its own store disagrees
 with the others' about an input contract: in that host's store the contract is already archived,
 or was never created. Canton's outvoted host writes such a view all the same, because the
 verdict wins over its local state, and its store follows the other hosts. alt-canton's host
 discards it: writing it would archive, in that host's store, a contract the store already shows
 as archived or does not hold at all, and the store refuses both. Neither system archives a contract twice on the ledger;
-the two differ only in how a host whose store has already drifted from its peers responds.
+the two differ only in how a host whose store has already drifted from its peers responds. We
+intend to follow Canton here
+([#493](https://github.com/gyorgybalazsi/alt-canton/issues/493)).
 
 ### Consistency
 
@@ -223,6 +225,8 @@ prose and publishes no proof either. What we have:
   ([#387](https://github.com/gyorgybalazsi/alt-canton/issues/387)).
 - Locks held by a request whose informee tree never reaches the mediator
   ([#484](https://github.com/gyorgybalazsi/alt-canton/issues/484)).
+- An outvoted host whose store has drifted discards a view it rejected on activeness, where
+  Canton's writes it; temporary ([#493](https://github.com/gyorgybalazsi/alt-canton/issues/493)).
 - A dropped mediator on a quiet network ([#485](https://github.com/gyorgybalazsi/alt-canton/issues/485)).
 - The mediator's name is configured in each process and never compared; a mismatch stalls every
   transaction the participant submits ([#486](https://github.com/gyorgybalazsi/alt-canton/issues/486)).
