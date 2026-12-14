@@ -153,6 +153,10 @@ build-contracts:
 build-program:
     @{{tasks}} build-program
 
+# Run the Kani proofs (issue #474), or only those whose name contains `filter`; needs `cargo-kani` 0.68.0, installed with `cargo install --locked kani-verifier@0.68.0` then `cargo kani setup`
+verify filter="":
+    @{{tasks}} verify {{quote(filter)}}
+
 # Build the documentation book into docs/book/book, or `just docs serve` to preview it at http://localhost:3000 (needs `mdbook` 0.4 on PATH)
 docs mode="build":
     mdbook {{mode}} docs/book
