@@ -35,7 +35,7 @@ same thing in both systems.
 | Where in-flight conflicts are caught | At each participant, after ordering | First at the ordering layer, which [refuses a second consumer](../pieces/order-time-conflicts.md) of a contract already locked, then again at each participant | The submitter declares a hash of each contract it consumes (a [nullifier](../reference/glossary.md)), so the orderer can compare them without seeing any contract. |
 | Ordering | A sequencer, centralized or BFT | A gRPC sequencer, or an [Anchor program on Solana](../pieces/solana-ordering.md) that every node reads for itself | To test the ledger model on a public chain as its ordering layer. |
 | Contract ids | A discriminator plus a suffix that authenticates the contents | One SHA-256 over a salt, the creation time, the package, the template, the arguments and the stakeholders | One hash serves both purposes; [Hashes, views and the wire](../architecture/hashing.md) has the details. |
-| Name of a synchronizer in the code | Synchronizer (called a domain before Canton 3) | `domain` in flags and types, such as `--domain` and `DomainId`; the `altcanton-sync` process is the synchronizer | The code predates Canton 3's renaming. |
+| Name of an ordering authority | Synchronizer (called a domain before Canton 3) | Synchronizer in the book; the code says `domain` in flags and types, such as `--domain` and `DomainId`; the `altcanton-sync` node runs one synchronizer | The code predates Canton 3's renaming. |
 
 ## What alt-canton does not have
 

@@ -37,7 +37,7 @@ The store is the node's own SurrealDB database, which the node signs in to as a 
 
 ### Synchronizers
 
-`--domain <id>` opens a block. The flags after it, up to the next `--domain`, belong to that synchronizer. A command line with no `--domain` is one synchronizer named `default`, so a single-synchronizer node needs no block. A synchronizer id is given at most once. A per-domain flag written before the first `--domain` is refused, because it names no synchronizer. More than one `--domain` requires `--store-uri`. Synchronizers must not share a `--mediator` name.
+`--domain <id>` opens a block. The flags after it, up to the next `--domain`, belong to that synchronizer. A command line with no `--domain` is one synchronizer named `default`, so a single-synchronizer node needs no block. A synchronizer id is given at most once. A per-synchronizer flag written before the first `--domain` is refused, because it names no synchronizer. More than one `--domain` requires `--store-uri`. Synchronizers must not share a `--mediator` name.
 
 | Flag | Default | What it does |
 |---|---|---|

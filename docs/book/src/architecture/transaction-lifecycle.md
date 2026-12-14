@@ -295,7 +295,7 @@ root settled first is forgotten early, with a warning.
 
 On a Solana synchronizer the mediator reads the chain from genesis, and it reads its own verdicts back
 from that history, with each tree's ledger time, so a restart keeps every root whose window is
-still open, within the same caps. A gRPC synchronizer's order lives in the synchronizer's memory, so its
+still open, within the same caps. A gRPC synchronizer's order lives in the `altcanton-sync` process's memory, so its
 restart is a new history.
 
 The verdict is signed with the synchronizer's topology key and ordered through the sequencer.

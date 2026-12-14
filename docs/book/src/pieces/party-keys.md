@@ -53,7 +53,7 @@ Keys are read as of the request's own sequence. Nothing already applied is re-ju
 An external party's key never reaches a participant. It submits in two steps:
 
 ```text
- wallet                        participant (host)                  domain
+ wallet                        participant (host)                  synchronizer
  Prepare(commands) ----------> interpret, decompose, keep request
                    <---------- root hash, domain, views
  recompute the root hash from the views; sign it with the party key
