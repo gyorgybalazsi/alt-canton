@@ -157,6 +157,10 @@ build-program:
 docs mode="build":
     mdbook {{mode}} docs/book
 
+# Check that every relative Markdown link, and every link to this repository's main branch, names a tracked file
+check-links:
+    nu --no-config-file scripts/check-doc-links.nu
+
 # Check the scripts' own helpers (the loopback-listener parser behind `surreal`)
 self-test:
     @{{tasks}} self-test

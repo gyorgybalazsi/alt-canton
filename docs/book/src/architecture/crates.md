@@ -19,7 +19,8 @@ this page only says where to look.
 | The protobuf wire and its untrusted decode path | `altcanton-proto` |
 | The `Orderer` seam, the Solana submitter and chain reader, the relay's shared formats | `altcanton-chain` |
 | The synchronizer: sequencer, mediator with per-party thresholds, relay, chain-domain startup, topology admin (binaries `altcanton-sync`, `altcanton-topology`) | `altcanton-sync` |
-| The participant: submission service with command deduplication and the synchronizer router, recipient checks, apply loop, external-party wallet (binaries `altcanton-participant`, `altcanton-wallet`) | `altcanton-participant` |
+| The participant: submission service with command deduplication and the synchronizer router, recipient checks, apply loop, read API, party and package management, pruning, users and rights, ACS commitments, external-party wallet (binaries `altcanton-participant`, `altcanton-wallet`, `altcanton-parties`, `altcanton-packages`, `altcanton-prune`) | `altcanton-participant` |
+| API authentication: TLS listeners and clients, JWT verification, users and rights, the synchronizer's admin token | `altcanton-auth` |
 | Property-test generators and a fake store for tests | `altcanton-testkit` |
 
 ## Dependency direction
@@ -47,8 +48,10 @@ crates. `altcanton-chain` exists so that both the synchronizer and the participa
 Three edges are worth knowing. `altcanton-model` depends on `altcanton-contract`, not the reverse,
 so that no WASM guest compiles the model (and its hashing) into its binary. `altcanton-proto`
 depends on `altcanton-validation`, because the confirmation codec maps that crate's types. And
-`altcanton-sync` reaches `altcanton-execution` only through `altcanton-bundle`, because the
-`altcanton-topology` admin client rebuilds a source bundle before it orders a vetting.
+`altcanton-sync` depends on `altcanton-bundle` and `altcanton-execution`, because the
+`altcanton-topology` admin client rebuilds a source bundle and loads the result before it orders a
+vetting. `altcanton-auth`, left out of the drawing, depends on no other alt-canton crate; the
+participant, the synchronizer and `altcanton-chain` use it.
 
 ## Outside `crates/`
 

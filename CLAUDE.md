@@ -219,7 +219,8 @@ from the repository root.
 - Docs: `just docs` builds the mdBook under `docs/book/` into `docs/book/book/`, and
   `just docs serve` previews it at http://localhost:3000. Both need `mdbook` 0.4 on PATH.
   `.github/workflows/docs.yml` builds it on a pull request and publishes it to GitHub Pages from
-  `main`. A chapter describes the system as it behaves; change it in the PR that changes the behaviour.
+  `main`. `just check-links` (`scripts/check-doc-links.nu`), which that workflow runs first, fails on
+  a relative Markdown link, or a link to this repository's `main`, that names no tracked file. A chapter describes the system as it behaves; change it in the PR that changes the behaviour.
   Link between chapters with plain relative Markdown links (`[Topology](../pieces/topology.md)`),
   never `[[wikilinks]]`: the same folder opens as an Obsidian vault, and only plain links work in
   mdBook, on GitHub and in Obsidian at once. Link to source with absolute GitHub URLs.
@@ -319,7 +320,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   lands through a pull request, squash-merged, with no approvals required. The ruleset requires two
   checks, `build / clippy / five local test groups` and `guest fixtures reproduce`, and blocks
   force pushes and deleting `main`. A PR of only Markdown and `docs/` files, except
-  `docs/demo-surrealql.md`, skips both jobs, and GitHub counts a skipped job
+  `docs/demo-surrealql.md`, plus the docs workflow and `scripts/check-doc-links.nu`, skips both jobs, and GitHub counts a skipped job
   as passed. Signed commits are not required. The local `pre-push` hook in
   `~/.config/git/hooks-personal/` still refuses a direct push to `main`, and `ALLOW_MAIN_PUSH=1`
   overrides the hook only; the ruleset refuses that push anyway.

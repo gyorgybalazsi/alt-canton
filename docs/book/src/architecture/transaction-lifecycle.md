@@ -50,7 +50,11 @@ The participant also picks the transaction's **ledger time**, the only time a co
 It is the domain's current time: the wall clock on a gRPC domain, as in Canton, and the latest
 finalized block's time on a Solana domain. If routing (step 3) lands on a domain whose time has
 moved more than half the tolerance away, the participant interprets again at that domain's time, up
-to three interpretations in all ([How contracts tell the time](../theory/ledger-time.md)).
+to three interpretations in all. The ledger time is never earlier than the creation time of any input
+contract (a contract the transaction exercises or fetches): the participant raises it to the latest
+one, waits until the domain's time is within half the tolerance of it, and refuses the command as
+`unavailable` if it lies more than a whole tolerance ahead
+([How contracts tell the time](../theory/ledger-time.md)).
 
 The participant derives the transaction seed, which every contract id derives from, by hashing
 32 bytes of fresh randomness from the operating system with its own id and the client's seed. A client that reuses a seed still gets new contract ids, and nobody
@@ -123,7 +127,9 @@ ordering program the cluster's `Clock`.
 
 Before assigning a sequence, the ordering authority checks the declared nullifiers. If any
 contract is already being consumed by a request in flight, the order is refused whole and no
-sequence is assigned. The verdict that settles a request releases its nullifiers ([order-time conflicts][p4]).
+sequence is assigned. The verdict that settles a request releases its nullifiers (the contract ids it declares it will consume; see [order-time conflicts][p4]).
+A request also carries its latest acceptable record time, its ledger time plus the tolerance, and
+the ordering authority refuses to order it past that (`OrderedTooLate`).
 
 The sequencer then delivers the sequence to every subscriber, each receiving only the envelopes
 addressed to it. The mediator receives the informee tree.
@@ -140,7 +146,8 @@ Next, after check 1 (the root hash is what binds the ledger time to the views), 
 **ledger time check**, after Canton's: the request's ledger time must lie within the
 domain's tolerance of its record time, either side. The tolerance is a parameter on the domain's
 topology ledger, 60 seconds by default as in Canton. A request that fails it fails every view, with
-`ledger_time`.
+`ledger_time`. A view whose input contract was created after the ledger time is rejected as
+`input_from_the_future`, Canton's happened-before rule: nothing is used before it exists.
 
 It then runs the rest of [3d §9][3d]'s eight checks on every view it received. **A recipient always sees a
 whole subtree, never a fragment**, so it can always compare a core against everything that core
@@ -161,7 +168,11 @@ More checks sit beside these. Before conformance, the **vetting check** rejects 
 subtree runs a package, a create's or an input's, that some host of one of its informees has not
 vetted (`unvetted_package`), as Canton's `checkTxPackageVetting` does; and the **input check**
 compares every input contract the view declares with this participant's own record of it, package,
-code ref, arguments and parties (`input_contract`). **Check 4 runs again over every top view
+code ref, arguments and parties (`input_contract`). Interpretation and conformance can also run an existing contract under
+another build of its module, translating its stored arguments and rerunning that build's
+precondition, signatories and observers, and a mismatch is `upgrade_validation`; until a request
+names the build each module runs (issue #332), every node runs a contract under the build that
+created it ([The topology ledger](../pieces/topology.md)). **Check 4 runs again over every top view
 together**, because two tops of one transaction could each consume the same contract and each pass
 check 4 alone (§9). The **domain check** of [several synchronizers](../pieces/several-synchronizers.md) rejects a view whose held contract sits on a different
 domain from the one that delivered the request (`wrong_domain`). The **coverage check** of [order-time conflicts](../pieces/order-time-conflicts.md)

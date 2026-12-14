@@ -65,9 +65,10 @@ error stops the node.
 Reading a structural field is different. `template_module` missing from a `created` record is a fault
 rather than a `None`, and `resolve_contract` reports it instead of returning an empty module.
 
-**Reserved names.** Twelve names never appear as payload fields: `contract_id`, `template_module`,
+**Reserved names.** Sixteen names never appear as payload fields: `contract_id`, `template_module`,
 `template_name`, `offset`, `domain`, `tmp_offset`, `tmp_idx`, `tmp_tx`, `_lock`,
-`reassignment_counter`, `reassigned_to` and `package`. The payload is an object of its own here, so none of them
+`reassignment_counter`, `reassigned_to`, `package`, `ledger_offset`, `first_domain`, `witnesses`
+and `node_id`. The payload is an object of its own here, so none of them
 can collide with a structural field any more; the list stays as the protocol's reserved set.
 `RESERVED_CREATED` in `crates/altcanton-store/src/commit.rs` holds it and says why.
 
@@ -76,7 +77,7 @@ fetches, so two commits that touch one contract conflict, and removes it before 
 
 **Edges.** Each edge is a `RELATE`d record, `in` to `out`.
 
-- `party->requested->transaction` — submitters.
+- `party->requested->transaction` (or `->reassignment`) — submitters.
 - `transaction->action->event {index}` — root actions of a transaction. **`index` means two different
   things on the two write paths**; see the note under "Transaction structure" below.
 - `event->consequence->event {index}` — the transaction tree (parent → child).
