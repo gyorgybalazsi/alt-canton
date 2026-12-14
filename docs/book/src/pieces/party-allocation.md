@@ -10,7 +10,7 @@ call and no restart is on the path. This is stage P2 of the
 ## The problem
 
 Until P2, a party was placed with `just topology <synchronizer-url> add hosting ...`: the call went
-to the synchronizer's `TopologyAdmin`, from the domain operator's machine, with the participant's
+to the synchronizer's `TopologyAdmin`, from the synchronizer operator's machine, with the participant's
 key file beside it. So every onboarding step needed the operator. Since stage P1 a hosting needs
 only its owners' consent (see [The topology ledger](topology.md)), and the owner of a new local
 party is the participant that creates it, so nothing stood in the way of the participant ordering
@@ -24,14 +24,14 @@ empty hint draws `party-<32 hex digits>`, Canton's `party-<UUID>`. A hint follow
 name rule: letters, digits, space, `:`, `-` and `_`, at most 185 characters (Canton's identifier limit, so the id fits
 255), and never `::`, which separates the fingerprint.
 
-**One key on every domain.** One hint names one party everywhere only if the participant signs
-with one key on every domain. A gRPC domain signs with `--signing-keypair` and a chain domain with
+**One key on every synchronizer.** One hint names one party everywhere only if the participant signs
+with one key on every synchronizer. A gRPC synchronizer signs with `--signing-keypair` and a chain synchronizer with
 its own `--keypair`, so a participant whose keys differ refuses to start.
 
 **Ordering.** The participant builds the hosting, threshold 1 and itself the one host with
 submission rights, takes the serial from its own folded state, co-signs it with its member key,
-and broadcasts it through the domain's orderer, the one its submissions use, on gRPC and on Solana
-alike. A dispatcher per domain collects pending hostings and orders up to 100 in one message, after
+and broadcasts it through the synchronizer's orderer, the one its submissions use, on gRPC and on Solana
+alike. A dispatcher per synchronizer collects pending hostings and orders up to 100 in one message, after
 waiting at most 5 ms for more, as Canton's topology outbox sends up to `broadcastBatchSize` (100).
 Several batches are in flight at once. At most one hosting per party is in flight, so two
 requests for one party never compete for a serial.
@@ -44,11 +44,11 @@ rather than listening for it. The answers:
 
 | Case | Answer |
 |---|---|
-| folded | the party, its domain, and the sequence it was ordered at |
+| folded | the party, its synchronizer, and the sequence it was ordered at |
 | this participant already hosts it | `ALREADY_EXISTS`, naming its permission |
 | another participant hosts it | `FAILED_PRECONDITION` |
 | the fold refused it | `FAILED_PRECONDITION`, with the fold's reason |
-| a bad hint, an unknown domain, or no domain named with several | `INVALID_ARGUMENT` |
+| a bad hint, an unknown synchronizer, or no synchronizer named with several | `INVALID_ARGUMENT` |
 | not folded within 60 s | `DEADLINE_EXCEEDED`: not known yet, so ask `GetParties` before retrying |
 
 A party this participant removed is allocated again at the next serial.
@@ -58,22 +58,22 @@ slot for up to twice the wait once it has it, whether or not the caller is still
 after `DEADLINE_EXCEEDED` therefore waits for the first hosting's outcome rather than ordering a
 second one at the same serial, and answers `ALREADY_EXISTS` once the first has folded.
 
-**Which domain.** The request may name one. With none named, a participant with one domain uses
+**Which synchronizer.** The request may name one. With none named, a participant with one synchronizer uses
 it, and one with several refuses, as Canton's does.
 
 **Listing.** `ListKnownParties` pages over every party the participant's topology knows, its own
-and others', in id order, each with whether this participant hosts it and the domains it is hosted
-on. **Every page reads the state the first page read**: the page token carries each domain's
+and others', in id order, each with whether this participant hosts it and the synchronizers it is hosted
+on. **Every page reads the state the first page read**: the page token carries each synchronizer's
 sequence, and the topology keeps its history, so a party allocated between two pages never shows
 up on the second. `filter_party` keeps the parties whose id starts with a prefix; a page is a key
-range read, so it costs its own entries, not the domain. `page_size` follows Canton's rule: 0
+range read, so it costs its own entries, not the synchronizer. `page_size` follows Canton's rule: 0
 lets the server choose, here its maximum of 10,000, and a negative size or one over the maximum
 is `INVALID_ARGUMENT`. The token is this participant's own and carries no filter, so a later page
 asked with another filter reads the same snapshot under the new prefix. `GetParties` reads named
 parties, a party named twice answered once, and `GetParticipantId` the participant's id.
 
 **Where it is served.** On `--admin-listen`, an address of its own, never `--listen`. Allocation
-changes the domain's shared state. Without `--auth` anyone who reaches the address may call it.
+changes the synchronizer's shared state. Without `--auth` anyone who reaches the address may call it.
 **With `--auth`, every call needs a token whose user holds `ParticipantAdmin`** (issue #415): the
 address verifies tokens as `--listen` does, so a call without a valid one is `UNAUTHENTICATED`, and
 any other user is `PERMISSION_DENIED`. The address is plaintext, with no TLS, and the participant
@@ -95,9 +95,9 @@ just parties list http://127.0.0.1:50071 --token-file admin.jwt
 
 Under `--auth`, `--token-file <path>`, anywhere after the verb, sends the token in that file.
 
-`allocate` prints the new party's id. The participant must be a member of the domain first;
-`just topology ... add member` still admits it, since the domain decides who joins. The network,
-ticket and multi-domain demos allocate every local party this way. The multi-host demo still
+`allocate` prints the new party's id. The participant must be a member of the synchronizer first;
+`just topology ... add member` still admits it, since the synchronizer decides who joins. The network,
+ticket and multi-synchronizer demos allocate every local party this way. The multi-host demo still
 orders its party through `just topology`, because a party with several hosts is out of P2's scope.
 
 ## Compared with Canton

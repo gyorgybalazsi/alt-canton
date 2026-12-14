@@ -8,7 +8,7 @@ this page only says where to look.
 
 | Component of the system | Crate (under `crates/`) |
 |---|---|
-| Transaction tree, contract ids, node seeds, party ids, payload values and their canonical bytes, the topology fold (members, multi-host hostings, party keys, vettings, domain parameters), domain names | `altcanton-model` |
+| Transaction tree, contract ids, node seeds, party ids, payload values and their canonical bytes, the topology fold (members, multi-host hostings, party keys, vettings, synchronizer parameters), synchronizer names | `altcanton-model` |
 | Layer 1 rules (consistency, authorization, projection); the view tree, its hashes, the spine and §9's checks; the mediator's informee tree; reason codes; signatures | `altcanton-validation` |
 | The contract author's API (`Template`, `Choice`, `guest!`) compiled into every WASM guest, and its macros | `altcanton-contract`, `altcanton-contract-macros` |
 | The WASM host and interpreter, the load-time admission check, per-transaction limits, package ids, re-interpretation for conformance, and the guest trust boundary | `altcanton-execution` |

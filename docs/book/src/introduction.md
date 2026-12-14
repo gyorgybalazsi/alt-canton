@@ -75,6 +75,8 @@ The book is the Markdown under
 with [mdBook](https://rust-lang.github.io/mdBook/) and published to GitHub Pages. A page changes in
 the same pull request as the behaviour it describes, and CI checks every link. The links are plain
 relative Markdown links, so the same folder also opens as an [Obsidian](https://obsidian.md/)
-vault. Preview the site with `just docs serve`. [Contributing](https://github.com/gyorgybalazsi/alt-canton/blob/main/CONTRIBUTING.md)
+vault. The book uses Canton 3's word **synchronizer**; the code still says domain (`--domain`,
+`DomainId`), the name Canton used before version 3, as the [glossary](reference/glossary.md) notes.
+Preview the site with `just docs serve`. [Contributing](https://github.com/gyorgybalazsi/alt-canton/blob/main/CONTRIBUTING.md)
 says how to propose a change, and the reasoning behind each decision is in the
 [design documents](https://github.com/gyorgybalazsi/alt-canton/tree/main/docs/design).

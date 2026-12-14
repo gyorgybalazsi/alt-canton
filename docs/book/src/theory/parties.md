@@ -43,7 +43,7 @@ In alt-canton a party id is `name::fingerprint`, where the fingerprint is `SHA-2
 
 ## What plays DNS
 
-An email address is useless without DNS to say which server takes its mail. A party id is just as useless without a record of which participant hosts it. In Canton, and in alt-canton, that record is the **topology ledger** of each domain: a signed, ordered history of which members exist, which participant hosts which party, and which key belongs to which party ([the topology ledger](../pieces/topology.md)). Where DNS answers "which server is it now?", the topology ledger answers "which participant hosted it at this point of the order", so every participant judges a transaction against the same hosting.
+An email address is useless without DNS to say which server takes its mail. A party id is just as useless without a record of which participant hosts it. In Canton, and in alt-canton, that record is the **topology ledger** of each synchronizer: a signed, ordered history of which members exist, which participant hosts which party, and which key belongs to which party ([the topology ledger](../pieces/topology.md)). Where DNS answers "which server is it now?", the topology ledger answers "which participant hosted it at this point of the order", so every participant judges a transaction against the same hosting.
 
 ## Local or external: where the keys sit
 

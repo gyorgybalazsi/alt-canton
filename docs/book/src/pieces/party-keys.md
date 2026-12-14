@@ -1,6 +1,6 @@
 # Party keys and signing
 
-Every message that speaks for someone is signed: a request by the participant that submits it, a response by the participant that sends it, and a verdict or settlement notice by the domain's topology key. Recipients check each signature against a key the [topology ledger](topology.md) holds. A party may also keep its own key outside every participant; it is then **external**, and nothing is submitted in its name without its signature.
+Every message that speaks for someone is signed: a request by the participant that submits it, a response by the participant that sends it, and a verdict or settlement notice by the synchronizer's topology key. Recipients check each signature against a key the [topology ledger](topology.md) holds. A party may also keep its own key outside every participant; it is then **external**, and nothing is submitted in its name without its signature.
 
 ## The problem
 
@@ -8,21 +8,21 @@ Before this piece three identities were claimed and never proven: who sent a req
 
 ## Keys
 
-A key is Ed25519 or ML-DSA-65, and every key and signature names its scheme. A key travels and is stored as its scheme's tag beside its bytes, and a signature as its tag, the fingerprint of the key that made it, and its bytes. A verifier refuses a signature whose scheme or fingerprint is not its key's, so adding a scheme is a new tag, not a new message shape. Tag 0 is refused, so a dropped field never reads as ed25519. This is the [crypto agility design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/285-crypto-agility.md); its stages B2 (chain domains) and C (view encryption) are still to come.
+A key is Ed25519 or ML-DSA-65, and every key and signature names its scheme. A key travels and is stored as its scheme's tag beside its bytes, and a signature as its tag, the fingerprint of the key that made it, and its bytes. A verifier refuses a signature whose scheme or fingerprint is not its key's, so adding a scheme is a new tag, not a new message shape. Tag 0 is refused, so a dropped field never reads as ed25519. This is the [crypto agility design](https://github.com/gyorgybalazsi/alt-canton/blob/main/docs/design/285-crypto-agility.md); its stages B2 (chain synchronizers) and C (view encryption) are still to come.
 
-**ML-DSA-65** (FIPS 204, stage B) is the post-quantum scheme, Canton's choice too: a 1952-byte public key and a 3309-byte signature, against Ed25519's 32 and 64. A node signs the 32-byte hash with the empty context string in FIPS 204's hedged mode, which draws fresh randomness for every signature; only tests sign deterministically. Verification is the same for both modes. The implementation is RustCrypto's `ml-dsa`, behind `altcanton_validation::signature` alone. A key file is a Solana keypair file for an Ed25519 key, or `ml-dsa-65:<seed hex>` for an ML-DSA-65 key, which `altcanton-wallet keygen --scheme ml-dsa-65` writes; the participant's `--signing-keypair`, the synchronizer's `--topology-keypair` and `--next-topology-keypair`, the wallet and `altcanton-topology --sign` read either. A domain's genesis topology key must be Ed25519, the one scheme a domain accepts before any `DomainParameters`, so a domain moves to ML-DSA-65 in steps: it accepts ML-DSA-65, each member, external party and the topology key rotates, and then it retires Ed25519. A participant whose member key rotates restarts with its new key file. A chain domain's keys stay Ed25519 until stage B2.
+**ML-DSA-65** (FIPS 204, stage B) is the post-quantum scheme, Canton's choice too: a 1952-byte public key and a 3309-byte signature, against Ed25519's 32 and 64. A node signs the 32-byte hash with the empty context string in FIPS 204's hedged mode, which draws fresh randomness for every signature; only tests sign deterministically. Verification is the same for both modes. The implementation is RustCrypto's `ml-dsa`, behind `altcanton_validation::signature` alone. A key file is a Solana keypair file for an Ed25519 key, or `ml-dsa-65:<seed hex>` for an ML-DSA-65 key, which `altcanton-wallet keygen --scheme ml-dsa-65` writes; the participant's `--signing-keypair`, the synchronizer's `--topology-keypair` and `--next-topology-keypair`, the wallet and `altcanton-topology --sign` read either. A synchronizer's genesis topology key must be Ed25519, the one scheme a synchronizer accepts before any `DomainParameters`, so a synchronizer moves to ML-DSA-65 in steps: it accepts ML-DSA-65, each member, external party and the topology key rotates, and then it retires Ed25519. A participant whose member key rotates restarts with its new key file. A chain synchronizer's keys stay Ed25519 until stage B2.
 
 | Key | Held by | Signs |
 |---|---|---|
-| Member key | each participant, registered on each domain it joins | its requests and responses |
-| Topology key | the synchronizer, one per domain | topology transactions, verdicts, settlement notices |
+| Member key | each participant, registered on each synchronizer it joins | its requests and responses |
+| Topology key | the synchronizer, one per synchronizer | topology transactions, verdicts, settlement notices |
 | Party keys (optional) | an external party's wallet | requests in that party's name, as many keys as its threshold |
 
 A party id is `name::fingerprint`, naming the key that created the party: its own for an external party, its first host's member key for a local one. This follows Canton's `name::namespace` shape. The fingerprint hashes the key's scheme tag with its bytes, so two keys of different schemes never share one.
 
 ## Key sets and hybrids
 
-An external party holds a **set of keys with a threshold**, as Canton's `PartyToKeyMapping` does. A request, or an unassignment, in its name needs signatures by `threshold` distinct keys of the set, each of a scheme the domain accepts. Check 0 counts them, and the participant counts them the same way before it orders anything. The wallet signs with every key it is given (`altcanton-wallet` takes its keypair files comma-separated). A signature by a key whose scheme the domain has retired is refused, even when the other keys meet the threshold, so a wallet drops a key once its scheme is retired.
+An external party holds a **set of keys with a threshold**, as Canton's `PartyToKeyMapping` does. A request, or an unassignment, in its name needs signatures by `threshold` distinct keys of the set, each of a scheme the synchronizer accepts. Check 0 counts them, and the participant counts them the same way before it orders anything. The wallet signs with every key it is given (`altcanton-wallet` takes its keypair files comma-separated). A signature by a key whose scheme the synchronizer has retired is refused, even when the other keys meet the threshold, so a wallet drops a key once its scheme is retired.
 
 - **A hybrid is a set whose threshold is its size**, with keys of different schemes. A party holding an Ed25519 key and an ML-DSA-65 key at threshold 2 stays safe while either scheme holds.
 - **At threshold 1 the same set is only as strong as its weakest scheme.** A forged signature under that scheme both signs requests and passes the rotation rule, so it can drop the other key. That is the natural state halfway through a migration.
@@ -31,14 +31,14 @@ An external party holds a **set of keys with a threshold**, as Canton's `PartyTo
 
 ## Signed messages
 
-Every signature covers a hash that binds the **domain**, so a signature made for one domain never verifies on another.
+Every signature covers a hash that binds the **synchronizer**, so a signature made for one synchronizer never verifies on another.
 
 | Message | Signed by | Covers |
 |---|---|---|
-| Confirmation request | the submitting participant | domain and root hash |
-| External party's approval | the party's key | domain and root hash, under its own tag |
-| Confirmation response | the responding participant | domain, sender and every field |
-| Verdict, settlement notice | the topology key | domain and every field |
+| Confirmation request | the submitting participant | synchronizer and root hash |
+| External party's approval | the party's key | synchronizer and root hash, under its own tag |
+| Confirmation response | the responding participant | synchronizer, sender and every field |
+| Verdict, settlement notice | the topology key | synchronizer and every field |
 
 The root hash commits to every view, the submitter list and the transaction's [ledger time](../theory/ledger-time.md), so one signature covers the whole transaction.
 

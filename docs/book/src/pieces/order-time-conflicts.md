@@ -21,7 +21,7 @@ In Canton, and here before this piece, each participant found a double spend on 
 
 1. **Declare.** The submitter sends one nullifier per consumed contract beside its batch.
 2. **Take or refuse.** If any is held, the whole order is refused: no sequence, no participant sees it, and the client gets `conflict` (`ABORTED`).
-3. **Release with the verdict.** The mediator orders its verdict and the release as **one item**. Only the domain's mediator may release.
+3. **Release with the verdict.** The mediator orders its verdict and the release as **one item**. Only the synchronizer's mediator may release.
 4. **Check coverage.** Every participant holding a consumed contract recomputes its nullifier, and rejects a view that did not declare it (`undeclared_consumption`). Without this a submitter could simply omit one.
 
 The gRPC sequencer and the Solana program apply the same rules in the same order, so both orderings answer the same traffic the same way.
@@ -30,7 +30,7 @@ The gRPC sequencer and the Solana program apply the same rules in the same order
 nullifier = H("altcanton-nullifier-v1" ‖ domain ‖ contract id ‖ reassignment counter)
 ```
 
-The domain keeps a contract's moves unlinkable across domains' lock sets, and the counter makes a contract that comes back to a domain publish a fresh value. Both halves of a [reassignment](reassignment.md) take locks too. When the [router](several-synchronizers.md) moves a transaction's inputs first, it computes the nullifiers after the moves, since a move changes both the domain and the counter.
+The synchronizer keeps a contract's moves unlinkable across synchronizers' lock sets, and the counter makes a contract that comes back to a synchronizer publish a fresh value. Both halves of a [reassignment](reassignment.md) take locks too. When the [router](several-synchronizers.md) moves a transaction's inputs first, it computes the nullifiers after the moves, since a move changes both the synchronizer and the counter.
 
 **Why the verdict carries the release:** an approving verdict can be ordered only while its request still holds every lock, so no second request on the same contract can have been ordered in between. If a lock was taken over, the release is stale, and the mediator resends the verdict without it, as a `timeout` reject.
 
@@ -38,7 +38,7 @@ The domain keeps a contract's moves unlinkable across domains' lock sets, and th
 
 ## On Solana
 
-Each held nullifier is a small account at an address derived from the counter and the nullifier, so a lock check is an existence check. The submitter pays the account's rent while it holds the lock, refunded at release. Solana's 1,232-byte transaction limit caps a chain request at **10 consumed contracts**, measured. gRPC domains have no cap.
+Each held nullifier is a small account at an address derived from the counter and the nullifier, so a lock check is an existence check. The submitter pays the account's rent while it holds the lock, refunded at release. Solana's 1,232-byte transaction limit caps a chain request at **10 consumed contracts**, measured. gRPC synchronizers have no cap.
 
 ## Compared with Canton
 

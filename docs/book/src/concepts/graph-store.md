@@ -1,6 +1,6 @@
 # The ledger as a graph
 
-This page describes how alt-canton stores the ledger in SurrealDB: the records and edges it writes, how each participant keeps only its own projection in a database of its own, and how domains, offsets and watermarks work.
+This page describes how alt-canton stores the ledger in SurrealDB: the records and edges it writes, how each participant keeps only its own projection in a database of its own, and how synchronizers, offsets and watermarks work.
 
 ## Why a graph
 
@@ -21,12 +21,12 @@ Every record's id is its **natural key**, so a lookup by key reads one record an
 | `party` | the party id | `party_id` |
 | `reassignment` | `[domain, offset]` | `kind` (unassign or assign), `source`, `target`, `counter`, ... |
 | `topology_transaction` | `[domain, offset, position]` | `op`, `serial`, `mapping` (its kind), the mapping's own fields (a hosting's `threshold`, `hosts` and `permissions`, a vetting's `module`, `package` and `source`, ...), and its signatures |
-| `counter` | `[name]` or `[name, domain]` | bookkeeping, not ledger data: Layer 1's offset allocator, a participant's ledger offset (`ledger_offset`), its pruning mark (`pruned_up_to`) and its watermark per domain (`['applied_seq', domain]`) |
+| `counter` | `[name]` or `[name, domain]` | bookkeeping, not ledger data: Layer 1's offset allocator, a participant's ledger offset (`ledger_offset`), its pruning mark (`pruned_up_to`) and its watermark per synchronizer (`['applied_seq', domain]`) |
 | `dedup` | `[user id, command id, sorted act-as parties]` (the user id is empty without `--auth`) | a participant's command deduplication record: `state` (pending, unknown or accepted), and for an accepted one a link to its `transaction`. A plain document, not part of the graph |
 
 A participant's store also holds tables that are not part of the event graph: `active` and `deactivation` (the active contract set the [read API](../pieces/read-api.md) serves), the `acs_*` tables of ACS commitments and [pruning](../pieces/pruning.md), `ledger_user` and `user_right` ([users and rights](../pieces/authentication.md)), and `package` ([uploaded packages](../pieces/package-upload.md)).
 
-Two offsets appear on a participant's records, and they are not the same. `offset` is a position in one domain's order and compares only within that domain. `ledger_offset` is the participant's own position across all its domains, the offset its [read API](../pieces/read-api.md) serves, as a Canton participant's Ledger API offset is.
+Two offsets appear on a participant's records, and they are not the same. `offset` is a position in one synchronizer's order and compares only within that synchronizer. `ledger_offset` is the participant's own position across all its synchronizers, the offset its [read API](../pieces/read-api.md) serves, as a Canton participant's Ledger API offset is.
 
 - **`contract_id` is 64 hex characters**, content-addressed. Query by template, not by id: `WHERE template_module = 'counter' AND template_name = 'Counter'`.
 - **The payload object is a projection for queries**, written as [canton-event-graph-syncer](https://github.com/gyorgybalazsi/canton-event-graph-syncer) writes a Daml value, so one query reads both sources. A leaf is a typed field: a bool, an int, a decimal, a string (for text, a party or a contract id), a **datetime** for a timestamp or a date, or an array for a list, and a nested record becomes a nested object. A guest's `Option` that is `None` writes no field; an empty `Vec` writes an empty array. Query `create_arguments.amount`, for example.
@@ -78,21 +78,21 @@ From Layer 3 there is **no single authoritative graph**. Each participant owns i
 | `transaction` | One per committed transaction, with `seed` | One per **applied** transaction, holding only the witnessed actions, with `root_hash` and signatures. A transaction it witnessed nothing of leaves no record |
 | `action` edges | Point at the real roots | Point at the roots of the **pruned** tree: witnessed actions whose parent was not witnessed |
 | `target`, `consumes` | Always written | Only when this participant holds the target |
-| `counter` | `['offset']`, an allocator | `['applied_seq', domain]`, a watermark per domain |
+| `counter` | `['offset']`, an allocator | `['applied_seq', domain]`, a watermark per synchronizer |
 
 **An event with no `target` is correct, not corruption.** Through divulgence a participant witnesses actions on contracts it does not hold. It must not invent a contract it was never shown, so it keeps the event and omits the edge.
 
 A participant is the only writer of its database, and it applies one message at a time.
 
-## Domains, offsets and watermarks
+## Synchronizers, offsets and watermarks
 
-A participant can read several ordering authorities, called **domains**. Each numbers its sequences from 0, so an offset means something only within one domain.
+A participant can read several ordering authorities, called **synchronizers**. Each numbers its sequences from 0, so an offset means something only within one synchronizer.
 
-- `transaction` and `created` records carry `domain`, and a transaction's id is `[domain, offset]`. Layer 1 writes the domain `local`.
+- `transaction` and `created` records carry `domain`, and a transaction's id is `[domain, offset]`. Layer 1 writes the synchronizer `local`.
 - A participant's `offset` is the sequence at which **it applied** the transaction: on the confirmation path, the verdict's sequence. Join two participants' stores on `root_hash`, not on `offset`.
 - The watermark `counter:['applied_seq', domain]` holds the **next expected** sequence, so `value - 1` is the last one applied. A sequence at or below it is skipped, and one that leaves a gap stops the node, because a missed message cannot be recovered.
 
-A **reassignment** moves a contract between domains. The unassignment sets `reassigned_to` and `reassignment_counter` on the `created` record, putting the contract in transit. The assignment sets `domain` to the target and clears `reassigned_to`. So a contract's `domain` names where it **sits now**.
+A **reassignment** moves a contract between synchronizers. The unassignment sets `reassigned_to` and `reassignment_counter` on the `created` record, putting the contract in transit. The assignment sets `domain` to the target and clears `reassigned_to`. So a contract's `domain` names where it **sits now**.
 
 ## Example queries
 

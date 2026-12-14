@@ -55,7 +55,7 @@ no `--component` at all. A package is never removed.
 
 **What a kept build means.** A module that gains a second build, by an upload or by a changed
 `--component` file on a store that ran before, has no single default build any more, so a create
-on a domain with no vetting of the module fails as a missing module; with a vetting, the vetted
+on a synchronizer with no vetting of the module fails as a missing module; with a vetting, the vetted
 build runs, as before. And a start refuses a store that holds a package this build of the node
 cannot load: one whose new build is no lineage of the old, or one built against an earlier
 `contract.wit`. Nothing removes a package yet, so the way out is to delete its row,
@@ -67,8 +67,8 @@ source, which is then kept. Vetting such a package with `just topology ... add v
 A source, once recorded, is never replaced through the service; a wrong one is corrected by
 editing the row.
 
-**Vetting is the participant's own transaction.** An upload vets by default, on the named domain
-or the participant's one domain. `UpdateVettedPackages` vets or unvets known packages. Each vetting
+**Vetting is the participant's own transaction.** An upload vets by default, on the named synchronizer
+or the participant's one synchronizer. `UpdateVettedPackages` vets or unvets known packages. Each vetting
 is a `VettedPackage` signed with the participant's member key and ordered through the same
 dispatcher as a party's hosting, and the call answers once the participant's own apply loop has
 folded it. A change the state already holds orders nothing. The changes run one after another
@@ -76,11 +76,11 @@ and are not atomic: one that fails ends the call with its error, and the ones be
 A call that names no package is `INVALID_ARGUMENT`.
 
 **Validating** runs the checks and stores and loads nothing, but the compiled component joins the
-node's on-disk compilation cache, as every component the node has seen does. A named domain must
+node's on-disk compilation cache, as every component the node has seen does. A named synchronizer must
 be one the node is on; the lineage is checked against every build loaded here.
 
 **Listing.** `ListKnownPackages` returns every stored package in the order it became known: its
-id, module, version, size, the time it became known, its source, and the domains this participant
+id, module, version, size, the time it became known, its source, and the synchronizers this participant
 vets it on now.
 
 **Where it is served.** Beside `PartyManagementService`, on `--admin-listen` only.
@@ -116,7 +116,7 @@ The service and its field names follow Canton's (`package_management_service.pro
 - **A separate address**, as for parties. Under `--auth` it verifies tokens as `--listen` does, and
   every call needs `ParticipantAdmin` (issue #415); `--token-file <path>` sends one.
 - **The lineage is checked against every build loaded**, not against the builds vetted on one
-  domain, so `ValidatePackage`'s domain only has to name a domain the node is on. Canton checks
+  synchronizer, so `ValidatePackage`'s synchronizer only has to name a synchronizer the node is on. Canton checks
   upgrade compatibility against what is vetted on the synchronizer.
 - **`UpdateVettedPackages` is not atomic**, and its answer lists each package's outcome rather
   than Canton's past and new vetted sets.

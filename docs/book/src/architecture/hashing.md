@@ -47,7 +47,7 @@ root_hash = H(DS_root ‖ H(DS_submitters ‖ sorted submitters) ‖ n ‖ root_
 
 The ledger time is a fixed eight-byte big-endian count of microseconds, with no length prefix. Covering it is what makes every recipient re-run the contracts at the one time the submitter chose ([How contracts tell the time](../theory/ledger-time.md)). A reassignment runs no contract and has no ledger time, so its root hash has the same body without the time, under a separator of its own, `altcanton-reassign-root-v1`.
 
-The root hash is the transaction's identity: pending state, locks, responses and verdicts are keyed by it, and the participant records it on its `transaction` record. It covers the submitters, which travel once on the envelope rather than in each view, so the authorization checks that ask "is this party a submitter?" read a list they can trust. Since [party keys](../pieces/party-keys.md), the submitting participant signs the domain and the root hash, and that one signature authenticates the whole request.
+The root hash is the transaction's identity: pending state, locks, responses and verdicts are keyed by it, and the participant records it on its `transaction` record. It covers the submitters, which travel once on the envelope rather than in each view, so the authorization checks that ask "is this party a submitter?" read a list they can trust. Since [party keys](../pieces/party-keys.md), the submitting participant signs the synchronizer and the root hash, and that one signature authenticates the whole request.
 
 ## The inclusion spine
 
