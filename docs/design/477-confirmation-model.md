@@ -86,7 +86,8 @@ cover privacy instead.
 **The other four are checked as the book states them.** [What the protocol guarantees](../book/src/theory/protocol-guarantees.md)
 gives alt-canton's version of each, and its two guarantees: *local soundness* (an honest
 participant stores only views it checked itself) and *global agreement* (when the mediator
-approves, every honest participant applies the whole transaction). Each property below names its
+approves, every honest participant agrees on what the transaction is and writes every view it
+checks to be valid). Each property below names its
 Canton guarantee and the book's section it checks, and says whether it is a safety property (nothing bad ever happens: the checker checks it in every
 state) or a liveness property (something good eventually happens: it checks it over infinite
 behaviours, under fairness assumptions, and much more slowly).
@@ -100,7 +101,7 @@ although this host rejected.
 | # | Property | Kind | Canton / book | In words |
 |---|---|---|---|---|
 | P1 | **NoDoubleSpend** | safety | Consistency; [consistency](../book/src/theory/protocol-guarantees.md#consistency) | No honest participant applies two committed requests that consume the same contract. |
-| P2 | **Agreement** | safety | Finality ("no forks"); [global agreement](../book/src/theory/protocol-guarantees.md#global-agreement) | For each approved request and each view, every honest participant addressed for that view that read the request either applies the view, or stops, or records why not as one of the named, warned outcomes: it was outvoted on a blocking failure (piece 6, H9), or the verdict omitted the view (`audit_verdict`'s omitted branch). Silently writing nothing is a violation. |
+| P2 | **Agreement** | safety | Finality ("no forks"); [global agreement](../book/src/theory/protocol-guarantees.md#global-agreement) | For each approved request and each view, every honest participant addressed for that view that read the request either applies the view, or stops, or records why not as one of the named, warned outcomes: it was outvoted on a failure other than authorization (expected failure E4, #493), or the verdict omitted the view (`audit_verdict`'s omitted branch). Silently writing nothing is a violation. |
 | P3 | **Validity** | safety | Integrity ("commits only if all required stakeholders confirm"); unanimity, in [global agreement](../book/src/theory/protocol-guarantees.md#global-agreement) | A view is applied only under an approving verdict, and an approving verdict exists only if every confirming party of every view reached its threshold of approvals from distinct confirming hosts, each ordered at a record time no later than the deadline. |
 | P4 | **OneOutcome** | safety | Finality; settled roots, in [finality](../book/src/theory/protocol-guarantees.md#finality) (#84, #165) | Every verdict and settlement notice the mediator orders for one root carries the same outcome, while the root is inside its settled-roots window, the caps have not evicted it, and the mediator has not restarted (each of the three ends the guarantee by design, and is a stated assumption). |
 | P5 | **LocksReleased** | safety | Participant locks (check 8) and order-time locks (piece 4's N8, N9), in [consistency](../book/src/theory/protocol-guarantees.md#consistency) | Per participant and per request item: after a participant reads the verdict or settlement notice answering item *s*, it holds no lock for *s*. Order-time half: a nullifier is held only by an item whose verdict has not been ordered, or whose take is not yet past `D`. |
@@ -113,7 +114,7 @@ confirming party whose hosts can carry its threshold honestly. The model takes i
 configuration choice: a run where Byzantine hosts can reach a party's threshold on their own is
 expected to break P2, and that failure is the check that the model can see the hypothesis.
 
-**Expected failures.** Reading the code against these properties gives three behaviours that
+**Expected failures.** Reading the code against these properties gives four behaviours that
 the correct protocol, as built, produces and that break a property. The model should reproduce
 each as a trace; the configuration then excludes it by name, so the rest stays checked.
 
@@ -135,6 +136,11 @@ each as a trace; the configuration then excludes it by name, so the rest stays c
   between draws an approve settlement notice for a root whose outcome was a reject. No store
   diverges (a participant releases its locks on the notice and writes nothing it lacks), but the
   waiting client is told the wrong outcome. Breaks P4.
+- **E4, an outvoted host discards a view it rejected on activeness (#493).** A host whose store
+  has drifted (an input already archived there, or never created) rejects, is outvoted, and
+  discards the view, where Canton's writes it. A temporary gap with Canton, in the book's
+  [integrity](../book/src/theory/protocol-guarantees.md#integrity). Allowed by P2 as a warned
+  outcome until #493 is built; then P2 drops that exception.
 
 ## 4. What the model includes
 
@@ -302,7 +308,7 @@ Each stage is one PR, with its configurations in CI and its sabotage rows run.
    table, CLAUDE.md rule, a book section "What the model checks" beside "What the proofs prove".
 2. **M2, adversaries and thresholds.** Byzantine hosts, piece 6's thresholds and overrule rule,
    a dishonest submitter (omitted tree, a late tree, under-declared nullifiers, replayed root).
-   Reproduces E1.
+   Reproduces E1 and E4.
 3. **M3, order-time locks and restarts.** `OrderLocks` with `D`, takeover, stale release, N15's
    orphan release; participant crash and restart; mediator crash and restart; a dropped
    subscriber. P6, and P7 with fairness. Reproduces E2 and E3.
@@ -349,8 +355,9 @@ Each has a recommended answer, which the build follows unless he says otherwise.
   would fire on many harmless refactors)?
 - **Q6. E2 and E3.** File each as its own issue now, from the code reading, so they do not wait
   for M3 (recommended), or wait until the model reproduces them with a trace?
-- **Q7. P2's named outcomes.** Treat an outvoted host's discard and an omitted view as allowed,
-  warned outcomes of P2, as the code does today (recommended), or as violations the model reports?
+- **Q7. P2's named outcomes.** Treat an outvoted host's discard (E4, until #493 is built) and an
+  omitted view as allowed, warned outcomes of P2, as the code does today (recommended), or as
+  violations the model reports?
 
 ## 13. Acceptance criteria for the build (M1)
 
