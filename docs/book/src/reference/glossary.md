@@ -88,7 +88,7 @@ The terms this book uses, in alphabetical order. Most come from the Canton ledge
 
 **Topology ledger.** A synchronizer's ordered history of `Member`, `Hosting`, `PartyKey`, `VettedPackage`, `DomainParameters` and `DomainKey` transactions, which every node folds into the state it reads: who exists, who hosts whom, which key signs for whom, which builds each participant runs, the synchronizer's parameters, and the topology key that signs the synchronizer's own mappings. See [The topology ledger](../pieces/topology.md).
 
-**Upgrading.** Running an existing contract under a later build of its module. Every build declares a version, and the `vet` tool and the participant refuse a build that is not a compatible upgrade of the builds before it, under Canton's rules. The interpreter can run a contract under another build; requests that name the build are still to come. See [Upgrading contract code](../pieces/upgrading.md).
+**Upgrading.** Running an existing contract under a later build of its module. Every build declares a version, and the `vet` tool and the participant refuse a build that is not a compatible upgrade of the builds before it, under Canton's rules. The interpreter can run a contract under another build; requests that name the build are still to come. See [Upgrading packages](../pieces/upgrading.md).
 
 **User, right.** A user is the identity a token names. Its rights say which parties it may act or read as, and whether it administers the participant (`ParticipantAdmin`). Both are Canton's. See [Authentication and authorization](../pieces/authentication.md).
 

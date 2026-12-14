@@ -1,4 +1,4 @@
-# Upgrading contract code
+# Upgrading packages
 
 A contract records the package (the exact build of its module's code) it was created under. Without
 upgrading, two builds of one module have no relation: a fix never reaches existing contracts, and a

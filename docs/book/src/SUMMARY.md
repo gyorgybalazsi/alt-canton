@@ -40,7 +40,7 @@
 - [Using a contract you do not see](pieces/explicit-disclosure.md)
 - [Authentication and authorization](pieces/authentication.md)
 - [Interfaces](pieces/interfaces.md)
-- [Upgrading contract code](pieces/upgrading.md)
+- [Upgrading packages](pieces/upgrading.md)
 
 # Theory
 

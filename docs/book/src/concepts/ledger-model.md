@@ -27,7 +27,7 @@ Action order is the preorder walk: a node, its consequences depth-first, then it
 
 ## Parties and their roles
 
-The contract code assigns every role. A template computes **signatories** and **observers** from its fields; a choice computes its **controllers** (the actors) and optional **choice observers**.
+The template's code assigns every role. A template computes **signatories** and **observers** from its fields; a choice computes its **controllers** (the actors) and optional **choice observers**.
 
 | Role | On | Meaning |
 |---|---|---|
@@ -67,7 +67,7 @@ The network demo plays this out: bob holds `Revealed` without being its stakehol
 |---|---|---|
 | **Consistency** | A contract is created before use, unused after a consuming exercise, and consumed at most once | Against the store, before anything is written |
 | **Authorization** | Every action's required authorizers are in scope where it occurs | As the interpreter builds the tree, and again by a walk over it |
-| **Conformance** | Every action is what the contract code produces | Re-running the code and comparing ([Smart contracts](contracts.md)) |
+| **Conformance** | Every action is what the template's code produces | Re-running the code and comparing ([Smart contracts](contracts.md)) |
 
 **Authorization** follows Canton's rule. The submitters authorize the root actions. An exercise's consequences are authorized by the target's signatories and the exercise's actors, and by no one else: authority goes down one level and is not inherited from further up. A create needs its signatories in scope, and an exercise its actors. A fetch needs at least one stakeholder of its target in scope, and the stakeholders in scope become its actors, as in Canton. That is how a choice body can create a contract someone else signs: the signatories lent their authority when they signed the target.
 

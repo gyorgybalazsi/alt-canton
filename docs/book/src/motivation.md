@@ -43,7 +43,7 @@ The approach brings hard problems of its own. The largest is equivalence: if con
 
 alt-canton now gives its own builds the check Daml's compiler gives: a package id is the SHA-256 of a component's bytes, a source bundle rebuilds to exactly those bytes, and every vetting of a package names its source bundle. That ties a build to its source. It still says nothing about whether two implementations behave the same.
 
-We have not solved that problem, or others such as upgrading a contract's code, either. We leave them for further work.
+We have not solved that problem, or others such as upgrading a package, either. We leave them for further work.
 
 ## Future use cases: AI decisions and ontologies
 
