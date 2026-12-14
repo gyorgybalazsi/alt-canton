@@ -157,7 +157,7 @@ produced.
 |---|---|---|---|
 | 1 | **Hash** | Recompute each view hash from content, then walk the spine to the envelope's root hash. This is an inclusion proof: the view really belongs to this transaction, at this place. | `view_hash` |
 | 2 | **Contract ids and node seeds** | Every create's id re-derives from its node seed, and every node seed re-derives from its parent's wherever the parent is held. Only the topmost seed of a received subtree is taken as given, bound by its view hash. | `contract_id` |
-| 3 | **Conformance** | Re-interpret the core in WASM, at the envelope's ledger time and with the top's required authorizers as its authority, and compare with the subtree. The claimed consequences really are what the contract code produces, and every edge inside is authorized. | `conformance` |
+| 3 | **Conformance** | Re-interpret the core in WASM, at the envelope's ledger time and with the top's required authorizers as its authority, and compare with the subtree. The claimed consequences really are what the choice code produces, and every edge inside is authorized. | `conformance` |
 | 4 | **Consistency** | Against the participant's own store: inputs are active, nothing is consumed twice. | `consistency` |
 | 5 | **Root authorization** | At a root view, every required authorizer is a submitter. The base case of authorization. | `root_authorization` |
 | 6 | **Grounding** | Canton's gap rule. For a top view below the root, whose parent this participant was not sent, none of its action's required authorizers is hosted here. | `grounding` |

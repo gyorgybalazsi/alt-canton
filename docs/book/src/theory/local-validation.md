@@ -43,7 +43,7 @@ The passage also guards against two threats only: a malicious submitter and conf
 - **A projection** is the part of the ledger one party is allowed to see: the actions it is an *informee* of. Each participant stores the projections of the parties it hosts.
 - **A valid ledger** passes three checks:
   - **consistency**: no contract is used before it is created or after it is archived;
-  - **conformance**: every action is one the contract's code allows;
+  - **conformance**: every action is one the choice code produces;
   - **authorization**: every action carries the consent of the parties it binds.
 
 The question is whether checking these three on the projections is as good as checking them on the whole ledger.
@@ -68,7 +68,7 @@ Every contract has at least one signatory, so every contract is covered by some 
 
 These two need less argument, because they are checked action by action.
 
-- **Conformance.** An action conforms if the contract's code produces it. Any informee can check that by re-running the action from the data in its view. Canton's documentation notes that "witnesses, informees, and third parties can independently check conformance of an action".
+- **Conformance.** An action conforms if the choice code produces it. Any informee can check that by re-running the action from the data in its view. Canton's documentation notes that "witnesses, informees, and third parties can independently check conformance of an action".
 - **Authorization.** An action is authorized if the parties it binds consented. Each party whose consent is needed is an informee of the action, so its participant checks it in its own view and refuses to confirm if consent is missing.
 
 ## What it does not promise
