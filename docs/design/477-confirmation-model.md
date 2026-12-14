@@ -163,6 +163,11 @@ to enumerate, which proves nothing and finds deep bugs in seconds. Its traces pr
 own syntax. The build pins Quint's version and the versions of the tools it downloads on first
 use, and CI caches them.
 
+**Quint is installed and run with Bun, never npm**, locally and in CI (György, 2026-12-14): a
+`package.json` beside the model pins `@informalsystems/quint`, `bun install` installs it, and the
+`just` recipe runs it as `bun --bun x quint ...`. Quint 0.35.0 runs under Bun 1.4.4 on the Bun
+runtime, simulator and exhaustive check both.
+
 ## 7. How big a model can be checked
 
 **Measured.** A sizing model with one contract, 2 participants, 2 requests, a timeout of 2
