@@ -92,3 +92,5 @@ When a proof fails, Kani names the assertion. `cargo kani --harness <name> -Z co
 ## What comes next
 
 Three follow-up issues widen the coverage: [#475](https://github.com/gyorgybalazsi/alt-canton/issues/475) the strict decoder; [#476](https://github.com/gyorgybalazsi/alt-canton/issues/476) the arena's shape check, the in-flight lock registry, the ACS commitment's lattice hash (adding and removing a contract cancel out) and the topology fold's consent rule; and [#477](https://github.com/gyorgybalazsi/alt-canton/issues/477) a Quint model of the confirmation protocol.
+
+The Quint model checks the protocol rather than single functions: every interleaving of a few participants, requests, crashes and timeouts, against the promises that [What the protocol guarantees](protocol-guarantees.md) states. Where Kani proves that one function does what it should, the model checks that the processes together keep the ledger's guarantees.
