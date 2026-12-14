@@ -7,9 +7,9 @@ name: docs
 on:
   push:
     branches: [main]
-    paths: ["docs/**", "**/*.md", "scripts/check_doc_links.py", ".github/workflows/docs.yml"]
+    paths: ["docs/**", "**/*.md", "scripts/check-doc-links.nu", ".github/workflows/docs.yml"]
   pull_request:
-    paths: ["docs/**", "**/*.md", "scripts/check_doc_links.py", ".github/workflows/docs.yml"]
+    paths: ["docs/**", "**/*.md", "scripts/check-doc-links.nu", ".github/workflows/docs.yml"]
   workflow_dispatch:
 
 permissions:
@@ -31,8 +31,13 @@ jobs:
         run: |
           curl -sSL "https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
             | tar -xz -C /usr/local/bin
+      # Third-party actions are pinned by commit, as in ci.yml.
+      - name: Install Nushell
+        uses: hustcer/setup-nu@1b8faed9a8ff673c8ce0beae243e0b72d0787241 # v3
+        with:
+          version: "0.117.0"
       - name: Check the links
-        run: python3 scripts/check_doc_links.py
+        run: nu --no-config-file scripts/check-doc-links.nu
       - name: Build the book
         run: mdbook build docs/book
       - if: github.event_name != 'pull_request'
