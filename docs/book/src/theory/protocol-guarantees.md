@@ -29,6 +29,7 @@ A promise only means something together with what it assumes. alt-canton assumes
 **Canton trusts less.** Its sequencer and mediator can each be a group that tolerates some faulty
 members (fewer than a third, by its BFT ordering), where alt-canton runs one of each per
 synchronizer ([alt-canton and Canton](../concepts/canton.md#what-alt-canton-does-not-have)).
+Closing this gap is [#490](https://github.com/gyorgybalazsi/alt-canton/issues/490).
 
 ## The two guarantees
 
@@ -176,6 +177,8 @@ prose and publishes no proof either. What we have:
 - The mediator's name is configured in each process and never compared; a mismatch stalls every
   transaction the participant submits ([#486](https://github.com/gyorgybalazsi/alt-canton/issues/486)).
 - Views are not encrypted, so the sequencer reads them (see [Privacy](#privacy)).
+- One sequencer and one mediator per synchronizer, with no fault tolerance
+  ([#490](https://github.com/gyorgybalazsi/alt-canton/issues/490)).
 
 ## Further reading
 
