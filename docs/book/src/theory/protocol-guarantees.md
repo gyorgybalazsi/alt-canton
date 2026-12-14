@@ -36,11 +36,11 @@ A promise only means something together with what it assumes. alt-canton assumes
   it.
 - **Hashes and signatures hold.** Nobody finds two contents with one hash or forges a signature.
 
-**This is a temporary gap with Canton, which trusts less.** Canton's ordering layer is
-fault-tolerant (it makes progress while fewer than a third of its ordering nodes are faulty), and
-its mediator can be a group whose verdict needs a threshold of its members. alt-canton runs one
-sequencer and one mediator per synchronizer. We intend to close this gap:
-[#490](https://github.com/gyorgybalazsi/alt-canton/issues/490).
+**Trusting a single sequencer and a single mediator is a temporary gap with Canton.** Canton
+trusts less: its ordering layer is fault-tolerant (it makes progress while fewer than a third of
+its ordering nodes are faulty), and its mediator can be a group whose verdict needs a threshold of
+its members. alt-canton runs one sequencer and one mediator per synchronizer. We intend to close
+this gap: [#490](https://github.com/gyorgybalazsi/alt-canton/issues/490).
 
 ## The two guarantees
 
@@ -111,8 +111,9 @@ data. Verdicts are addressed only to the participants that received views, and e
 narrowed to the views that participant holds
 ([verdict privacy](../architecture/transaction-lifecycle.md#verdict-privacy)).
 
-**This is a temporary gap with Canton.** Canton encrypts each view for its recipients, so its
-sequencers and mediators cannot read payloads. alt-canton does not encrypt views yet, so:
+**Unencrypted views are a temporary gap with Canton.** Canton encrypts each view for its
+recipients, so its sequencers and mediators cannot read payloads. alt-canton does not encrypt
+views yet, so:
 
 - the sequencer reads every envelope it orders, and the mediator runs in the same synchronizer
   process;
