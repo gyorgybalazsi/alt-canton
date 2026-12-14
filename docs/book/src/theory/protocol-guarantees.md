@@ -49,9 +49,9 @@ this gap: [#490](https://github.com/gyorgybalazsi/alt-canton/issues/490).
 **An honest participant's store holds only views that passed its own checks.** The participant
 re-runs the action of every view it receives. A view records an action, such as an exercise of
 a choice on a contract with given arguments, and what that action led to. The participant runs
-that choice's body itself, the template's WebAssembly code that says what the
-choice does to the ledger (what Daml calls the choice's `Update`), in a sandbox that writes
-nothing. It checks that the body asks for exactly the creates, exercises and fetches the
+that choice's code itself, the WebAssembly code that says what the choice does to the ledger
+(what Daml calls the choice's `Update`), in a sandbox that writes
+nothing. It checks that the choice code asks for exactly the creates, exercises and fetches the
 submitter recorded, so a submitter cannot claim a result the choice would not give (Canton calls
 this model conformance). It also runs the other
 [checks of step 7](../architecture/transaction-lifecycle.md#step-7-what-each-recipient-checks). On an
@@ -90,7 +90,7 @@ read a participant's own state can fail at one honest participant and pass at an
 an input contract is still active here, whether this participant loaded and vetted the package,
 whether this participant already holds a conflicting request. Such a participant discards the
 view, with a warning, and so does one whose verdict, narrowed for privacy, does not mention a
-view it holds. The multi-host demo shows it: `p3` has not loaded the template's WebAssembly component, rejects, is
+view it holds. The multi-host demo shows it: `p3` has not loaded the package's WebAssembly component, rejects, is
 outvoted and discards. **A discard is an alarm, not routine:** either the hypothesis failed, or
 this participant's state or configuration differs from its co-hosts'.
 
