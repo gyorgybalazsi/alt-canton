@@ -146,7 +146,7 @@ with the others' about an input contract: in that host's store the contract is a
 or was never created. Canton's outvoted host writes such a view all the same, because the
 verdict wins over its local state, and its store follows the other hosts. alt-canton's host
 discards it: writing it would archive, in that host's store, a contract the store already shows
-as archived, and the store refuses that. Neither system archives a contract twice on the ledger;
+as archived or does not hold at all, and the store refuses both. Neither system archives a contract twice on the ledger;
 the two differ only in how a host whose store has already drifted from its peers responds.
 
 ### Consistency
