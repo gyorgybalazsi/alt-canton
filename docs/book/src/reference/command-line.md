@@ -6,18 +6,18 @@ A flag takes the next argument as its value unless the table says it is a switch
 
 ## altcanton-participant
 
-A participant is one node. It reads each domain's ordered stream, applies the transactions its hosted parties witness into its own store, and serves clients on `--listen`. A "domain" is one ordering authority (Canton calls it a synchronizer); see [Several synchronizers](../pieces/several-synchronizers.md).
+A participant is one node. It reads each synchronizer's ordered stream, applies the transactions its hosted parties witness into its own store, and serves clients on `--listen`. A synchronizer is one ordering authority; the flags and types still call it a domain (`--domain`, `DomainId`), the name Canton used before version 3. See [Several synchronizers](../pieces/several-synchronizers.md).
 
 ### Node
 
 | Flag | Default | What it does |
 |---|---|---|
-| `--id <node-id>` | none, **required** | Names the node; it must not be empty and must differ from every domain's `--mediator`. |
+| `--id <node-id>` | none, **required** | Names the node; it must not be empty and must differ from every synchronizer's `--mediator`. |
 | `--component <module>=<path>` | none | Loads a WASM component as a build of a module; repeatable, and the same module may appear once per build the node vets. |
-| `--signing-keypair <path>` | none | Key file of this node's member key on its gRPC domains; **required** with `--store-uri` when any domain orders over gRPC. |
-| `--auto-assign-delay <seconds>` | `60` | Sets `d` for automatic assignment: a contract in transit to a domain where this node hosts a stakeholder is assigned at a random time in `[d, 2d)`; fractions are allowed and `0` fires at once. |
+| `--signing-keypair <path>` | none | Key file of this node's member key on its gRPC synchronizers; **required** with `--store-uri` when any synchronizer orders over gRPC. |
+| `--auto-assign-delay <seconds>` | `60` | Sets `d` for automatic assignment: a contract in transit to a synchronizer where this node hosts a stakeholder is assigned at a random time in `[d, 2d)`; fractions are allowed and `0` fires at once. |
 | `--no-auto-assign` | off (switch) | Turns automatic assignment off; see [Reassignment](../pieces/reassignment.md). |
-| `--ack-interval-ms <ms>` | `60000` | How often the node acknowledges its watermark to each chain domain's relay; must be above 0. |
+| `--ack-interval-ms <ms>` | `60000` | How often the node acknowledges its watermark to each chain synchronizer's relay; must be above 0. |
 | `--submit <payload>` | none | Submits one payload (UTF-8 bytes) after subscribing; refused with `--store-uri`. |
 
 A store-backed node may start with no `--component`: it runs the packages in its database, which an upload through the admin service fills (see [Package upload](../pieces/package-upload.md)). Without `--store-uri` the node only logs the ordered stream.
@@ -35,30 +35,30 @@ The store is the node's own SurrealDB database, which the node signs in to as a 
 | `--store-db <name>` | the `--id` | SurrealDB database, so several nodes can share one server with a database each. |
 | `--pruning-batch-size <n>` | `1000` | How many offsets one batch of a prune deletes; must be above 0 (see [Pruning](../pieces/pruning.md)). |
 
-### Domains
+### Synchronizers
 
-`--domain <id>` opens a block. The flags after it, up to the next `--domain`, belong to that domain. A command line with no `--domain` is one domain named `default`, so a single-domain node needs no block. A domain id is given at most once. A per-domain flag written before the first `--domain` is refused, because it names no domain. More than one `--domain` requires `--store-uri`. Domains must not share a `--mediator` name.
+`--domain <id>` opens a block. The flags after it, up to the next `--domain`, belong to that synchronizer. A command line with no `--domain` is one synchronizer named `default`, so a single-synchronizer node needs no block. A synchronizer id is given at most once. A per-synchronizer flag written before the first `--domain` is refused, because it names no synchronizer. More than one `--domain` requires `--store-uri`. Synchronizers must not share a `--mediator` name.
 
 | Flag | Default | What it does |
 |---|---|---|
-| `--domain <id>` | `default` | Opens a block for the domain with this id. |
-| `--synchronizer <http(s)://host:port>` | none | The domain's gRPC endpoint; **required** under `--ordering grpc`, refused under `solana`. |
-| `--topology-key <key>` | none | The one key every topology transaction of the domain must be signed by, as `<scheme>:<hex>` or a Solana address; **required** with `--store-uri`. |
-| `--mediator <name>` | `mediator` | Name of the domain's mediator, which informee trees are addressed to; must not be empty or equal to `--id`. |
-| `--priority <int>` | `0` | The router's priority for the domain; higher wins, and it ranks before the number of reassignments needed. |
-| `--synchronizer-ca <pem>` | none | CA that checks an `https://` `--synchronizer`; needed for TLS to a domain. |
+| `--domain <id>` | `default` | Opens a block for the synchronizer with this id. |
+| `--synchronizer <http(s)://host:port>` | none | The synchronizer's gRPC endpoint; **required** under `--ordering grpc`, refused under `solana`. |
+| `--topology-key <key>` | none | The one key every topology transaction of the synchronizer must be signed by, as `<scheme>:<hex>` or a Solana address; **required** with `--store-uri`. |
+| `--mediator <name>` | `mediator` | Name of the synchronizer's mediator, which informee trees are addressed to; must not be empty or equal to `--id`. |
+| `--priority <int>` | `0` | The router's priority for the synchronizer; higher wins, and it ranks before the number of reassignments needed. |
+| `--synchronizer-ca <pem>` | none | CA that checks an `https://` `--synchronizer`; needed for TLS to a synchronizer. |
 | `--synchronizer-client-cert <pem>`, `--synchronizer-client-key <pem>` | none | Client certificate and key, given together, for a synchronizer that requires one; they need `--synchronizer-ca`. |
-| `--ordering grpc\|solana` | `grpc` | Chooses the domain's ordering path; see [Solana ordering](../pieces/solana-ordering.md). |
+| `--ordering grpc\|solana` | `grpc` | Chooses the synchronizer's ordering path; see [Solana ordering](../pieces/solana-ordering.md). |
 | `--rpc-url <url>` | none | Solana RPC endpoint; **required** under `solana`. |
 | `--relay <url>` | none | The relay's gRPC endpoint; **required** under `solana`. |
 | `--relay-key <address>` | none | The relay's public key, from which the counter's address derives; **required** under `solana`. |
-| `--keypair <path>` | none | Solana keypair file, this node's key on the chain domain; **required** under `solana`, and when the node also has a gRPC domain it must be the same key as `--signing-keypair`. |
+| `--keypair <path>` | none | Solana keypair file, this node's key on the chain synchronizer; **required** under `solana`, and when the node also has a gRPC synchronizer it must be the same key as `--signing-keypair`. |
 | `--relay-ca <pem>` | none | CA that checks an `https://` `--relay`. |
 | `--fetch-timeout-ms <ms>` | `30000` | How long the reader waits for a fetch from the relay. |
 | `--finality-timeout-ms <ms>` | `30000` | How long a submitter waits for its order to resolve. |
 | `--poll-interval-ms <ms>` | `400` | How often the chain reader polls. |
 
-The five chain flags from `--rpc-url` through `--relay-ca` need `--ordering solana`; under `grpc` they are refused. `--ordering solana` requires `--store-uri`. On a gRPC domain the node's member key is `--signing-keypair`; on a chain domain it is that domain's `--keypair`, and one node must use one key on every domain. How the router picks a domain is in [Reassignment](../pieces/reassignment.md); the topology key is explained in [The topology ledger](../pieces/topology.md).
+The five chain flags from `--rpc-url` through `--relay-ca` need `--ordering solana`; under `grpc` they are refused. `--ordering solana` requires `--store-uri`. On a gRPC synchronizer the node's member key is `--signing-keypair`; on a chain synchronizer it is that synchronizer's `--keypair`, and one node must use one key on every synchronizer. How the router picks a synchronizer is in [Reassignment](../pieces/reassignment.md); the topology key is explained in [The topology ledger](../pieces/topology.md).
 
 ### Listeners, TLS and authentication
 
@@ -96,16 +96,16 @@ The full event stream goes to a JSON file; stderr carries WARN and above by defa
 
 ## altcanton-sync
 
-The synchronizer orders one domain and runs that domain's mediator (the process that collects confirmations and issues the verdict). Under `--ordering solana` it also runs the relay (the service that stores batches off-chain and signs receipts).
+`altcanton-sync` is the node that runs one synchronizer: it orders that synchronizer's messages and runs its mediator (the process that collects confirmations and issues the verdict). Under `--ordering solana` it also runs the relay (the service that stores batches off-chain and signs receipts).
 
 ### Node
 
 | Flag | Default | What it does |
 |---|---|---|
 | `--listen <host:port>` | none, **required** | Binds the sequencer and the `TopologyAdmin` service under `grpc`, and the relay and `TopologyAdmin` under `solana`; a bare `host:port`, not a URI. |
-| `--domain <id>` | `default` | The one domain this process orders; stamped on every message. |
+| `--domain <id>` | `default` | The one synchronizer this process orders; stamped on every message. |
 | `--mediator <name>` | `mediator` | Name of the mediator; must not be empty or `synchronizer`. |
-| `--topology-keypair <path>` | none | The domain's topology key, a Solana keypair file or an `ml-dsa-65:<seed hex>` file; **required** under `grpc`, refused under `solana`, where `--keypair` is the topology key. |
+| `--topology-keypair <path>` | none | The synchronizer's topology key, a Solana keypair file or an `ml-dsa-65:<seed hex>` file; **required** under `grpc`, refused under `solana`, where `--keypair` is the topology key. |
 | `--next-topology-keypair <path>` | none | A key the topology key may rotate to; repeatable, `grpc` only. |
 | `--confirmation-timeout-ms <ms>` | `30000` | How long, in record time, a request waits for confirmations; at least 1. |
 | `--deadline-backstop-ms <ms>` | `30000` | The wall-clock backstop for a request's deadline: a record-time deadline never fires on a network that orders nothing, so the mediator also settles a request this long after it arrived. |
@@ -148,7 +148,7 @@ These flags need `--ordering solana`. Under `grpc` they are refused, except `--f
 | `--relay <url>` | none | The relay's own URL, which the mediator's reader dials; **required** under `solana`. |
 | `--relay-key <address>` | none | The relay's public key; **required**, and it must equal the key `--relay-keypair` holds. |
 | `--relay-keypair <path>` | none | The key the relay signs receipts with and the counter derives from; **required** under `solana`. |
-| `--keypair <path>` | none | The synchronizer's Solana key, which is also the domain's topology key; **required** under `solana`. |
+| `--keypair <path>` | none | The synchronizer's Solana key, which is also the synchronizer's topology key; **required** under `solana`. |
 | `--batch-dir <dir>` | none | Where the relay writes batches; **required** under `solana`. |
 | `--relay-ca <pem>` | none | CA that checks an `https://` `--relay`. |
 | `--fetch-timeout-ms <ms>` | `30000` | How long the reader waits for a fetch from the relay. |
@@ -173,7 +173,7 @@ Each tool is its own binary in the workspace. All parse flags by hand and print 
 
 ### altcanton-topology
 
-Orders one topology transaction through a running synchronizer, and prints the sequence and serial it took. The synchronizer signs with the domain's topology key; each `--sign` is a consenting key's file (a Solana keypair file, or `ml-dsa-65:<seed hex>`). Recipe: `just topology`. See [The topology ledger](../pieces/topology.md).
+Orders one topology transaction through a running synchronizer, and prints the sequence and serial it took. The synchronizer signs with the synchronizer's topology key; each `--sign` is a consenting key's file (a Solana keypair file, or `ml-dsa-65:<seed hex>`). Recipe: `just topology`. See [The topology ledger](../pieces/topology.md).
 
 ```text
 altcanton-topology <synchronizer-url> add|remove member <id> [<key>] [--sign <keypair>]...
@@ -185,7 +185,7 @@ altcanton-topology <synchronizer-url> add|remove domain-parameters <tolerance-se
 altcanton-topology <synchronizer-url> add domain-key <key> [--sign <keypair>]
 ```
 
-Each `<host>` is a participant or `<participant>:observe|confirm|submit`. `--threshold` is how many confirming hosts (or keys) must agree; it applies to `hosting` and `party-key` only, and is 1 for a hosting and every key for a key set if absent. `--lineage` applies to `add vet` from a bundle only. `domain-parameters` sets the ledger time tolerance and the reconciliation interval together, and the signing schemes the domain accepts, `ed25519` alone if left out; a scheme taken out of the set is retired for good. Over TLS use `--ca <pem>`, with `--client-cert <pem>` and `--client-key <pem>`; under `--auth` use `--token-file <path>`.
+Each `<host>` is a participant or `<participant>:observe|confirm|submit`. `--threshold` is how many confirming hosts (or keys) must agree; it applies to `hosting` and `party-key` only, and is 1 for a hosting and every key for a key set if absent. `--lineage` applies to `add vet` from a bundle only. `domain-parameters` sets the ledger time tolerance and the reconciliation interval together, and the signing schemes the synchronizer accepts, `ed25519` alone if left out; a scheme taken out of the set is retired for good. Over TLS use `--ca <pem>`, with `--client-cert <pem>` and `--client-key <pem>`; under `--auth` use `--token-file <path>`.
 
 ### altcanton-wallet
 
@@ -215,7 +215,7 @@ altcanton-parties id <admin-url> [--token-file <path>]
 
 ### altcanton-packages
 
-A client of the participant's package management service, on its `--admin-listen` address. `upload` rebuilds a source bundle in the client and vets the package on the domain unless `--no-vet` is given. Recipe: `just packages`. See [Package upload](../pieces/package-upload.md).
+A client of the participant's package management service, on its `--admin-listen` address. `upload` rebuilds a source bundle in the client and vets the package on the synchronizer unless `--no-vet` is given. Recipe: `just packages`. See [Package upload](../pieces/package-upload.md).
 
 ```text
 altcanton-packages upload <admin-url> <bundle-dir> [--domain <id>] [--no-vet]
@@ -267,5 +267,5 @@ altcanton-bundle verify <bundle> <package-hex|component.wasm> [--scratch <dir>]
 | `DEMO_EXPLORER` | `just demo-*-up` | `0` leaves the SurrealDB Explorer windows closed. |
 | `EXPLORER_PATH` | `just explorer` | A local explorer clone to install from, every time, in place of the pinned release. |
 | `SURREAL_URL`, `SURREAL_NAMESPACE`, `SURREAL_DATABASE`, `SURREAL_USERNAME`, `SURREAL_PASSWORD` | every demo (the participant demos read only `SURREAL_URL` and `SURREAL_NAMESPACE`) | Address and credentials of the SurrealDB the demo uses; the defaults are `ws://127.0.0.1:8000`, `altcanton`, `ledger`, `ledger` and `password`. |
-| `STORE_PASSWORD` | the network, multi-domain, multi-host and ticket demos | Password of the demo's store user; `password` by default. |
+| `STORE_PASSWORD` | the network, multi-synchronizer, multi-host and ticket demos | Password of the demo's store user; `password` by default. |
 | `ALTCANTON_BENCH_SIZES`, `ALTCANTON_BENCH_STREAM` | the benchmarks | Override the benchmark sizes and the number of streamed transactions. |

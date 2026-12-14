@@ -11,8 +11,8 @@ each reports a mismatch. Matching commitments also tell a participant when it ma
 ## How it works
 
 **Periods follow record time.** Every message a synchronizer orders carries a record time. Each
-domain divides record time into periods of its *reconciliation interval*, a parameter on its
-[topology ledger](topology.md), 60 seconds by default as in Canton. Every participant on a domain
+synchronizer divides record time into periods of its *reconciliation interval*, a parameter on its
+[topology ledger](topology.md), 60 seconds by default as in Canton. Every participant on a synchronizer
 receives every sequence, with the same record times, so all of them close their periods at the
 same points.
 
@@ -39,7 +39,7 @@ digest with its own for that peer and period:
 |---|---|---|
 | `commitment matched` | INFO | The two stores agree on what they share |
 | `ACS commitment mismatch` | WARN | They differ; the event carries both digests, the periods and the peer |
-| `commitment refused` | WARN | The commitment failed a check, such as a wrong recipient or domain, a period not over, an unknown sender key or a bad signature |
+| `commitment refused` | WARN | The commitment failed a check, such as a wrong recipient or synchronizer, a period not over, an unknown sender key or a bad signature |
 | `unexpected commitment` | INFO | The commitment overlaps no period this participant has open |
 
 **A mismatch is an alarm, not a stop.** Nothing is rejected or halted, as in Canton: if a mismatch

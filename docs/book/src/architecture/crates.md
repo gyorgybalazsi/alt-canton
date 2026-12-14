@@ -8,7 +8,7 @@ this page only says where to look.
 
 | Component of the system | Crate (under `crates/`) |
 |---|---|
-| Transaction tree, contract ids, node seeds, party ids, payload values and their canonical bytes, the topology fold (members, multi-host hostings, party keys, vettings, domain parameters), domain names | `altcanton-model` |
+| Transaction tree, contract ids, node seeds, party ids, payload values and their canonical bytes, the topology fold (members, multi-host hostings, party keys, vettings, synchronizer parameters), synchronizer names | `altcanton-model` |
 | Layer 1 rules (consistency, authorization, projection); the view tree, its hashes, the spine and §9's checks; the mediator's informee tree; reason codes; signatures | `altcanton-validation` |
 | The contract author's API (`Template`, `Choice`, `guest!`) compiled into every WASM guest, and its macros | `altcanton-contract`, `altcanton-contract-macros` |
 | The WASM host and interpreter, the load-time admission check, per-transaction limits, package ids, re-interpretation for conformance, and the guest trust boundary | `altcanton-execution` |
@@ -18,7 +18,7 @@ this page only says where to look.
 | A participant's store and its project, validate and apply pipeline; the stored topology; the command deduplication table | `altcanton-view` |
 | The protobuf wire and its untrusted decode path | `altcanton-proto` |
 | The `Orderer` seam, the Solana submitter and chain reader, the relay's shared formats | `altcanton-chain` |
-| The synchronizer: sequencer, mediator with per-party thresholds, relay, chain-domain startup, topology admin (binaries `altcanton-sync`, `altcanton-topology`) | `altcanton-sync` |
+| The synchronizer: sequencer, mediator with per-party thresholds, relay, chain-synchronizer startup, topology admin (binaries `altcanton-sync`, `altcanton-topology`) | `altcanton-sync` |
 | The participant: submission service with command deduplication and the synchronizer router, recipient checks, apply loop, read API, party and package management, pruning, users and rights, ACS commitments, external-party wallet (binaries `altcanton-participant`, `altcanton-wallet`, `altcanton-parties`, `altcanton-packages`, `altcanton-prune`) | `altcanton-participant` |
 | API authentication: TLS listeners and clients, JWT verification, users and rights, the synchronizer's admin token | `altcanton-auth` |
 | Property-test generators and a fake store for tests | `altcanton-testkit` |

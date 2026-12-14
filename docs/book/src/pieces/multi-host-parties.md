@@ -1,6 +1,6 @@
 # Multi-host parties
 
-A party can be hosted by several participants on one domain, each with a **permission**, and confirm at a **threshold**: it approves a view when that many of its confirming hosts approve. At 2 of 3, one dishonest host can then neither approve nor block on the party's behalf. This is Canton's rule, and alt-canton adopts it.
+A party can be hosted by several participants on one synchronizer, each with a **permission**, and confirm at a **threshold**: it approves a view when that many of its confirming hosts approve. At 2 of 3, one dishonest host can then neither approve nor block on the party's behalf. This is Canton's rule, and alt-canton adopts it.
 
 ## The problem
 
@@ -35,7 +35,7 @@ A view still needs every confirming party, and a transaction every view. The med
 
 **The verdict.** Each counted response names its host. A participant's audit of an approving verdict accepts a counted dissent when the party still reached `t` approves from distinct confirming hosts, and accepts its own answer missing once its party settled without it.
 
-**Reassignment** counts a party's hosts on both domains; [Reassignment between domains](reassignment.md) gives the rule.
+**Reassignment** counts a party's hosts on both synchronizers; [Reassignment between synchronizers](reassignment.md) gives the rule.
 
 The safety assumption becomes per party: **fewer than `t` of its confirming hosts are dishonest**. That is Canton's bound.
 
@@ -52,7 +52,7 @@ A first hosting needs every host's consent and the party's own key when it has o
 
 ## Compared with Canton
 
-Read against Canton at `c548c9b` on 2026-11-30. **Adopted:** the host set with three permissions and a threshold (`PartyToParticipant`); no participant weights; the voting rule, abstain included (`ConsortiumVotingState`); every host informed; no local submission at `t > 1`; consent read off the difference between the old hosting and the new; the gap rule counting every host; reassigning participants counted on both domains. **Departs:** a host named twice is refused, where Canton merges it; the fold checks that the confirming hosts can reach `t`, where Canton's check is advisory and counts observers; check 4 rejects an unreachable party at once, where Canton waits for the deadline; no onboarding flag or party replication, so no host joins a live party; an outvoted host writes only views it rejected on authorization grounds, where Canton commits through an activeness rejection too, because a second archival cannot be stored here.
+Read against Canton at `c548c9b` on 2026-11-30. **Adopted:** the host set with three permissions and a threshold (`PartyToParticipant`); no participant weights; the voting rule, abstain included (`ConsortiumVotingState`); every host informed; no local submission at `t > 1`; consent read off the difference between the old hosting and the new; the gap rule counting every host; reassigning participants counted on both synchronizers. **Departs:** a host named twice is refused, where Canton merges it; the fold checks that the confirming hosts can reach `t`, where Canton's check is advisory and counts observers; check 4 rejects an unreachable party at once, where Canton waits for the deadline; no onboarding flag or party replication, so no host joins a live party; an outvoted host writes only views it rejected on authorization grounds, where Canton commits through an activeness rejection too, because a second archival cannot be stored here.
 
 ## Limits
 

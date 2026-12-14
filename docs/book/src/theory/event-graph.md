@@ -98,6 +98,6 @@ Canton reasons about ordering over the causality graph. Its nodes are whole tran
 
 The two graphs do not compare node for node, because one has events as nodes and the other whole transactions. They are related, though:
 
-- **Create-before-use is in the event graph.** A transaction must come after another when one of its events uses a contract the other created, and the `target` and `consumes` edges record exactly those uses. The rest of the order Canton's consistency needs, such as a fetch before a later archive of the same contract, follows from each domain's offsets.
+- **Create-before-use is in the event graph.** A transaction must come after another when one of its events uses a contract the other created, and the `target` and `consumes` edges record exactly those uses. The rest of the order Canton's consistency needs, such as a fetch before a later archive of the same contract, follows from each synchronizer's offsets.
 - **Each participant's database is one local ledger**, stored as an event graph. It holds only its parties' events.
 - **No database holds the shared graph.** The network demo runs alice's and bob's participants side by side, with an explorer window on each. Each window shows one local ledger, and the two differ. The shared ledger is the object both are projections of, as in Canton. [Why local validation is enough](local-validation.md) explains why checking each projection is enough.

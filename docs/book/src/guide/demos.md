@@ -1,6 +1,6 @@
 # Running the demos
 
-Four demos run the system end to end. The first two run on either ordering: the in-process gRPC sequencer or a local Solana validator. The **network demo** (Layer 3) runs two participants that build different views of one ledger. It shows privacy, divulgence, a double spend refused at order time, and an external party signing for itself. The **multi-domain demo** runs one participant on two domains. It shows routing, per-domain sequencing, a contract moved from one domain to the other, and a command whose inputs the router moves itself. The **multi-host demo** runs one party on three participants, over gRPC only, and shows a transaction committing although one host rejects it. The **ticket demo** runs a bank, an organizer and a buyer, each on its own participant, over gRPC only, and shows that each store holds only its own parties' part of four ticket purchases, the last under explicit disclosure; its `auth` mode runs the same story with TLS and tokens.
+Four demos run the system end to end. The first two run on either ordering: the in-process gRPC sequencer or a local Solana validator. The **network demo** (Layer 3) runs two participants that build different views of one ledger. It shows privacy, divulgence, a double spend refused at order time, and an external party signing for itself. The **multi-synchronizer demo** runs one participant on two synchronizers. It shows routing, per-synchronizer sequencing, a contract moved from one synchronizer to the other, and a command whose inputs the router moves itself. The **multi-host demo** runs one party on three participants, over gRPC only, and shows a transaction committing although one host rejects it. The **ticket demo** runs a bank, an organizer and a buyer, each on its own participant, over gRPC only, and shows that each store holds only its own parties' part of four ticket purchases, the last under explicit disclosure; its `auth` mode runs the same story with TLS and tokens.
 
 Each command does everything: it starts a fresh SurrealDB, starts the validator if asked, opens [SurrealDB Explorer](observing.md#seeing-the-graph) on each participant's database, builds the contracts, and runs the scenario. The Solana variants need `solana-test-validator` 4.2.2 on `PATH`. The ordering program is preloaded from a committed build, so they deploy nothing and need no Anchor, and every key is generated at start-up.
 
@@ -13,7 +13,7 @@ just demo-network-up solana     # Solana ordering
 
 Two participants, `alice-node` and `bob-node`, each own a database (`alice` and `bob`) on one SurrealDB server. Their submission services, apply loops, the synchronizer and the mediator share one process, but they talk over real gRPC on localhost and run the real contract interpreter, so only the process boundary is simulated.
 
-**Setup.** The domain starts empty. The demo orders each participant's admission and its vetting of the contract code it runs as topology transactions, co-signed by the participant each names, and an admission signed by the domain's topology key too. Then each participant allocates its own party through its party management, with no synchronizer call ([Allocating parties at runtime](../pieces/party-allocation.md)). It also sets the domain's reconciliation interval to 5 s, so the ACS commitment check runs within seconds rather than once a minute. Party ids appear in full, as `name::fingerprint`. Then **carol**, an external party, is registered under her own key.
+**Setup.** The synchronizer starts empty. The demo orders each participant's admission and its vetting of the contract code it runs as topology transactions, co-signed by the participant each names, and an admission signed by the synchronizer's topology key too. Then each participant allocates its own party through its party management, with no synchronizer call ([Allocating parties at runtime](../pieces/party-allocation.md)). It also sets the synchronizer's reconciliation interval to 5 s, so the ACS commitment check runs within seconds rather than once a minute. Party ids appear in full, as `name::fingerprint`. Then **carol**, an external party, is registered under her own key.
 
 Every command then runs through alice's submission service and the `disclosure` example contracts:
 
@@ -30,25 +30,25 @@ Each line prints the sequence the request was ordered at and the sequence of its
 
 Last, the ACS commitment check. alice creates a second `Shared` contract and leaves it active, because the scenario archived the only contract both participants held as stakeholders, and two participants that share nothing send each other nothing. Each participant then sends the other a signed digest of their shared contracts at the next tick of the 5 s grid, and checks the one it receives against its own. A tick is any sequenced message, so while it waits alice's participant orders an empty batch each second, as a Canton participant requests a time proof. The demo prints the period each side matched, and that alice's and bob's participants agree on their shared contracts, then sets the interval back to 60 s while it waits. Finally it prints the SurrealQL queries that show how the two stores differ.
 
-## The multi-domain demo
+## The multi-synchronizer demo
 
 ```sh
 just demo-multidomain-up            # two gRPC synchronizers
 just demo-multidomain-up solana     # two counters on one validator
 ```
 
-One participant, `alice-node`, joins `domain-a` and `domain-b`, each with its own mediator. Each domain numbers its sequences from 0, and the participant reads both through one apply worker.
+One participant, `alice-node`, joins `domain-a` and `domain-b`, each with its own mediator. Each synchronizer numbers its sequences from 0, and the participant reads both through one apply worker.
 
 | Step | What happens | What it shows |
 |---|---|---|
-| 1, 2 | Create a counter on each domain, naming it | Each domain numbers from 0 |
-| 3 | Increment `domain-a`'s counter, naming no domain | Routed to `domain-a`, where its input sits |
+| 1, 2 | Create a counter on each synchronizer, naming it | Each synchronizer numbers from 0 |
+| 3 | Increment `domain-a`'s counter, naming no synchronizer | Routed to `domain-a`, where its input sits |
 | 4 | Reassign `domain-a`'s counter to `domain-b` by hand | An unassignment on `domain-a`, then an assignment on `domain-b` |
-| 5 | Increment it, naming no domain | It now sits on `domain-b`, so it routes there |
-| 6 | A create naming no domain | Both domains host alice at priority 0, so the [router](../pieces/several-synchronizers.md) picks by domain id: `domain-a` |
-| 7 | One command using a counter on each domain | The router moves `domain-b`'s counter to `domain-a` as its own reassignment, then orders the command there |
+| 5 | Increment it, naming no synchronizer | It now sits on `domain-b`, so it routes there |
+| 6 | A create naming no synchronizer | Both synchronizers host alice at priority 0, so the [router](../pieces/several-synchronizers.md) picks by synchronizer id: `domain-a` |
+| 7 | One command using a counter on each synchronizer | The router moves `domain-b`'s counter to `domain-a` as its own reassignment, then orders the command there |
 
-Step 7's move is a separate, earlier commit; only the command itself is atomic. The demo ends by printing one watermark per domain.
+Step 7's move is a separate, earlier commit; only the command itself is atomic. The demo ends by printing one watermark per synchronizer.
 
 ## The multi-host demo
 

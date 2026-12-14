@@ -48,7 +48,7 @@ The white paper uses the verb *agree* for several different things. In everyday 
 
 | The white paper says | What actually happens |
 |---|---|
-| "a mechanism by which the different parties agree on the order of transactions" | **Nobody votes on the order.** The sequencer gives each request a place in one total order, and every participant reads the same stream. On a distributed domain, the sequencer nodes reach consensus among themselves; the parties do not take part. |
+| "a mechanism by which the different parties agree on the order of transactions" | **Nobody votes on the order.** The sequencer gives each request a place in one total order, and every participant reads the same stream. On a distributed synchronizer, the sequencer nodes reach consensus among themselves; the parties do not take part. |
 | "the various parties who see it must always agree on whether it is active or archived" | **Each participant reaches the same state on its own.** It applies the same verdicts in the same order, and its checks are deterministic, so every participant that holds a contract records the same status for it. No message compares their states. |
 | "Signatories can jointly agree to archive, upgrade, or create new contract instances" | **Consent is authorization.** A signatory consents by authorizing an action: by submitting it, or by having signed a contract whose choice performs it. The ledger checks that every required authorizer is in scope. |
 | "The asset swap will succeed only if the signatories agree" | **Approval is a confirmation.** Each confirming party's participant validates its view and sends an approving or rejecting response. The mediator commits the transaction only if every required party approved. |

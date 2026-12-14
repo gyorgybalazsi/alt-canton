@@ -180,7 +180,7 @@ just demo-stop            # stop a demo and everything it started
 ```
 
 Each `-up` task starts a fresh SurrealDB container at `ws://localhost:8000`, namespace
-`altcanton`, and prints its queries when it finishes. Add `solana` to the network or multi-domain
+`altcanton`, and prints its queries when it finishes. Add `solana` to the network or multi-synchronizer
 task to order through a local `solana-test-validator` (Agave 4.2.2). `just` lists every task.
 
 ## Tests
