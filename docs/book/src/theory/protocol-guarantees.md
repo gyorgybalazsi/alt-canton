@@ -141,9 +141,13 @@ before it votes. This is Canton's rule, including the
 [multi-host thresholds](../pieces/multi-host-parties.md).
 
 **Where we differ.** An outvoted host writes a view it rejected only on authorization grounds
-(see [local soundness](#local-soundness)); Canton's also commits through a rejection on a
-contract's activeness, which alt-canton's store cannot record because it refuses a second
-archival of one contract.
+(see [local soundness](#local-soundness)). A host can also reject because its own store disagrees
+with the others' about an input contract: in that host's store the contract is already archived,
+or was never created. Canton's outvoted host writes such a view all the same, because the
+verdict wins over its local state, and its store follows the other hosts. alt-canton's host
+discards it: writing it would archive, in that host's store, a contract the store already shows
+as archived, and the store refuses that. Neither system archives a contract twice on the ledger;
+the two differ only in how a host whose store has already drifted from its peers responds.
 
 ### Consistency
 
