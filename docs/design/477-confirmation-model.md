@@ -1,9 +1,8 @@
-# A model of the confirmation protocol, in Quint, checked by TLC (issue #477)
+# A Quint model of the confirmation protocol (issue #477)
 
 Part of #477. Follows the Kani proofs of #474 (PR 478).
 
-**Status:** design, for György's decisions (section 12). Nothing here is built. The only code
-written so far is a throwaway sizing spike, described in section 7, which is not committed.
+**Status:** design, for György's decisions (section 12). Nothing here is built.
 
 ## 1. Problem
 
@@ -20,9 +19,9 @@ tests and the apply loop's tests each pin one or a few orders of events. Nobody 
 the others, and §18's theorem, which says what the protocol guarantees, is stated and not proved
 (§20, first entry).
 
-**A model checker enumerates them.** TLA+, and Quint, a programmer-friendly syntax over the same logic, describe the protocol as a state machine: a set of
-variables and the actions that may change them, any of which may happen next. TLC, its model
-checker, visits every reachable state of a small configuration (two participants, two requests,
+**A model checker enumerates them.** A Quint model describes the protocol as a state machine: a
+set of variables and the actions that may change them, any of which may happen next. Quint's
+model checker visits every reachable state of a small configuration (two participants, two requests,
 a few ticks of record time) and checks each property in each one. When a property fails it
 prints the shortest sequence of steps that breaks it. That trace is the value: a concrete
 interleaving, in protocol terms, that nobody has to imagine first.
@@ -32,7 +31,7 @@ properties below, before any model exists (section 3, "expected failures" E2 and
 first job is to confirm or refute them with a trace.
 
 **What it costs.** The model is a second description of the protocol, an estimated 400 to 600
-lines of TLA+, that has to stay in step with the Rust. Section 9 says how. It proves nothing
+lines of Quint, that has to stay in step with the Rust. Section 9 says how. It proves nothing
 about the Rust itself: a model that is right while the code is wrong passes. It finds design
 bugs, and it pins down what the design promises, precisely enough that a test can be written for
 each promise.
@@ -49,8 +48,8 @@ Canton's protocol specification lists five guarantees a synchronizer gives: sub-
 privacy, integrity, consistency, finality and liveness (docs.canton.network,
 *overview/reference/canton-protocol-specification*, "Key Properties", read 2026-12-13). A model of
 messages and votes cannot see privacy. §18.1 states 3d's own versions. Each property below names
-both, and says whether it is a safety property (nothing bad ever happens: TLC checks it in every
-state) or a liveness property (something good eventually happens: TLC checks it over infinite
+both, and says whether it is a safety property (nothing bad ever happens: the checker checks it in every
+state) or a liveness property (something good eventually happens: it checks it over infinite
 behaviours, under fairness assumptions, and much more slowly).
 
 **Words used below.** An *item* is one ordered message, named by its sequence. A *request* is an
@@ -118,7 +117,7 @@ each as a trace; the configuration then excludes it by name, so the rest stays c
   the confirming parties it hosts, and on the verdict audits it, applies the passing views,
   archives what they consume, and releases its locks. A participant may **crash and restart**,
   losing its pending state and locks (§11: in memory), and resumes either live (gRPC, stopping on
-  a gap in sequences) or from its cursor (chain), as Q4 decides.
+  a gap in sequences) or from its cursor (chain), as Q3 decides.
 - **Mediator.** Opens an aggregation when it reads a tree, counts each confirming party's votes
   against its threshold (`Vote::count`: approve at `threshold` approvals, reject at `threshold`
   rejections or once approval is unreachable), settles on the party votes, and times out strictly
@@ -132,7 +131,7 @@ each as a trace; the configuration then excludes it by name, so the rest stays c
 - **Byzantine participants.** A configured subset may answer anything, for any party they host,
   at any time after the request is ordered, and may skip the verdict.
 
-The mediator and sequencer are honest. A Byzantine mediator is out of scope (Q5), so the
+The mediator and sequencer are honest. A Byzantine mediator is out of scope (Q4), so the
 participants' verdict audit is modelled but its checks against a forged verdict are not
 exercised.
 
@@ -144,111 +143,39 @@ path and audit, piece 4's N3 to N15, piece 6's thresholds (H4) and the overrule 
 
 | Left out | Why it is safe to leave out | Who covers it |
 |---|---|---|
-| Hashing, signatures, view content, the Merkle tree | The model takes binding (§18.2 item 2) as given: one root names one content, and nobody forges a signature. | Kani (#474, #476), tests, Lochbihler's Isabelle work on authenticated data structures (FMBC 2020) |
+| Hashing, signatures, view content, the Merkle tree | The model takes binding (§18.2 item 2) as given: one root names one content, and nobody forges a signature. | Kani (#474, #476), tests |
 | The interpreter and the §9 checks' logic | Each check is reduced to its outcome per participant and view (pass, overrulable fail, blocking fail), chosen nondeterministically for a dishonest submitter and fixed by the store for an honest one. | Unit tests, Kani |
 | Topology changes during a request | Topology is fixed per run. A change mid-request is a model of its own. | Later stage (section 10) |
 | Reassignment, the router, multiple domains | One domain only. A reassignment is a second protocol on the same machinery; it is worth its own model once this one works. | Later stage |
-| The Solana relay's batches and receipts | The relay implements the same `Orderer` as the gRPC sequencer; the model checks the order's rules, not its transport. Only the chain's resume-from-cursor delivery is modelled, if Q4 says so. | `chain_resume.rs`, the Solana groups |
+| The Solana relay's batches and receipts | The relay implements the same `Orderer` as the gRPC sequencer; the model checks the order's rules, not its transport. Only the chain's resume-from-cursor delivery is modelled, if Q3 says so. | `chain_resume.rs`, the Solana groups |
 | A Byzantine mediator or sequencer | §18.1 assumes both honest. | The audit's unit tests |
 | Ledger time, dedup, pruning, ACS commitments | Not part of the confirmation round's safety. | Their own tests |
 
 **Every left-out part is an assumption of the model's result**, and the model's README (in the
-build) lists them again beside the properties, so a reader does not take "TLC found no error"
+build) lists them again beside the properties, so a reader does not take "no error found"
 for more than it is.
 
 ## 6. The tool
 
-**Recommended: Quint, checked exhaustively by TLC through `quint verify --backend=tlc`, with
-Quint's simulator for configurations too big to enumerate.** This changed after a measured
-comparison (below), which György asked for on 2026-12-14 because another thread recommended
-Quint. Both spikes are committed beside this document, in `477-spike/`, so the two languages can
-be read side by side; they are throwaway sizing models, not the design's model.
+**Quint.** The model is written in Quint. `quint verify --backend=tlc` checks every reachable
+state of a configuration; `quint run` follows random long behaviours of configurations too big
+to enumerate, which proves nothing and finds deep bugs in seconds. Its traces print in Quint's
+own syntax. The build pins Quint's version and the versions of the tools it downloads on first
+use, and CI caches them.
 
-### 6.1 TLA+ against Quint, measured on the same spike
+## 7. How big a model can be checked
 
-The TLA+ spike (`Confirm.tla`) was ported to Quint (`confirm.qnt`) line for line, with the same
-state, actions, invariants and bound (log at most 10 entries). Quint 0.35.0, its Rust evaluator
-0.8.0 and Apalache 0.62.4; TLC from `tla2tools.jar` 1.7.4 (SHA-256 `936a2620…`); 4 cores.
-
-| | TLA+ (TLC 1.7.4) | Quint |
-|---|---|---|
-| Exhaustive check, correct spike | 45,953,485 distinct states, depth 33, no error, 7 min 03 s | `verify --backend=tlc`: **the same 45,953,485 states**, depth 33, no error, 8 min 02 s |
-| Planted bug: a participant skips the lock check (check 8) | NoDoubleSpend violated, 19-state trace, 25 s | `verify --backend=tlc`: same 19-state trace, 38 s; `run` (random simulator): found in 0.04 s |
-| Planted bug: the mediator approves on the first approve | not run to the end (see below) | `run`: 20,000 random runs, not found |
-| Symbolic check (Apalache, `quint verify`, 18 steps for the lock bug) | — | stopped after 15 min at step 10 of 18 |
-| Random simulation of the correct spike | TLC `-simulate` exists, not tried | 20,000 runs of 40 steps in 3.4 s (5,800 runs/s) |
-| Source size | 111 lines (90 without blanks and comments) | 158 lines (138) |
-
-**What the numbers say.**
-
-- **The exhaustive checker is the same program.** `quint verify --backend=tlc` translates the
-  Quint spec to TLA+ through Apalache and runs TLC on it. The identical state count is the proof
-  that the port is faithful and that nothing is lost in translation. The 14% extra time is the
-  translation's heavier encoding (folds where TLA+ indexes directly).
-- **Quint's simulator is the real addition.** It found the lock bug in 0.04 s, against TLC's 25 s,
-  and covers configurations no exhaustive run reaches. It is random, so it proves nothing, and it
-  can miss a bug that needs a rare interleaving.
-- **Apalache is no help for this shape of model.** A growing message log is expensive for its SMT
-  solver; it reached step 10 of 18 in 15 minutes. The design does not use it.
-- **"Approve on the first approve" is invisible in this spike under both tools**, because honest
-  participants holding the same store always answer alike, so unanimity is never tested. That is
-  section 8's point: the P3 sabotage row needs a configuration where hosts disagree (Byzantine
-  hosts, or different stores), and M2 provides it.
-
-**What Quint costs.**
-
-- **Traces from the TLC route point into the generated TLA+**, not the Quint source, and the
-  invariants are reported under one combined name (`q_inv`). `quint run` prints traces in Quint's
-  own syntax, so the workflow is: simulate first for readable traces, then run TLC to be
-  exhaustive, and re-run a TLC counterexample's prefix in the simulator if it needs reading.
-- **A heavier, younger toolchain.** npm, a Rust evaluator binary and a JVM with Apalache's jar
-  (which carries TLC), all downloaded on first use, against one `tla2tools.jar` for TLA+. Quint
-  is at 0.35 and changing quickly. The build pins all three versions and caches the downloads in
-  CI. In this cloud environment the evaluator download goes through api.github.com, which is out
-  of scope here, so the build installs it from the release URL instead.
-- **The source is about 25% longer**, mostly because every action must assign every variable,
-  where TLA+ writes `UNCHANGED`.
-
-**Why Quint despite that.** It reads like a typed programming language (records, maps, `if`,
-`val`, type errors at compile time), so György and a later reviewer can read the model without
-learning TLA+'s notation; the typecheck caught nothing in the spike but would catch the
-mistakes TLC reports only at run time. It loses nothing in checking power, because TLC still
-does the exhaustive check, and it adds a simulator that turns a 7-minute run into seconds for
-everyday feedback. Section 7's CI fallback (simulation when the exhaustive run is too slow)
-becomes Quint's native workflow rather than a TLC flag.
-
-### 6.2 The other alternatives, and why not
-
-- **Plain TLA+** is the fallback if Quint's toolchain proves fragile in CI: section 6.1 shows the
-  same checker and the same results, with a lighter install and less readable source. A Quint
-  model can be exported to TLA+ (`quint compile --target tlaplus`) if that switch is ever made.
-- **PlusCal** (TLA+'s pseudo-code front end) reads more like code, but the protocol is a set of
-  message handlers rather than a few sequential processes, and it adds a translation step a
-  reviewer has to trust.
-- **Isabelle/HOL or Coq** would prove the properties for every configuration, which is the
-  strongest result and what Digital Asset's published formal work uses. It costs weeks per
-  property and a specialist to maintain. It is the right tool for §18's theorem once the model
-  has shown which parts of it hold; it is the wrong first step.
-- **Stateright or loom** (Rust model checkers) would check the Rust directly, but only by
-  running it, which means a harness around async processes, SurrealDB and gRPC. The state space
-  would be the implementation's, far larger than the protocol's.
-
-## 7. How big a model TLC can check, measured
-
-**The TLA+ spike** (`477-spike/Confirm.tla`, 111 lines) modelled one contract, a few requests that each
-consume it, participants that lock and answer, a mediator with unanimity and a record-time
-deadline, and a global ordered log. With 2 participants, 2 requests, a timeout of 2 ticks, 4
-ticks of record time and the log capped at 10 entries, TLC 1.7.4 with 4 workers on this cloud
-machine found no error in **45,953,485 distinct states (128,949,583 generated), at depth 33, in
-7 min 03 s.** That is about the smallest configuration that says anything, and it is already at
-the edge of a CI job. The design keeps the state space small on purpose, by these means, none of
-which is measured yet:
+**Measured.** A sizing model with one contract, 2 participants, 2 requests, a timeout of 2
+ticks, 4 ticks of record time and a message log of at most 10 entries has **45,953,485 distinct
+states** at depth 33, and its exhaustive check took **8 min 02 s** on a 4-core cloud machine.
+That is about the smallest configuration that says anything, and it is already at the edge of a
+CI job. The design keeps the state space small on purpose, by these means:
 
 - **Symmetry.** Participants with the same role, and requests with the same shape, are
-  interchangeable. TLC's symmetry sets cut the space by up to the number of permutations
+  interchangeable. Symmetry reduction cuts the space by up to the number of permutations
   (2 for two participants, 6 for three). Symmetry is unsound for liveness checking, so the
   liveness configurations run without it, smaller.
-- **Messages as a set per receiver, not one global log.** The spike's log grows with every
+- **Messages as a set per receiver, not one global log.** A single log grows with every
   answer, and every prefix of it is a distinct state. The build keeps the order where it matters
   (each member reads items in sequence) but drops what nobody reads again.
 - **Abstract record time.** Only comparisons with deadlines and `D` matter, so a tick is "the
@@ -256,20 +183,20 @@ which is measured yet:
 - **One property family per configuration.** NoDoubleSpend needs two requests on one contract;
   Agreement needs two participants and one request; thresholds need three hosts for one party.
   No configuration needs all of them at once.
-- **Simulation as a bug hunt.** `tlc -simulate` follows random long behaviours of configurations
+- **Simulation as a bug hunt.** `quint run` follows random long behaviours of configurations
   too big to enumerate (three participants, four requests, crashes). It proves nothing, and finds
   deep bugs cheaply.
 
 **The CI budget is a goal, measured in M1.** The aim is that CI's configurations finish in under
 10 minutes on a GitHub runner. If the exhaustive ones cannot, CI runs the smaller ones plus
-`-simulate` with a fixed seed and depth, and the full exhaustive run becomes a `just` recipe run
+`quint run` with a fixed seed and depth, and the full exhaustive run becomes a `just` recipe run
 by hand before a protocol PR merges. M1's PR reports the measured times either way.
 
 ## 8. A model that cannot fail proves nothing
 
 The repository's measurement discipline applies to the model as it does to the tests: **every
 property gets a sabotage run that breaks it**, recorded in the model's README with the trace
-length TLC printed. The planned rows:
+length the checker printed. The planned rows:
 
 | Sabotage | Expected |
 |---|---|
@@ -317,8 +244,7 @@ discipline as the book's "change it in the PR that changes the behaviour".
 
 **What this does not catch** is a code change that nobody recognises as a protocol change. Two
 ways to narrow that are possible later and not proposed now: trace validation (log the
-handlers' events in a test run and check the log is a behaviour of the model, which TLC
-supports), and a CI check that fails when a listed file changes without the model (Q6).
+handlers' events in a test run and check the log is a behaviour of the model), and a CI check that fails when a listed file changes without the model (Q5).
 
 ## 10. Stages
 
@@ -337,7 +263,7 @@ Each stage is one PR, with its configurations in CI and its sabotage rows run.
    subscriber. P6, and P7 with fairness. Reproduces E2 and E3.
 
 Later, each its own issue if M1 to M3 pay off: reassignment and the router across two domains,
-topology change during a request, an Isabelle proof of §18.1 for the parts the model shows hold.
+and topology change during a request.
 
 **Size.** M1 is probably more than one day shift: the model, its configurations measured against
 the CI goal, and one sabotage run per property. Each stage raises judgment calls (what a
@@ -351,8 +277,7 @@ not night shifts.
   per-party hosting thresholds; reject on any explicit reject or at the deadline), read
   2026-12-13. Privacy is not modelled.
 - **Canton publishes no model or proof of its confirmation protocol** that this design could
-  follow. Digital Asset's published formal work is in Isabelle/HOL, on authenticated data
-  structures (Lochbihler, FMBC 2020). This model is therefore not a port of anything; it is
+  follow. This model is therefore not a port of anything; it is
   alt-canton's own reading of §8 to §11, and it checks alt-canton's design, which departs from
   Canton where the 3d spec says so (live-only delivery, in-memory locks, no participant-side
   deadline).
@@ -366,32 +291,28 @@ not night shifts.
 
 Each has a recommended answer, which the build follows unless he says otherwise.
 
-- **Q1. Tool.** Quint, with TLC as its exhaustive checker and its simulator for larger
-  configurations (recommended, section 6.1), or plain TLA+ with TLC (same checking power, lighter
-  toolchain, harder to read)?
-- **Q2. Where it lives.** `formal/model/` at the root, with the model, its configurations and a
-  README (recommended), or under `docs/`? The root folder leaves room for a later Isabelle
-  `formal/isabelle/`.
-- **Q3. Stages.** Build M1 first and decide on M2 and M3 after seeing what it finds
+- **Q1. Where it lives.** `formal/model/` at the root, with the model, its configurations and a
+  README (recommended), or under `docs/`?
+- **Q2. Stages.** Build M1 first and decide on M2 and M3 after seeing what it finds
   (recommended), or approve all three now?
-- **Q4. Delivery.** Model both gRPC's live-only delivery and the chain's resume from a cursor,
+- **Q3. Delivery.** Model both gRPC's live-only delivery and the chain's resume from a cursor,
   since they differ on restart (recommended), or gRPC only?
-- **Q5. Byzantine mediator.** Out of scope, as §18.1 assumes an honest mediator (recommended), or
+- **Q4. Byzantine mediator.** Out of scope, as §18.1 assumes an honest mediator (recommended), or
   in scope, which would exercise the participants' verdict audit?
-- **Q6. Drift.** Only the CLAUDE.md rule and the reviewer's question (recommended for now), or
+- **Q5. Drift.** Only the CLAUDE.md rule and the reviewer's question (recommended for now), or
   also a CI check that fails when a section 9 file changes without a change under `formal/` (it
   would fire on many harmless refactors)?
-- **Q7. E2 and E3.** File each as its own issue now, from the code reading, so they do not wait
+- **Q6. E2 and E3.** File each as its own issue now, from the code reading, so they do not wait
   for M3 (recommended), or wait until the model reproduces them with a trace?
-- **Q8. P2's named outcomes.** Treat an outvoted host's discard and an omitted view as allowed,
+- **Q7. P2's named outcomes.** Treat an outvoted host's discard and an omitted view as allowed,
   warned outcomes of P2, as the code does today (recommended), or as violations the model reports?
 
 ## 13. Acceptance criteria for the build (M1)
 
 - [ ] M1's model in `formal/model/`, with P1, P2, P3, P4, P5 and P8 as invariants and P7 as a
-      temporal property, checked by TLC through `quint verify --backend=tlc` in CI (versions pinned),
-      and by Quint's simulator on a larger configuration, with the measured times in the PR.
-- [ ] Every property has a sabotage row that TLC reports as violated, recorded with the trace
+      temporal property, checked by `quint verify --backend=tlc` in CI (versions pinned),
+      and by `quint run` on a larger configuration, with the measured times in the PR.
+- [ ] Every property has a sabotage row that the checker reports as violated, recorded with the trace
       length, and every predicted-green row is run and its result recorded.
 - [ ] The README lists the assumptions (section 5), the configurations with their state counts
       and times, and the mapping table (section 9).
