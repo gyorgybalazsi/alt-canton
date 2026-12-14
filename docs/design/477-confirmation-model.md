@@ -1,4 +1,4 @@
-# A model of the confirmation protocol, checked with TLA+ (issue #477)
+# A model of the confirmation protocol, in Quint, checked by TLC (issue #477)
 
 Part of #477. Follows the Kani proofs of #474 (PR 478).
 
@@ -20,7 +20,7 @@ tests and the apply loop's tests each pin one or a few orders of events. Nobody 
 the others, and §18's theorem, which says what the protocol guarantees, is stated and not proved
 (§20, first entry).
 
-**A model checker enumerates them.** TLA+ describes the protocol as a state machine: a set of
+**A model checker enumerates them.** TLA+, and Quint, a programmer-friendly syntax over the same logic, describe the protocol as a state machine: a set of
 variables and the actions that may change them, any of which may happen next. TLC, its model
 checker, visits every reachable state of a small configuration (two participants, two requests,
 a few ticks of record time) and checks each property in each one. When a property fails it
@@ -158,19 +158,73 @@ for more than it is.
 
 ## 6. The tool
 
-**Recommended: plain TLA+, checked with TLC, from `tla2tools.jar` 1.7.4 pinned by version and
-SHA-256.** The alternatives, and why not:
+**Recommended: Quint, checked exhaustively by TLC through `quint verify --backend=tlc`, with
+Quint's simulator for configurations too big to enumerate.** This changed after a measured
+comparison (below), which György asked for on 2026-12-14 because another thread recommended
+Quint. Both spikes are committed beside this document, in `477-spike/`, so the two languages can
+be read side by side; they are throwaway sizing models, not the design's model.
 
+### 6.1 TLA+ against Quint, measured on the same spike
+
+The TLA+ spike (`Confirm.tla`) was ported to Quint (`confirm.qnt`) line for line, with the same
+state, actions, invariants and bound (log at most 10 entries). Quint 0.35.0, its Rust evaluator
+0.8.0 and Apalache 0.62.4; TLC from `tla2tools.jar` 1.7.4 (SHA-256 `936a2620…`); 4 cores.
+
+| | TLA+ (TLC 1.7.4) | Quint |
+|---|---|---|
+| Exhaustive check, correct spike | 45,953,485 distinct states, depth 33, no error, 7 min 03 s | `verify --backend=tlc`: **the same 45,953,485 states**, depth 33, no error, 8 min 02 s |
+| Planted bug: a participant skips the lock check (check 8) | NoDoubleSpend violated, 19-state trace, 25 s | `verify --backend=tlc`: same 19-state trace, 38 s; `run` (random simulator): found in 0.04 s |
+| Planted bug: the mediator approves on the first approve | not run to the end (see below) | `run`: 20,000 random runs, not found |
+| Symbolic check (Apalache, `quint verify`, 18 steps for the lock bug) | — | stopped after 15 min at step 10 of 18 |
+| Random simulation of the correct spike | TLC `-simulate` exists, not tried | 20,000 runs of 40 steps in 3.4 s (5,800 runs/s) |
+| Source size | 111 lines (90 without blanks and comments) | 158 lines (138) |
+
+**What the numbers say.**
+
+- **The exhaustive checker is the same program.** `quint verify --backend=tlc` translates the
+  Quint spec to TLA+ through Apalache and runs TLC on it. The identical state count is the proof
+  that the port is faithful and that nothing is lost in translation. The 14% extra time is the
+  translation's heavier encoding (folds where TLA+ indexes directly).
+- **Quint's simulator is the real addition.** It found the lock bug in 0.04 s, against TLC's 25 s,
+  and covers configurations no exhaustive run reaches. It is random, so it proves nothing, and it
+  can miss a bug that needs a rare interleaving.
+- **Apalache is no help for this shape of model.** A growing message log is expensive for its SMT
+  solver; it reached step 10 of 18 in 15 minutes. The design does not use it.
+- **"Approve on the first approve" is invisible in this spike under both tools**, because honest
+  participants holding the same store always answer alike, so unanimity is never tested. That is
+  section 8's point: the P3 sabotage row needs a configuration where hosts disagree (Byzantine
+  hosts, or different stores), and M2 provides it.
+
+**What Quint costs.**
+
+- **Traces from the TLC route point into the generated TLA+**, not the Quint source, and the
+  invariants are reported under one combined name (`q_inv`). `quint run` prints traces in Quint's
+  own syntax, so the workflow is: simulate first for readable traces, then run TLC to be
+  exhaustive, and re-run a TLC counterexample's prefix in the simulator if it needs reading.
+- **A heavier, younger toolchain.** npm, a Rust evaluator binary and a JVM with Apalache's jar
+  (which carries TLC), all downloaded on first use, against one `tla2tools.jar` for TLA+. Quint
+  is at 0.35 and changing quickly. The build pins all three versions and caches the downloads in
+  CI. In this cloud environment the evaluator download goes through api.github.com, which is out
+  of scope here, so the build installs it from the release URL instead.
+- **The source is about 25% longer**, mostly because every action must assign every variable,
+  where TLA+ writes `UNCHANGED`.
+
+**Why Quint despite that.** It reads like a typed programming language (records, maps, `if`,
+`val`, type errors at compile time), so György and a later reviewer can read the model without
+learning TLA+'s notation; the typecheck caught nothing in the spike but would catch the
+mistakes TLC reports only at run time. It loses nothing in checking power, because TLC still
+does the exhaustive check, and it adds a simulator that turns a 7-minute run into seconds for
+everyday feedback. Section 7's CI fallback (simulation when the exhaustive run is too slow)
+becomes Quint's native workflow rather than a TLC flag.
+
+### 6.2 The other alternatives, and why not
+
+- **Plain TLA+** is the fallback if Quint's toolchain proves fragile in CI: section 6.1 shows the
+  same checker and the same results, with a lighter install and less readable source. A Quint
+  model can be exported to TLA+ (`quint compile --target tlaplus`) if that switch is ever made.
 - **PlusCal** (TLA+'s pseudo-code front end) reads more like code, but the protocol is a set of
-  message handlers rather than a few sequential processes, and plain TLA+ actions map one to one
-  onto the Rust handlers (section 9). PlusCal also adds a translation step that a reviewer has to
-  trust.
-- **Apalache** (a symbolic checker for TLA+) checks some properties for larger configurations
-  through an SMT solver, but needs type annotations on every variable, supports a subset of
-  TLA+, and checks liveness only in limited forms. It is the next step if TLC's sizes prove too
-  small, on the same spec.
-- **Quint** (Informal Systems' TypeScript-like syntax over TLA+'s logic) is pleasant to write
-  and has a random simulator, but it is younger, and TLC remains the reference checker.
+  message handlers rather than a few sequential processes, and it adds a translation step a
+  reviewer has to trust.
 - **Isabelle/HOL or Coq** would prove the properties for every configuration, which is the
   strongest result and what Digital Asset's published formal work uses. It costs weeks per
   property and a specialist to maintain. It is the right tool for §18's theorem once the model
@@ -179,13 +233,9 @@ SHA-256.** The alternatives, and why not:
   running it, which means a harness around async processes, SurrealDB and gRPC. The state space
   would be the implementation's, far larger than the protocol's.
 
-**Why 1.7.4 rather than the newer 1.8.0 builds.** 1.7.4 is a fixed release from August 2024 (its
-manifest says `2024-08-08`); 1.8.0 is published as a continuously rebuilt pre-release, so a pin
-to it is a pin to a nightly. Both ran the spike here with the same result.
-
 ## 7. How big a model TLC can check, measured
 
-**The spike** (`/tmp`, not committed, 111 lines) modelled one contract, a few requests that each
+**The TLA+ spike** (`477-spike/Confirm.tla`, 111 lines) modelled one contract, a few requests that each
 consume it, participants that lock and answer, a mediator with unanimity and a record-time
 deadline, and a global ordered log. With 2 participants, 2 requests, a timeout of 2 ticks, 4
 ticks of record time and the log capped at 10 entries, TLC 1.7.4 with 4 workers on this cloud
@@ -277,7 +327,7 @@ Each stage is one PR, with its configurations in CI and its sabotage rows run.
 1. **M1, the core round.** One domain, honest submitter, single-host parties, unanimity,
    participant locks, record-time deadline and backstop, verdict and apply, settled roots.
    Properties P1, P2, P3, P4, P5 and P8, and P7 under weak fairness; no crashes yet. CI job
-   `tla model` (not required), `just model` recipe, README with the assumptions and the mapping
+   `model check` (not required), `just model` recipe, README with the assumptions and the mapping
    table, CLAUDE.md rule, a book section "What the model checks" beside "What the proofs prove".
 2. **M2, adversaries and thresholds.** Byzantine hosts, piece 6's thresholds and overrule rule,
    a dishonest submitter (omitted tree, a late tree, under-declared nullifiers, replayed root).
@@ -316,9 +366,10 @@ not night shifts.
 
 Each has a recommended answer, which the build follows unless he says otherwise.
 
-- **Q1. Tool.** Plain TLA+ checked by TLC, pinned to `tla2tools.jar` 1.7.4 by SHA-256
-  (recommended), or PlusCal, Apalache or Quint (section 6)?
-- **Q2. Where it lives.** `formal/tla/` at the root, with the model, its configurations and a
+- **Q1. Tool.** Quint, with TLC as its exhaustive checker and its simulator for larger
+  configurations (recommended, section 6.1), or plain TLA+ with TLC (same checking power, lighter
+  toolchain, harder to read)?
+- **Q2. Where it lives.** `formal/model/` at the root, with the model, its configurations and a
   README (recommended), or under `docs/`? The root folder leaves room for a later Isabelle
   `formal/isabelle/`.
 - **Q3. Stages.** Build M1 first and decide on M2 and M3 after seeing what it finds
@@ -337,8 +388,9 @@ Each has a recommended answer, which the build follows unless he says otherwise.
 
 ## 13. Acceptance criteria for the build (M1)
 
-- [ ] M1's model in `formal/tla/`, with P1, P2, P3, P4, P5 and P8 as invariants and P7 as a
-      temporal property, checked by TLC 1.7.4 in CI, with the measured time in the PR.
+- [ ] M1's model in `formal/model/`, with P1, P2, P3, P4, P5 and P8 as invariants and P7 as a
+      temporal property, checked by TLC through `quint verify --backend=tlc` in CI (versions pinned),
+      and by Quint's simulator on a larger configuration, with the measured times in the PR.
 - [ ] Every property has a sabotage row that TLC reports as violated, recorded with the trace
       length, and every predicted-green row is run and its result recorded.
 - [ ] The README lists the assumptions (section 5), the configurations with their state counts
