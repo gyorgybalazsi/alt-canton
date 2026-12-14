@@ -49,9 +49,11 @@ this gap: [#490](https://github.com/gyorgybalazsi/alt-canton/issues/490).
 **An honest participant's store holds only views that passed its own checks.** The participant
 re-runs the contract code of every view it receives. A view records an action, such as an
 exercise of a choice on a contract with given arguments, and what that action led to. The
-participant runs the contract's WebAssembly code for that action itself and checks that it
-produces exactly the creates, exercises and fetches the submitter recorded, so a submitter cannot
-claim a result the code would not give (Canton calls this model conformance). It also runs the other
+participant runs that choice's body itself, the template's WebAssembly code that says what the
+choice does to the ledger (what Daml calls the choice's `Update`), in a sandbox that writes
+nothing. It checks that the body asks for exactly the creates, exercises and fetches the
+submitter recorded, so a submitter cannot claim a result the code would not give (Canton calls
+this model conformance). It also runs the other
 [checks of step 7](../architecture/transaction-lifecycle.md#step-7-what-each-recipient-checks). On an
 approving verdict it writes the views that passed and discards the rest, with a warning. This
 needs no assumption about any other participant.
