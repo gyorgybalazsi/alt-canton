@@ -8,7 +8,7 @@ A transaction can use only contracts on the one synchronizer it is ordered on. W
 
 ## How it works
 
-**A separate request kind.** A reassignment is not an action inside a transaction. Each half is a request with one view and runs no template code. To the mediator it looks like a one-view transaction, so verdicts, locks and pending entries follow the transaction paths.
+**A separate request kind.** A reassignment is not an action inside a transaction. Each half is a request with one view and runs no choice code. To the mediator it looks like a one-view transaction, so verdicts, locks and pending entries follow the transaction paths.
 
 | | Unassignment, on the source | Assignment, on the target |
 |---|---|---|

@@ -137,7 +137,7 @@ Every vetting also names the **source bundle** its package was built from: the g
 
 ## Conformance: the code is the law
 
-Every action on the ledger must be what the template's code produces. A validator re-runs the commands with the same transaction seed, so the content-addressed ids come out the same, and requires the result to equal what was submitted. In the confirmation protocol each participant does this for each [view](../architecture/transaction-lifecycle.md) it receives.
+Every action on the ledger must be what the choice code produces. A validator re-runs the commands with the same transaction seed, so the content-addressed ids come out the same, and requires the result to equal what was submitted. In the confirmation protocol each participant does this for each [view](../architecture/transaction-lifecycle.md) it receives.
 
 ## Building and testing
 
