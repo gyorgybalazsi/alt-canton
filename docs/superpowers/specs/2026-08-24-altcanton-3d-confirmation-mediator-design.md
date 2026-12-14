@@ -2012,9 +2012,7 @@ linear order, which the sequencer supplies.
 **Binding is a statement about an authenticated tree.** `W` carries the labelling
 `λ(w) = H(content(w), λ(children(w)))` of §6.6. A participant holds a subtree and the spine,
 which is the root-to-subtree path of labels. The obligation is that `λ` separates distinct
-subtrees, so the spine certifies where a subtree sits in `W`. **This is the one part with
-existing machine-checked work**, in the Isabelle/HOL formalization of authenticated data
-structures that §20 cites.
+subtrees, so the spine certifies where a subtree sits in `W`.
 
 **Coverage's premise is not a graph fact.** "`p` is an honest checker of view `w`" assumes `p`
 answers only for parties it hosts, and §18's second accept concedes that nothing enforces that.
@@ -2577,9 +2575,12 @@ section still blocks implementation.
 
 ## 20. What is still not decided
 
-**Nothing blocks implementation. Two questions stay open by design, one large piece of the design
-is newly written and unbuilt, and the 2026-09-06 amendment left six gaps it names but does not
-close.** The six sit at the end of this section, after the older entries.
+**Nothing blocks implementation. Five entries stay open, and three of them are defects with an
+issue each.** The rest of the section records what was open once and how it closed, because the
+argument each entry made is what a reviewer checks the code against. Read against `main` on
+2026-12-14.
+
+**Still open.**
 
 - **§18's theorem is stated and not proved.** §18.4 names the three parts a reviewer should
   attack first, and §18.5 states the same argument as eight obligations and one hypothesis
@@ -2593,59 +2594,56 @@ close.** The six sit at the end of this section, after the older entries.
   equivalence between ledger consistency and consistency of a causality graph, and marks it
   with the word "fortunately" rather than with a proof.
 
-  **One obligation has machine-checked work behind it.** §18.5's ninth, that the hash labelling
-  separates distinct subtrees, is the subject of Lochbihler, *Authenticated Data Structures as
-  Functors in Isabelle/HOL*, FMBC 2020. It describes itself as a first step towards formalizing
-  the Canton protocol. The other seven obligations have none, and §18.5's item 5 is the
-  hypothesis that no proof reaches.
-- **The §6.6 redesign of 2026-08-29 closed four gaps, and PR #70 built it.** The field-wise view
-  hash, the per-view inclusion spine, and the core's parent anchors were added to the design
-  after nine review rounds found that one hash design caused four separate defects. `hash.rs`
-  and `spine.rs` carry it, and §3A gives the rest. This entry stays because the argument it
-  records is what a reviewer of PR B checks the wire against, not because the code is missing.
+  **A Quint model of the confirmation protocol is the next step** (issue #477, design
+  `docs/design/477-confirmation-model.md`). It checks the theorem's safety properties over every
+  interleaving of a small configuration, which is evidence for the theorem and not a proof of it.
 
 - **Canton's `commitAfterFailedActivenessCheck` is unexplained here.** §2 forbids adopting a
   decision whose reason is absent from the code, so 3d does not carry the parameter. If the
   reason turns out to bear on point 5 above, that decision reopens.
 
+- **A request whose informee tree never reaches the mediator holds every recipient's locks for
+  ever.** No aggregation starts, so neither deadline applies, and a participant frees its locks
+  only on a verdict or a settlement notice. A submitter that simply omits the tree is enough, and
+  §19's seventeenth point refuses a participant-side deadline, so no other path exists. Piece 4's
+  release-only item (N15) frees the mediator's order-time nullifiers and not the participants'
+  locks, so it does not close this. §10's recovery, restart the participant, is the only one that
+  applies. **Issue #484 tracks it.**
+
+- **A dropped mediator on a quiet network is undetected until the next submit**, because
+  `subs.retain` runs inside `Command::Submit` alone. The latency is unbounded. §19's seventeenth
+  point withdrew the rule that would have reported it, so nothing reports it today. **Issue #485
+  tracks it.**
+
+- **The mediator's identifier is configured twice, in two processes, and nothing compares them.**
+  `SyncConfig` takes `--mediator` and §19's fourteenth point gives the participant its own copy,
+  which the participant checks only against an empty name, its own id and another domain's
+  mediator. A disagreement addresses every informee tree to nobody, and the transaction then
+  stalls with locks held, per the entry above. One declaration feeding both is the guarantee, as
+  §13 says of the party map, and no check enforces it. **Issue #486 tracks it.**
+
+**Settled since they were written.**
+
+- **The §6.6 redesign of 2026-08-29 closed four gaps, and PR #70 built it.** The field-wise view
+  hash, the per-view inclusion spine, and the core's parent anchors were added to the design
+  after nine review rounds found that one hash design caused four separate defects. `hash.rs`
+  and `spine.rs` carry it, and §3A gives the rest.
+
 - **A store failure inside check 8 is settled**, by §19's eighth point: it stops the node and
   raises no reason code. Check 8's algorithm was never in question; only the code it reported
   under, and now it reports none.
 
-**The six the 2026-09-06 amendment opened.** Each came from a review of that amendment. The pilot
-took the two decisions behind them on 2026-09-06 — §19's fourteenth and seventeenth points — and
-these are what those decisions leave standing. None blocks the rest of B2.
+- **A verdict no longer broadcasts party names to every subscriber** (issue #105, closed
+  2026-09-10). The verdict was a broadcast whose `counted` list told every subscriber which
+  parties confirmed which views of every transaction. Issue #116 addressed it to the request's
+  recipients and narrowed its body to each one, so a participant learns only the entries for
+  views it was sent. Its audit still reads `counted`.
 
-- **A verdict broadcasts party names to every subscriber, and no section disposes of it.**
-  `CountedResponse` carries `{view_hash, party, approve}`, `Verdict.counted` repeats it, and the
-  mediator sends the verdict with `Envelope::broadcast`. So every subscriber learns which parties
-  confirmed which views of every transaction, including subscribers with no part in it and views
-  §6.5 deliberately withheld. **This is not the §19.1 metadata leak**, which is a transaction
-  count carrying no party's data. §11's audit reads `counted`, so the field cannot simply go.
-  **Issue #105 tracks it**, with the three candidate fixes and why none is a one-line change. It
-  predates the amendment; the amendment is only what found it.
+- **A participant whose subscription ends no longer exits 0** (issue #61, closed 2026-12-08). It
+  leaves `main` with an `Err`, so a supervisor sees a failure and can restart it.
 
-- **A request whose informee tree never reaches the mediator holds every recipient's locks for
-  ever.** No aggregation starts, so neither deadline applies. A submitter that simply omits the
-  tree is enough, and §19's seventeenth point refuses a participant-side deadline, so no other
-  path exists. This is §10's silent-mediator accept reached by a different route, and §10's
-  recovery — restart the participant — is the only one that applies.
-
-- **A dropped mediator on a quiet network is undetected until the next submit**, because
-  `subs.retain` runs inside `Command::Submit` alone. The latency is unbounded. §19's seventeenth
-  point withdrew the rule that would have reported it, so nothing reports it today.
-
-- **A participant whose subscription ends exits 0**, which issue #61 records as an exit code no
-  supervisor restarts. So a network that loses its synchronizer loses its participants silently
-  as well, whatever restarts the synchronizer.
-
-- **Each participant's copy of the party map is checked on one row only.** §19's fourteenth point
-  carries the accept and the reason both mechanisms leave it open. A wrong row for another
-  participant's party misroutes that party's view, and for a plain informee no check anywhere
-  notices. The topology ledger is what closes it.
-
-- **The mediator's identifier is configured twice, in two processes, and nothing compares them.**
-  `SyncConfig` takes `--mediator` and §19's fourteenth point gives the participant its own copy. A
-  disagreement addresses every informee tree to nobody, and the transaction then stalls with locks
-  held, per the first gap above. One declaration feeding both is the guarantee, as §13 says of the
-  party map, and no check enforces it.
+- **Each participant's copy of the party map is no longer configuration.** Piece 3's topology
+  ledger made hosting a domain's ordered topology, which the mediator and every participant fold
+  from the same stream and read as of a request's sequence, so the two copies cannot disagree
+  about a party at that sequence. The warnings for a verdict that omits a view this node was sent
+  (`run.rs`, issue #117) stay as the detector should they ever disagree.
