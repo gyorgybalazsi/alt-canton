@@ -45,11 +45,29 @@ about the Rust itself: a model that is right while the code is wrong passes. It 
 bugs, and it pins down what the design promises, precisely enough that a test can be written for
 each promise.
 
-## 2. What the model is for, in one sentence
+## 2. What the model is for
 
-**Check, for every interleaving of a small configuration, that §18.1's guarantees and Canton's
-protocol properties hold for 3d's confirmation protocol with piece 4's order-time locks and
-piece 6's multi-host thresholds, and find the configurations where they do not.**
+**The model checks that the confirmation protocol keeps its promises in every possible order of
+events, on a small network, and shows a concrete run wherever it does not.**
+
+- **The promises** are §18.1's two guarantees (an honest participant stores only views it checked
+  itself; an approved transaction is applied whole by every honest participant) and Canton's
+  protocol properties other than privacy (section 3).
+- **The confirmation protocol** is the round the 3d spec describes: a participant submits a
+  request, the recipients check their views and vote, the mediator collects the votes and sends a
+  verdict, and the participants apply it.
+- **Two later additions are in the model too**, because they change who waits for what. Piece 4's
+  order-time locks: when a request is ordered, its input contracts are locked at once, so a
+  second request spending the same contract is refused before anyone votes. Piece 6's multi-host
+  thresholds: a party hosted on several participants counts as approving only when enough of its
+  hosts approve (for example 2 of 3).
+- **Every possible order of events** means every interleaving the model allows: which message
+  arrives first, which participant restarts when, which deadline fires before which vote. A test
+  pins one such order; the checker tries them all.
+- **A small network** is a configuration such as 2 participants and 2 requests (section 7 gives
+  the sizes). It checks those sizes completely and says nothing about larger ones.
+- **A concrete run** is the trace the checker prints when a promise breaks: the exact sequence of
+  steps that leads there, which then becomes a test against the Rust code.
 
 ## 3. The properties
 
