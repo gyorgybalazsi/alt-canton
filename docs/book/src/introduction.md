@@ -78,5 +78,5 @@ relative Markdown links, so the same folder also opens as an [Obsidian](https://
 vault. The book uses Canton 3's word **synchronizer**; the code still says domain (`--domain`,
 `DomainId`), the name Canton used before version 3, as the [glossary](reference/glossary.md) notes.
 Preview the site with `just docs serve`. [Contributing](https://github.com/gyorgybalazsi/alt-canton/blob/main/CONTRIBUTING.md)
-says how to propose a change, and the reasoning behind each decision is in the
+says how to report a bug or request a feature, and the reasoning behind each decision is in the
 [design documents](https://github.com/gyorgybalazsi/alt-canton/tree/main/docs/design).
