@@ -17,7 +17,7 @@ module spend {
     Timeout = 0,
     MaxTime = 1,
     LocalFail = true,
-    OrderInSequence = true,
+    OrderInSequence = false,
     SabAnyApprove = false,
     SabLateCount = false,
     SabNoCheck8 = false,
@@ -26,6 +26,7 @@ module spend {
     SabReplayFlip = false,
     SabDeadlineEq = false,
     SabIgnoreNotice = false,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }
 
@@ -44,7 +45,7 @@ module spend3 {
     Timeout = 0,
     MaxTime = 0,
     LocalFail = true,
-    OrderInSequence = true,
+    OrderInSequence = false,
     SabAnyApprove = false,
     SabLateCount = false,
     SabNoCheck8 = false,
@@ -53,6 +54,7 @@ module spend3 {
     SabReplayFlip = false,
     SabDeadlineEq = false,
     SabIgnoreNotice = false,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }
 
@@ -80,6 +82,7 @@ module replay {
     SabReplayFlip = false,
     SabDeadlineEq = false,
     SabIgnoreNotice = false,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }
 
@@ -107,6 +110,7 @@ module agree {
     SabReplayFlip = false,
     SabDeadlineEq = false,
     SabIgnoreNotice = false,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }
 
@@ -134,6 +138,7 @@ module agree_e5 {
     SabReplayFlip = false,
     SabDeadlineEq = false,
     SabIgnoreNotice = false,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }
 
@@ -151,7 +156,7 @@ module spend_sabLateCount {
     Timeout = 0,
     MaxTime = 1,
     LocalFail = true,
-    OrderInSequence = true,
+    OrderInSequence = false,
     SabAnyApprove = false,
     SabLateCount = true,
     SabNoCheck8 = false,
@@ -160,6 +165,7 @@ module spend_sabLateCount {
     SabReplayFlip = false,
     SabDeadlineEq = false,
     SabIgnoreNotice = false,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }
 
@@ -177,7 +183,7 @@ module spend_sabNoCheck8 {
     Timeout = 0,
     MaxTime = 1,
     LocalFail = true,
-    OrderInSequence = true,
+    OrderInSequence = false,
     SabAnyApprove = false,
     SabLateCount = false,
     SabNoCheck8 = true,
@@ -186,6 +192,7 @@ module spend_sabNoCheck8 {
     SabReplayFlip = false,
     SabDeadlineEq = false,
     SabIgnoreNotice = false,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }
 
@@ -203,7 +210,7 @@ module spend_sabWriteFailed {
     Timeout = 0,
     MaxTime = 1,
     LocalFail = true,
-    OrderInSequence = true,
+    OrderInSequence = false,
     SabAnyApprove = false,
     SabLateCount = false,
     SabNoCheck8 = false,
@@ -212,6 +219,7 @@ module spend_sabWriteFailed {
     SabReplayFlip = false,
     SabDeadlineEq = false,
     SabIgnoreNotice = false,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }
 
@@ -229,7 +237,7 @@ module spend_sabDeadlineEq {
     Timeout = 0,
     MaxTime = 1,
     LocalFail = true,
-    OrderInSequence = true,
+    OrderInSequence = false,
     SabAnyApprove = false,
     SabLateCount = false,
     SabNoCheck8 = false,
@@ -238,6 +246,7 @@ module spend_sabDeadlineEq {
     SabReplayFlip = false,
     SabDeadlineEq = true,
     SabIgnoreNotice = false,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }
 
@@ -255,7 +264,7 @@ module spend3_sabReleaseAny {
     Timeout = 0,
     MaxTime = 0,
     LocalFail = true,
-    OrderInSequence = true,
+    OrderInSequence = false,
     SabAnyApprove = false,
     SabLateCount = false,
     SabNoCheck8 = false,
@@ -264,6 +273,7 @@ module spend3_sabReleaseAny {
     SabReplayFlip = false,
     SabDeadlineEq = false,
     SabIgnoreNotice = false,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }
 
@@ -290,6 +300,7 @@ module agree_sabAnyApprove {
     SabReplayFlip = false,
     SabDeadlineEq = false,
     SabIgnoreNotice = false,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }
 
@@ -316,6 +327,7 @@ module agree_sabLateCount {
     SabReplayFlip = false,
     SabDeadlineEq = false,
     SabIgnoreNotice = false,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }
 
@@ -342,6 +354,7 @@ module agree_sabWriteFailed {
     SabReplayFlip = false,
     SabDeadlineEq = false,
     SabIgnoreNotice = false,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }
 
@@ -368,6 +381,7 @@ module agree_sabReplayFlip {
     SabReplayFlip = true,
     SabDeadlineEq = false,
     SabIgnoreNotice = false,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }
 
@@ -394,6 +408,34 @@ module replay_sabIgnoreNotice {
     SabReplayFlip = false,
     SabDeadlineEq = false,
     SabIgnoreNotice = true,
+    SabNoticeFirst = false,
+  ).* from "./confirm"
+}
+
+module agree_sabNoticeFirst {
+  import confirm(
+    Parts = Set("p1", "p2"),
+    Contracts = Set("c1", "c2"),
+    Holders = Map("c1" -> Set("p1", "p2"), "c2" -> Set("p1", "p2")),
+    Reqs = Set("r1"),
+    ViewsOf = Map("r1" -> Set("v1", "v2")),
+    Consumes = Map("v1" -> Set("c1"), "v2" -> Set("c2")),
+    Recipients = Map("v1" -> Set("p1", "p2"), "v2" -> Set("p1", "p2")),
+    Confirmers = Map("v1" -> Set("p1"), "v2" -> Set("p2")),
+    MaxSubmits = 2,
+    Timeout = 1,
+    MaxTime = 2,
+    LocalFail = true,
+    OrderInSequence = true,
+    SabAnyApprove = false,
+    SabLateCount = false,
+    SabNoCheck8 = false,
+    SabWriteFailed = false,
+    SabReleaseAny = false,
+    SabReplayFlip = false,
+    SabDeadlineEq = false,
+    SabIgnoreNotice = false,
+    SabNoticeFirst = true,
   ).* from "./confirm"
 }
 
@@ -420,6 +462,7 @@ module agree_sabIgnoreNotice {
     SabReplayFlip = false,
     SabDeadlineEq = false,
     SabIgnoreNotice = true,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }
 
@@ -446,5 +489,6 @@ module agree_sabDeadlineEq {
     SabReplayFlip = false,
     SabDeadlineEq = true,
     SabIgnoreNotice = false,
+    SabNoticeFirst = false,
   ).* from "./confirm"
 }

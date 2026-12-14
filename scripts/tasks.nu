@@ -626,7 +626,7 @@ def "main verify" [filter: string = ""] {
 # (the property holds in every reachable state, or for liveness in every behaviour) or a property
 # that must be violated (a sabotage row, or an expected failure the code still has). A row whose
 # result differs fails the recipe, so a sabotage that stops breaking its property is caught like a
-# property that breaks. `ci`, the default, takes about seven minutes; `full` adds the rows that take
+# property that breaks. `ci`, the default, takes about eight minutes; `full` adds the rows that take
 # minutes each. Quint is installed with Bun from `formal/model/bun.lock`, never npm, and downloads
 # the checker it drives on first use into `~/.quint`, which needs Java 17 or newer.
 @category check
@@ -648,6 +648,7 @@ def "main model" [set: string = "ci"] {
         [agree_sabLateCount    Validity  violated]
         [agree_sabWriteFailed  LocalSoundness violated]
         [agree_sabReplayFlip   OneOutcome violated]
+        [agree_sabNoticeFirst  Agreement violated]
         [replay                Safety    ok]
         [replay                liveness  ok]
         [replay_sabIgnoreNotice LocksReleased violated]

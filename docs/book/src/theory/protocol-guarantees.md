@@ -236,6 +236,9 @@ prose and publishes no proof either. What we have:
 - An approved transaction can be written by none of its participants, when a replay's
   settlement notice is ordered before the transaction's verdict; found by the model
   ([#496](https://github.com/gyorgybalazsi/alt-canton/issues/496)).
+- Anyone who resends an in-flight request can get it rejected: a participant's refusal of the
+  copy can be ordered before its own approve of the original
+  ([#497](https://github.com/gyorgybalazsi/alt-canton/issues/497)).
 - Two suspected gaps, found by reading the code, which the model's later stages are to confirm
   or refute: a participant that restarts between a request and its verdict may silently never
   write a committed transaction ([#494](https://github.com/gyorgybalazsi/alt-canton/issues/494)),

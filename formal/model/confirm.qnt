@@ -58,6 +58,7 @@ module confirm {
   const SabReplayFlip: bool    // a replayed rejected root draws an approve notice
   const SabDeadlineEq: bool    // the deadline fires at, not strictly past, its tick
   const SabIgnoreNotice: bool  // a participant ignores a settlement notice
+  const SabNoticeFirst: bool   // a participant reads a batch's notice before its own verdict
 
   // ---------------------------------------------------------------------
   // Types and state
@@ -224,7 +225,7 @@ module confirm {
         locks: base.locks.filter(((c, r)) => r != m.r),
         pending: without(s.pending, m.r),
       }
-      val writes = m.approve and addressed
+      val writes = m.approve and addressed and not(SabNoticeFirst)
       val written = if (SabWriteFailed) pd.passed.union(pd.failed) else pd.passed
       all {
         log' = log,

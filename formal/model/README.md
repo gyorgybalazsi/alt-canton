@@ -18,8 +18,8 @@ and restarts come in later stages.
 ## Running it
 
 ```sh
-just model          # the CI set, about seven minutes on four cores
-just model full     # adds the rows that take minutes each, about twenty minutes in all
+just model          # the CI set, about eight minutes on four cores
+just model full     # adds the rows that take minutes each, about forty minutes in all
 ```
 
 The recipe runs `bun install --frozen-lockfile` here, then each row of its table, and fails when a
@@ -49,8 +49,8 @@ Each property checks one promise of the book's
 | P2 | `Agreement` | invariant | A participant that has read an approving verdict addressed to it wrote every view of that request it received, or discarded it with a warning. Writing nothing in silence is the violation. |
 | P3 | `Validity` | invariant | An approving verdict exists only if every confirmer of every view approved in a response ordered no later than the deadline, and a participant writes only under an approving verdict. |
 | P4 | `OneOutcome` | invariant | Every verdict and settlement notice ordered for one root carries the same outcome. |
-| P5 | `LocksReleased` | invariant | A participant holds a lock only for a pending request, and a request stays pending only until the first verdict or notice for it after its request. |
-| P7 | `EveryRequestSettles` | liveness | Under weak fairness of every action but submitting and ticking: every request the mediator opened gets a verdict ordered, and every participant eventually holds no lock and no pending request. |
+| P5 | `LocksReleased` | invariant | A participant holds a lock only for a pending request, and a request stays pending only until the first verdict or notice for it after its request. It catches a lock held too long, not one released too early; P1 catches that. |
+| P7 | `EveryRequestSettles` | liveness | Under weak fairness of every action but submitting and ticking: every request the mediator opened gets a verdict ordered, and every participant eventually holds no lock and no pending request. The first half holds by the backstop alone, which may fire at any time; the second half is the one a sabotage row breaks. |
 | P8 | `LocalSoundness` | invariant | A participant writes only views its own checks passed. |
 
 `Safety` is P1 to P5 and P8 together. P6, about order-time locks, comes with stage M3.
@@ -62,19 +62,20 @@ that hosts it.
 
 | Module | What it holds | Checked | States | Time |
 |---|---|---|---|---|
-| `spend` | Two requests spend contract `c`; `p1` hosts its signatory, `p2` an observer; record time runs to tick 1, the timeout is 0 ticks, and `p2` may fail a view it observes for a local reason. | `Safety`, P7 | 116,588 | 16 s, 32 s |
-| `spend3` | `spend` with a third request, spending `d`, whose signatory `p2` hosts. | `Safety` (full set), simulation (CI) | 12,846,455 | 5 min |
-| `replay` | One request spending `c`, ordered at most twice. | `Safety`, P7 | 2,273 | 14 s, 16 s |
-| `agree` | One request with two views, each confirmed by the other participant, ordered at most twice; record time runs to tick 2, the timeout is 1 tick, local failures allowed. | `Safety`, P7 (full set) | 5,163,068 | 1.9 min, 10 min |
-| `agree_e5` | `agree` with the mediator's ordering tasks finishing in any order, as they do in the code. | must violate P2 | | 20 s |
+| `spend` | Two requests spend contract `c`; `p1` hosts its signatory, `p2` an observer; record time runs to tick 1, the timeout is 0 ticks, and `p2` may fail a view it observes for a local reason. | `Safety`, P7 | 136,784 | 18 s, 33 s |
+| `spend3` | `spend` with a third request, spending `d`, whose signatory `p2` hosts. | `Safety` (full set), simulation (CI) | 18,131,249 | 7.8 min; 26 s simulated |
+| `replay` | One request spending `c`, ordered at most twice. | `Safety`, P7 | 2,273 | 15 s, 14 s |
+| `agree` | One request with two views, each confirmed by the other participant, ordered at most twice; record time runs to tick 2, the timeout is 1 tick, local failures allowed. | `Safety`, P7 (full set) | 5,163,068 | 1.6 min, 10 min |
+| `agree_e5` | `agree` with the mediator's ordering tasks finishing in any order, as they do in the code. | must violate P2 | | 23 s |
 
 Times are wall-clock on a four-core cloud machine, Quint's own start-up included (about ten
 seconds a row).
 
 ## Expected failures
 
-Every other configuration sets `OrderInSequence`: the mediator's verdicts reach the sequencer in
-the order it decided them. **The code does not promise that**, and `agree_e5` shows what follows.
+`replay` and `agree`, the configurations with a replay, set `OrderInSequence`: the mediator's
+verdicts reach the sequencer in the order it decided them. **The code does not promise that**, and
+`agree_e5` shows what follows. `spend` and `spend3` have no replay and leave the order free.
 
 - **E5, a replay's notice overtakes its verdict
   ([#496](https://github.com/gyorgybalazsi/alt-canton/issues/496)).** Found by this model. A root
@@ -82,8 +83,11 @@ the order it decided them. **The code does not promise that**, and `agree_e5` sh
   mediator orders the replay's settlement notice in a task of its own, and that task can finish
   first. Every participant reads the notice, drops its pending request and writes nothing, and the
   approving verdict that follows finds nothing pending. The approved transaction is written
-  nowhere. Shortest trace: 14 steps. When #496 is fixed, `OrderInSequence` goes, and `agree_e5`
-  becomes an ordinary passing configuration.
+  nowhere. The model leaves order-time locks out, so in the code the replay must be one the
+  sequencer admits while the original holds its locks: one declaring no overlapping nullifiers,
+  which any member holding the request's bytes can send, or a retry of a transaction that consumes
+  nothing. Shortest trace: 13 steps. When #496 is fixed, `OrderInSequence` goes, and
+  `agree_e5` becomes an ordinary passing configuration.
 
 The design's E1 to E4 need dishonest submitters, restarts, order-time locks or several hosts per
 party, so they belong to stages M2 and M3: E1 is [#484](https://github.com/gyorgybalazsi/alt-canton/issues/484),
@@ -97,15 +101,16 @@ Each sabotage switch breaks one rule on purpose. A row passes when the property 
 so a switch that stops mattering fails the recipe. Trace lengths are the shortest the checker
 found.
 
-| Sabotage (module) | Breaks | Trace |
+| Sabotage (module) | Breaks | Shortest trace |
 |---|---|---|
-| The mediator approves once any confirmer approved (`agree_sabAnyApprove`) | P3 | 6 steps |
+| The mediator approves once any confirmer approved (`agree_sabAnyApprove`) | P3 | 5 steps |
 | The mediator counts a response ordered past the deadline (`spend_sabLateCount`, `agree_sabLateCount`) | P3 | 6, 9 steps |
 | A participant takes and checks no locks, step 7's check 8 (`spend_sabNoCheck8`) | P1 | 12 steps |
-| A participant writes the views its checks failed (`spend_sabWriteFailed`, `agree_sabWriteFailed`) | P8 | 7, 9 steps |
+| A participant writes the views its checks failed (`spend_sabWriteFailed`, `agree_sabWriteFailed`) | P8 | 8, 9 steps |
 | A participant drops all its locks on any verdict (`spend3_sabReleaseAny`) | P1 | 19 steps |
-| A replay of a rejected root draws an approving notice (`agree_sabReplayFlip`) | P4 | 8 steps |
-| A participant ignores a settlement notice (`replay_sabIgnoreNotice`; `agree_sabIgnoreNotice` in the full set) | P5 and P7 | 13 and 19 steps; 15 and 23 |
+| A replay of a rejected root draws an approving notice (`agree_sabReplayFlip`) | P4 | 7 steps |
+| A participant reads a batch's settlement notice before its own verdict, so the notice takes its pending request (`agree_sabNoticeFirst`) | P2 | 8 steps |
+| A participant ignores a settlement notice (`replay_sabIgnoreNotice`; `agree_sabIgnoreNotice` in the full set) | P5 and P7 | 12 and 19 steps; 16 and 23 |
 | The deadline fires at its tick, not strictly past it (`spend_sabDeadlineEq`; `agree_sabDeadlineEq` in the full set) | predicted to break nothing, and breaks nothing | |
 
 The last row is predicted green: firing at the deadline only turns a late approve into a
@@ -136,6 +141,21 @@ Each of these is an assumption of every result above.
 - **Record time in ticks.** Only comparisons with the deadline matter, so a tick is "the next
   moment a deadline could fire". The wall-clock backstop may fire at any moment after the
   mediator opened the request.
+
+## Where the model and the code differ
+
+Besides what it leaves out, three places where the model does something the code does not:
+
+- **A participant's responses are ordered in the order it read the requests.** The code hands
+  each response to a task of its own (`run.rs`, `respond`), so two can be ordered the other way
+  round. A refusal of a replayed root can then overtake the participant's own approve and reject an
+  honest transaction ([#497](https://github.com/gyorgybalazsi/alt-canton/issues/497), found by the
+  review of this stage). The model cannot produce that trace yet.
+- **No order-time locks**, so a replay is always admitted (see E5). Piece 4's locks refuse an
+  honest retry that declares the original's nullifiers; they arrive with stage M3.
+- **A tree arriving in the very item that times its root out** draws a second reject in the model,
+  where the code still finds the root live and ignores the tree (`settle_finished` runs after
+  `handle_payload`). It only adds a reject, which no property forbids.
 
 Two shortcuts keep the state space small without changing what the properties can see. A
 participant passes over the items it would read and ignore (responses, and requests with no view

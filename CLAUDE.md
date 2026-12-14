@@ -237,7 +237,7 @@ from the repository root.
 - Model (issue #477): `just model [ci|full]` checks the Quint model of the confirmation protocol in
   `formal/model/`: every configuration and sabotage row in its README's tables, failing when a row
   comes out other than expected. `ci`, the default and CI's `model check` job (not required), takes
-  about seven minutes; `full` about twenty. It needs `bun` and Java 17 or newer. Quint is
+  about eight minutes; `full` about forty. It needs `bun` and Java 17 or newer. Quint is
   installed with Bun from `formal/model/bun.lock`, never npm. Run one `quint verify` at a time:
   each starts a server on port 8822.
 - Source bundles: `cargo run -p altcanton-bundle -- pack <guest-crate> <out-dir>` writes a guest's
