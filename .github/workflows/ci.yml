@@ -42,6 +42,8 @@ jobs:
   # base: retargeting a PR starts no run, so a stacked PR that was docs only against its first base
   # would otherwise reach `main` on that stale skip. core.quotePath=false keeps a non-ASCII name
   # unquoted, so the patterns below still match it.
+  # The docs workflow and its link checker count as docs too: neither reaches a crate, and
+  # docs.yml runs the checker itself.
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -66,7 +68,7 @@ jobs:
             while IFS= read -r f; do
               case "$f" in
                 docs/demo-surrealql.md) code=true ;;
-                *.md|docs/*) ;;
+                *.md|docs/*|.github/workflows/docs.yml|scripts/check-doc-links.nu) ;;
                 *) code=true ;;
               esac
               echo "$f"
