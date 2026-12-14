@@ -2,13 +2,13 @@
 
 Part of #477. Follows the Kani proofs of #474 (PR 478).
 
-**References.** A `§N` is a section of the protocol's own design,
-[the 3d confirmation and mediator spec](../superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md):
-§8 the protocol step by step, §9 what a recipient checks, §10 the mediator, §11 the
-participant's apply path, §18 the guarantees the protocol claims (its theorem), §20 the open
-questions. "Piece 4" and "piece 6" are
-[order-time conflicts](../superpowers/specs/2026-09-27-altcanton-piece-4-order-time-conflicts-design.md)
-and multi-host parties.
+**Background, in the book.** [What the protocol guarantees](../book/src/theory/protocol-guarantees.md) states the promises this
+model checks, the assumptions behind them, and how each compares with Canton's.
+[Life of a transaction](../book/src/architecture/transaction-lifecycle.md) walks through the protocol step by step: what a recipient checks
+(step 7), the mediator's verdict (steps 9 and 10), and the audit and apply (step 11).
+"Piece 4" is [order-time conflicts](../book/src/pieces/order-time-conflicts.md) and "piece 6"
+[multi-host parties](../book/src/pieces/multi-host-parties.md); their rule names (N1 to N15,
+H1 to H10) are the ones the code comments use.
 
 **Status:** design, for György's decisions (section 12). Nothing here is built.
 
@@ -24,9 +24,9 @@ that restarts between its answer and the verdict.
 
 **A test exercises the interleavings someone thought of.** `chain_resume.rs`, the mediator's unit
 tests and the apply loop's tests each pin one or a few orders of events. Nobody has enumerated
-the others. The protocol spec's §18 states what the protocol guarantees (every honest participant
-applies an approved transaction whole, and no contract is spent twice), and its §20 records, as
-its first open entry, that this was never proved.
+the others. [What the protocol guarantees](../book/src/theory/protocol-guarantees.md) states the promises (every honest participant
+applies an approved transaction whole, and no contract is spent twice), and records that they are
+argued on paper, not proved.
 
 **A model checker enumerates them.** A Quint model describes the protocol as a state machine: a
 set of variables and the actions that may change them, any of which may happen next. Quint's
@@ -50,10 +50,10 @@ each promise.
 **The model checks that the confirmation protocol keeps its promises in every possible order of
 events, on a small network, and shows a concrete run wherever it does not.**
 
-- **The promises** are §18.1's two guarantees (an honest participant stores only views it checked
+- **The promises** are the book's [two guarantees](../book/src/theory/protocol-guarantees.md#the-two-guarantees) (an honest participant stores only views it checked
   itself; an approved transaction is applied whole by every honest participant) and Canton's
   protocol properties other than privacy (section 3).
-- **The confirmation protocol** is the round the 3d spec describes: a participant submits a
+- **The confirmation protocol** is the round [Life of a transaction](../book/src/architecture/transaction-lifecycle.md) describes: a participant submits a
   request, the recipients check their views and vote, the mediator collects the votes and sends a
   verdict, and the participants apply it.
 - **Two later additions are in the model too**, because they change who waits for what. Piece 4's
@@ -83,10 +83,11 @@ voted how and what was applied. Nothing in it says what data a participant learn
 state a privacy property, let alone check one. The view hashes, the projection and their tests
 cover privacy instead.
 
-**The other four are checked in the spec's own terms.** §18.1 restates them for alt-canton:
-*local soundness* (an honest participant stores only views it checked itself) and *global
-agreement* (when the mediator approves, every honest participant applies the whole transaction).
-Each property below names both its Canton guarantee and the §18.1 statement it checks, and says whether it is a safety property (nothing bad ever happens: the checker checks it in every
+**The other four are checked as the book states them.** [What the protocol guarantees](../book/src/theory/protocol-guarantees.md)
+gives alt-canton's version of each, and its two guarantees: *local soundness* (an honest
+participant stores only views it checked itself) and *global agreement* (when the mediator
+approves, every honest participant applies the whole transaction). Each property below names its
+Canton guarantee and the book's section it checks, and says whether it is a safety property (nothing bad ever happens: the checker checks it in every
 state) or a liveness property (something good eventually happens: it checks it over infinite
 behaviours, under fairness assumptions, and much more slowly).
 
@@ -96,18 +97,18 @@ participant is *addressed* for a view when the mediator's `recipient_views` give
 the request's sequence. A host is *outvoted* when its party reached its threshold of approvals
 although this host rejected.
 
-| # | Property | Kind | Canton / §18 | In words |
+| # | Property | Kind | Canton / book | In words |
 |---|---|---|---|---|
-| P1 | **NoDoubleSpend** | safety | Consistency; §18.1's consistency paragraph | No honest participant applies two committed requests that consume the same contract. |
-| P2 | **Agreement** | safety | Finality ("no forks"); §18.1 global agreement | For each approved request and each view, every honest participant addressed for that view that read the request either applies the view, or stops, or records why not as one of the named, warned outcomes: it was outvoted on a blocking failure (piece 6, H9), or the verdict omitted the view (`audit_verdict`'s omitted branch). Silently writing nothing is a violation. |
-| P3 | **Validity** | safety | Integrity ("commits only if all required stakeholders confirm"); §18.2 unanimity | A view is applied only under an approving verdict, and an approving verdict exists only if every confirming party of every view reached its threshold of approvals from distinct confirming hosts, each ordered at a record time no later than the deadline. |
-| P4 | **OneOutcome** | safety | Finality; §10's settled roots (#84, #165) | Every verdict and settlement notice the mediator orders for one root carries the same outcome, while the root is inside its settled-roots window, the caps have not evicted it, and the mediator has not restarted (each of the three ends the guarantee by design, and is a stated assumption). |
-| P5 | **LocksReleased** | safety | §11's locks; piece 4's N8, N9 | Per participant and per request item: after a participant reads the verdict or settlement notice answering item *s*, it holds no lock for *s*. Order-time half: a nullifier is held only by an item whose verdict has not been ordered, or whose take is not yet past `D`. |
+| P1 | **NoDoubleSpend** | safety | Consistency; [consistency](../book/src/theory/protocol-guarantees.md#consistency) | No honest participant applies two committed requests that consume the same contract. |
+| P2 | **Agreement** | safety | Finality ("no forks"); [global agreement](../book/src/theory/protocol-guarantees.md#global-agreement) | For each approved request and each view, every honest participant addressed for that view that read the request either applies the view, or stops, or records why not as one of the named, warned outcomes: it was outvoted on a blocking failure (piece 6, H9), or the verdict omitted the view (`audit_verdict`'s omitted branch). Silently writing nothing is a violation. |
+| P3 | **Validity** | safety | Integrity ("commits only if all required stakeholders confirm"); unanimity, in [global agreement](../book/src/theory/protocol-guarantees.md#global-agreement) | A view is applied only under an approving verdict, and an approving verdict exists only if every confirming party of every view reached its threshold of approvals from distinct confirming hosts, each ordered at a record time no later than the deadline. |
+| P4 | **OneOutcome** | safety | Finality; settled roots, in [finality](../book/src/theory/protocol-guarantees.md#finality) (#84, #165) | Every verdict and settlement notice the mediator orders for one root carries the same outcome, while the root is inside its settled-roots window, the caps have not evicted it, and the mediator has not restarted (each of the three ends the guarantee by design, and is a stated assumption). |
+| P5 | **LocksReleased** | safety | Participant locks (check 8) and order-time locks (piece 4's N8, N9), in [consistency](../book/src/theory/protocol-guarantees.md#consistency) | Per participant and per request item: after a participant reads the verdict or settlement notice answering item *s*, it holds no lock for *s*. Order-time half: a nullifier is held only by an item whose verdict has not been ordered, or whose take is not yet past `D`. |
 | P6 | **TakeoverIsSafe** | safety | piece 4, N8, N9 | Once any of a request's order-time locks has been taken over, no approve for that request is ordered: its release is stale, and the approve becomes a timeout reject. |
 | P7 | **EveryRequestSettles** | liveness | Liveness, by analogy: Canton's is about BFT ordering nodes (fewer than a third faulty); here it assumes an honest, live mediator and sequencer | Every ordered request whose tree reaches the mediator eventually gets a verdict, every participant lock it took is eventually released, and every nullifier is eventually released or expires. |
-| P8 | **LocalSoundness** | safety | §18.1 local soundness | An honest participant applies only views its own checks passed, or that an approve overrules under piece 6's H9 (root authorization and grounding only). |
+| P8 | **LocalSoundness** | safety | [Local soundness](../book/src/theory/protocol-guarantees.md#local-soundness) | An honest participant applies only views its own checks passed, or that an approve overrules under piece 6's H9 (root authorization and grounding only). |
 
-**P2 and P3 carry §18.1's hypothesis.** They hold only if every view has at least one
+**P2 and P3 carry global agreement's hypothesis.** They hold only if every view has at least one
 confirming party whose hosts can carry its threshold honestly. The model takes it as a
 configuration choice: a run where Byzantine hosts can reach a party's threshold on their own is
 expected to break P2, and that failure is the check that the model can see the hypothesis.
@@ -116,7 +117,7 @@ expected to break P2, and that failure is the check that the model can see the h
 the correct protocol, as built, produces and that break a property. The model should reproduce
 each as a trace; the configuration then excludes it by name, so the rest stays checked.
 
-- **E1, the tree-less request (§20, accepted).** A request whose informee tree never reaches the
+- **E1, the tree-less request (#484).** A request whose informee tree never reaches the
   mediator leaves each recipient's participant locks held until a later tree for that root
   arrives or the participant restarts. N15's release-only item frees the order-time nullifiers
   only: it has no envelopes, so no participant reads it, and `LockRegistry::release` is called
@@ -146,7 +147,7 @@ each as a trace; the configuration then excludes it by name, so the rest stays c
 - **Sequencer.** One total order of items, each stamped with a non-decreasing record time. It
   admits or refuses each item under `OrderLocks::admit`'s rules (release, then take, takeover
   strictly past `D`, only the mediator releases), and delivers every admitted item to every
-  member that is subscribed, in order. It may drop a subscriber whose channel fills (§7), which
+  member that is subscribed, in order. It may drop a subscriber whose channel fills, which
   is the model's message loss: the subscriber sees a gap and stops.
 - **Participants.** Each hosts some parties, with a confirming permission or not. On a request
   it runs an abstract check per view (passes, fails overrulably, fails blocking: section 5), takes
@@ -154,7 +155,7 @@ each as a trace; the configuration then excludes it by name, so the rest stays c
   locks (check 8; a contract already archived fails the consistency check instead), answers for
   the confirming parties it hosts, and on the verdict audits it, applies the passing views,
   archives what they consume, and releases its locks. A participant may **crash and restart**,
-  losing its pending state and locks (§11: in memory), and resumes either live (gRPC, stopping on
+  losing its pending state and locks (they live in memory), and resumes either live (gRPC, stopping on
   a gap in sequences) or from its cursor (chain), as Q3 decides.
 - **Mediator.** Opens an aggregation when it reads a tree, counts each confirming party's votes
   against its threshold (`Vote::count`: approve at `threshold` approvals, reject at `threshold`
@@ -173,20 +174,21 @@ The mediator and sequencer are honest. A Byzantine mediator is out of scope (Q4)
 participants' verdict audit is modelled but its checks against a forged verdict are not
 exercised.
 
-**The protocol rules it checks**, by §: §8's steps, §9's check 8 (locks) and check 9 (one
-contract spent twice across tops), §10's aggregation, deadline and settled roots, §11's apply
+**The protocol rules it checks**, by the steps of [Life of a transaction](../book/src/architecture/transaction-lifecycle.md): the twelve
+steps, step 7's check 8 (locks) and the check that no contract is spent twice across a
+participant's top views, steps 9 and 10's aggregation, deadline and settled roots, step 11's apply
 path and audit, piece 4's N3 to N15, piece 6's thresholds (H4) and the overrule rule (H9, H10).
 
 ## 5. What the model leaves out, and why
 
 | Left out | Why it is safe to leave out | Who covers it |
 |---|---|---|
-| Hashing, signatures, view content, the Merkle tree | The model takes binding (§18.2 item 2) as given: one root names one content, and nobody forges a signature. | Kani (#474, #476), tests |
-| The interpreter and the §9 checks' logic | Each check is reduced to its outcome per participant and view (pass, overrulable fail, blocking fail), chosen nondeterministically for a dishonest submitter and fixed by the store for an honest one. | Unit tests, Kani |
+| Hashing, signatures, view content, the Merkle tree | The model takes binding ([global agreement](../book/src/theory/protocol-guarantees.md#global-agreement)) as given: one root names one content, and nobody forges a signature. | Kani (#474, #476), tests |
+| The interpreter and the step 7 checks' logic | Each check is reduced to its outcome per participant and view (pass, overrulable fail, blocking fail), chosen nondeterministically for a dishonest submitter and fixed by the store for an honest one. | Unit tests, Kani |
 | Topology changes during a request | Topology is fixed per run. A change mid-request is a model of its own. | Later stage (section 10) |
 | Reassignment, the router, multiple domains | One domain only. A reassignment is a second protocol on the same machinery; it is worth its own model once this one works. | Later stage |
 | The Solana relay's batches and receipts | The relay implements the same `Orderer` as the gRPC sequencer; the model checks the order's rules, not its transport. Only the chain's resume-from-cursor delivery is modelled, if Q3 says so. | `chain_resume.rs`, the Solana groups |
-| A Byzantine mediator or sequencer | §18.1 assumes both honest. | The audit's unit tests |
+| A Byzantine mediator or sequencer | [What the protocol guarantees](../book/src/theory/protocol-guarantees.md#who-we-trust) assumes both honest. | The audit's unit tests |
 | Ledger time, dedup, pruning, ACS commitments | Not part of the confirmation round's safety. | Their own tests |
 
 **Every left-out part is an assumption of the model's result**, and the model's README (in the
@@ -321,8 +323,8 @@ not night shifts.
   2026-12-13. Privacy is not modelled.
 - **Canton publishes no model or proof of its confirmation protocol** that this design could
   follow. This model is therefore not a port of anything; it is
-  alt-canton's own reading of §8 to §11, and it checks alt-canton's design, which departs from
-  Canton where the 3d spec says so (live-only delivery, in-memory locks, no participant-side
+  alt-canton's own reading of its protocol, and it checks alt-canton's design, which departs
+  from Canton in a few places (live-only delivery, in-memory locks, no participant-side
   deadline).
 - **The model checks small configurations only.** "No error in 2 participants and 2 requests"
   is evidence for every size, not proof: the small-scope hypothesis (most protocol bugs show up
@@ -340,7 +342,7 @@ Each has a recommended answer, which the build follows unless he says otherwise.
   (recommended), or approve all three now?
 - **Q3. Delivery.** Model both gRPC's live-only delivery and the chain's resume from a cursor,
   since they differ on restart (recommended), or gRPC only?
-- **Q4. Byzantine mediator.** Out of scope, as §18.1 assumes an honest mediator (recommended), or
+- **Q4. Byzantine mediator.** Out of scope, as the book's guarantees assume an honest mediator (recommended), or
   in scope, which would exercise the participants' verdict audit?
 - **Q5. Drift.** Only the CLAUDE.md rule and the reviewer's question (recommended for now), or
   also a CI check that fails when a section 9 file changes without a change under `formal/` (it
