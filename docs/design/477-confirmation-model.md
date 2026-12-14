@@ -55,9 +55,19 @@ piece 6's multi-host thresholds, and find the configurations where they do not.*
 
 Canton's protocol specification lists five guarantees a synchronizer gives: sub-transaction
 privacy, integrity, consistency, finality and liveness (docs.canton.network,
-*overview/reference/canton-protocol-specification*, "Key Properties", read 2026-12-13). A model of
-messages and votes cannot see privacy. §18.1 states 3d's own versions. Each property below names
-both, and says whether it is a safety property (nothing bad ever happens: the checker checks it in every
+*overview/reference/canton-protocol-specification*, "Key Properties", read 2026-12-13).
+
+**Privacy is out of the model's scope.** Privacy means each participant sees only the parts of a
+transaction it is entitled to. The model holds no transaction content: a transaction is an id
+with its input contracts, and the model tracks only who sent which message, who locked what, who
+voted how and what was applied. Nothing in it says what data a participant learns, so it cannot
+state a privacy property, let alone check one. The view hashes, the projection and their tests
+cover privacy instead.
+
+**The other four are checked in the spec's own terms.** §18.1 restates them for alt-canton:
+*local soundness* (an honest participant stores only views it checked itself) and *global
+agreement* (when the mediator approves, every honest participant applies the whole transaction).
+Each property below names both its Canton guarantee and the §18.1 statement it checks, and says whether it is a safety property (nothing bad ever happens: the checker checks it in every
 state) or a liveness property (something good eventually happens: it checks it over infinite
 behaviours, under fairness assumptions, and much more slowly).
 
