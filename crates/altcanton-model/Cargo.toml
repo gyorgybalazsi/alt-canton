@@ -21,3 +21,7 @@ chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+
+[lints.rust]
+# `cargo kani` sets `cfg(kani)` for the proofs (issue #474); a normal build never does.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
