@@ -728,3 +728,8 @@ mod tests {
         assert_eq!(party_strings(vec![party("alice"), party("bob")]), vec!["alice", "bob"]);
     }
 }
+
+// Last in the file on purpose: a line added above the guest code shifts the panic locations
+// every guest embeds, and with them every committed fixture's bytes.
+#[cfg(kani)]
+mod proofs;

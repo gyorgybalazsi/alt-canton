@@ -26,3 +26,7 @@ altcanton-contract = { path = ".", features = ["testing"] }
 # The guests' heap. Only `wasm32-unknown-unknown` builds it, where `src/runtime.rs` installs it.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 dlmalloc = { version = "0.2", features = ["global"] }
+
+[lints.rust]
+# `cargo kani` sets `cfg(kani)` for the proofs (issue #474); a normal build never does.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

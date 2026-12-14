@@ -51,6 +51,7 @@
 - [What Daml's Update monad guarantees](theory/update-monad.md)
 - [How contracts tell the time](theory/ledger-time.md)
 - [How the contract language meets the Daml paper](theory/daml-paper.md)
+- [What the proofs prove](theory/formal-verification.md)
 
 # Reference
 

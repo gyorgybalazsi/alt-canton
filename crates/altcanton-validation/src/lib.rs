@@ -13,6 +13,8 @@ pub mod locks;
 pub mod nullifier;
 pub mod partial;
 pub mod projection;
+#[cfg(kani)]
+mod proofs;
 pub mod reason;
 pub mod reassignment;
 pub mod seeds;
