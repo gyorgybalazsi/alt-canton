@@ -27,7 +27,7 @@ The synchronizer and every participant write one JSON object per line to a **log
 | `applied` | participant | Its views were committed to the store |
 | `refused a request`, `discarded a view` | participant | A check failed; the event names it |
 | `outvoted; writing a view this node rejected` | participant | The verdict approved a view this node rejected only on authorization grounds, so it writes it as its co-hosts do ([Multi-host parties](../pieces/multi-host-parties.md)) |
-| `folded a topology transaction` | synchronizer, participant | A member, hosting, party key, vetting or domain parameter changed |
+| `folded a topology transaction` | synchronizer, participant | A member, hosting, party key, vetting or synchronizer parameter changed |
 
 Every event carries a **`node` field**, so filter on it rather than on span context. A submission's `submit` span carries `node`, `act_as` and `seq`, which pairs it with its `verdict` and `applied` lines.
 
@@ -53,6 +53,7 @@ There is no global ledger database. Each participant stores only what its own pa
 | `alice` | alice's participant | `alice` / `password` |
 | `bob` | bob's participant (network demo) | `bob` / `password` |
 | `p1`, `p2`, `p3` | the three hosts of the multi-host demo | `p1` / `password`, and so on |
+| `bank`, `organizer`, `buyer` | the three participants of the ticket demo | `bank` / `password`, and so on |
 
 Open a SurrealQL shell on one with:
 

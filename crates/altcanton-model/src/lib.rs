@@ -17,3 +17,6 @@ pub use nonempty::{EmptySet, NonEmpty};
 pub use topology::{Mapping, MappingKey, Op, Permission, Topology, TopologyRejection, TopologyTransaction};
 pub use domain::{DomainId, DomainIdError};
 pub use crypto::{CryptoError, Fingerprint, PublicKey, Signature, SigningScheme};
+
+#[cfg(kani)]
+mod proofs;

@@ -10,12 +10,12 @@ The graph database choice is central: Canton's data (contracts, their creation/a
 
 ## Key Decisions
 
-- **Multi-crate Cargo workspace** — fifteen focused crates under `crates/` rather than one, plus the fifteen guest crates as members. See Architecture Notes for what each owns.
+- **Multi-crate Cargo workspace** — fifteen focused crates under `crates/` rather than one, plus the sixteen guest crates as members. See Architecture Notes for what each owns.
 - **The `surrealdb` client with a typed query layer** — store access goes through the `surrealdb` crate over WebSocket, wrapped in a typed query layer (`altcanton_store::script`) so callers work with domain types rather than raw SurrealQL strings and untyped rows. SurrealQL is confined to `altcanton-store` and `altcanton-view`, and every value in it is a bound parameter.
 
 ## Status
 
-**Layers 1, 2 and 3 are built and merged.** The repo holds fifteen crates under `crates/`, fifteen
+**Layers 1, 2 and 3 are built and merged.** The repo holds fifteen crates under `crates/`, sixteen
 guest crates, and a Layer 3 demo. The demo runs two participant processes against a real gRPC
 synchronizer. The Solana ordering program and its test probe sit under `solana-programs/ordering/`, in a Cargo workspace of its own.
 
@@ -170,7 +170,7 @@ repository, and without a `cd`, run `just --justfile <repo>/justfile <task>`. Ev
 from the repository root.
 
 - Build: `cargo build --workspace`
-- Lint: `just lint` — clippy at `-D warnings` over the workspace, which includes the fifteen guest
+- Lint: `just lint` — clippy at `-D warnings` over the workspace, which includes the sixteen guest
   crates, and over the Anchor programs.
 - Guest fixtures: `just build-contracts` — builds the ten `no_std` WASM components for
   `wasm32-unknown-unknown` with plain `cargo build` (no `cargo component`), with the toolchain's
@@ -219,10 +219,19 @@ from the repository root.
 - Docs: `just docs` builds the mdBook under `docs/book/` into `docs/book/book/`, and
   `just docs serve` previews it at http://localhost:3000. Both need `mdbook` 0.4 on PATH.
   `.github/workflows/docs.yml` builds it on a pull request and publishes it to GitHub Pages from
-  `main`. A chapter describes the system as it behaves; change it in the PR that changes the behaviour.
+  `main`. `just check-links` (`scripts/check-doc-links.nu`), which that workflow runs first, fails on
+  a relative Markdown link, or a link to this repository's `main`, that names no tracked file. A chapter describes the system as it behaves; change it in the PR that changes the behaviour.
   Link between chapters with plain relative Markdown links (`[Topology](../pieces/topology.md)`),
   never `[[wikilinks]]`: the same folder opens as an Obsidian vault, and only plain links work in
   mdBook, on GitHub and in Obsidian at once. Link to source with absolute GitHub URLs.
+- Proofs (issue #474): `just verify [<name part>]` runs the Kani proofs in the `proofs.rs` of
+  `altcanton-contract`, `altcanton-model` and `altcanton-validation`, compiled only under
+  `cfg(kani)`. It needs `cargo install --locked kani-verifier@0.68.0` and `cargo kani setup`
+  (which installs Kani's own nightly; the pin does not apply). CI's `kani proofs` job runs it and
+  is not required. A proof's formula grows with everything it reaches: a `format!` or a recursive
+  walk can turn a one-second proof into one that never ends, so prove a rule split from its
+  message, as `checks::ledger_time_within` is. The book's "What the proofs prove" lists each
+  proof, its bound and what is not proven; change it in the PR that adds or changes a proof.
 - Source bundles: `cargo run -p altcanton-bundle -- pack <guest-crate> <out-dir>` writes a guest's
   bundle and prints its source id, and `verify <bundle> <component.wasm>` rebuilds it and fails
   unless the bytes match. `verify` fetches the vendored crates again, from cargo's cache or the
@@ -275,7 +284,7 @@ Ctrl-C does not stop it first. Cleanup can take 20 s after a SIGINT to the whole
 after a killed run, wait 30 s and check `pgrep -fl solana-test-validator`; the watchdog's own command
 line also matches that pattern.
 
-**The workspace group runs the fifteen guest crates' tests too.** `just test-contracts` runs them
+**The workspace group runs the sixteen guest crates' tests too.** `just test-contracts` runs them
 alone, and it is not a suite group.
 
 **The store tests need the `surreal` program, not Docker.** `altcanton_store::testing::TestServer`,
@@ -319,7 +328,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   lands through a pull request, squash-merged, with no approvals required. The ruleset requires two
   checks, `build / clippy / five local test groups` and `guest fixtures reproduce`, and blocks
   force pushes and deleting `main`. A PR of only Markdown and `docs/` files, except
-  `docs/demo-surrealql.md`, skips both jobs, and GitHub counts a skipped job
+  `docs/demo-surrealql.md`, plus the docs workflow and `scripts/check-doc-links.nu`, skips both jobs, and GitHub counts a skipped job
   as passed. Signed commits are not required. The local `pre-push` hook in
   `~/.config/git/hooks-personal/` still refuses a direct push to `main`, and `ALLOW_MAIN_PUSH=1`
   overrides the hook only; the ruleset refuses that push anyway.
@@ -687,7 +696,7 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 ## Architecture Notes
 
-**Workspace layout.** Fifteen crates under `crates/`, roughly by layer. The fifteen guest crates are workspace members too, and this table does not list them:
+**Workspace layout.** Fifteen crates under `crates/`, roughly by layer. The sixteen guest crates are workspace members too, and this table does not list them:
 
 | Crate | Owns |
 |---|---|

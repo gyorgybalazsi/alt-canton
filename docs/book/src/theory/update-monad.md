@@ -66,9 +66,9 @@ Some updates carry part of these rules with them. `lookupByKey`, for example, ne
 
 Read 2026-12-01, documentation for Canton 3.x (examples use SDK 3.5.1):
 
-- [Daml language reference](https://docs.canton.network/appdev/reference/daml-language-reference.md): choice bodies, the update list, `abort`, `fetch`, exceptions
-- [The standard library](https://docs.canton.network/appdev/modules/m3-standard-library.md): `Action`, `Functor`, `Applicative`
-- [Working with time](https://docs.canton.network/appdev/modules/m3-working-with-time.md): purity, ledger time, skew, the ledger-time checks, `failWithStatus`
-- [Design patterns](https://docs.canton.network/appdev/modules/m3-design-patterns.md): the execution model, transaction trees, privacy
-- [Contract keys](https://docs.canton.network/appdev/modules/m3-contract-keys.md): key lookups and their authorization
+- [Daml language reference](https://docs.canton.network/appdev/reference/daml-language-reference): choice bodies, the update list, `abort`, `fetch`, exceptions
+- [The standard library](https://docs.canton.network/appdev/modules/m3-standard-library): `Action`, `Functor`, `Applicative`
+- [Working with time](https://docs.canton.network/appdev/modules/m3-working-with-time): purity, ledger time, skew, the ledger-time checks, `failWithStatus`
+- [Design patterns](https://docs.canton.network/appdev/modules/m3-design-patterns): the execution model, transaction trees, privacy
+- [Contract keys](https://docs.canton.network/appdev/modules/m3-contract-keys): key lookups and their authorization
 - [`DA/Internal/LF.daml`](https://github.com/digital-asset/daml/blob/main/sdk/compiler/damlc/daml-stdlib-src/DA/Internal/LF.daml): the `Update` instances, `HasTime`, the exceptions deprecation

@@ -43,14 +43,18 @@ below), then interprets the commands against its own store. Contracts are WASM c
 interpretation runs the guest code under Wasmtime and records every action the guest performs,
 including nested exercises, as a Layer 1 transaction tree. It checks authorization as it goes, so a
 choice body never runs on authority it was not given. A new contract runs the build of its module
-that this participant vetted most recently on the domain's topology; an existing one runs the build
+that this participant vetted most recently on the synchronizer's topology; an existing one runs the build
 that created it.
 
 The participant also picks the transaction's **ledger time**, the only time a contract can read.
-It is the domain's current time: the wall clock on a gRPC domain, as in Canton, and the latest
-finalized block's time on a Solana domain. If routing (step 3) lands on a domain whose time has
-moved more than half the tolerance away, the participant interprets again at that domain's time, up
-to three interpretations in all ([How contracts tell the time](../theory/ledger-time.md)).
+It is the synchronizer's current time: the wall clock on a gRPC synchronizer, as in Canton, and the latest
+finalized block's time on a Solana synchronizer. If routing (step 3) lands on a synchronizer whose time has
+moved more than half the tolerance away, the participant interprets again at that synchronizer's time, up
+to three interpretations in all. The ledger time is never earlier than the creation time of any input
+contract (a contract the transaction exercises or fetches): the participant raises it to the latest
+one, waits until the synchronizer's time is within half the tolerance of it, and refuses the command as
+`unavailable` if it lies more than a whole tolerance ahead
+([How contracts tell the time](../theory/ledger-time.md)).
 
 The participant derives the transaction seed, which every contract id derives from, by hashing
 32 bytes of fresh randomness from the operating system with its own id and the client's seed. A client that reuses a seed still gets new contract ids, and nobody
@@ -83,13 +87,13 @@ confirmation ([3d §6][3d]).
 
 To decompose, the participant reads each input contract from its own store.
 
-**Then it routes**, as Canton's synchronizer router does. A domain is admissible when it hosts
+**Then it routes**, as Canton's synchronizer router does. A synchronizer is admissible when it hosts
 every submitter on this node and every informee somewhere, and every recipient there has vetted the
-code the views run. A domain the client names is used, or the command is refused if it is not
-admissible. Otherwise, when every input sits on one domain that can serve every informee, that
-domain is used; failing that, the router ranks the admissible domains by a configured priority,
+code the views run. A synchronizer the client names is used, or the command is refused if it is not
+admissible. Otherwise, when every input sits on one synchronizer that can serve every informee, that
+synchronizer is used; failing that, the router ranks the admissible synchronizers by a configured priority,
 then by the fewest batches of reassignments it needs (Canton's count), then by the fewest
-contracts moved, then by domain id. Every input not on the chosen domain is
+contracts moved, then by synchronizer id. Every input not on the chosen synchronizer is
 reassigned there first, each in its own earlier commit, so a failed move fails the call before the
 transaction is ordered ([several synchronizers](../pieces/several-synchronizers.md)). `Prepare`
 routes, and `Execute` runs the moves. After the moves the participant computes one **nullifier** per contract the transaction consumes, which the
@@ -116,14 +120,16 @@ the informee tree carry that signature ([party keys][p5]).
 
 ## Steps 5 and 6: ordering and delivery
 
-The participant submits the batch to the routed domain's ordering authority. **The whole batch gets
+The participant submits the batch to the routed synchronizer's ordering authority. **The whole batch gets
 one sequence**, so no two recipients can see its parts in different orders (§7.1). It also gets a
 **record time**, which never goes backwards: the gRPC sequencer stamps its own clock, and the Solana
 ordering program the cluster's `Clock`.
 
 Before assigning a sequence, the ordering authority checks the declared nullifiers. If any
 contract is already being consumed by a request in flight, the order is refused whole and no
-sequence is assigned. The verdict that settles a request releases its nullifiers ([order-time conflicts][p4]).
+sequence is assigned. The verdict that settles a request releases its nullifiers (the contract ids it declares it will consume; see [order-time conflicts][p4]).
+A request also carries its latest acceptable record time, its ledger time plus the tolerance, and
+the ordering authority refuses to order it past that (`OrderedTooLate`).
 
 The sequencer then delivers the sequence to every subscriber, each receiving only the envelopes
 addressed to it. The mediator receives the informee tree.
@@ -138,9 +144,10 @@ the envelope is the sender's own authenticated claim.
 
 Next, after check 1 (the root hash is what binds the ledger time to the views), comes the
 **ledger time check**, after Canton's: the request's ledger time must lie within the
-domain's tolerance of its record time, either side. The tolerance is a parameter on the domain's
+synchronizer's tolerance of its record time, either side. The tolerance is a parameter on the synchronizer's
 topology ledger, 60 seconds by default as in Canton. A request that fails it fails every view, with
-`ledger_time`.
+`ledger_time`. A view whose input contract was created after the ledger time is rejected as
+`input_from_the_future`, Canton's happened-before rule: nothing is used before it exists.
 
 It then runs the rest of [3d §9][3d]'s eight checks on every view it received. **A recipient always sees a
 whole subtree, never a fragment**, so it can always compare a core against everything that core
@@ -161,10 +168,14 @@ More checks sit beside these. Before conformance, the **vetting check** rejects 
 subtree runs a package, a create's or an input's, that some host of one of its informees has not
 vetted (`unvetted_package`), as Canton's `checkTxPackageVetting` does; and the **input check**
 compares every input contract the view declares with this participant's own record of it, package,
-code ref, arguments and parties (`input_contract`). **Check 4 runs again over every top view
+code ref, arguments and parties (`input_contract`). Interpretation and conformance can also run an existing contract under
+another build of its module, translating its stored arguments and rerunning that build's
+precondition, signatories and observers, and a mismatch is `upgrade_validation`; until a request
+names the build each module runs (issue #332), every node runs a contract under the build that
+created it ([The topology ledger](../pieces/topology.md)). **Check 4 runs again over every top view
 together**, because two tops of one transaction could each consume the same contract and each pass
-check 4 alone (§9). The **domain check** of [several synchronizers](../pieces/several-synchronizers.md) rejects a view whose held contract sits on a different
-domain from the one that delivered the request (`wrong_domain`). The **coverage check** of [order-time conflicts](../pieces/order-time-conflicts.md)
+check 4 alone (§9). The **synchronizer check** of [several synchronizers](../pieces/several-synchronizers.md) rejects a view whose held contract sits on a different
+synchronizer from the one that delivered the request (`wrong_domain`). The **coverage check** of [order-time conflicts](../pieces/order-time-conflicts.md)
 rejects a consume of a held contract that the request did not declare as a nullifier. Last,
 the **inactive-input check** is Canton's `InactiveContracts` rule: a contract the transaction uses,
 which a view exercises or fetches (an input contract), created in no received view, that this participant does not hold as active rejects that
@@ -282,12 +293,12 @@ under the new one, a raise Canton refuses without a `force` flag. And `--max-set
 (100,000) and `--max-settled-bytes` (256 MiB) cap the record against a flood: past either, the
 root settled first is forgotten early, with a warning.
 
-On a Solana domain the mediator reads the chain from genesis, and it reads its own verdicts back
+On a Solana synchronizer the mediator reads the chain from genesis, and it reads its own verdicts back
 from that history, with each tree's ledger time, so a restart keeps every root whose window is
-still open, within the same caps. A gRPC domain's order lives in the synchronizer's memory, so its
+still open, within the same caps. A gRPC synchronizer's order lives in the `altcanton-sync` process's memory, so its
 restart is a new history.
 
-The verdict is signed with the domain's topology key and ordered through the sequencer.
+The verdict is signed with the synchronizer's topology key and ordered through the sequencer.
 
 ### Verdict privacy
 
@@ -319,7 +330,7 @@ keeps anything this participant rejected on a check that blocks. If a kept view 
 a discarded view created, the participant names that contract in a warning of its own
 ([tolerated inputs][ti]). The write is one SurrealDB script that records the root hash and the
 signatures as evidence on the `transaction` record and advances the
-domain's watermark. **On reject**, it writes nothing. Either way it releases its locks.
+synchronizer's watermark. **On reject**, it writes nothing. Either way it releases its locks.
 
 A participant that received nothing in a sequence still advances its watermark, so a gap always
 means a missed message, and the node stops rather than run on quietly wrong. So does a failed write
@@ -329,7 +340,7 @@ after an approve.
 
 The submitting participant's apply loop reports its outcome for the root hash, and
 `SubmitCommands` returns it to the client: the request's sequence, the verdict's sequence, the root
-hash, the domain, and whether the transaction was applied, partly applied, or rejected with a
+hash, the synchronizer, and whether the transaction was applied, partly applied, or rejected with a
 reason ([3d §7.3][3d]).
 
 ## Further reading

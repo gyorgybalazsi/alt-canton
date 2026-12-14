@@ -17,9 +17,9 @@ Canton names data retention law as a reason to prune.
 
 ## When a prune is safe
 
-A prune names a participant offset `o`, one counter across every domain (see
-[Reading the ledger](read-api.md)). It is refused unless, on every domain the store has used,
-configured or not, `o` lies below that domain's first unsafe update, the earliest of:
+A prune names a participant offset `o`, one counter across every synchronizer (see
+[Reading the ledger](read-api.md)). It is refused unless, on every synchronizer the store has used,
+configured or not, `o` lies below that synchronizer's first unsafe update, the earliest of:
 
 - **Commitments.** The first update stamped at or after the latest time up to which every
   counter-participant's commitments matched ours, by Canton's `latestCleanPeriod` walk. A
@@ -27,13 +27,13 @@ configured or not, `o` lies below that domain's first unsafe update, the earlies
   proof that both sides agreed) with it.
 - **Deduplication.** The earliest transaction a command accepted within the 7-day deduplication
   window produced: a resubmission of that command is answered with it.
-- **Ledger time.** The first update stamped within twice the ledger time tolerance of the domain's
+- **Ledger time.** The first update stamped within twice the ledger time tolerance of the synchronizer's
   latest record time. A contract id commits to the contract's creation time, so an id older than
   that can never be created again. Canton has no such bound; we added it so that a pruned id cannot
   be recreated (design Q9, and issue #407 for its open edges).
 - **The ledger end.**
 
-A refusal names the domain, the bound and the largest safe offset. `GetSafePruningOffset` answers
+A refusal names the synchronizer, the bound and the largest safe offset. `GetSafePruningOffset` answers
 that offset without pruning.
 
 ## What a prune removes
@@ -42,9 +42,9 @@ A prune removes **whole transaction trees**: a tree goes once every contract it 
 archived at or before `o`, or was only witnessed here (no stakeholder of it is hosted here, so its
 archive may never arrive; Canton prunes such divulged contracts too). A contract that arrived by
 assignment goes once archived, with its reassignment records. It never removes an active contract,
-a contract in transit between domains, topology, the deduplication records, or the `active`
+a contract in transit between synchronizers, topology, the deduplication records, or the `active`
 records the ACS reads; it removes the `deactivation` records at or before `o`, and the commitments
-that end at or before the domain's record time at `o`.
+that end at or before the synchronizer's record time at `o`.
 
 **An archiving exercise stays as a stub.** Every reader of archived status (the store's status
 read, the commitment rebuild, the confirmers' input check and the ACS read) looks at the exercise
@@ -71,7 +71,7 @@ whole, and the batch is read again.
 
 The commitment step runs last, in the apply loop, between two deliveries: the loop owns each
 counter-participant's periods in memory and rewrites them after every apply, so a deletion from
-outside would come back. Each domain's record time at the prune offset is kept beside the marks
+outside would come back. Each synchronizer's record time at the prune offset is kept beside the marks
 before the first batch, so a prune repeated after a failed commitment step (the call answers
 `UNAVAILABLE`, and the node keeps running) prunes the commitments up to the same time, though the
 updates the time was read from are gone.
@@ -106,7 +106,7 @@ just prune-no-wait set http://127.0.0.1:7101 default bob-node
 
 Like Canton: the gate's rule and walk, the no-wait list and the three safe states (`MATCH`,
 `MATCH_MISMATCH`, `ALL`), offset-based `Prune` in batches with started and done marks, pruning the
-commitment stores by each domain's record time, the error and its metadata, and keeping topology
+commitment stores by each synchronizer's record time, the error and its metadata, and keeping topology
 and active contracts.
 
 Departures: the gate follows Canton's documentation and legacy code, since its redesigned

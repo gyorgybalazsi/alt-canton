@@ -607,6 +607,20 @@ def "main lint" [] {
     ^cargo clippy --manifest-path solana-programs/ordering/Cargo.toml --workspace --all-targets -- -D warnings
 }
 
+# Runs the Kani proofs (issue #474): every `#[kani::proof]` in the three crates that hold one, or
+# only those whose name contains `filter`. A proof holds for every input within its bound, so a
+# run either proves it or prints a counterexample. The book's "Formal verification" chapter says
+# what each proves. Kani builds into `target/kani`, apart from cargo's own builds, with the
+# nightly that `cargo kani setup` installed, so the toolchain pin does not apply to it.
+@category check
+def "main verify" [filter: string = ""] {
+    cd $root
+    let crates = [altcanton-contract altcanton-model altcanton-validation]
+    let packages = $crates | each {|c| [-p $c] } | flatten
+    let harness = if ($filter | is-empty) { [] } else { [--harness $filter] }
+    ^cargo kani ...$packages ...$harness
+}
+
 # Builds the example-contract WASM components and copies them into the execution crate's test
 # fixtures.
 #

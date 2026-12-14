@@ -16,3 +16,8 @@ preferred-dark-theme = "navy"
 
 [output.html.search]
 limit-results = 30
+
+# The snippets use alt-canton's own crates, which the public Rust Playground
+# does not have, so a Run button could only ever show an error.
+[output.html.playground]
+runnable = false

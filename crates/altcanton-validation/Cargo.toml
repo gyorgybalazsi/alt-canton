@@ -41,3 +41,7 @@ harness = false
 [[bench]]
 name = "alloc_profile"
 harness = false
+
+[lints.rust]
+# `cargo kani` sets `cfg(kani)` for the proofs (issue #474); a normal build never does.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

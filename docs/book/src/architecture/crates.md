@@ -8,7 +8,7 @@ this page only says where to look.
 
 | Component of the system | Crate (under `crates/`) |
 |---|---|
-| Transaction tree, contract ids, node seeds, party ids, payload values and their canonical bytes, the topology fold (members, multi-host hostings, party keys, vettings, domain parameters), domain names | `altcanton-model` |
+| Transaction tree, contract ids, node seeds, party ids, payload values and their canonical bytes, the topology fold (members, multi-host hostings, party keys, vettings, synchronizer parameters), synchronizer names | `altcanton-model` |
 | Layer 1 rules (consistency, authorization, projection); the view tree, its hashes, the spine and §9's checks; the mediator's informee tree; reason codes; signatures | `altcanton-validation` |
 | The contract author's API (`Template`, `Choice`, `guest!`) compiled into every WASM guest, and its macros | `altcanton-contract`, `altcanton-contract-macros` |
 | The WASM host and interpreter, the load-time admission check, per-transaction limits, package ids, re-interpretation for conformance, and the guest trust boundary | `altcanton-execution` |
@@ -18,8 +18,9 @@ this page only says where to look.
 | A participant's store and its project, validate and apply pipeline; the stored topology; the command deduplication table | `altcanton-view` |
 | The protobuf wire and its untrusted decode path | `altcanton-proto` |
 | The `Orderer` seam, the Solana submitter and chain reader, the relay's shared formats | `altcanton-chain` |
-| The synchronizer: sequencer, mediator with per-party thresholds, relay, chain-domain startup, topology admin (binaries `altcanton-sync`, `altcanton-topology`) | `altcanton-sync` |
-| The participant: submission service with command deduplication and the synchronizer router, recipient checks, apply loop, external-party wallet (binaries `altcanton-participant`, `altcanton-wallet`) | `altcanton-participant` |
+| The synchronizer: sequencer, mediator with per-party thresholds, relay, chain-synchronizer startup, topology admin (binaries `altcanton-sync`, `altcanton-topology`) | `altcanton-sync` |
+| The participant: submission service with command deduplication and the synchronizer router, recipient checks, apply loop, read API, party and package management, pruning, users and rights, ACS commitments, external-party wallet (binaries `altcanton-participant`, `altcanton-wallet`, `altcanton-parties`, `altcanton-packages`, `altcanton-prune`) | `altcanton-participant` |
+| API authentication: TLS listeners and clients, JWT verification, users and rights, the synchronizer's admin token | `altcanton-auth` |
 | Property-test generators and a fake store for tests | `altcanton-testkit` |
 
 ## Dependency direction
@@ -47,13 +48,16 @@ crates. `altcanton-chain` exists so that both the synchronizer and the participa
 Three edges are worth knowing. `altcanton-model` depends on `altcanton-contract`, not the reverse,
 so that no WASM guest compiles the model (and its hashing) into its binary. `altcanton-proto`
 depends on `altcanton-validation`, because the confirmation codec maps that crate's types. And
-`altcanton-sync` reaches `altcanton-execution` only through `altcanton-bundle`, because the
-`altcanton-topology` admin client rebuilds a source bundle before it orders a vetting.
+`altcanton-sync` depends on `altcanton-bundle` and `altcanton-execution`, because the
+`altcanton-topology` admin client rebuilds a source bundle and loads the result before it orders a
+vetting. `altcanton-auth`, left out of the drawing, depends on no other alt-canton crate; the
+participant, the synchronizer and `altcanton-chain` use it.
 
 ## Outside `crates/`
 
-- **Guest crates**: fifteen workspace members, twelve under `example-contracts/` (counter, iou,
-  disclosure, token, token-1-1, market, ticket, asset and four shared libraries) and three under
+- **Guest crates**: sixteen workspace members, thirteen under `example-contracts/` (counter, iou,
+  disclosure, token, token-1-1, market, ticket, asset, four shared libraries, and tutorial-offer,
+  the [tutorial](../guide/first-contract.md)'s contract) and three under
   `adversarial-guests/` (probes, iface-probe and its library). Ten of them build WASM components
   that the tests load as fixtures.
 - **`justfile`** and **`scripts/tasks.nu`**: the dev tasks, as `just` recipes whose longer bodies are Nushell, for linting, building fixtures and running demos.
