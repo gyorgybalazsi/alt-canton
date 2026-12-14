@@ -188,10 +188,11 @@ changes code. [`CLAUDE.md`](CLAUDE.md) lists them and explains the split. The st
 in-memory server of their own, so they need the SurrealDB 4 `surreal` program on `PATH` (or at
 `SURREAL_BIN`) but no Docker. The two Solana groups need a validator.
 
-## Contributing
+## Bug reports and feature requests
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report a bug or a difference from Canton, how
-pull requests land, and the documentation's style.
+Bug reports and feature requests are welcome as [issues](https://github.com/gyorgybalazsi/alt-canton/issues);
+we do not accept outside pull requests. [CONTRIBUTING.md](CONTRIBUTING.md) says what a good report
+holds and how the documentation is written.
 
 ## Licence
 

@@ -75,5 +75,5 @@ with [mdBook](https://rust-lang.github.io/mdBook/) and published to GitHub Pages
 the same pull request as the behaviour it describes, and CI checks every link. The links are plain
 relative Markdown links, so the same folder also opens as an [Obsidian](https://obsidian.md/)
 vault. Preview the site with `just docs serve`. [Contributing](https://github.com/gyorgybalazsi/alt-canton/blob/main/CONTRIBUTING.md)
-says how to propose a change, and the reasoning behind each decision is in the
+says how to report a bug or request a feature, and the reasoning behind each decision is in the
 [design documents](https://github.com/gyorgybalazsi/alt-canton/tree/main/docs/design).
