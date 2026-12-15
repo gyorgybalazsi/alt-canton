@@ -337,6 +337,17 @@ jobs:
           path: ~/.quint
           key: quint-${{ hashFiles('formal/model/bun.lock') }}
 
+      # Quint's simulator fetches its Rust evaluator through GitHub's API on first use, which
+      # answers "rate limit exceeded" to a busy runner (PR 503's first run). The release asset
+      # itself is not rate-limited that way, so fetch it here when the cache lacks it.
+      - name: Fetch Quint's evaluator
+        run: |
+          dir="$HOME/.quint/rust-evaluator-v0.8.0"
+          if [ ! -x "$dir/quint_evaluator" ]; then
+            mkdir -p "$dir"
+            curl -fsSL --retry 3 https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C "$dir"
+          fi
+
       - name: Check the model
         run: just model
 
@@ -380,6 +391,17 @@ jobs:
         with:
           path: ~/.quint
           key: quint-conformance-${{ hashFiles('formal/model/bun.lock') }}
+
+      # Quint's simulator fetches its Rust evaluator through GitHub's API on first use, which
+      # answers "rate limit exceeded" to a busy runner (PR 503's first run). The release asset
+      # itself is not rate-limited that way, so fetch it here when the cache lacks it.
+      - name: Fetch Quint's evaluator
+        run: |
+          dir="$HOME/.quint/rust-evaluator-v0.8.0"
+          if [ ! -x "$dir/quint_evaluator" ]; then
+            mkdir -p "$dir"
+            curl -fsSL --retry 3 https://github.com/quint-co/quint/releases/download/evaluator%2Fv0.8.0/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C "$dir"
+          fi
 
       - name: Replay the model's traces against the code
         env:
