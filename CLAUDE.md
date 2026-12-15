@@ -237,14 +237,15 @@ from the repository root.
 - Model (issue #477): `just model [ci|full]` checks the Quint model of the confirmation protocol in
   `formal/model/`: every configuration and sabotage row in its README's tables, failing when a row
   comes out other than expected. `ci`, the default and CI's `model check` job (not required), takes
-  about eight minutes; `full` about forty. It needs `bun` and Java 17 or newer. Quint is
+  about twenty minutes; `full` about an hour. It needs `bun` and Java 17 or newer. Quint is
   installed with Bun from `formal/model/bun.lock`, never npm. Run one `quint verify` at a time:
   each starts a server on port 8822.
   `just model-conformance` (issue #499, CI's `model conformance` job, not required) replays
-  random traces of the model's `agree`, `spend3` and `multi` through the mediator's `Aggregator`
-  and each participant's `LockRegistry` (`altcanton-sync`'s `tests/model_conformance.rs`, `#[ignore]`d
-  because it needs `quint` on PATH, which `formal/model/bin/quint` provides), and fails when
-  their state differs from the model's after any step.
+  random traces of the model's `agree`, `spend3`, `multi` and `multi3` through the mediator's
+  `Aggregator` and each participant's `LockRegistry` (`altcanton-sync`'s
+  `tests/model_conformance.rs`, `#[ignore]`d because it needs `quint` on PATH, which
+  `formal/model/bin/quint` provides), and fails when their state differs from the model's after
+  any step.
 - Source bundles: `cargo run -p altcanton-bundle -- pack <guest-crate> <out-dir>` writes a guest's
   bundle and prints its source id, and `verify <bundle> <component.wasm>` rebuilds it and fails
   unless the bytes match. `verify` fetches the vendored crates again, from cargo's cache or the

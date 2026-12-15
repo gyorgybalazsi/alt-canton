@@ -27,7 +27,7 @@
 //!
 //! The tests are `#[ignore]`d: they need `quint`, which `just model-conformance` puts on `PATH`
 //! (`formal/model/bin/quint`, Quint from the Bun install there). The configurations
-//! below repeat `configs.qnt`'s `agree`, `spend3` and `multi`; a change there changes them here.
+//! below repeat `configs.qnt`'s `agree`, `spend3`, `multi` and `multi3`; a change there changes them here.
 
 use altcanton_model::topology::{Mapping, Permission};
 use altcanton_model::{fm, ContractId, DomainId, NonEmpty, PartyId, Seed, Topology};
@@ -117,6 +117,10 @@ const MULTI: Cfg = Cfg {
     timeout: 0,
 };
 
+/// `configs.qnt`'s `multi3`: `multi` at threshold 3 of 3, where one reject puts approval
+/// out of reach (`Vote::count`'s unreachable rule).
+const MULTI3: Cfg = Cfg { parties: &[("a", &["p1", "p2", "p3"], 3)], ..MULTI };
+
 /// One tick of the model's record time, in microseconds. The timeout is configured in
 /// milliseconds, so a timeout of `n` ticks is `n * TICK_US / 1000` of them.
 const TICK_US: i64 = 1_000_000;
@@ -137,10 +141,10 @@ fn cid(c: &str) -> ContractId { ContractId(c.to_string()) }
 #[derive(Deserialize, PartialEq, Debug)]
 struct Spec {
     #[serde(alias = "agree::confirm::parts", alias = "spend3::confirm::parts",
-        alias = "multi::confirm::parts")]
+        alias = "multi::confirm::parts", alias = "multi3::confirm::parts")]
     parts: BTreeMap<String, PSpec>,
     #[serde(alias = "agree::confirm::med", alias = "spend3::confirm::med",
-        alias = "multi::confirm::med")]
+        alias = "multi::confirm::med", alias = "multi3::confirm::med")]
     med: MSpec,
 }
 
@@ -631,4 +635,10 @@ fn spend3_matches_the_model() -> impl Driver {
 #[ignore = "needs quint on PATH; `just model-conformance` runs it"]
 fn multi_matches_the_model() -> impl Driver {
     Replay::new(&MULTI)
+}
+
+#[quint_run(spec = "../../formal/model/configs.qnt", main = "multi3", max_samples = 300, max_steps = 40)]
+#[ignore = "needs quint on PATH; `just model-conformance` runs it"]
+fn multi3_matches_the_model() -> impl Driver {
+    Replay::new(&MULTI3)
 }

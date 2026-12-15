@@ -221,8 +221,11 @@ module confirm {
 
   // A Byzantine participant answers for any views it confirms, approving or
   // rejecting each as it likes, once per request, at any time after the
-  // request is ordered. (Once is enough: the mediator counts only a host's
-  // first vote on a view, and one response can carry every view.)
+  // request is ordered. (Once is enough in the configurations that have a
+  // Byzantine host, where each request has one view with one confirming
+  // party: the mediator counts only a host's first vote on a view. With
+  // several views, a host could also split its votes over time, one before
+  // the deadline and one after; the model leaves that out.)
   action ByzRespond(p: str, r: str): bool = {
     val vs = ViewsOf.get(r).filter(v => Confirmers(v).contains(p))
     all {
@@ -290,7 +293,7 @@ module confirm {
           pending: s.pending.put(m.r, { passed: passed, ovr: ovr, failed: failed, since: i }),
           ok: s.ok.union(passed.map(v => (m.r, v))),
           ovr: s.ovr.union(ovr.map(v => (m.r, v))),
-          local: s.local.union(localFails.intersect(failed).map(v => (m.r, v))),
+          local: s.local.union(localFails.map(v => (m.r, v))),
         }),
       }
     }

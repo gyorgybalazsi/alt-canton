@@ -626,7 +626,7 @@ def "main verify" [filter: string = ""] {
 # (the property holds in every reachable state, or for liveness in every behaviour) or a property
 # that must be violated (a sabotage row, or an expected failure the code still has). A row whose
 # result differs fails the recipe, so a sabotage that stops breaking its property is caught like a
-# property that breaks. `ci`, the default, takes about eight minutes; `full` adds the rows that take
+# property that breaks. `ci`, the default, takes about twenty minutes; `full` adds the rows that take
 # minutes each. Quint is installed with Bun from `formal/model/bun.lock`, never npm, and downloads
 # the checker it drives on first use into `~/.quint`, which needs Java 17 or newer.
 @category check
@@ -674,6 +674,7 @@ def "main model" [set: string = "ci"] {
         [agree_sabIgnoreNotice liveness  violated]
         [multi                 liveness  ok]
         [byz                   SafetyButAgreement ok]
+        [multi3                Safety    ok]
     ]
     let rows = match $set {
         "ci" => $ci
@@ -712,7 +713,7 @@ def "main model" [set: string = "ci"] {
 # Replays random traces of the Quint model against the Rust it stands for (issue #499):
 # `altcanton-sync`'s `tests/model_conformance.rs` drives the mediator's `Aggregator` and each
 # participant's `LockRegistry` through every step of a trace of `configs.qnt`'s `agree`,
-# `spend3` and `multi`, and fails when their state differs from the model's. quint-connect calls `quint` from
+# `spend3`, `multi` and `multi3`, and fails when their state differs from the model's. quint-connect calls `quint` from
 # PATH, so `formal/model/bin`, which runs the Bun install's Quint, goes first on it.
 @category check
 def "main model-conformance" [] {

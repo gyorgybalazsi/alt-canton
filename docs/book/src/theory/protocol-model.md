@@ -36,7 +36,7 @@ names, for each action, the Rust it stands for, and a pull request that changes 
 the model too, or says why it need not.
 
 Part of the code is also checked against the model directly. Quint generates random runs of three
-configurations, one with a party on three participants at a threshold of two, and a test replays each step through the mediator's aggregation (which counts the
+configurations and two more with a party on three participants, at thresholds of two and three, and a test replays each step through the mediator's aggregation (which counts the
 responses, and fires the deadline and its backstop) and each participant's lock registry (with
 its consistency and lock checks). After every step, what that code holds must equal what the model
 holds: which confirming parties each open request still waits for, which requests are settled and how,
@@ -51,7 +51,7 @@ the mediator's handling of replays, is replayed by the test as the model describ
 |---|---|---|
 | No double spend | [Consistency](protocol-guarantees.md#consistency) | No honest participant writes two requests that consume the same contract it holds. |
 | Agreement | [Global agreement](protocol-guarantees.md#global-agreement) | An honest participant that read an approving verdict addressed to it wrote every view of that request it received, or discarded it for a named reason: a package it lacks, or it was outvoted on a check an approve cannot overrule. Never nothing, in silence. |
-| Validity | [Integrity](protocol-guarantees.md#integrity) | An approve exists only if every confirming party of every view reached its threshold of approving hosts in time, and a participant writes only under an approve. |
+| Validity | [Integrity](protocol-guarantees.md#integrity) | An approve exists only if every confirming party of every view reached its threshold of approving hosts in time, and an honest participant writes only under an approve. |
 | One outcome | [Finality](protocol-guarantees.md#finality) | Every verdict and settlement notice for one transaction carries the same outcome. |
 | Locks released | [Consistency](protocol-guarantees.md#consistency) | A participant holds a lock only for a request still pending, and a request stays pending only until its verdict or notice. (A lock released too early shows up as a double spend instead.) |
 | Local soundness | [Local soundness](protocol-guarantees.md#local-soundness) | An honest participant writes only views its own checks passed, or that failed only on authorization or grounding, which an approve overrules. |
@@ -73,11 +73,11 @@ party.
 
 - **Two requests spending one contract**, whose signatory one participant hosts and whose
   observer the other: the double-spend and lock rules. 163,808 states.
-- **The same with a third request** on another contract: 18.1 million states, checked in full by
+- **The same with a third request** on another contract: 22.2 million states, checked in full by
   hand and by random simulation in CI.
 - **One request ordered twice**: a replay against the settled roots. 2,273 states.
 - **One request with two views, each confirmed by the other participant**, ordered at most twice,
-  with a timeout and a local failure allowed: agreement, the deadline and replays. 5.2 million
+  with a timeout and a local failure allowed: agreement, the deadline and replays. 6.2 million
   states.
 - **One party on three participants at a threshold of two, one of them Byzantine**, one request
   ordered at most twice, either honest host allowed to fail it on authorization: thresholds, the
@@ -151,8 +151,8 @@ This is the second of three stages. Everything here assumes:
 ## Running it
 
 ```sh
-just model              # about eight minutes
-just model full         # about forty
+just model              # about twenty minutes
+just model full         # about an hour
 just model-conformance  # the code against the model, under a minute once built
 ```
 

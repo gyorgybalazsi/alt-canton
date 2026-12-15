@@ -19,8 +19,8 @@ without its informee tree. Order-time locks and restarts come in stage M3.
 ## Running it
 
 ```sh
-just model          # the CI set, about eight minutes on four cores
-just model full     # adds the rows that take minutes each, about forty minutes in all
+just model          # the CI set, about twenty minutes on four cores
+just model full     # adds the rows that take minutes each, about an hour in all
 ```
 
 The recipe runs `bun install --frozen-lockfile` here, then each row of its table, and fails when a
@@ -50,14 +50,19 @@ Each property checks one promise of the book's
 | P2 | `Agreement` | invariant | An honest participant that has read an approving verdict addressed to it wrote every view of that request it received, or discarded it for a named reason: a local failure (a package it lacks), or it was outvoted on a blocking failure (E4, below). Writing nothing, in silence or for any other reason, is the violation; so is discarding a view that failed only overrulably, which H9 says to write. |
 | P3 | `Validity` | invariant | An approving verdict exists only if every confirming party of every view reached its threshold of approves from distinct confirming hosts, each in a response ordered no later than the deadline; and an honest participant writes only under an approving verdict. |
 | P4 | `OneOutcome` | invariant | Every verdict and settlement notice ordered for one root carries the same outcome. |
-| P5 | `LocksReleased` | invariant | A participant holds a lock only for a pending request, and a request stays pending only until the first verdict or notice for it after its request. It catches a lock held too long, not one released too early; P1 catches that. |
-| P7 | `EveryRequestSettles` | liveness | Under weak fairness of every action but submitting and ticking: every request the mediator opened gets a verdict ordered, and every participant eventually holds no lock and no pending request. The first half holds by the backstop alone, which may fire at any time; the second half is the one a sabotage row breaks. |
+| P5 | `LocksReleased` | invariant | An honest participant holds a lock only for a pending request, and a request stays pending only until the first verdict or notice for it after its request. It catches a lock held too long, not one released too early; P1 catches that. |
+| P7 | `EveryRequestSettles` | liveness | Under weak fairness of every honest action but submitting, ticking and sending a late tree (a Byzantine answer is never forced): every request the mediator opened gets a verdict ordered, and every honest participant eventually holds no lock and no pending request. The first half holds by the backstop alone, which may fire at any time; the second half is the one a sabotage row breaks. |
 | P8 | `LocalSoundness` | invariant | An honest participant writes only views its own checks passed, or that failed only overrulably (root authorization or grounding, H9). |
 
 `Safety` is P1 to P5 and P8 together, and `SafetyButAgreement` is `Safety` without P2, for
 `byz`. P6, about order-time locks, comes with stage M3. `NoOutvotedDiscard`, no honest host
 discarding a view of an approved request as an outvoted confirmer, is E4's witness: it is expected
 to fail (below), and becomes part of P2 when #493 is built.
+
+**P2 names one more warned outcome than the design's P2**: a local failure, such as a package the
+participant lacks, on a view it does not confirm. M1 allowed it too. The design names only the
+outvoted host and a view the verdict omits (which the model cannot produce: its mediator is honest
+and the party maps agree).
 
 **Every property quantifies over honest participants.** Global agreement's hypothesis is that every
 view has a confirming party whose hosts can carry its threshold honestly; the configurations hold
@@ -71,22 +76,22 @@ several of them with a threshold.
 
 | Module | What it holds | Checked | States | Time |
 |---|---|---|---|---|
-| `spend` | Two requests spend contract `c`; `p1` hosts its signatory, `p2` an observer; record time runs to tick 1, the timeout is 0 ticks, and `p2` may fail a view it observes for a local reason. | `Safety`, P7 | 136,784 | 18 s, 33 s |
-| `spend3` | `spend` with a third request, spending `d`, whose signatory `p2` hosts. | `Safety` (full set), simulation (CI) | 18,131,249 | 7.8 min; 26 s simulated |
-| `replay` | One request spending `c`, ordered at most twice. | `Safety`, P7 | 2,273 | 15 s, 14 s |
-| `agree` | One request with two views, each confirmed by the other participant, ordered at most twice; record time runs to tick 2, the timeout is 1 tick, local failures allowed. | `Safety`, P7 (full set) | 5,163,068 | 1.6 min, 10 min |
-| `agree_e5` | `agree` with the mediator's ordering tasks finishing in any order, as they do in the code. | must violate P2 | | 23 s |
-| `multi` | Party `a` on `p1`, `p2` and `p3` at threshold 2, with `p3` Byzantine; one request spending `c`, which all three hold, ordered at most twice; `p1` and `p2` may each fail its view overrulably. | `Safety`, P7 (full set) | 2,298,261 | 1.6 min, 6.9 min |
-| `multi2` | `multi` with two requests spending `c`, each ordered once; `p1` may fail the first overrulably, `p2` the second. | simulation | over 28 million (not finished) | 37 s simulated |
+| `spend` | Two requests spend contract `c`; `p1` hosts its signatory, `p2` an observer; record time runs to tick 1, the timeout is 0 ticks, and `p2` may fail a view it observes for a local reason. | `Safety`, P7 | 163,808 | 36 s, 89 s |
+| `spend3` | `spend` with a third request, spending `d`, whose signatory `p2` hosts. | `Safety` (full set), simulation (CI) | 22,245,277 | 13.7 min; 54 s simulated |
+| `replay` | One request spending `c`, ordered at most twice. | `Safety`, P7 | 2,273 | 31 s, 30 s |
+| `agree` | One request with two views, each confirmed by the other participant, ordered at most twice; record time runs to tick 2, the timeout is 1 tick, local failures allowed. | `Safety`, P7 (full set) | 6,210,818 | 3.4 min, 17.3 min |
+| `agree_e5` | `agree` with the mediator's ordering tasks finishing in any order, as they do in the code. | must violate P2 | | 44 s |
+| `multi` | Party `a` on `p1`, `p2` and `p3` at threshold 2, with `p3` Byzantine; one request spending `c`, which all three hold, ordered at most twice; `p1` and `p2` may each fail its view overrulably. | `Safety`, P7 (full set) | 2,298,261 | 1.8 min, 6.9 min |
+| `multi3` | `multi` at threshold 3 of 3, where one reject puts approval out of reach (`Vote::count`'s unreachable rule); for the conformance test. | `Safety` (full set) | 2,186,764 | 1.3 min |
+| `multi2` | `multi` with two requests spending `c`, each ordered once; `p1` may fail the first overrulably, `p2` the second. | simulation | over 28 million (not finished) | 35 s simulated |
 | `byz` | Party `a` on `p2` and `p3` at threshold 2, both Byzantine; `p1` holds `c` as an observer; two requests spend `c`. Global agreement's hypothesis broken on purpose. | must violate P2; `SafetyButAgreement` (full set) | 2,691,625 | 33 s; 1.8 min |
-| `e4` | Party `a` on `p1`, `p2` and `p3` at threshold 2, all honest; `p3`'s store already shows `c` archived. One request spends `c`. | `Safety`; must violate `NoOutvotedDiscard` | 1,577 | 26 s each |
-| `e1` | One request spending `c`, which the submitter may order without its tree and send the tree later, or never. | `Safety`; must violate P7 | 864 | 30 s each |
+| `e4` | Party `a` on `p1`, `p2` and `p3` at threshold 2, all honest; `p3`'s store already shows `c` archived. One request spends `c`. | `Safety`; must violate `NoOutvotedDiscard` | 1,577 | 24 s, 23 s |
+| `e1` | One request spending `c`, which the submitter may order without its tree and send the tree later, or never. | `Safety`; must violate P7 | 864 | 23 s each |
 
 Stage M2 changed the state of every configuration (a participant records which views failed for a
-local reason), so the M1 counts above grew: `spend` from 136,784 to 163,808.
-
-Times are wall-clock on a four-core cloud machine, Quint's own start-up included (about ten
-seconds a row).
+local reason, and an aggregation how each host voted), so the M1 counts grew: `spend` from
+136,784, `spend3` from 18,131,249, `agree` from 5,163,068. Times are wall-clock on a four-core cloud
+machine, from the M2 run, Quint's start-up (about twenty seconds a row) included.
 
 ## Expected failures
 
@@ -103,7 +108,7 @@ verdicts reach the sequencer in the order it decided them. **The code does not p
   nowhere. The model leaves order-time locks out, so in the code the replay must be one the
   sequencer admits while the original holds its locks: one declaring no overlapping nullifiers,
   which any member holding the request's bytes can send, or a retry of a transaction that consumes
-  nothing. Shortest trace: 13 steps. When #496 is fixed, `OrderInSequence` goes, and
+  nothing. Trace: 14 steps. When #496 is fixed, `OrderInSequence` goes, and
   `agree_e5` becomes an ordinary passing configuration.
 
 - **E1, the tree-less request ([#484](https://github.com/gyorgybalazsi/alt-canton/issues/484)).**
@@ -127,26 +132,34 @@ locks, so they belong to stage M3.
 ## A model that cannot fail proves nothing
 
 Each sabotage switch breaks one rule on purpose. A row passes when the property it names fails,
-so a switch that stops mattering fails the recipe. Trace lengths are the shortest the checker
-found.
+so a switch that stops mattering fails the recipe. Trace lengths are the checker's, counted by `just model`.
 
 | Sabotage (module) | Breaks | Shortest trace |
 |---|---|---|
-| The mediator approves once any confirmer approved (`agree_sabAnyApprove`) | P3 | 5 steps |
+| The mediator approves once any confirmer approved (`agree_sabAnyApprove`) | P3 | 6 steps |
 | The mediator counts a response ordered past the deadline (`spend_sabLateCount`, `agree_sabLateCount`) | P3 | 6, 9 steps |
 | A participant takes and checks no locks, step 7's check 8 (`spend_sabNoCheck8`) | P1 | 12 steps |
-| A participant writes the views its checks failed (`spend_sabWriteFailed`, `agree_sabWriteFailed`) | P8 | 8, 9 steps |
+| A participant writes the views its checks failed (`spend_sabWriteFailed`, `agree_sabWriteFailed`) | P8 | 7, 9 steps |
 | A participant drops all its locks on any verdict (`spend3_sabReleaseAny`) | P1 | 19 steps |
 | A replay of a rejected root draws an approving notice (`agree_sabReplayFlip`) | P4 | 7 steps |
 | A participant reads a batch's settlement notice before its own verdict, so the notice takes its pending request (`agree_sabNoticeFirst`) | P2 | 8 steps |
-| A participant ignores a settlement notice (`replay_sabIgnoreNotice`; `agree_sabIgnoreNotice` in the full set) | P5 and P7 | 12 and 19 steps; 16 and 23 |
+| A participant ignores a settlement notice (`replay_sabIgnoreNotice`; `agree_sabIgnoreNotice` in the full set) | P5 and P7 | 13 and 19 steps; 15 and 21 |
 | The deadline fires at its tick, not strictly past it (`spend_sabDeadlineEq`; `agree_sabDeadlineEq` in the full set) | predicted to break nothing, and breaks nothing | |
 | The mediator settles a party on its first host's approve, ignoring the threshold (`multi_sabFirstHost`) | P3 | 5 steps |
 | An outvoted host discards a view that failed only overrulably, against H9 (`multi_sabNoOverrule`) | P2 | 9 steps |
 | A view that failed only overrulably takes no lock (`multi2_sabNoOvrLock`, simulated) | P1 | 19 steps (simulation's, not the shortest) |
 | Byzantine hosts reach a party's threshold on their own (`byz`: global agreement's hypothesis broken) | P2 | 12 steps |
 
-The last row is predicted green: firing at the deadline only turns a late approve into a
+`multi2_sabNoOvrLock` is simulated, with the recipe's fixed seed, because `multi2` is too big to
+enumerate; another seed found it too, but a seed that misses it would fail the row. Two rules of
+`Vote::count` have no model row, and none could fail one: the mediator's duplicate-vote guard,
+because the model counts a party's votes as a set of distinct hosts, so a vote counted twice adds
+nothing (the code's counter would count it twice, which the conformance test catches); and the
+rule that rejects once approval is out of reach, because in every configuration with a threshold
+above 1 it changes only when a reject comes, never whether one does. The conformance test's
+`multi3` pins it in the code.
+
+The deadline row is predicted green: firing at the deadline only turns a late approve into a
 reject, which no property forbids. The rule that a response stamped exactly at the deadline
 still counts, Canton's, is therefore not something the model can see. A switch has effect only
 where its configuration can reach the rule: `spend3` exists because releasing every lock on any
@@ -189,9 +202,10 @@ Besides what it leaves out, three places where the model does something the code
   review of this stage). The model cannot produce that trace yet.
 - **No order-time locks**, so a replay is always admitted (see E5). Piece 4's locks refuse an
   honest retry that declares the original's nullifiers; they arrive with stage M3.
-- **A Byzantine participant answers once per request**, naming any views it confirms. The mediator
-  counts only a host's first vote on a view, and one response can carry every view, so a second
-  response could only split the same votes over two items. Each vote covers every confirming party
+- **A Byzantine participant answers once per request**, naming any views it confirms. In the
+  configurations with a Byzantine host each request has one view with one confirming party, and the
+  mediator counts only a host's first vote on a view, so a second response would change nothing.
+  With several views it could split its votes over time, one before the deadline and one after. Each vote covers every confirming party
   of the view its sender hosts, as an honest response does.
 - **A tree sent after its request** is an item of its own that only the mediator reads. The code
   has no such item: a dishonest submitter would order a second request with the same root. That
@@ -232,7 +246,7 @@ actions are named after the Rust they stand for:
 The checker proves the design; it never runs the Rust. `just model-conformance` (issue #499,
 CI's `model conformance` job, not required) closes part of that gap with
 [quint-connect](https://github.com/quint-co/quint-connect): Quint generates 300 random traces of
-`agree`, `spend3` and `multi` each, and `altcanton-sync`'s `tests/model_conformance.rs` replays every step
+`agree`, `spend3`, `multi` and `multi3` each, and `altcanton-sync`'s `tests/model_conformance.rs` replays every step
 of each. The driver replays the model's network itself (the ordered log, what a participant reads
 next, the settled roots and the ordering tasks), and runs the real code for the two cores below it:
 
@@ -259,12 +273,12 @@ unknown view, an unhosted party) are never reached. Which views fail overrulably
 pick, as local failures are: the driver runs no authorization or grounding check. `agree` covers
 the record-time deadline and replays; `spend3` has neither (its record time stays at 0 and each
 request is ordered once) and covers locks across three requests, with a confirmation timeout of 0,
-which the binary would refuse; `multi` covers thresholds, a Byzantine host, the overrule rule's
-locks and a replay.
+which the binary would refuse; `multi` and `multi3` cover thresholds, a Byzantine host, the
+overrule rule's locks and a replay.
 
 The replay is random, so it is evidence, not a proof. It needs `quint` on PATH; `bin/quint` runs
-the Bun install's, and the recipe puts it first. The test repeats the three configurations, so a
-change to `agree`, `spend3` or `multi` in `configs.qnt` changes them there too, and a new configuration
+the Bun install's, and the recipe puts it first. The test repeats the four configurations, so a
+change to `agree`, `spend3`, `multi` or `multi3` in `configs.qnt` changes them there too, and a new configuration
 needs an alias for its variable names (`<module>::confirm::parts`).
 
 | Sabotage in the code | Reddens |
@@ -277,7 +291,7 @@ needs an alias for its variable names (`<module>::confirm::parts`).
 | check 8 ignores its own root's locks (`other != root` dropped) | neither: a root already pending is refused by the duplicate guard before check 8 runs |
 | `on_response`'s duplicate guard is dropped | `multi` (not `agree` or `spend3`: at threshold 1 with one host per party, a host's first vote settles its party, and a settled party counts nothing more) |
 | `Vote::count` settles an approve at one approval, not `threshold` | `multi` |
-| `Vote::count` drops the unreachable rule (`rejections + abstains + threshold > n`) | none: in `multi`, 2 of 3, it rejects at the same count as `rejections >= threshold`; a threshold such as 3 of 3 or 3 of 4, where approval is out of reach before the rejections reach the threshold, would reach it |
+| `Vote::count` drops the unreachable rule (`rejections + abstains + threshold > n`) | `multi3` (not `multi`: at 2 of 3 it rejects at the same count as `rejections >= threshold`) |
 
 ## Writing a configuration
 

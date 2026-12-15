@@ -230,6 +230,44 @@ module multi {
   ).* from "./confirm"
 }
 
+// multi at threshold 3 of 3, where one reject puts approval out of reach (Vote::count's unreachable rule).
+module multi3 {
+  import confirm(
+    Parts = Set("p1", "p2", "p3"),
+    Byzantine = Set("p3"),
+    Parties = Set("a"),
+    HostsOf = Map("a" -> Set("p1", "p2", "p3")),
+    Threshold = Map("a" -> 3),
+    Contracts = Set("c"),
+    Holders = Map("c" -> Set("p1", "p2", "p3")),
+    Drifted = Set(),
+    Reqs = Set("r1"),
+    ViewsOf = Map("r1" -> Set("v1")),
+    Consumes = Map("v1" -> Set("c")),
+    Recipients = Map("v1" -> Set("p1", "p2", "p3")),
+    ConfParties = Map("v1" -> Set("a")),
+    MaxSubmits = 2,
+    Timeout = 0,
+    MaxTime = 0,
+    LocalFail = false,
+    Overrule = Set(("p1", "v1"), ("p2", "v1")),
+    TreeLess = false,
+    OrderInSequence = true,
+    SabAnyApprove = false,
+    SabLateCount = false,
+    SabNoCheck8 = false,
+    SabWriteFailed = false,
+    SabReleaseAny = false,
+    SabReplayFlip = false,
+    SabDeadlineEq = false,
+    SabIgnoreNotice = false,
+    SabNoticeFirst = false,
+    SabFirstHost = false,
+    SabNoOverrule = false,
+    SabNoOvrLock = false,
+  ).* from "./confirm"
+}
+
 // Stage M2. Party a is hosted on p1, p2 and p3 at threshold 2, and p3 is Byzantine. Two requests spend contract c, which all three hold; p1 may fail the first request's view overrulably, and p2 the second's.
 module multi2 {
   import confirm(
