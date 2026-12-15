@@ -241,8 +241,8 @@ from the repository root.
   installed with Bun from `formal/model/bun.lock`, never npm. Run one `quint verify` at a time:
   each starts a server on port 8822.
   `just model-conformance` (issue #499, CI's `model conformance` job, not required) replays
-  random traces of the model's `agree` and `spend3` through the mediator's `Aggregator` and each
-  participant's `LockRegistry` (`altcanton-sync`'s `tests/model_conformance.rs`, `#[ignore]`d
+  random traces of the model's `agree`, `spend3` and `multi` through the mediator's `Aggregator`
+  and each participant's `LockRegistry` (`altcanton-sync`'s `tests/model_conformance.rs`, `#[ignore]`d
   because it needs `quint` on PATH, which `formal/model/bin/quint` provides), and fails when
   their state differs from the model's after any step.
 - Source bundles: `cargo run -p altcanton-bundle -- pack <guest-crate> <out-dir>` writes a guest's

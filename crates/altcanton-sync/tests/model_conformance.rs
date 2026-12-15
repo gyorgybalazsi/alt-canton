@@ -14,7 +14,7 @@
 //!   over a store fake.
 //!
 //! After every step the model's `med.live` (each open aggregation's awaited
-//! confirmers), `med.settled`, and each participant's `locks` and `pending` must
+//! confirming parties and addressees), `med.settled`, and each participant's `locks` and `pending` must
 //! equal what those cores hold. A divergence fails the test and prints the seed;
 //! `QUINT_SEED=<seed> QUINT_VERBOSE=1`, both read when quint-connect is compiled, replays
 //! it with every step and the diff of the two states.
@@ -27,8 +27,9 @@
 //!
 //! The tests are `#[ignore]`d: they need `quint`, which `just model-conformance` puts on `PATH`
 //! (`formal/model/bin/quint`, Quint from the Bun install there). The configurations
-//! below repeat `configs.qnt`'s `agree` and `spend3`; a change there changes them here.
+//! below repeat `configs.qnt`'s `agree`, `spend3` and `multi`; a change there changes them here.
 
+use altcanton_model::topology::{Mapping, Permission};
 use altcanton_model::{fm, ContractId, DomainId, NonEmpty, PartyId, Seed, Topology};
 use altcanton_sync::mediator::{check_tree, Aggregator, ConfirmationResponse, ViewResponse};
 use altcanton_validation::checks::check_view_consistency;
@@ -52,11 +53,16 @@ struct ViewCfg {
     name: &'static str,
     consumes: &'static [&'static str],
     recipients: &'static [&'static str],
-    confirmers: &'static [&'static str],
+    /// The view's confirming parties (`ConfParties`).
+    confirming: &'static [&'static str],
 }
 
 struct Cfg {
     parts: &'static [&'static str],
+    /// The participants that read nothing and answer as `ByzRespond` says.
+    byzantine: &'static [&'static str],
+    /// Each confirming party, the hosts that confirm for it, and its threshold.
+    parties: &'static [(&'static str, &'static [&'static str], u32)],
     /// Each contract and the participants whose stores hold it.
     holders: &'static [(&'static str, &'static [&'static str])],
     /// Each request and its views.
@@ -70,11 +76,13 @@ struct Cfg {
 /// participant, ordered at most twice, with a one-tick timeout and local failures.
 const AGREE: Cfg = Cfg {
     parts: &["p1", "p2"],
+    byzantine: &[],
+    parties: &[("p1", &["p1"], 1), ("p2", &["p2"], 1)],
     holders: &[("c1", &["p1", "p2"]), ("c2", &["p1", "p2"])],
     reqs: &[("r1", &["v1", "v2"])],
     views: &[
-        ViewCfg { name: "v1", consumes: &["c1"], recipients: &["p1", "p2"], confirmers: &["p1"] },
-        ViewCfg { name: "v2", consumes: &["c2"], recipients: &["p1", "p2"], confirmers: &["p2"] },
+        ViewCfg { name: "v1", consumes: &["c1"], recipients: &["p1", "p2"], confirming: &["p1"] },
+        ViewCfg { name: "v2", consumes: &["c2"], recipients: &["p1", "p2"], confirming: &["p2"] },
     ],
     timeout: 1,
 };
@@ -83,12 +91,28 @@ const AGREE: Cfg = Cfg {
 /// third spending `d`, which `p2` confirms.
 const SPEND3: Cfg = Cfg {
     parts: &["p1", "p2"],
+    byzantine: &[],
+    parties: &[("p1", &["p1"], 1), ("p2", &["p2"], 1)],
     holders: &[("c", &["p1", "p2"]), ("d", &["p1", "p2"])],
     reqs: &[("r1", &["v1"]), ("r2", &["v2"]), ("r3", &["v3"])],
     views: &[
-        ViewCfg { name: "v1", consumes: &["c"], recipients: &["p1", "p2"], confirmers: &["p1"] },
-        ViewCfg { name: "v2", consumes: &["c"], recipients: &["p1", "p2"], confirmers: &["p1"] },
-        ViewCfg { name: "v3", consumes: &["d"], recipients: &["p1", "p2"], confirmers: &["p2"] },
+        ViewCfg { name: "v1", consumes: &["c"], recipients: &["p1", "p2"], confirming: &["p1"] },
+        ViewCfg { name: "v2", consumes: &["c"], recipients: &["p1", "p2"], confirming: &["p1"] },
+        ViewCfg { name: "v3", consumes: &["d"], recipients: &["p1", "p2"], confirming: &["p2"] },
+    ],
+    timeout: 0,
+};
+
+/// `configs.qnt`'s `multi`: party `a` hosted on `p1`, `p2` and `p3` at threshold 2, with
+/// `p3` Byzantine; one request spending `c`, ordered at most twice.
+const MULTI: Cfg = Cfg {
+    parts: &["p1", "p2", "p3"],
+    byzantine: &["p3"],
+    parties: &[("a", &["p1", "p2", "p3"], 2)],
+    holders: &[("c", &["p1", "p2", "p3"])],
+    reqs: &[("r1", &["v1"])],
+    views: &[
+        ViewCfg { name: "v1", consumes: &["c"], recipients: &["p1", "p2", "p3"], confirming: &["a"] },
     ],
     timeout: 0,
 };
@@ -99,7 +123,7 @@ const TICK_US: i64 = 1_000_000;
 const LT: i64 = 1_764_000_000_000_000;
 
 fn party(p: &str) -> PartyId { PartyId(format!("party-{p}")) }
-fn host(party: &PartyId) -> String { party.0.trim_start_matches("party-").to_string() }
+fn name_of(party: &PartyId) -> String { party.0.trim_start_matches("party-").to_string() }
 fn cid(c: &str) -> ContractId { ContractId(c.to_string()) }
 
 // -------------------------------------------------------------------------
@@ -112,9 +136,11 @@ fn cid(c: &str) -> ContractId { ContractId(c.to_string()) }
 /// runs adds an alias here.
 #[derive(Deserialize, PartialEq, Debug)]
 struct Spec {
-    #[serde(alias = "agree::confirm::parts", alias = "spend3::confirm::parts")]
+    #[serde(alias = "agree::confirm::parts", alias = "spend3::confirm::parts",
+        alias = "multi::confirm::parts")]
     parts: BTreeMap<String, PSpec>,
-    #[serde(alias = "agree::confirm::med", alias = "spend3::confirm::med")]
+    #[serde(alias = "agree::confirm::med", alias = "spend3::confirm::med",
+        alias = "multi::confirm::med")]
     med: MSpec,
 }
 
@@ -122,13 +148,15 @@ struct Spec {
 struct PSpec {
     /// (contract, root): which root holds each lock.
     locks: BTreeSet<(String, String)>,
-    /// The roots in flight, with the views whose checks passed and failed.
+    /// The roots in flight, with the views whose checks passed, failed only
+    /// overrulably, and failed.
     pending: BTreeMap<String, PendSpec>,
 }
 
-#[derive(Deserialize, PartialEq, Debug)]
+#[derive(Deserialize, PartialEq, Debug, Clone, Default)]
 struct PendSpec {
     passed: BTreeSet<String>,
+    ovr: BTreeSet<String>,
     failed: BTreeSet<String>,
 }
 
@@ -140,7 +168,7 @@ struct MSpec {
 
 #[derive(Deserialize, PartialEq, Debug)]
 struct AggSpec {
-    /// Per view, the confirmers yet to approve.
+    /// Per view, the confirming parties not yet settled as approving.
     awaited: BTreeMap<String, BTreeSet<String>>,
     /// The participants its verdict will be addressed to.
     to: BTreeSet<String>,
@@ -161,8 +189,7 @@ impl State<Replay> for Spec {
                 if s.locks.is_pending(d.reqs[r].tree.root_hash) {
                     // The checks' results are the driver's record; whether the root is
                     // pending at all is the registry's.
-                    let (passed, failed) = s.outcomes.get(r).cloned().unwrap_or_default();
-                    pending.insert(r.clone(), PendSpec { passed, failed });
+                    pending.insert(r.clone(), s.outcomes.get(r).cloned().unwrap_or_default());
                 }
             }
             parts.insert(p.clone(), PSpec { locks, pending });
@@ -171,7 +198,7 @@ impl State<Replay> for Spec {
         for (r, agg) in &d.med.live {
             let mut awaited = BTreeMap::new();
             for (vh, parties) in agg.awaited() {
-                awaited.insert(d.view_name(*vh)?, parties.iter().map(host).collect());
+                awaited.insert(d.view_name(*vh)?, parties.iter().map(name_of).collect());
             }
             live.insert(r.clone(), AggSpec { awaited, to: agg.recipients().keys().cloned().collect() });
         }
@@ -228,8 +255,9 @@ struct Part {
     pos: usize,
     store: Store,
     locks: LockRegistry,
-    /// Per root in flight, the views whose checks passed and failed.
-    outcomes: BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>,
+    /// Per root in flight, the views whose checks passed, failed only overrulably,
+    /// and failed.
+    outcomes: BTreeMap<String, PendSpec>,
 }
 
 struct Out { r: String, approve: bool, notice_only: bool, to: BTreeSet<String> }
@@ -254,17 +282,17 @@ struct Replay {
 
 impl Replay {
     fn new(cfg: &'static Cfg) -> Replay {
-        let topo = keyed(Topology::from_pairs(cfg.parts.iter().map(|p| (party(p), p.to_string()))));
+        let topo = keyed(Topology::from_hostings(cfg.hostings()));
         let mut reqs = BTreeMap::new();
         let mut n = 0u8;
         for (r, vs) in cfg.reqs {
             let mut views = BTreeMap::new();
             for v in *vs {
                 n += 1;
-                views.insert(v.to_string(), build_view(cfg.view(v), n));
+                views.insert(v.to_string(), build_view(cfg, cfg.view(v), n));
             }
             let ordered: Vec<View> = views.values().cloned().collect();
-            let tree = informee_tree(&ordered, &[party(cfg.parts[0])], LT);
+            let tree = informee_tree(&ordered, &[party(cfg.parties[0].0)], LT);
             reqs.insert(r.to_string(), Req { tree, views });
         }
         let mut d = Replay { cfg, topo, reqs, now: 0, log: vec![], parts: BTreeMap::new(),
@@ -326,23 +354,30 @@ impl Replay {
         m.kind == Kind::Verdict || (m.kind == Kind::Req && self.req_to(&m.r).contains(p))
     }
 
-    fn p_read(&mut self, p: String, local_fails: Option<BTreeSet<String>>) -> Result {
+    fn p_read(&mut self, p: String, local_fails: Option<BTreeSet<String>>,
+        ovr_fails: Option<BTreeSet<String>>) -> Result
+    {
+        ensure!(!self.cfg.byzantine.contains(&p.as_str()), "Byzantine {p} read");
         let pos = self.parts[&p].pos;
         let i = (pos..self.log.len()).find(|&i| self.relevant(&p, i))
             .ok_or_else(|| anyhow!("{p} has nothing to read"))?;
         let m = self.log[i].clone();
-        if m.kind == Kind::Req { self.read_request(&p, i, &m, local_fails.unwrap_or_default()) }
-        else { self.read_verdict(&p, i, &m) }
+        if m.kind == Kind::Req {
+            self.read_request(&p, i, &m, local_fails.unwrap_or_default(), ovr_fails.unwrap_or_default())
+        } else { self.read_verdict(&p, i, &m) }
     }
 
     /// `ApplyState::on_envelope`: the duplicate guard, checks 4 and 8 per view, then
-    /// `take` for the views that passed.
-    fn read_request(&mut self, p: &str, i: usize, m: &Item, local_fails: BTreeSet<String>) -> Result {
+    /// `take` for the writable views: those that passed, and those that failed only
+    /// overrulably (H9), which the model picks, as it picks local failures.
+    fn read_request(&mut self, p: &str, i: usize, m: &Item, local_fails: BTreeSet<String>,
+        ovr_fails: BTreeSet<String>) -> Result
+    {
         let root = self.reqs[&m.r].tree.root_hash;
         let mine: Vec<String> = self.reqs[&m.r].views.keys()
             .filter(|v| self.cfg.view(v).recipients.contains(&p)).cloned().collect();
         let confirms: Vec<String> = mine.iter()
-            .filter(|v| self.cfg.view(v).confirmers.contains(&p)).cloned().collect();
+            .filter(|v| self.cfg.confirmers(v).contains(p)).cloned().collect();
         let now = self.now;
         let duplicate = self.parts[p].locks.is_pending(root);
         let mut votes = Vec::new();
@@ -350,7 +385,7 @@ impl Replay {
             votes = confirms.iter().map(|v| (v.clone(), false)).collect();
         } else {
             let s = &self.parts[p];
-            let (mut passed, mut failed) = (BTreeSet::new(), BTreeSet::new());
+            let mut out = PendSpec::default();
             let mut lock_ids = Vec::new();
             for v in &mine {
                 let view = &self.reqs[&m.r].views[v];
@@ -359,16 +394,17 @@ impl Replay {
                 let unlocked = check_view_conflict(view, &s.locks, root, &s.store)?.is_ok();
                 if consistent && unlocked && !local_fails.contains(v) {
                     lock_ids.extend(consumed_and_held(view, &s.store)?);
-                    passed.insert(v.clone());
+                    if ovr_fails.contains(v) { out.ovr.insert(v.clone()); }
+                    else { out.passed.insert(v.clone()); }
                 } else {
-                    failed.insert(v.clone());
+                    out.failed.insert(v.clone());
                 }
             }
-            for v in &confirms { votes.push((v.clone(), passed.contains(v))); }
+            for v in &confirms { votes.push((v.clone(), out.passed.contains(v))); }
             let s = self.parts.get_mut(p).expect("a participant");
             s.locks.take(root, lock_ids)
                 .map_err(|e| anyhow!("{p} could not take the locks of {}: {e:?}", m.r))?;
-            s.outcomes.insert(m.r.clone(), (passed, failed));
+            s.outcomes.insert(m.r.clone(), out);
         }
         if !votes.is_empty() {
             let mut resp = Item::new(Kind::Resp, &m.r, p, now);
@@ -380,7 +416,7 @@ impl Replay {
     }
 
     /// `ApplyState::on_verdict` and `on_settlement_notice`: release the root's locks,
-    /// and write the passed views on an addressed approve.
+    /// and write the writable views on an addressed approve.
     fn read_verdict(&mut self, p: &str, i: usize, m: &Item) -> Result {
         let root = self.reqs[&m.r].tree.root_hash;
         let addressed = m.to.contains(p) && !m.notice_only;
@@ -388,10 +424,10 @@ impl Replay {
         let s = self.parts.get_mut(p).expect("a participant");
         s.pos = i + 1;
         if !s.locks.is_pending(root) { return Ok(()); }
-        let (passed, _) = s.outcomes.remove(&m.r).unwrap_or_default();
+        let out = s.outcomes.remove(&m.r).unwrap_or_default();
         s.locks.release(root);
         if m.approve && addressed {
-            for v in &passed {
+            for v in out.passed.union(&out.ovr) {
                 written.extend(consumed_and_held(&self.reqs[&m.r].views[v], &s.store)?);
             }
             for c in written { s.store.0.insert(c.0, ContractStatus::Archived); }
@@ -454,8 +490,10 @@ impl Replay {
 
     fn on_response(&mut self, m: &Item) -> Result {
         if !self.med.live.contains_key(&m.r) { return Ok(()); }
+        // One entry per view, for every confirming party of it the sender hosts, as
+        // `on_envelope`'s `mine` answers.
         let views = m.votes.iter().map(|(v, ok)| ViewResponse {
-            view_hash: self.view_hash(&m.r, v), parties: vec![party(&m.from)], approve: *ok,
+            view_hash: self.view_hash(&m.r, v), parties: self.cfg.hosted(v, &m.from), approve: *ok,
             reason: (!ok).then(|| ViewRejection::new(ReasonCode::Conflict, "the model's reject")),
         }).collect();
         let r = ConfirmationResponse { sender: m.from.clone(), root_hash: self.reqs[&m.r].tree.root_hash,
@@ -465,6 +503,13 @@ impl Replay {
         agg.on_response(&r, &self.topo);
         if let Some(approve) = agg.verdict().map(|v| v.approve) { self.decide(&m.r, approve); }
         Ok(())
+    }
+
+    /// A Byzantine participant's answer: the views it names, approving those in `yes`.
+    fn byz_respond(&mut self, p: String, r: String, said: BTreeSet<String>, yes: BTreeSet<String>) {
+        let mut resp = Item::new(Kind::Resp, &r, &p, self.now);
+        resp.votes = said.iter().map(|v| (v.clone(), yes.contains(v))).collect();
+        self.log.push(resp);
     }
 
     /// `Aggregator::on_clock`: the wall-clock backstop.
@@ -493,12 +538,42 @@ impl Cfg {
     fn view(&self, v: &str) -> &ViewCfg {
         self.views.iter().find(|x| x.name == v).expect("a configured view")
     }
+
+    fn hosts_of(&self, q: &str) -> &'static [&'static str] {
+        self.parties.iter().find(|(name, ..)| *name == q).expect("a configured party").1
+    }
+
+    /// The participants that confirm for some confirming party of `v` (`Confirmers`).
+    fn confirmers(&self, v: &str) -> BTreeSet<&'static str> {
+        self.view(v).confirming.iter().flat_map(|q| self.hosts_of(q).iter().copied()).collect()
+    }
+
+    /// The confirming parties of `v` that `p` hosts.
+    fn hosted(&self, v: &str, p: &str) -> Vec<PartyId> {
+        self.view(v).confirming.iter().filter(|q| self.hosts_of(q).contains(&p)).map(|q| party(q)).collect()
+    }
+
+    /// Each confirming party's hosting, every host confirming, at its threshold; and
+    /// for a participant that confirms for no party, a party of its own named after
+    /// it, so a view can name it as a plain informee.
+    fn hostings(&self) -> Vec<Mapping> {
+        let mut out: Vec<Mapping> = self.parties.iter().map(|(q, hosts, threshold)| Mapping::Hosting {
+            party: party(q), threshold: *threshold,
+            hosts: hosts.iter().map(|h| (h.to_string(), Permission::Confirmation)).collect(),
+        }).collect();
+        for p in self.parts {
+            if !self.parties.iter().any(|(_, hosts, _)| hosts.contains(p)) {
+                out.push(Mapping::single_host(party(p), p.to_string()));
+            }
+        }
+        out
+    }
 }
 
 /// A model view as a real one: one consuming exercise per contract it consumes, its
 /// confirmers' parties confirming and its other recipients' parties plain informees.
-fn build_view(v: &ViewCfg, n: u8) -> View {
-    let actor = party(v.confirmers[0]);
+fn build_view(cfg: &Cfg, v: &ViewCfg, n: u8) -> View {
+    let actor = party(v.confirming[0]);
     let core = v.consumes.iter().enumerate().map(|(i, c)| CoreAction {
         node_seed: Seed([n.wrapping_mul(16).wrapping_add(i as u8); 32]),
         parent: None,
@@ -507,17 +582,21 @@ fn build_view(v: &ViewCfg, n: u8) -> View {
             choice_observers: vec![], argument: fm!{}, consuming: true, interface: None,
         }),
     }).collect();
-    let informees = v.recipients.iter().map(|p| Informee {
-        party: party(p),
-        role: if v.confirmers.contains(p) { Role::Confirming } else { Role::Plain },
-    }).collect();
+    let mut informees: Vec<Informee> = v.confirming.iter()
+        .map(|q| Informee { party: party(q), role: Role::Confirming }).collect();
+    for p in v.recipients {
+        if !cfg.confirmers(v.name).contains(p) {
+            informees.push(Informee { party: party(p), role: Role::Plain });
+        }
+    }
     View { core, inputs: vec![], informees, threshold: 1, subviews: vec![] }
 }
 
 impl Driver for Replay {
     type State = Spec;
 
-    // `localFails` is the model's name for the nondet pick, which `switch!` binds as is.
+    // `localFails` and `ovrFails` are the model's names for the nondet picks, which
+    // `switch!` binds as they are.
     #[allow(non_snake_case)]
     fn step(&mut self, step: &Step) -> Result {
         // `switch!` discards a handler's value, so a failing action returns through `?`.
@@ -525,7 +604,10 @@ impl Driver for Replay {
             init => self.init(),
             Submit(r: String) => self.submit(r),
             Tick => self.tick(),
-            PRead(p: String, localFails: BTreeSet<String>?) => self.p_read(p, localFails)?,
+            PRead(p: String, localFails: BTreeSet<String>?, ovrFails: BTreeSet<String>?) =>
+                self.p_read(p, localFails, ovrFails)?,
+            ByzRespond(p: String, r: String, said: BTreeSet<String>, yes: BTreeSet<String>) =>
+                self.byz_respond(p, r, said, yes),
             MRead => self.m_read()?,
             MBackstop(r: String) => self.m_backstop(r)?,
             MOrderAny(k: usize) => self.m_order(k)?,
@@ -545,3 +627,8 @@ fn spend3_matches_the_model() -> impl Driver {
     Replay::new(&SPEND3)
 }
 
+#[quint_run(spec = "../../formal/model/configs.qnt", main = "multi", max_samples = 300, max_steps = 40)]
+#[ignore = "needs quint on PATH; `just model-conformance` runs it"]
+fn multi_matches_the_model() -> impl Driver {
+    Replay::new(&MULTI)
+}

@@ -654,6 +654,16 @@ def "main model" [set: string = "ci"] {
         [replay_sabIgnoreNotice LocksReleased violated]
         [replay_sabIgnoreNotice liveness violated]
         [spend3                simulate  ok]
+        [multi                 Safety    ok]
+        [multi2                simulate  ok]
+        [multi_sabFirstHost    Validity  violated]
+        [multi_sabNoOverrule   Agreement violated]
+        [multi2_sabNoOvrLock   simulate:NoDoubleSpend violated]
+        [byz                   Agreement violated]
+        [e4                    Safety    ok]
+        [e4                    NoOutvotedDiscard violated]
+        [e1                    Safety    ok]
+        [e1                    liveness  violated]
     ]
     let full = [
         [main                  check     expect];
@@ -662,6 +672,8 @@ def "main model" [set: string = "ci"] {
         [agree_sabDeadlineEq   Safety    ok]
         [agree_sabIgnoreNotice LocksReleased violated]
         [agree_sabIgnoreNotice liveness  violated]
+        [multi                 liveness  ok]
+        [byz                   SafetyButAgreement ok]
     ]
     let rows = match $set {
         "ci" => $ci
@@ -671,7 +683,11 @@ def "main model" [set: string = "ci"] {
     let results = $rows | each {|row|
         let args = match $row.check {
             "liveness" => [verify configs.qnt --backend=tlc $"--main=($row.main)" --temporal=EveryRequestSettles]
-            "simulate" => [run configs.qnt $"--main=($row.main)" --invariant=Safety --max-samples=20000 --max-steps=40 --seed=477]
+            $c if ($c | str starts-with "simulate") => {
+                # `simulate` checks Safety; `simulate:<invariant>` names another.
+                let inv = $c | str replace "simulate" "" | str trim --left --char ":" | default --empty "Safety"
+                [run configs.qnt $"--main=($row.main)" $"--invariant=($inv)" --max-samples=20000 --max-steps=40 --seed=477]
+            }
             _ => [verify configs.qnt --backend=tlc $"--main=($row.main)" $"--invariant=($row.check)"]
         }
         let started = date now
@@ -695,8 +711,8 @@ def "main model" [set: string = "ci"] {
 
 # Replays random traces of the Quint model against the Rust it stands for (issue #499):
 # `altcanton-sync`'s `tests/model_conformance.rs` drives the mediator's `Aggregator` and each
-# participant's `LockRegistry` through every step of a trace of `configs.qnt`'s `agree` and
-# `spend3`, and fails when their state differs from the model's. quint-connect calls `quint` from
+# participant's `LockRegistry` through every step of a trace of `configs.qnt`'s `agree`,
+# `spend3` and `multi`, and fails when their state differs from the model's. quint-connect calls `quint` from
 # PATH, so `formal/model/bin`, which runs the Bun install's Quint, goes first on it.
 @category check
 def "main model-conformance" [] {
