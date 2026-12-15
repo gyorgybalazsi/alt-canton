@@ -240,6 +240,11 @@ from the repository root.
   about eight minutes; `full` about forty. It needs `bun` and Java 17 or newer. Quint is
   installed with Bun from `formal/model/bun.lock`, never npm. Run one `quint verify` at a time:
   each starts a server on port 8822.
+  `just model-conformance` (issue #499, CI's `model conformance` job, not required) replays
+  random traces of the model's `agree` and `spend3` through the mediator's `Aggregator` and each
+  participant's `LockRegistry` (`altcanton-sync`'s `tests/model_conformance.rs`, `#[ignore]`d
+  because it needs `quint` on PATH, which `formal/model/bin/quint` provides), and fails when
+  their state differs from the model's after any step.
 - Source bundles: `cargo run -p altcanton-bundle -- pack <guest-crate> <out-dir>` writes a guest's
   bundle and prints its source id, and `verify <bundle> <component.wasm>` rebuilds it and fails
   unless the bytes match. `verify` fetches the vendored crates again, from cargo's cache or the
@@ -323,7 +328,8 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
   right-hand column of `formal/model/README.md`'s mapping table (the participant's apply and
   confirm paths, the lock registry, the mediator, the sequencer's record time) changes the model
   in the same PR, or says in its body why the model does not see the change. The model checks
-  the design, not the Rust, and that table is the only link between the two.
+  the design, not the Rust. That table, and `just model-conformance` for the `Aggregator` and the
+  `LockRegistry` (issue #499), are the links between the two: run it on such a PR.
 - **Every `§N` in this repo names the 3d design spec**,
   `docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`, which runs
   `## 1.` to `## 20.`. **`Task N` names a plan.** Plans carry no §-numbered sections.

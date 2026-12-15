@@ -181,6 +181,52 @@ actions are named after the Rust they stand for:
 | `decide` | `settle_finished`, `submit_addressed_verdict`, `send_verdict` (which records the root in `Settled` before ordering) |
 | `MOrder` | `mediator::order`, one ordering task of the `in_flight` set |
 
+## Checking the code against the model
+
+The checker proves the design; it never runs the Rust. `just model-conformance` (issue #499,
+CI's `model conformance` job, not required) closes part of that gap with
+[quint-connect](https://github.com/quint-co/quint-connect): Quint generates 300 random traces of
+`agree` and of `spend3`, and `altcanton-sync`'s `tests/model_conformance.rs` replays every step
+of each. The driver replays the model's network itself (the ordered log, what a participant reads
+next, the settled roots and the ordering tasks), and runs the real code for the two cores below it:
+
+- the mediator's `Aggregator` and `Vote`, for every tree, response, record-time deadline and
+  backstop;
+- each participant's `LockRegistry`, with check 4 (`check_view_consistency`) and check 8
+  (`check_view_conflict`) over a store fake.
+
+After every step, each open aggregation's awaited confirmers and addressees (from
+`Aggregator::recipients`), the settled roots, and each participant's locks and pending roots must
+equal the model's. The settled roots and each pending root's passed and failed views are the
+driver's record, built from what the code answered (the verdict's approve bit, each check's
+result). A divergence fails and prints the seed; `QUINT_SEED=<seed> QUINT_VERBOSE=1 just
+model-conformance` replays it with every step and the diff of the two states (both variables are
+read when quint-connect is compiled, so cargo rebuilds it).
+
+**Only those two cores run.** The participant's apply path (`ApplyState::on_envelope`,
+`on_verdict`, `on_settlement_notice`: the duplicate refusal, which views lock, when locks are
+released) is replayed as the model describes it, as is the mediator's handling of replays and its
+ordering tasks, so a bug there does not redden these tests. Only honest, signed responses are sent,
+so `on_response`'s refusals (a bad signature, another root, an unknown view, an unhosted party)
+are never reached. `agree` covers the record-time deadline and replays; `spend3` has neither
+(its record time stays at 0 and each request is ordered once) and covers locks across three
+requests, with a confirmation timeout of 0, which the binary would refuse.
+
+The replay is random, so it is evidence, not a proof. It needs `quint` on PATH; `bin/quint` runs
+the Bun install's, and the recipe puts it first. The test repeats the two configurations, so a
+change to `agree` or `spend3` in `configs.qnt` changes them there too, and a new configuration
+needs an alias for its variable names (`<module>::confirm::parts`).
+
+| Sabotage in the code | Reddens |
+|---|---|
+| `LockRegistry::release` keeps the contracts locked | both |
+| `Aggregator::on_record_time` fires at the deadline, not strictly past it | both |
+| `Aggregator::on_clock` fires strictly past the backstop | both |
+| `LockRegistry::is_pending` always answers no, so a replay locks again | both |
+| `on_response` approves once any view's awaited set is empty | `agree` |
+| check 8 ignores its own root's locks (`other != root` dropped) | neither: a root already pending is refused by the duplicate guard before check 8 runs |
+| `on_response`'s duplicate guard is dropped | neither: at threshold 1 with one host per party, a host's first vote settles its party, and a settled party counts nothing more; the multi-host stage reaches it |
+
 ## Writing a configuration
 
 Add a module to `configs.qnt` that imports `confirm` with every constant, as the others do. Size

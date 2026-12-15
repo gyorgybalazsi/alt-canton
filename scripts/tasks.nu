@@ -693,6 +693,23 @@ def "main model" [set: string = "ci"] {
     }
 }
 
+# Replays random traces of the Quint model against the Rust it stands for (issue #499):
+# `altcanton-sync`'s `tests/model_conformance.rs` drives the mediator's `Aggregator` and each
+# participant's `LockRegistry` through every step of a trace of `configs.qnt`'s `agree` and
+# `spend3`, and fails when their state differs from the model's. quint-connect calls `quint` from
+# PATH, so `formal/model/bin`, which runs the Bun install's Quint, goes first on it.
+@category check
+def "main model-conformance" [] {
+    cd $"($root)/formal/model"
+    ^bun install --frozen-lockfile
+    cd $root
+    with-env { PATH: ($env.PATH | prepend $"($root)/formal/model/bin") } {
+        # One test at a time: on a cold `~/.quint`, two Quint processes download its
+        # evaluator into the same folder at once, and one of them fails (CI, 2026-12-15).
+        ^cargo test -p altcanton-sync --test model_conformance -- --ignored --test-threads=1
+    }
+}
+
 # Builds the example-contract WASM components and copies them into the execution crate's test
 # fixtures.
 #
