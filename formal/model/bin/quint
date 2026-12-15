@@ -1,6 +1,6 @@
 #!/bin/sh
 # Quint from the Bun install beside this folder (`bun install --frozen-lockfile` in
 # formal/model), for tools that call `quint` from PATH, such as quint-connect (#499).
-# `just model` puts this folder on PATH; it never falls back to an npm install.
+# `just model-conformance` puts this folder on PATH; it never falls back to an npm install.
 here=$(cd "$(dirname "$0")/.." && pwd)
 exec bun --bun "$here/node_modules/@informalsystems/quint/dist/src/cli.js" "$@"

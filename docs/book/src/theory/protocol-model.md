@@ -38,8 +38,8 @@ its consistency and lock checks). After every step, what that code holds must eq
 holds: which confirmers each open request still waits for, which requests are settled and how,
 and which contracts each participant has locked for which request. `just model-conformance` runs
 it, and CI runs it too. It covers those two parts only: the rest of each process, such as the
-store, the network and the mediator's handling of replays, is replayed by the test as the model
-describes it, not run.
+store, the network, the participant's handling of a request and a verdict around its locks, and
+the mediator's handling of replays, is replayed by the test as the model describes it, not run.
 
 ## The promises it checks
 

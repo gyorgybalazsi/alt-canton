@@ -61,7 +61,7 @@ altcanton-execution = { path = "../altcanton-execution" }
 altcanton-validation = { path = "../altcanton-validation", features = ["testing"] }
 serde_json = { workspace = true }
 # Issue #499: replays traces of the Quint model in `formal/model/` against `Aggregator`
-# and `LockRegistry` (`tests/model_conformance.rs`, run by `just model`).
+# and `LockRegistry` (`tests/model_conformance.rs`, run by `just model-conformance`).
 quint-connect = "0.1.2"
 serde = { workspace = true }
 anyhow = { workspace = true }

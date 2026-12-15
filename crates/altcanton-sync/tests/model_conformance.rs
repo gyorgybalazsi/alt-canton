@@ -15,10 +15,17 @@
 //!
 //! After every step the model's `med.live` (each open aggregation's awaited
 //! confirmers), `med.settled`, and each participant's `locks` and `pending` must
-//! equal what those cores hold. A divergence fails the test with a diff of the two
-//! states and the seed that reproduces it.
+//! equal what those cores hold. A divergence fails the test and prints the seed;
+//! `QUINT_SEED=<seed> QUINT_VERBOSE=1`, both read when quint-connect is compiled, replays
+//! it with every step and the diff of the two states.
 //!
-//! The tests are `#[ignore]`d: they need `quint`, which `just model` puts on `PATH`
+//! Only those cores run. The participant's apply path (`ApplyState::on_envelope`,
+//! `on_verdict`, `on_settlement_notice`: the duplicate refusal, which views lock, when locks
+//! are released) is replayed here as the model describes it, and only honest, signed
+//! responses are sent, so `on_response`'s refusals of a bad signature, another root, an
+//! unknown view or an unhosted party are never reached.
+//!
+//! The tests are `#[ignore]`d: they need `quint`, which `just model-conformance` puts on `PATH`
 //! (`formal/model/bin/quint`, Quint from the Bun install there). The configurations
 //! below repeat `configs.qnt`'s `agree` and `spend3`; a change there changes them here.
 
@@ -135,6 +142,8 @@ struct MSpec {
 struct AggSpec {
     /// Per view, the confirmers yet to approve.
     awaited: BTreeMap<String, BTreeSet<String>>,
+    /// The participants its verdict will be addressed to.
+    to: BTreeSet<String>,
 }
 
 impl State<Replay> for Spec {
@@ -164,7 +173,7 @@ impl State<Replay> for Spec {
             for (vh, parties) in agg.awaited() {
                 awaited.insert(d.view_name(*vh)?, parties.iter().map(host).collect());
             }
-            live.insert(r.clone(), AggSpec { awaited });
+            live.insert(r.clone(), AggSpec { awaited, to: agg.recipients().keys().cloned().collect() });
         }
         Ok(Spec { parts, med: MSpec { live, settled: d.med.settled.clone() } })
     }
@@ -390,11 +399,13 @@ impl Replay {
         Ok(())
     }
 
-    /// The mediator settles one aggregation: it records the root before ordering.
+    /// The mediator settles one aggregation: it records the root before ordering. The
+    /// verdict goes to the participants `Aggregator::recipients` names, as
+    /// `settle_finished` addresses it.
     fn decide(&mut self, r: &str, approve: bool) {
-        self.med.live.remove(r);
+        let to = self.med.live.remove(r)
+            .map(|a| a.recipients().keys().cloned().collect()).unwrap_or_default();
         self.med.settled.insert(r.to_string(), approve);
-        let to = self.req_to(r);
         self.med.outbox.push(Out { r: r.to_string(), approve, notice_only: false, to });
     }
 
@@ -410,8 +421,9 @@ impl Replay {
                 timed_out.push(r.clone());
             }
         }
-        // The model times aggregations out in the order its set fold visits them,
-        // which the trace does not record; the configurations here open one at a time.
+        // The model times aggregations out in the order its set fold visits them, which
+        // the trace does not record. `agree` has one request, and `spend3`'s record time
+        // never leaves 0 (`MaxTime = 0`), so at most one times out here.
         ensure!(timed_out.len() <= 1, "two aggregations timed out at once: {timed_out:?}");
         for r in timed_out { self.decide(&r, false); }
         match m.kind {
@@ -431,6 +443,8 @@ impl Replay {
         let tree = &self.reqs[&m.r].tree;
         let seq = (self.med.pos - 1) as u64;
         check_tree(tree, &self.topo, seq).map_err(|e| anyhow!("check_tree refused {}: {e:?}", m.r))?;
+        // `spend3`'s timeout is 0, which the binary's `--confirmation-timeout-ms` refuses;
+        // `Aggregator` takes it, and its record time never passes the deadline there.
         let timeout_ms = self.cfg.timeout * (TICK_US as u64) / 1000;
         let agg = Aggregator::start("mediator", &DomainId::default_domain(), tree, &self.topo, seq,
             Self::rt(m.t), timeout_ms, 0, 1);
@@ -520,13 +534,13 @@ impl Driver for Replay {
 }
 
 #[quint_run(spec = "../../formal/model/configs.qnt", main = "agree", max_samples = 300, max_steps = 40)]
-#[ignore = "needs quint on PATH; `just model` runs it"]
+#[ignore = "needs quint on PATH; `just model-conformance` runs it"]
 fn agree_matches_the_model() -> impl Driver {
     Replay::new(&AGREE)
 }
 
 #[quint_run(spec = "../../formal/model/configs.qnt", main = "spend3", max_samples = 300, max_steps = 40)]
-#[ignore = "needs quint on PATH; `just model` runs it"]
+#[ignore = "needs quint on PATH; `just model-conformance` runs it"]
 fn spend3_matches_the_model() -> impl Driver {
     Replay::new(&SPEND3)
 }

@@ -195,9 +195,22 @@ next, the settled roots and the ordering tasks), and runs the real code for the 
 - each participant's `LockRegistry`, with check 4 (`check_view_consistency`) and check 8
   (`check_view_conflict`) over a store fake.
 
-After every step, each open aggregation's awaited confirmers, the settled roots, and each
-participant's locks and pending roots must equal the model's. A divergence fails with a diff of the
-two states and the seed that reproduces it (`QUINT_SEED`, read when the test is compiled).
+After every step, each open aggregation's awaited confirmers and addressees (from
+`Aggregator::recipients`), the settled roots, and each participant's locks and pending roots must
+equal the model's. The settled roots and each pending root's passed and failed views are the
+driver's record, built from what the code answered (the verdict's approve bit, each check's
+result). A divergence fails and prints the seed; `QUINT_SEED=<seed> QUINT_VERBOSE=1 just
+model-conformance` replays it with every step and the diff of the two states (both variables are
+read when quint-connect is compiled, so cargo rebuilds it).
+
+**Only those two cores run.** The participant's apply path (`ApplyState::on_envelope`,
+`on_verdict`, `on_settlement_notice`: the duplicate refusal, which views lock, when locks are
+released) is replayed as the model describes it, as is the mediator's handling of replays and its
+ordering tasks, so a bug there does not redden these tests. Only honest, signed responses are sent,
+so `on_response`'s refusals (a bad signature, another root, an unknown view, an unhosted party)
+are never reached. `agree` covers the record-time deadline and replays; `spend3` has neither
+(its record time stays at 0 and each request is ordered once) and covers locks across three
+requests, with a confirmation timeout of 0, which the binary would refuse.
 
 The replay is random, so it is evidence, not a proof. It needs `quint` on PATH; `bin/quint` runs
 the Bun install's, and the recipe puts it first. The test repeats the two configurations, so a
