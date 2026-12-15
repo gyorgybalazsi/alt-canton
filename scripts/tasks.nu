@@ -704,7 +704,9 @@ def "main model-conformance" [] {
     ^bun install --frozen-lockfile
     cd $root
     with-env { PATH: ($env.PATH | prepend $"($root)/formal/model/bin") } {
-        ^cargo test -p altcanton-sync --test model_conformance -- --ignored
+        # One test at a time: on a cold `~/.quint`, two Quint processes download its
+        # evaluator into the same folder at once, and one of them fails (CI, 2026-12-15).
+        ^cargo test -p altcanton-sync --test model_conformance -- --ignored --test-threads=1
     }
 }
 
