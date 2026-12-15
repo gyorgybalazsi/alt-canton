@@ -161,6 +161,10 @@ verify filter="":
 model set="ci":
     @{{tasks}} model {{quote(set)}}
 
+# Replay the Quint model's traces against the mediator's aggregation and the participant's locks (issue #499); needs `bun`
+model-conformance:
+    @{{tasks}} model-conformance
+
 # Build the documentation book into docs/book/book, or `just docs serve` to preview it at http://localhost:3000 (needs `mdbook` 0.4 on PATH)
 docs mode="build":
     mdbook {{mode}} docs/book

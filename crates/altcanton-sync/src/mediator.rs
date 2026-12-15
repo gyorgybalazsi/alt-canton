@@ -492,6 +492,10 @@ impl Aggregator {
 
     pub fn verdict(&self) -> Option<&Verdict> { self.verdict.as_ref() }
 
+    /// Per view, the confirming parties not yet settled as approving. Issue #499's
+    /// conformance test compares it with the Quint model's `awaited` after every step.
+    pub fn awaited(&self) -> &BTreeMap<Hash, BTreeSet<PartyId>> { &self.awaited }
+
     /// One participant's batch. Returns what it ignored, and writes a warning
     /// event for each. **The rule applies per entry, not per batch**: one bad
     /// entry must not discard the good ones beside it.

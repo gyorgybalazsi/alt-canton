@@ -31,6 +31,16 @@ meant to do. A model that is right while the code is wrong passes. A table in th
 names, for each action, the Rust it stands for, and a pull request that changes that Rust changes
 the model too, or says why it need not.
 
+Part of the code is also checked against the model directly. Quint generates random runs of two
+configurations, and a test replays each step through the mediator's aggregation (which counts the
+responses, and fires the deadline and its backstop) and each participant's lock registry (with
+its consistency and lock checks). After every step, what that code holds must equal what the model
+holds: which confirmers each open request still waits for, which requests are settled and how,
+and which contracts each participant has locked for which request. `just model-conformance` runs
+it, and CI runs it too. It covers those two parts only: the rest of each process, such as the
+store, the network and the mediator's handling of replays, is replayed by the test as the model
+describes it, not run.
+
 ## The promises it checks
 
 | Promise | In the book | What the model checks |
@@ -113,8 +123,9 @@ This is the first of three stages. Everything here assumes:
 ## Running it
 
 ```sh
-just model        # about eight minutes
-just model full   # about forty
+just model              # about eight minutes
+just model full         # about forty
+just model-conformance  # the code against the model, under a minute once built
 ```
 
 It needs [Bun](https://bun.sh) and Java 17 or newer. Quint is installed with Bun from the

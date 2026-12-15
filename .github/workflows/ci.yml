@@ -339,3 +339,50 @@ jobs:
 
       - name: Check the model
         run: just model
+
+  # Issue #499: traces of the model replayed against the mediator's aggregation and the
+  # participant's locks. Not required, as `model check` is not.
+  model-conformance:
+    name: model conformance
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install && rustc --version
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install just
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        with:
+          tool: just@1.59.0
+
+      - name: Install Nushell
+        uses: hustcer/setup-nu@1b8faed9a8ff673c8ce0beae243e0b72d0787241 # v3
+        with:
+          version: "0.117.0"
+
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.4"
+
+      - name: Cache Quint's evaluator
+        uses: actions/cache@v4
+        with:
+          path: ~/.quint
+          key: quint-conformance-${{ hashFiles('formal/model/bun.lock') }}
+
+      - name: Replay the model's traces against the code
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: just model-conformance
