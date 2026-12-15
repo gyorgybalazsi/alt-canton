@@ -53,6 +53,7 @@
 - [How contracts tell the time](theory/ledger-time.md)
 - [How the contract language meets the Daml paper](theory/daml-paper.md)
 - [What the proofs prove](theory/formal-verification.md)
+- [What the model checks](theory/protocol-model.md)
 
 # Reference
 

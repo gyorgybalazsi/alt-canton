@@ -621,6 +621,78 @@ def "main verify" [filter: string = ""] {
     ^cargo kani ...$packages ...$harness
 }
 
+# Checks the Quint model of the confirmation protocol (issue #477) under `formal/model/`. Each row
+# names a configuration module of `configs.qnt`, what is checked, and what must come out: `ok`
+# (the property holds in every reachable state, or for liveness in every behaviour) or a property
+# that must be violated (a sabotage row, or an expected failure the code still has). A row whose
+# result differs fails the recipe, so a sabotage that stops breaking its property is caught like a
+# property that breaks. `ci`, the default, takes about eight minutes; `full` adds the rows that take
+# minutes each. Quint is installed with Bun from `formal/model/bun.lock`, never npm, and downloads
+# the checker it drives on first use into `~/.quint`, which needs Java 17 or newer.
+@category check
+def "main model" [set: string = "ci"] {
+    cd $"($root)/formal/model"
+    ^bun install --frozen-lockfile
+    let ci = [
+        [main                  check     expect];
+        [spend                 Safety    ok]
+        [agree                 Safety    ok]
+        [spend                 liveness  ok]
+        [agree_e5              Agreement violated]
+        [spend_sabLateCount    Validity  violated]
+        [spend_sabNoCheck8     NoDoubleSpend violated]
+        [spend_sabWriteFailed  LocalSoundness violated]
+        [spend_sabDeadlineEq   Safety    ok]
+        [spend3_sabReleaseAny  NoDoubleSpend violated]
+        [agree_sabAnyApprove   Validity  violated]
+        [agree_sabLateCount    Validity  violated]
+        [agree_sabWriteFailed  LocalSoundness violated]
+        [agree_sabReplayFlip   OneOutcome violated]
+        [agree_sabNoticeFirst  Agreement violated]
+        [replay                Safety    ok]
+        [replay                liveness  ok]
+        [replay_sabIgnoreNotice LocksReleased violated]
+        [replay_sabIgnoreNotice liveness violated]
+        [spend3                simulate  ok]
+    ]
+    let full = [
+        [main                  check     expect];
+        [spend3                Safety    ok]
+        [agree                 liveness  ok]
+        [agree_sabDeadlineEq   Safety    ok]
+        [agree_sabIgnoreNotice LocksReleased violated]
+        [agree_sabIgnoreNotice liveness  violated]
+    ]
+    let rows = match $set {
+        "ci" => $ci
+        "full" => ($ci | append $full)
+        _ => { error make { msg: $"unknown set ($set): use ci or full" } }
+    }
+    let results = $rows | each {|row|
+        let args = match $row.check {
+            "liveness" => [verify configs.qnt --backend=tlc $"--main=($row.main)" --temporal=EveryRequestSettles]
+            "simulate" => [run configs.qnt $"--main=($row.main)" --invariant=Safety --max-samples=20000 --max-steps=40 --seed=477]
+            _ => [verify configs.qnt --backend=tlc $"--main=($row.main)" $"--invariant=($row.check)"]
+        }
+        let started = date now
+        let out = ^bun --bun x quint ...$args | complete
+        let took = (date now) - $started
+        let text = $out.stdout + $out.stderr
+        let got = if ($text | str contains "[ok] No violation found") { "ok" } else if ($text | str contains "[violation]") { "violated" } else { "error" }
+        let steps = ($text | lines | where {|l| $l =~ '^State [0-9]+:' } | length) - 1
+        let states = $text | lines | where {|l| $l =~ 'distinct states found, 0 states left' } | last 1
+            | each {|l| $l | parse --regex '(?<n>[0-9]+) distinct' | get n.0 } | get 0? | default ""
+        let pass = $got == $row.expect
+        print $"(if $pass { 'pass' } else { 'FAIL' })  ($row.main) ($row.check): ($got), expected ($row.expect); ($took | format duration sec)(if $steps > 0 { $', trace of ($steps) steps' } else { '' })(if $states != '' { $', ($states) states' } else { '' })"
+        if not $pass { print ($text | lines | last 40 | str join "\n") }
+        { main: $row.main, check: $row.check, pass: $pass }
+    }
+    let failed = $results | where pass == false
+    if ($failed | is-not-empty) {
+        error make { msg: $"($failed | length) of ($results | length) model rows did not come out as expected" }
+    }
+}
+
 # Builds the example-contract WASM components and copies them into the execution crate's test
 # fixtures.
 #

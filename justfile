@@ -157,6 +157,10 @@ build-program:
 verify filter="":
     @{{tasks}} verify {{quote(filter)}}
 
+# Check the Quint model of the confirmation protocol (issue #477): `ci` (default, about eight minutes) or `full`; needs `bun` and Java 17 or newer
+model set="ci":
+    @{{tasks}} model {{quote(set)}}
+
 # Build the documentation book into docs/book/book, or `just docs serve` to preview it at http://localhost:3000 (needs `mdbook` 0.4 on PATH)
 docs mode="build":
     mdbook {{mode}} docs/book

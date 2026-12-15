@@ -10,7 +10,7 @@ model checks, the assumptions behind them, and how each compares with Canton's.
 [multi-host parties](../book/src/pieces/multi-host-parties.md); their rule names (N1 to N15,
 H1 to H10) are the ones the code comments use.
 
-**Status:** design, for György's decisions (section 12). Nothing here is built.
+**Status:** design merged 2026-12-14 with Q1 to Q7 as recommended. Stage M1 is built in `formal/model/`; its README holds the configurations, results and sabotage rows, and the book's [What the model checks](../book/src/theory/protocol-model.md) says what it covers. E2 is #494, E3 #495; M1 found E5, #496.
 
 ## 1. Problem
 

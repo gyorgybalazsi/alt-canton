@@ -118,6 +118,8 @@ Since 2026-12-05 the work runs in shifts. These are György's rules.
     departure from Canton named in the PR? Are the error, restart and concurrency paths covered?
     For each guard it suspects is untested, it deletes the guard and names the test that fails,
     or reports that none does. It checks every comment the diff adds or changes against the code.
+    Where the diff touches a file in `formal/model/README.md`'s mapping table, it asks whether the
+    model changed with it, or the PR says why the model does not see the change.
     (György, 2026-12-10, from a blind re-review of PRs 386, 410 and 234: proven gaps beat
     suspected ones, and one miss sat under a new comment that said the opposite of the code.)
   - **Re-check a blocker only when its fix changes code the finding did not name.** A fix
@@ -232,6 +234,12 @@ from the repository root.
   walk can turn a one-second proof into one that never ends, so prove a rule split from its
   message, as `checks::ledger_time_within` is. The book's "What the proofs prove" lists each
   proof, its bound and what is not proven; change it in the PR that adds or changes a proof.
+- Model (issue #477): `just model [ci|full]` checks the Quint model of the confirmation protocol in
+  `formal/model/`: every configuration and sabotage row in its README's tables, failing when a row
+  comes out other than expected. `ci`, the default and CI's `model check` job (not required), takes
+  about eight minutes; `full` about forty. It needs `bun` and Java 17 or newer. Quint is
+  installed with Bun from `formal/model/bun.lock`, never npm. Run one `quint verify` at a time:
+  each starts a server on port 8822.
 - Source bundles: `cargo run -p altcanton-bundle -- pack <guest-crate> <out-dir>` writes a guest's
   bundle and prints its source id, and `verify <bundle> <component.wasm>` rebuilds it and fails
   unless the bytes match. `verify` fetches the vendored crates again, from cargo's cache or the
@@ -311,6 +319,11 @@ back empty. Keep the semicolons: a bare `0 filtered out` also matches `10 filter
 
 ## Working in this repo
 
+- **The Quint model follows the protocol code** (issue #477). A PR that changes a file in the
+  right-hand column of `formal/model/README.md`'s mapping table (the participant's apply and
+  confirm paths, the lock registry, the mediator, the sequencer's record time) changes the model
+  in the same PR, or says in its body why the model does not see the change. The model checks
+  the design, not the Rust, and that table is the only link between the two.
 - **Every `§N` in this repo names the 3d design spec**,
   `docs/superpowers/specs/2026-08-24-altcanton-3d-confirmation-mediator-design.md`, which runs
   `## 1.` to `## 20.`. **`Task N` names a plan.** Plans carry no §-numbered sections.
