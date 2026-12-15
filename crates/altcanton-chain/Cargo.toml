@@ -14,7 +14,7 @@ testing = []
 altcanton-auth = { path = "../altcanton-auth" }
 altcanton-proto = { path = "../altcanton-proto" }
 altcanton-validation = { path = "../altcanton-validation" }
-base64 = "0.22"
+base64 = "0.23"
 # The submitter draws each batch's salts from the operating system's RNG.
 getrandom = "0.3"
 sha2 = { workspace = true }

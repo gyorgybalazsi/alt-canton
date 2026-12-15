@@ -46,7 +46,7 @@ altcanton-auth = { path = ".", features = ["testing"] }
 # `aws_lc_rs` generates the RSA key the `rs256-crt` test signs with; ring cannot.
 rcgen = { version = "0.14", features = ["aws_lc_rs"] }
 # The JWT tests (stage A2) write a JWK's coordinates and the claims they sign.
-base64 = "0.22"
+base64 = "0.23"
 serde_json = { workspace = true }
 altcanton-proto = { path = "../altcanton-proto" }
 tokio = { workspace = true, features = ["io-util"] }
