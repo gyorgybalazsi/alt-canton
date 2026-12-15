@@ -157,7 +157,7 @@ build-program:
 verify filter="":
     @{{tasks}} verify {{quote(filter)}}
 
-# Check the Quint model of the confirmation protocol (issue #477): `ci` (default, about eight minutes) or `full`; needs `bun` and Java 17 or newer
+# Check the Quint model of the confirmation protocol (issue #477): `ci` (default, about twenty minutes) or `full`; needs `bun` and Java 17 or newer
 model set="ci":
     @{{tasks}} model {{quote(set)}}
 
