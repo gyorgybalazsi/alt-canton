@@ -11,7 +11,7 @@ altcanton-store = { path = "../altcanton-store" }
 altcanton-ledger = { path = "../altcanton-ledger" }
 wasmtime.workspace = true
 # The version wasmtime 50 itself parses with, so the lockfile carries no second copy.
-wasmparser = "0.261"
+wasmparser = "0.264"
 anyhow.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
