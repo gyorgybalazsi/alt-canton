@@ -13,6 +13,10 @@ apply, and settled roots. M2 adds parties hosted on several participants with a 
 without its informee tree. Order-time locks and restarts come in stage M3.
 
 - `confirm.qnt` is the protocol: its state, its actions and its properties.
+- `commit.qnt` is the commit rule alone (issue
+  [#504](https://github.com/gyorgybalazsi/alt-canton/issues/504)): the per-party threshold and the
+  mediator's verdict, in the message-soup style, for every split of honest and Byzantine hosts at
+  once. [The commit rule alone](#the-commit-rule-alone) describes it.
 - `configs.qnt` holds the configurations, one module each, and the sabotage rows.
 - `package.json` and `bun.lock` pin Quint 0.35.0. Install it with Bun, never npm.
 
@@ -220,6 +224,55 @@ participant passes over the items it would read and ignore (responses, and reque
 for it) in the same step as the next item it acts on. And the mediator's settled verdicts wait in
 an outbox until an `MOrder` step orders them, which is the code's ordering task.
 
+## The commit rule alone
+
+`commit.qnt` sits beside `confirm.qnt` as a second, more abstract layer; it replaces nothing.
+It keeps only the rule that turns votes into a verdict, `Vote::count` and the mediator's
+settling of a request, and drops the log, the participants' reading, the locks and record time.
+Every vote ever sent lives in one set, the soup, and the mediator's approve and reject are single
+steps guarded by counts over it. The soup forgets arrival order, and a Byzantine host may put
+both an approve and a reject for one view into it, so each count may take either: what holds
+here holds for every order the sequencer could give the votes. The configuration is a nondet
+choice of the initial state, so one check covers every party hosting (any non-empty set of
+hosts), every threshold from 1 to the hosts' number, every set of Byzantine hosts and every set
+of valid views.
+
+| Property | Says |
+|---|---|
+| `Safe` | An approve never covers an invalid view that has a confirming party with fewer Byzantine hosts than its threshold: the threshold rule's safety bound. |
+| `NoVeto` | While each party's Byzantine hosts are below its threshold and at most its hosts less its threshold, the votes never reject a request whose views are all valid (the deadline still may). |
+| `Validity` | An approve only where every confirming party has its threshold of approving hosts in the soup, `confirm.qnt`'s P3. |
+| `Commit` | All three. |
+
+`NoVeto` needs both bounds because `Vote::count` rejects on either of two counts: `threshold`
+reject votes, or so many that `threshold` approvals can no longer come. With the second bound
+alone, a party at threshold 1 of 2 with one Byzantine host is vetoed by that host's one reject
+(`NoMinorityVeto` shows it in 2 steps). In words: at threshold `t` of `n` hosts, `b` Byzantine
+hosts can neither force an approve nor veto a valid request exactly when `b < t` and
+`b <= n - t`, so a party withstands `b` Byzantine hosts only with `n >= 2b + 1` and
+`b < t <= n - b`.
+
+| Module | What it holds | Checked | States | Time |
+|---|---|---|---|---|
+| `commit1` | One view, one party, up to four hosts. | `Commit`; must violate `NoUnsafeApprove`, `NoVetoAtAll`, `NoMinorityVeto` | 75,924 | 28 s, about 25 s each |
+| `commit2` | Two views over two parties (`v1` confirmed by `a`, `v2` by `a` and `b`), up to three hosts. | `Commit` | 5,394,639 | 99 s |
+
+The three witnesses show each bound is tight, each in 2 steps: an invalid view approved once
+Byzantine hosts reach the threshold (`NoUnsafeApprove`), a valid request vetoed once they pass
+the hosts less the threshold (`NoVetoAtAll`), and the reject count's veto (`NoMinorityVeto`).
+Times include Quint's start-up, as above.
+
+| Sabotage (module) | Breaks | Shortest trace |
+|---|---|---|
+| A party settles on its first approving host (`commit1_sabFirstHost`) | `Safe`, `Validity` | 2 steps |
+| A party rejects on any one reject vote (`commit1_sabRejectAny`) | `NoVeto` | 2 steps |
+
+What it leaves out: the ordered log, so nothing about which vote the mediator saw first, its
+duplicate guard (the soup is a set) or its deadline, beyond a `Timeout` step that may come at
+any time; the participants' checks, so a view's validity is given and an honest host votes it;
+and the overrule rule, which decides what a host writes, not the verdict. `confirm.qnt` checks
+those.
+
 ## Keeping the model in step with the code
 
 **A pull request that changes a file in the right-hand column changes the model in the same pull
@@ -240,6 +293,8 @@ actions are named after the Rust they stand for:
 | `MBackstop` | `Aggregator::on_clock` |
 | `decide` | `settle_finished`, `submit_addressed_verdict`, `send_verdict` (which records the root in `Settled` before ordering) |
 | `MOrder` | `mediator::order`, one ordering task of the `in_flight` set |
+| `commit.qnt`: `count`, `approves`, `rejects` | `Vote::count` (both reject counts), `Topology::threshold_of` |
+| `commit.qnt`: `Approve`, `RejectByVotes`, `Timeout` | `Aggregator::on_response` (one rejected party rejects the request), `on_record_time`, `on_clock` |
 
 ## Checking the code against the model
 

@@ -664,6 +664,13 @@ def "main model" [set: string = "ci"] {
         [e4                    NoOutvotedDiscard violated]
         [e1                    Safety    ok]
         [e1                    liveness  violated]
+        [commit1               Commit    ok]
+        [commit2               Commit    ok]
+        [commit1               NoUnsafeApprove violated]
+        [commit1               NoVetoAtAll violated]
+        [commit1               NoMinorityVeto violated]
+        [commit1_sabFirstHost  Safe      violated]
+        [commit1_sabRejectAny  NoVeto    violated]
     ]
     let full = [
         [main                  check     expect];
