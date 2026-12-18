@@ -99,11 +99,11 @@ the locks and time) and keeps every vote ever sent in one set, the *message soup
 says nothing about the order votes arrive in, and what holds there holds for every order. It
 chooses the configuration itself, so one check covers every way of hosting a party on up to four
 participants, every threshold and every choice of which hosts lie. 5.4 million states over two
-parties and three participants, about a minute.
+parties and three participants, in about a minute and a half.
 
 It checks three things: lying hosts below a party's threshold can never get an invalid view
 approved; lying hosts that are few enough can never get a valid request rejected by their votes
-(only its deadline can); and an
+(only its deadline can), as long as the honest hosts all approve it; and an
 approve always has a threshold of approving hosts behind it. The second needed a sharper
 statement than first written, because a party rejects on either of two counts, as Canton's
 mediator does (`ConsortiumVotingState.isRejected` in
@@ -176,7 +176,7 @@ This is the second of three stages. Everything here assumes:
 ## Running it
 
 ```sh
-just model              # about twenty minutes
+just model              # about twenty-five minutes
 just model full         # about an hour
 just model-conformance  # the code against the model, under a minute once built
 ```

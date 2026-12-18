@@ -11,9 +11,14 @@
 //
 // The soup forgets the order votes arrive in, and a Byzantine host may send
 // both an approve and a reject for one view, so each count can take either.
-// The model therefore allows every behaviour the code allows, whatever order
-// the sequencer gives the votes, and more: a property that holds here holds
-// for every arrival order.
+// The model therefore allows every order the sequencer could give the votes,
+// and more: a property that holds here holds for every arrival order.
+//
+// Honest hosts agree: each votes approve exactly when the view is valid, and
+// none abstains. In the code an honest host abstains on a view it cannot
+// judge, and honest hosts can disagree (a lock conflict on one of them), and
+// `Vote::count` counts both toward its unreachable reject, as Canton does.
+// So `NoVeto` speaks only of requests whose honest hosts all approve.
 //
 // The configuration is chosen in the initial state: each party's hosts, its
 // threshold and which hosts are Byzantine, and which views are valid. One check
@@ -105,7 +110,9 @@ module commit {
   // ---------------------------------------------------------------------
 
   // An honest host votes once on each view it confirms: approve exactly when
-  // the view is valid.
+  // the view is valid. Its guards add nothing a Byzantine vote could not (the
+  // soup is a set, and `count` filters by host), so deleting one breaks no
+  // row; they keep the action readable as the honest behaviour.
   action HonestVote(h: str, v: str): bool = all {
     honest(h),
     confirmers(v).contains(h),
@@ -186,7 +193,8 @@ module commit {
   // and at most its hosts less its threshold. (Its deadline still can.)
   // Both halves are needed, because the rule rejects on either of two
   // counts: `threshold` reject votes, or so many that `threshold` approvals
-  // can no longer come. `NoMinorityVeto` below shows the first half alone.
+  // can no longer come. `NoMinorityVeto` below shows the second half alone is
+  // not enough, and `NoMajorityVeto` the first.
   def vetoProof: bool = Parties.forall(q =>
     byzOf(q) < threshold.get(q) and byzOf(q) <= hostsOf.get(q).size() - threshold.get(q))
   val NoVeto = (vetoProof and valid == Views) implies not(rejectedByVotes)
@@ -198,9 +206,9 @@ module commit {
 
   val Commit = and { Safe, NoVeto, Validity }
 
-  // Witnesses that the bounds are tight, each expected to be violated: an
-  // invalid view approved once a party's Byzantine hosts reach its threshold,
-  // and a valid request vetoed once they exceed its hosts less its threshold.
+  // Witnesses, each expected to be violated: an invalid view approved once a
+  // party's Byzantine hosts reach its threshold, and a valid request vetoed
+  // with no bound at all. `NoMinorityVeto` and `NoMajorityVeto` show which.
   val NoUnsafeApprove = approved implies valid == Views
   val NoVetoAtAll = (valid == Views) implies not(rejectedByVotes)
 
@@ -210,4 +218,14 @@ module commit {
   // reject votes, through the rule's first count.
   def minorityProof: bool = Parties.forall(q => byzOf(q) <= hostsOf.get(q).size() - threshold.get(q))
   val NoMinorityVeto = (minorityProof and valid == Views) implies not(rejectedByVotes)
+
+  // Witness, expected violated: with only the threshold count in mind
+  // (Byzantine hosts below threshold), a party whose threshold is above half
+  // its hosts is still vetoed once its Byzantine rejects put `threshold`
+  // approvals out of reach, through the rule's second count.
+  def belowThreshold: bool = Parties.forall(q => byzOf(q) < threshold.get(q))
+  val NoMajorityVeto = (belowThreshold and valid == Views) implies not(rejectedByVotes)
+
+  // `Validity` restates the `Approve` guard; it is there for the
+  // `SabFirstHost` switch, which breaks it, not as a check on the code.
 }

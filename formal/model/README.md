@@ -23,7 +23,7 @@ without its informee tree. Order-time locks and restarts come in stage M3.
 ## Running it
 
 ```sh
-just model          # the CI set, about twenty minutes on four cores
+just model          # the CI set, about twenty-five minutes on four cores
 just model full     # adds the rows that take minutes each, about an hour in all
 ```
 
@@ -247,25 +247,35 @@ of valid views.
 `NoVeto` needs both bounds because `Vote::count` rejects on either of two counts: `threshold`
 reject votes, or so many that `threshold` approvals can no longer come. With the second bound
 alone, a party at threshold 1 of 2 with one Byzantine host is vetoed by that host's one reject
-(`NoMinorityVeto` shows it in 2 steps). In words: at threshold `t` of `n` hosts, `b` Byzantine
+(`NoMinorityVeto` shows it in 2 steps); with the first alone, a party at 2 of 2 is vetoed by
+one Byzantine reject, because approval is then out of reach (`NoMajorityVeto`, 2 steps). In words: at threshold `t` of `n` hosts, `b` Byzantine
 hosts can neither force an approve nor veto a valid request exactly when `b < t` and
 `b <= n - t`, so a party withstands `b` Byzantine hosts only with `n >= 2b + 1` and
 `b < t <= n - b`.
 
 | Module | What it holds | Checked | States | Time |
 |---|---|---|---|---|
-| `commit1` | One view, one party, up to four hosts. | `Commit`; must violate `NoUnsafeApprove`, `NoVetoAtAll`, `NoMinorityVeto` | 75,924 | 28 s, about 25 s each |
+| `commit1` | One view, one party, up to four hosts. | `Commit`; must violate `NoUnsafeApprove`, `NoVetoAtAll`, `NoMinorityVeto`, `NoMajorityVeto` | 75,924 | 28 s, about 25 s each |
 | `commit2` | Two views over two parties (`v1` confirmed by `a`, `v2` by `a` and `b`), up to three hosts. | `Commit` | 5,394,639 | 99 s |
 
-The three witnesses show each bound is tight, each in 2 steps: an invalid view approved once
-Byzantine hosts reach the threshold (`NoUnsafeApprove`), a valid request vetoed once they pass
-the hosts less the threshold (`NoVetoAtAll`), and the reject count's veto (`NoMinorityVeto`).
+The four witnesses show each bound is needed, each in 2 steps: an invalid view approved once
+Byzantine hosts reach the threshold (`NoUnsafeApprove`), a valid request vetoed with no bound at
+all (`NoVetoAtAll`), and vetoed with only one of `NoVeto`'s two bounds (`NoMinorityVeto` drops
+the first, `NoMajorityVeto` the second; each guards one of `Vote::count`'s reject counts).
 Times include Quint's start-up, as above.
 
 | Sabotage (module) | Breaks | Shortest trace |
 |---|---|---|
 | A party settles on its first approving host (`commit1_sabFirstHost`) | `Safe`, `Validity` | 2 steps |
 | A party rejects on any one reject vote (`commit1_sabRejectAny`) | `NoVeto` | 2 steps |
+
+Honest hosts agree: each approves a valid view and rejects an invalid one, and none abstains. In
+the code an honest host abstains on a view it cannot judge, and two honest hosts can disagree (a
+lock conflict on one of them); `Vote::count`, like Canton's, counts both toward its unreachable
+reject. So `NoVeto` says nothing about a request whose honest hosts do not all approve: there,
+honest abstains or rejects plus Byzantine rejects can reject a valid request, as in Canton.
+`confirm.qnt` models honest local failures. `Validity` restates the `Approve` guard; it is
+there for the `commit1_sabFirstHost` switch.
 
 What it leaves out: the ordered log, so nothing about which vote the mediator saw first, its
 duplicate guard (the soup is a set) or its deadline, beyond a `Timeout` step that may come at

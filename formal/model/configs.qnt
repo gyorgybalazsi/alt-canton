@@ -1012,7 +1012,7 @@ module multi2_sabNoOvrLock {
   ).* from "./confirm"
 }
 
-// Stage M2's soup model of the commit rule: one view, one confirming party on up to four hosts.
+// Issue #504's soup model of the commit rule: one view, one confirming party on up to four hosts.
 module commit1 {
   import commit(
     Hosts = Set("h1", "h2", "h3", "h4"),
