@@ -1011,3 +1011,49 @@ module multi2_sabNoOvrLock {
     SabNoOvrLock = true,
   ).* from "./confirm"
 }
+
+// Issue #504's soup model of the commit rule: one view, one confirming party on up to four hosts.
+module commit1 {
+  import commit(
+    Hosts = Set("h1", "h2", "h3", "h4"),
+    Parties = Set("a"),
+    Views = Set("v1"),
+    ConfParties = Map("v1" -> Set("a")),
+    SabFirstHost = false,
+    SabRejectAny = false,
+  ).* from "./commit"
+}
+
+// Two views and two parties on up to three hosts; the second view needs both parties.
+module commit2 {
+  import commit(
+    Hosts = Set("h1", "h2", "h3"),
+    Parties = Set("a", "b"),
+    Views = Set("v1", "v2"),
+    ConfParties = Map("v1" -> Set("a"), "v2" -> Set("a", "b")),
+    SabFirstHost = false,
+    SabRejectAny = false,
+  ).* from "./commit"
+}
+
+module commit1_sabFirstHost {
+  import commit(
+    Hosts = Set("h1", "h2", "h3", "h4"),
+    Parties = Set("a"),
+    Views = Set("v1"),
+    ConfParties = Map("v1" -> Set("a")),
+    SabFirstHost = true,
+    SabRejectAny = false,
+  ).* from "./commit"
+}
+
+module commit1_sabRejectAny {
+  import commit(
+    Hosts = Set("h1", "h2", "h3", "h4"),
+    Parties = Set("a"),
+    Views = Set("v1"),
+    ConfParties = Map("v1" -> Set("a")),
+    SabFirstHost = false,
+    SabRejectAny = true,
+  ).* from "./commit"
+}

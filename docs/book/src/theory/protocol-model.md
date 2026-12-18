@@ -90,6 +90,30 @@ party.
 the observation that protocol bugs show up in small instances. Proofs for every size are a
 research item ([#489](https://github.com/gyorgybalazsi/alt-canton/issues/489)).
 
+## The commit rule on its own
+
+A second, smaller model, `commit.qnt`, checks only the rule that turns a party's host votes into
+a verdict: each party needs a threshold of its hosts to approve, and the mediator rejects the
+request once any party rejects. It drops everything else (the log, the participants' reading,
+the locks and time) and keeps every vote ever sent in one set, the *message soup* style, so it
+says nothing about the order votes arrive in, and what holds there holds for every order. It
+chooses the configuration itself, so one check covers every way of hosting a party on up to four
+participants, every threshold and every choice of which hosts lie. 5.4 million states over two
+parties and three participants, in about a minute and a half.
+
+It checks three things: lying hosts below a party's threshold can never get an invalid view
+approved; lying hosts that are few enough can never get a valid request rejected by their votes
+(only its deadline can), as long as the honest hosts all approve it; and an
+approve always has a threshold of approving hosts behind it. The second needed a sharper
+statement than first written, because a party rejects on either of two counts, as Canton's
+mediator does (`ConsortiumVotingState.isRejected` in
+[`ResponseAggregation.scala`](https://github.com/digital-asset/canton/blob/main/community/synchronizer/src/main/scala/com/digitalasset/canton/synchronizer/mediator/ResponseAggregation.scala)):
+a threshold of rejects, or so many that a threshold of approvals can no longer come. So a party
+hosted on `n` participants at threshold `t` is safe from `b` lying hosts, which can neither force
+an approve nor block one, exactly when `b < t` and `b <= n - t`. A party at 1 of 2 withstands no
+lying host; one at 2 of 3 withstands one, and one at 3 of 5 withstands two. The model shows
+each bound is tight with a 2-step trace.
+
 ## What it found
 
 **An approved transaction can end up written by none of its participants**
@@ -129,7 +153,8 @@ Every property is broken on purpose at least once. A **sabotage switch** turns o
 mediator approves on the first approve, counts a late response, settles a party on one host's
 approve, a participant skips its lock check, writes a view it rejected, drops its locks on any
 verdict, ignores a settlement notice, lets a notice take a request its own verdict was about to
-write, discards a view the overrule rule says to write, or takes no lock for one),
+write, discards a view the overrule rule says to write, or takes no lock for one; in the
+commit-rule model, a party settles on one approve or rejects on one reject),
 and the checker must then report the property that rule protects, with a trace. The recipe fails
 if a switch stops breaking it. One switch is predicted to break nothing, and does not: firing the
 deadline at its tick rather than strictly past it only turns a late approve into a reject, which
@@ -151,7 +176,7 @@ This is the second of three stages. Everything here assumes:
 ## Running it
 
 ```sh
-just model              # about twenty minutes
+just model              # about twenty-five minutes
 just model full         # about an hour
 just model-conformance  # the code against the model, under a minute once built
 ```
